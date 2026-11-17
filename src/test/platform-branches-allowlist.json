@@ -208,6 +208,12 @@
       "darwin": 1,
       "usrBin": 3
     },
+    "src/main/preflight/wsl-install.ts": {
+      "win32": 1
+    },
+    "src/main/preflight/wsl-real.ts": {
+      "win32": 2
+    },
     "src/main/process/child-env.ts": {
       "win32": 3
     },
@@ -433,6 +439,9 @@
     },
     "src/renderer/src/features/compare/testkit.ts": {
       "darwin": 1
+    },
+    "src/renderer/src/features/onboarding/PreflightGate.tsx": {
+      "win32": 2
     },
     "src/renderer/src/features/settings/impl/ShortcutsSection.tsx": {
       "isMac": 3

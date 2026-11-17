@@ -9,7 +9,7 @@ import type { PasteRejected } from './paste-files'
 import type { DoctorReport } from './doctor'
 import type { CraftInstallResult, CraftUiSnapshot } from './craft'
 import type { RuntimesInstallResult, RuntimesSnapshot } from './runtimes'
-import type { PreflightId, PreflightReport } from './preflight'
+import type { PreflightId, PreflightReport, WslInstallResult } from './preflight'
 import type { DocKind } from './doc-kind'
 import type { IpcResult } from './ipc'
 import type { PendingLearnedState } from './learned-pending'
@@ -1428,6 +1428,8 @@ export interface TasksInvokeContract {
 
   /** Revisión de arranque («Preparando Lazunox»): agrega motor, ArtCraft, permisos, ayudante, entorno aislado y disco. Solo mira, sin red. */
   'preflight:run': { req: void; res: PreflightReport }
+  'preflight:wsl': { req: void; res: WslInstallResult }
+  'preflight:wsl:restart': { req: void; res: { ok: boolean } }
   /** Una instalación de la pantalla falló: se anota en el registro de problemas y vuelve el detalle redactado para «Copiar detalle». */
   'preflight:fail': { req: { id: PreflightId; code?: string; message?: string }; res: { detail: string } }
   /** «Confiar en la firma» (solo macOS): `cancelled` = la persona canceló el aviso de macOS (no es un error). */
@@ -1573,6 +1575,7 @@ export interface TasksEventContract {
   /** Lote B: instantánea de actividad (tareas activas y servidores) del monitor de main. */
   'tasks:activity': TasksActivitySnapshot
   /** Avance de la instalación del entorno aislado y su estado final. */
+  'preflight:updated': PreflightReport
   'tasks:sandbox:progress': TasksSandboxStatus
 
   // ── Lote C ──
@@ -1712,6 +1715,8 @@ export const TASKS_INVOKE_CHANNELS = [
   'runtimes:cancel',
   'runtimes:remove',
   'preflight:run',
+  'preflight:wsl',
+  'preflight:wsl:restart',
   'preflight:fail',
   'preflight:trust',
   'preflight:trust:remove',
@@ -1780,6 +1785,7 @@ export const TASKS_EVENT_CHANNELS = [
   'computer:blockedApps',
   'tasks:networkBlocked',
   'tasks:activity',
+  'preflight:updated',
   'tasks:sandbox:progress',
   'computer:assist',
   'computer:recordDone',

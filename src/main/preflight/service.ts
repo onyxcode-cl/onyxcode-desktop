@@ -68,9 +68,11 @@ export interface PreflightDeps {
 /** Los dos comandos locales de WSL corren en paralelo con tope de 20 s. Se conserva su resultado también si llega tarde al renderer. */
 export const SANDBOX_TIMEOUT_MS = 21_000
 
-/** El botón instala el entorno si falta (`needsSetup`) o si su imagen está rota (`broken/payload`); lo demás pide cambios del sistema o de la organización. */
-const sandboxInstallable = (s: { state: string; detail?: string }): boolean =>
-  s.state === 'needsSetup' || (s.state === 'broken' && s.detail === 'payload')
+/** Incluye el requisito WSL y la distro; BIOS, organización y reinicio pendiente conservan su aviso. */
+export const sandboxInstallable = (s: { state: string; detail?: string }): boolean =>
+  s.detail !== 'org' &&
+  s.detail !== 'restart' &&
+  (s.state === 'needsWsl' || s.state === 'needsWsl2' || s.state === 'needsSetup' || (s.state === 'broken' && s.detail === 'payload'))
 const SANDBOX_IGNORED = new Set(['unsupported', 'policyDisabled'])
 
 function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | typeof TIMED_OUT> {
@@ -180,19 +182,8 @@ export async function runPreflightChecks(d: PreflightDeps): Promise<PreflightRep
   const rc = runtimes ? runtimesComponent(runtimes) : null
   if (rc) out.push(rc)
 
-  if (sandbox && !SANDBOX_IGNORED.has(sandbox.state)) {
-    const ok = sandbox.state === 'ready'
-    const installable = sandboxInstallable(sandbox)
-    out.push({
-      id: 'sandbox',
-      // Opcional: solo lo necesita el modo Tareas; se prepara aquí o cuando la persona lo abra.
-      essential: false,
-      ok,
-      installable,
-      ...(ok ? {} : { reason: sandbox.state, sizeBytes: installable ? SANDBOX_APPROX_BYTES : undefined }),
-      ...(sandbox.detail ? { detail: sandbox.detail } : {})
-    })
-  }
+  const sc = sandbox ? sandboxComponent(sandbox) : null
+  if (sc) out.push(sc)
 
   // Confiar en la firma (solo macOS con la firma fijada): no descarga nada; pide la contraseña del usuario una vez.
   if (trust && trust !== 'hidden')
@@ -287,4 +278,47 @@ export function failureDetail(o: {
   ]
     .filter(Boolean)
     .join('\n')
+}
+
+/** El inventario informa; esta pieza opcional nunca autoriza ejecutar Tareas. */
+function sandboxComponent(sandbox: { state: string; detail?: string }): PreflightComponent | null {
+  if (SANDBOX_IGNORED.has(sandbox.state)) return null
+  const ok = sandbox.state === 'ready'
+  const installable = sandboxInstallable(sandbox)
+  return {
+    id: 'sandbox',
+    essential: false,
+    ok,
+    installable,
+    ...(ok ? {} : { reason: sandbox.state, sizeBytes: installable ? SANDBOX_APPROX_BYTES : undefined }),
+    ...(sandbox.detail ? { detail: sandbox.detail } : {})
+  }
+}
+
+/** WSL continúa aparte sin retrasar la entrada ni repetir motor o permisos. */
+export async function runResponsivePreflight(d: PreflightDeps, update: (report: PreflightReport) => void): Promise<PreflightReport> {
+  if (!d.sandbox) return runPreflightChecks(d)
+  const sandbox = withTimeout(Promise.resolve().then(d.sandbox), SANDBOX_TIMEOUT_MS).catch((e: unknown) => {
+    d.onCheckError?.('sandbox', e)
+    return null
+  })
+  const base = await runPreflightChecks({ ...d, sandbox: undefined })
+  void sandbox.then((late) => {
+    if (late === TIMED_OUT) {
+      d.onCheckError?.('sandbox', new Error('WSL timeout'))
+      return
+    }
+    const component = late ? sandboxComponent(late) : null
+    if (!component) return
+    const components = [...base.components, component]
+    const need = components.reduce((n, c) => n + (!c.ok && c.installable ? (c.sizeBytes ?? 0) * (DISK_FACTOR[c.id] ?? 1) : 0), 0)
+    const updated = {
+      ...base,
+      components: components.map((c) =>
+        c.id === 'disk' && base.freeBytes !== null && base.freeBytes < need ? { ...c, ok: false, reason: 'low-space' } : c
+      )
+    }
+    setTimeout(() => update(updated), 0).unref?.()
+  })
+  return base
 }

@@ -1140,6 +1140,19 @@
       ],
       "nota": "F8-B322: Code en Mac/Windows y Overdrive en Mac agregan al final las carpetas verificadas. Seatbelt solo permite leer esas versiones. Overdrive Windows conserva las herramientas Linux de la distro; no recibe rutas del host. Pruebas con plataforma inyectada y procesos dobles; Windows real pendiente.",
       "comprobacion": null
+    },
+    {
+      "id": "N22",
+      "funcion": "Preparación inicial: instala o actualiza WSL mediante UAC y continúa tras reiniciar (V32)",
+      "estado": "NO VERIFICADO",
+      "evidencia": [
+        "src/main/preflight/wsl-install.ts:1",
+        "src/main/preflight/wsl-install.test.ts:1",
+        "src/main/preflight/v32-timing.test.ts:1",
+        "src/renderer/src/features/onboarding/FirstRunGate.test.tsx:1"
+      ],
+      "nota": "Solo Windows: instalador hijo elevado, app sin elevar, respaldo MSI oficial x64/arm64 con SHA fijado, VMP sin reinicio automático, reanudación por identidad del arranque. WSL no bloquea el inventario de entrada. macOS conserva su preparación sin WSL. Pruebas con dobles y reloj simulado; UAC, MSI y reinicio reales pendientes.",
+      "comprobacion": null
     }
   ]
 }

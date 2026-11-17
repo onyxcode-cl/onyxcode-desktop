@@ -287,10 +287,10 @@ describe('texto de arriba según el modo (C1)', () => {
 })
 
 describe('V30: guía existente para WSL y continuación en segundo plano', () => {
-  it('sin WSL ofrece las instrucciones actuales, sin instalar como administrador', () => {
+  it('sin WSL explica el instalador con UAC y mantiene la app sin elevar', () => {
     const html = render(report([c('sandbox', { ok: false, installable: false, reason: 'needsWsl' })]), { automatic: true })
-    expect(html).toContain('terminal de administrador')
-    expect(html).toContain('reinicia')
+    expect(html).toContain('pide permiso de administrador solo para ese instalador')
+    expect(html).toContain('La app sigue funcionando sin elevar')
     expect(html).not.toContain('Instalar lo marcado')
   })
   it('en permisos permite continuar aunque las herramientas sigan instalándose', () => {

@@ -18,6 +18,8 @@ const c = (id: PreflightComponent['id'], o: Partial<PreflightComponent> = {}): P
 })
 let platform: 'darwin' | 'win32' = 'darwin'
 let trustResult: { ok: boolean; error?: string } = { ok: true }
+let wslResult: { ok: boolean; error?: string } = { ok: true }
+let updateReport: ((report: PreflightReport) => void) | undefined
 let craftResult: { ok: boolean; error?: string } = { ok: true }
 let craftRun: (() => Promise<typeof craftResult>) | undefined
 let freeBytes = 50e9
@@ -43,6 +45,12 @@ const report = (): PreflightReport => ({
 const calls: string[] = []
 vi.mock('../tasks/impl/bridge', () => ({
   hasTasksBridge: () => true,
+  onTasks: (_channel: string, listener: (report: PreflightReport) => void) => {
+    updateReport = listener
+    return () => {
+      updateReport = undefined
+    }
+  },
   cw: vi.fn(async (channel: string) => {
     calls.push(channel)
     if (channel === 'preflight:run') {
@@ -50,6 +58,7 @@ vi.mock('../tasks/impl/bridge', () => ({
       const r = report()
       return allReady ? { ...r, components: r.components.map((c) => ({ ...c, ok: true })) } : r
     }
+    if (channel === 'preflight:wsl') return wslResult
     if (channel === 'preflight:trust') return trustResult
     if (channel === 'craft:status') return { installing: true, progress: { total: 100, done: 37 } }
     if (channel === 'craft:install') return craftRun ? craftRun() : craftResult
@@ -97,6 +106,7 @@ beforeEach(() => {
   vi.unstubAllGlobals()
   calls.length = 0
   runtimesInstall.mockClear()
+  wslResult = { ok: true }
   trustResult = { ok: true }
   craftResult = { ok: true }
   craftRun = undefined
@@ -571,4 +581,56 @@ describe('antes de cargar los ajustes', () => {
     expect(q('firstrun-loading')?.className).toContain('fixed inset-0')
     expect(calls).not.toContain('preflight:run')
   })
+})
+
+describe('V32: WSL en preparación', () => {
+  it('UAC rechazado: deja reintentar y continuar; no crea la distro', async () => {
+    wslResult = { ok: false, error: 'wsl-uac' }
+    await mount(false, 'win32')
+    await act(async () => btn('Empezar')!.click())
+    await flush()
+    expect(q('preflight-row-sandbox')?.textContent).toContain('No se concedió permiso')
+    expect(calls).not.toContain('tasks:sandbox:setup')
+    expect(btn('Reintentar')).toBeDefined()
+    await act(async () => btn('Más tarde')!.click())
+    expect(q('wizard-step')).not.toBeNull()
+  })
+  it('reinicio: ofrece Reiniciar ahora y Más tarde, sin crear la distro antes del reinicio', async () => {
+    wslResult = { ok: false, error: 'wsl-restart' }
+    await mount(false, 'win32')
+    await act(async () => btn('Empezar')!.click())
+    await flush()
+    expect(btn('Reiniciar ahora')).toBeDefined()
+    expect(btn('Más tarde')).toBeDefined()
+    expect(calls).not.toContain('tasks:sandbox:setup')
+    await act(async () => btn('Reiniciar ahora')!.click())
+    expect(calls).toContain('preflight:wsl:restart')
+  })
+  it('un informe WSL tardío actualiza sin volver a abrir la preparación tras continuar', async () => {
+    allReady = true
+    await mount(false, 'win32')
+    await act(async () => btn('Empezar')!.click())
+    await flush()
+    await act(async () => btn('Continuar')!.click())
+    expect(q('wizard-step')).not.toBeNull()
+    await act(async () => updateReport?.(report()))
+    await flush()
+    expect(q('preflight-screen')).toBeNull()
+    expect(q('wizard-step')).not.toBeNull()
+  })
+})
+
+it('V32: Reintentar tras rechazar UAC instala solo el entorno pendiente', async () => {
+  wslResult = { ok: false, error: 'wsl-uac' }
+  await mount(false, 'win32')
+  await act(async () => btn('Empezar')!.click())
+  await flush()
+  expect(calls.filter((c) => c === 'preflight:wsl')).toHaveLength(1)
+  wslResult = { ok: true }
+  await act(async () => btn('Reintentar')!.click())
+  await flush()
+  await flush()
+  expect(calls.filter((c) => c === 'preflight:wsl')).toHaveLength(2)
+  expect(calls.filter((c) => c === 'tasks:sandbox:setup')).toHaveLength(1)
+  expect(calls.filter((c) => c === 'craft:install')).toHaveLength(1)
 })

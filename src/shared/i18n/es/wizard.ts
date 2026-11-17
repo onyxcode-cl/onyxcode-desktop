@@ -121,7 +121,7 @@ export const wizard = {
   'preflight.acceptAll.size':
     'Se descargarán unos {size} en total, de GitHub y nodejs.org; se comprueba que sean auténticos y no pide contraseña de administrador.',
   'preflight.acceptAll.size.win':
-    'Se descargarán unos {size} en total, de GitHub; se comprueba que sean auténticos y no pide contraseña de administrador.',
+    'Se descargarán unos {size} en total, de GitHub y nodejs.org; se comprueba que sean auténticos. Lazunox pide permiso de administrador solo para instalar o actualizar WSL.',
   'preflight.firstRun.subtitle':
     '{app} prepara automáticamente las herramientas que faltan. Aquí puedes ver su avance y continuar mientras terminan.',
   'preflight.acceptAll.progress': 'Listas {done} de {total}',
@@ -256,5 +256,16 @@ export const wizard = {
   'wizard.welcome.greetingNote.connect': 'Ahora vamos a conectar tu IA. Puedes empezar gratis.',
   'wizard.welcome.greetingNote.perms':
     'Son unos pasos cortos: instalar lo necesario, activar los permisos (solo en Mac) y conectar tu IA. Puedes empezar gratis.',
-  'wizard.auth.moreWays': 'Otras formas de conectar'
+  'wizard.auth.moreWays': 'Otras formas de conectar',
+  'preflight.wsl.uac':
+    'No se concedió permiso para instalar WSL. Pulsa «Reintentar» y acepta el aviso de Windows; si pide una clave de administrador, necesitas a quien la tenga. Puedes seguir usando Lazunox; Overdrive queda pendiente. Como último recurso, instala WSL desde la Tienda de Microsoft o ejecuta «wsl --install --no-distribution» en una terminal de administrador.',
+  'preflight.wsl.error':
+    'Windows no pudo instalar o actualizar WSL. Pulsa «Reintentar». Puedes seguir usando Lazunox; Overdrive queda pendiente. Como último recurso, instala WSL desde la Tienda de Microsoft o ejecuta «wsl --install --no-distribution» (o «wsl --update») en una terminal de administrador.',
+  'preflight.wsl.hash': 'La descarga de WSL no coincide con el archivo oficial esperado y se descartó sin ejecutarla. Pulsa «Reintentar».',
+  'preflight.wsl.blocked':
+    'La preparación de WSL no está permitida en este equipo. Revisa el aviso del entorno aislado o consulta a tu administrador.',
+  'preflight.wsl.restart':
+    'WSL necesita reiniciar Windows para terminar. Guarda tu trabajo antes de reiniciar. Al abrir Lazunox después del reinicio, el entorno aislado se prepara solo.',
+  'preflight.wsl.restartNow': 'Reiniciar ahora',
+  'preflight.wsl.later': 'Más tarde'
 } as const

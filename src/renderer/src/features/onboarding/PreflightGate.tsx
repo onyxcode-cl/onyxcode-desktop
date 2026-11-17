@@ -29,7 +29,8 @@ import {
 import { call } from '../../lib/api'
 import { useSettings } from '../../stores/settings'
 import { useT } from '../../lib/i18n'
-import { cw, hasTasksBridge } from '../tasks/impl/bridge'
+import { currentPlatform } from '../../lib/platform'
+import { cw, hasTasksBridge, onTasks } from '../tasks/impl/bridge'
 import { PreflightScreen } from './PreflightScreen'
 import { waitForMacPerms } from './perms-wait'
 import { runInstall, type InstallApi } from './preflight-run'
@@ -50,8 +51,10 @@ import {
 
 /** Plazo máximo de espera de la revisión: pasado, se entra a la app (la revisión nunca debe dejarla bloqueada). */
 export const PREFLIGHT_TIMEOUT_MS = 3500
-/** 20 s de comandos WSL + comprobaciones locales posteriores y margen IPC. Solo el primer recorrido espera más. */
+/** macOS conserva su plazo del primer recorrido, incluidos firma y permisos. */
 export const FIRST_RUN_PREFLIGHT_TIMEOUT_MS = 30_000
+/** Windows espera esenciales; WSL se comunica después por preflight:updated. */
+export const WINDOWS_FIRST_RUN_PREFLIGHT_TIMEOUT_MS = 6500
 const DISMISS_KEY = 'lazunox.preflight.dismissed'
 
 function readDismissed(): ReturnType<typeof parseDismissal> {
@@ -73,7 +76,8 @@ function saveDismissed(report: PreflightReport): void {
 /** Pide el informe con plazo. Si vence, `late` sigue esperando ese mismo pedido (ver `preflight-late.ts`). */
 async function fetchReport(firstRun: boolean): Promise<ReportRace<PreflightReport>> {
   if (!hasTasksBridge()) return { report: null, timedOut: false, late: Promise.resolve(null) }
-  return raceReport(cw('preflight:run'), firstRun ? FIRST_RUN_PREFLIGHT_TIMEOUT_MS : PREFLIGHT_TIMEOUT_MS)
+  const firstTimeout = currentPlatform() === 'win32' ? WINDOWS_FIRST_RUN_PREFLIGHT_TIMEOUT_MS : FIRST_RUN_PREFLIGHT_TIMEOUT_MS
+  return raceReport(cw('preflight:run'), firstRun ? firstTimeout : PREFLIGHT_TIMEOUT_MS)
 }
 
 type Phase = 'checking' | 'show' | 'clear'
@@ -90,6 +94,7 @@ function buildInstallApi(alive: () => boolean): InstallApi {
     runtimesInstall: () => runtimesApi.install().catch(() => undefined),
     runtimesProgress: async () => runtimesPct(await runtimesApi.status()),
     trustInstall: () => cw('preflight:trust').catch(() => undefined),
+    ...(currentPlatform() === 'win32' ? { sandboxPrerequisite: () => cw('preflight:wsl') } : {}),
     sandboxSetup: () => cw('tasks:sandbox:setup'),
     sandboxStatus: () => cw('tasks:sandbox:status', { force: true }),
     fail: (id, code, message) =>
@@ -210,6 +215,15 @@ export function PreflightGate({
       () => void check()
     )
   }, [report, welcoming, check])
+
+  // Una revisión opcional tardía actualiza la preparación y las descargas sin cerrar ni volver a abrir pantallas.
+  useEffect(
+    () =>
+      onTasks('preflight:updated', (r) => {
+        if (alive.current) setReport(r)
+      }),
+    []
+  )
 
   const retryAuto = useCallback((): void => {
     retryAutoPieces(AUTO_INSTALL_IDS)

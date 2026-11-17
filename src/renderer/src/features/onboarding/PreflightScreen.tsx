@@ -110,6 +110,7 @@ export function PreflightScreen(p: PreflightScreenProps): React.JSX.Element {
   const guided = stage === 'install' && p.onAcceptAll !== undefined
   const permsPending = stage === 'perms' && report.components.some((c) => c.id === 'perms' && !c.ok)
   const size = sizeParts(bytes)
+  const reboot = report.components.some((c) => c.id === 'sandbox' && c.detail === 'restart') || runtime.sandbox?.error === 'wsl-restart'
 
   const stateText = (c: PreflightComponent): string => {
     const st = rowState(c, runtime)
@@ -202,7 +203,17 @@ export function PreflightScreen(p: PreflightScreenProps): React.JSX.Element {
                       {hint && <p className="text-muted">{hint}</p>}
                     </>
                   )}
-                  {st === 'failed' && (
+                  {c.id === 'sandbox' && reboot && (
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      <Button variant="primary" size="sm" onClick={() => void cw('preflight:wsl:restart')}>
+                        {t('preflight.wsl.restartNow')}
+                      </Button>
+                      <Button variant="secondary" size="sm" onClick={p.onContinue}>
+                        {t('preflight.wsl.later')}
+                      </Button>
+                    </div>
+                  )}
+                  {st === 'failed' && !(c.id === 'sandbox' && reboot) && (
                     <div className="mt-2 flex flex-wrap gap-2">
                       <Button
                         variant="secondary"

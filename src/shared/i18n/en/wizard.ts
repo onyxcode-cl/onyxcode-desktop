@@ -125,7 +125,7 @@ export const wizard = {
   'preflight.acceptAll.size':
     'About {size} will be downloaded in total, from GitHub and nodejs.org; it is verified as authentic and asks for no administrator password.',
   'preflight.acceptAll.size.win':
-    'About {size} will be downloaded in total, from GitHub; it is verified as authentic and asks for no administrator password.',
+    'About {size} will be downloaded in total, from GitHub and nodejs.org; files are verified as authentic. Lazunox asks for administrator permission only to install or update WSL.',
   'preflight.firstRun.subtitle':
     '{app} automatically prepares missing tools. You can see their progress here and continue while they finish.',
   'preflight.acceptAll.progress': '{done} of {total} ready',
@@ -261,5 +261,15 @@ export const wizard = {
   'wizard.welcome.greetingNote.connect': 'Next, connect your AI. You can start for free.',
   'wizard.welcome.greetingNote.perms':
     'A few short steps: install what is needed, turn on permissions (Mac only) and connect your AI. You can start for free.',
-  'wizard.auth.moreWays': 'Other ways to connect'
+  'wizard.auth.moreWays': 'Other ways to connect',
+  'preflight.wsl.uac':
+    'Permission to install WSL was not granted. Choose “Retry” and accept the Windows prompt; if it asks for an administrator password, ask someone who has it. You can keep using Lazunox; Overdrive remains pending. As a last resort, install WSL from the Microsoft Store or run “wsl --install --no-distribution” in an administrator terminal.',
+  'preflight.wsl.error':
+    'Windows could not install or update WSL. Choose “Retry”. You can keep using Lazunox; Overdrive remains pending. As a last resort, install WSL from the Microsoft Store or run “wsl --install --no-distribution” (or “wsl --update”) in an administrator terminal.',
+  'preflight.wsl.hash': 'The WSL download does not match the expected official file and was discarded without running it. Choose “Retry”.',
+  'preflight.wsl.blocked': 'WSL setup is not allowed on this PC. Check the isolated environment notice or contact your administrator.',
+  'preflight.wsl.restart':
+    'WSL needs Windows to restart to finish. Save your work before restarting. When you open Lazunox after the restart, the isolated environment will be prepared automatically.',
+  'preflight.wsl.restartNow': 'Restart now',
+  'preflight.wsl.later': 'Later'
 } as const satisfies Messages<typeof es>
