@@ -626,10 +626,11 @@ export const tasks = {
   'tasks.sandbox.recheck': 'Check again',
   'tasks.sandbox.needsWsl.title': 'WSL is missing on this PC',
   'tasks.sandbox.needsWsl.body':
-    'Overdrive needs the Windows Subsystem for Linux (WSL). Install it from the Microsoft Store or run “wsl --install --no-distribution” in an administrator terminal (Lazunox never runs anything as administrator), restart if asked, and check again.',
+    'Overdrive needs the Windows Subsystem for Linux (WSL). Lazunox installs it during setup and asks for administrator permission only for that installer. The app keeps running without elevation. If you left it pending, open Settings › Diagnostics › “Install or enable components”.',
   'tasks.sandbox.needsWsl.org': 'Your organization blocks WSL on this PC. Ask your administrator to allow it and check again.',
   'tasks.sandbox.needsWsl2.title': 'WSL needs an update',
-  'tasks.sandbox.needsWsl2.body': 'Update WSL by running “wsl --update” in a terminal and check again.',
+  'tasks.sandbox.needsWsl2.body':
+    'Lazunox updates WSL during setup using the Windows permission prompt. If you left it pending, open Settings › Diagnostics › “Install or enable components”.',
   'tasks.sandbox.needsVirtualization.title': 'Virtualization needs to be turned on',
   'tasks.sandbox.needsVirtualization.body':
     'Turn on virtualization (VT-x or AMD-V) in the BIOS or UEFI and the Windows “Virtual Machine Platform” feature; restart and check again.',

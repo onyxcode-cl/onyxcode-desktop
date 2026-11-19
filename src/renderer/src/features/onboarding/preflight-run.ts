@@ -3,7 +3,7 @@
  * Instala en el orden del plan (ArtCraft, Node.js y uv, y luego el entorno aislado), informa el avance de cada componente y, si uno falla, anota el
  * motivo real y sigue con el resto: cada componente es independiente.
  */
-import type { PreflightId, Runtime } from '@shared/preflight'
+import type { PreflightId, Runtime, WslInstallResult } from '@shared/preflight'
 import { installFailureCode } from '../settings/impl/component-install'
 
 export interface InstallApi {
@@ -16,6 +16,7 @@ export interface InstallApi {
   /** Porcentaje real de la descarga de Node.js y uv (de `runtimes:status`), o `null`. */
   runtimesProgress: () => Promise<number | null>
   /** `tasks:sandbox:setup`: devuelve enseguida; la instalación sigue en main. */
+  sandboxPrerequisite?: () => Promise<WslInstallResult>
   sandboxSetup: () => Promise<unknown>
   sandboxStatus: () => Promise<{ state: string; setup: { running: boolean; pct: number; error?: string } | null }>
   /** `preflight:trust` (solo macOS): macOS pide su contraseña. `cancelled` = la persona canceló: no es un error. */
@@ -89,6 +90,10 @@ async function installRuntimes(api: InstallApi, ev: InstallEvents): Promise<Inst
 }
 
 async function installSandbox(api: InstallApi, ev: InstallEvents): Promise<InstallOutcome> {
+  if (api.sandboxPrerequisite) {
+    const requirement = await api.sandboxPrerequisite().catch(() => ({ ok: false, error: 'wsl-install' as const }))
+    if (!requirement?.ok) return { id: 'sandbox', ok: false, code: requirement?.error ?? 'wsl-install' }
+  }
   await api.sandboxSetup().catch(() => undefined)
   for (let i = 0; i < SANDBOX_MAX_POLLS && api.alive(); i++) {
     const s = await api.sandboxStatus().catch(() => null)

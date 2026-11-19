@@ -75,3 +75,18 @@ describe('Conectar la IA conserva el último paso del recorrido', () => {
     expect(update).toHaveBeenCalledWith({ onboarded: true })
   })
 })
+
+it('V32: muestra el asistente a 1 s con proveedores o motor informativo lentos', async () => {
+  vi.useFakeTimers()
+  try {
+    useServer.setState({ status: { state: 'starting', restarts: 0 }, client: null })
+    await act(async () => root.render(<OnboardingGate total={3} />))
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000)
+    })
+    expect(host.querySelector('[role="dialog"]')).not.toBeNull()
+    expect(host.textContent).toContain('Conecta tu IA')
+  } finally {
+    vi.useRealTimers()
+  }
+})

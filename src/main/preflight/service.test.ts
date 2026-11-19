@@ -267,10 +267,15 @@ describe('Windows: entorno aislado', () => {
   })
   it('falta WSL o virtualización: avisa pero deja entrar', async () => {
     for (const s of ['needsWsl', 'needsWsl2', 'needsVirtualization']) {
-      expect(await get(win(s), 'sandbox')).toMatchObject({ ok: false, essential: false, installable: false, reason: s })
+      expect(await get(win(s), 'sandbox')).toMatchObject({
+        ok: false,
+        essential: false,
+        installable: s !== 'needsVirtualization',
+        reason: s
+      })
     }
   })
-  it('WSL ausente, WSL2 o virtualización: no son instalables y el arranque automático no los incluye', async () => {
+  it('WSL ausente y antiguo entran en el plan automático; virtualización no', async () => {
     for (const s of ['needsWsl', 'needsWsl2', 'needsVirtualization']) {
       const r = await runPreflightChecks(
         deps({
@@ -280,8 +285,12 @@ describe('Windows: entorno aislado', () => {
           runtimes: () => ({ offered: false, ready: true, broken: false, sizeBytes: 0 })
         })
       )
-      expect(r.components.find((c) => c.id === 'sandbox')).toMatchObject({ ok: false, installable: false, reason: s })
-      expect(autoInstallPlan(r).map((c) => c.id)).not.toContain('sandbox')
+      expect(r.components.find((c) => c.id === 'sandbox')).toMatchObject({ ok: false, installable: s !== 'needsVirtualization', reason: s })
+      expect(
+        autoInstallPlan(r)
+          .map((c) => c.id)
+          .includes('sandbox')
+      ).toBe(s !== 'needsVirtualization')
       expect(autoInstallPlan(r).map((c) => c.id)).toContain('craft')
     }
   })
@@ -385,4 +394,12 @@ describe('V30: revisión local lenta de Windows', () => {
       vi.useRealTimers()
     }
   })
+})
+
+it('V32: organización y reinicio pendiente nunca entran en el plan de instalar WSL', async () => {
+  for (const detail of ['org', 'restart']) {
+    const report = await runPreflightChecks(deps({ platform: 'win32', sandbox: async () => ({ state: 'needsWsl', detail }) }))
+    expect(installPlan(report).some((c) => c.id === 'sandbox')).toBe(false)
+    expect(autoInstallPlan(report).some((c) => c.id === 'sandbox')).toBe(false)
+  }
 })

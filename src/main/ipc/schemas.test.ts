@@ -691,3 +691,12 @@ describe('tasks:viewer:close diagnóstico', () => {
     expect(() => validate({ openingId: '12345678-1234-1234-1234-123456789abc', path: 'C:\\privado\\a.docx' })).toThrow()
   })
 })
+
+describe('V32: instalador WSL solo con comandos fijos de main', () => {
+  it.each(['preflight:wsl', 'preflight:wsl:restart'] as const)('%s no admite órdenes, rutas ni parámetros', (channel) => {
+    expect(IPC_SCHEMAS[channel](undefined)).toBeUndefined()
+    expect(() => IPC_SCHEMAS[channel]({ command: 'runas' })).toThrow()
+    expect(() => IPC_SCHEMAS[channel]({ path: 'C:\\otro.msi' })).toThrow()
+    expect(Object.values(CHANNEL_ROLES).every((channels) => !channels.has(channel))).toBe(true)
+  })
+})

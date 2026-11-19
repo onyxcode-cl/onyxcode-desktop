@@ -166,8 +166,7 @@ export function acceptAllPlan(report: PreflightReport): PreflightComponent[] {
 }
 
 /**
- * Piezas que la app instala SOLA, con avance en la preparación o en segundo plano, sin casillas: solo descargan (verificadas) y no piden administrador ni
- * contraseña. `trust` (contraseña de macOS) y los permisos NO están aquí: los decide una persona y siguen en la pantalla.
+ * Piezas que la app instala SOLA, con avance en la preparación o en segundo plano, sin casillas: descargan piezas verificadas. En Windows, WSL puede pedir UAC para su instalador; la app sigue sin elevar. `trust` (contraseña de macOS) y los permisos NO están aquí: los decide una persona y siguen en la pantalla.
  */
 export const AUTO_INSTALL_IDS: readonly PreflightId[] = ['craft', 'runtimes', 'sandbox']
 
@@ -302,4 +301,10 @@ export function reportLines(report: PreflightReport | null): string[] {
   }
   if (report.freeBytes !== null) lines.push(`  disco libre: ${Math.round(report.freeBytes / 1e6)} MB`)
   return lines
+}
+
+/** Resultado del requisito WSL; la distro se prepara después por su servicio habitual. */
+export interface WslInstallResult {
+  ok: boolean
+  error?: 'wsl-uac' | 'wsl-install' | 'wsl-hash' | 'wsl-restart' | 'wsl-blocked' | 'wsl-elevated'
 }

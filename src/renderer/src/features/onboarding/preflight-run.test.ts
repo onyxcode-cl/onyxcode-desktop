@@ -226,3 +226,26 @@ describe('«Confiar en la firma» en la preparación', () => {
     expect(h.runtime).toContainEqual(['trust', { state: 'failed', error: 'failed' }])
   })
 })
+
+describe('V32: WSL se instala antes de la distro', () => {
+  it('permiso aceptado: continúa con la distro; el arranque sigue comprobando su aislamiento', async () => {
+    const h = harness({
+      sandboxPrerequisite: async () => {
+        h.log.push('wsl')
+        return { ok: true }
+      }
+    })
+    expect(await runInstall(['sandbox'], h.api, h.ev)).toEqual([{ id: 'sandbox', ok: true }])
+    expect(h.log).toEqual(['wsl', 'sandbox'])
+  })
+  it.each(['wsl-uac', 'wsl-restart', 'wsl-install', 'wsl-hash'] as const)(
+    '%s: no inicia distro, conserva mensaje en ambos idiomas y permite reintentar',
+    async (error) => {
+      const h = harness({ sandboxPrerequisite: async () => ({ ok: false, error }) })
+      expect(await runInstall(['sandbox'], h.api, h.ev)).toEqual([{ id: 'sandbox', ok: false, code: error }])
+      expect(h.api.sandboxSetup).not.toHaveBeenCalled()
+      expect(es[failureKey('sandbox', error)]).toBeTruthy()
+      expect(en[failureKey('sandbox', error)]).toBeTruthy()
+    }
+  )
+})

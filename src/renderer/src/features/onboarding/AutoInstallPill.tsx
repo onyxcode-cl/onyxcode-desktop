@@ -9,6 +9,7 @@ import type { PreflightId } from '@shared/preflight'
 import { Button } from '../../components/Button'
 import { useT } from '../../lib/i18n'
 import { autoPercent, useAutoInstall } from './auto-install'
+import { cw } from '../tasks/impl/bridge'
 import { failureKey } from './preflight-view'
 
 export function AutoInstallPill({ onRetry }: { onRetry: () => void }): React.JSX.Element | null {
@@ -26,9 +27,20 @@ export function AutoInstallPill({ onRetry }: { onRetry: () => void }): React.JSX
       <div role="alert" className={shell} data-testid="autoinstall-pill" data-phase={s.phase}>
         <AlertTriangle size={14} className="shrink-0 text-warning" />
         <span className="min-w-0 flex-1">{msg}</span>
-        <Button variant="secondary" size="sm" onClick={() => (setHidden(false), onRetry())}>
-          {t('preflight.retry')}
-        </Button>
+        {s.failed.sandbox === 'wsl-restart' ? (
+          <>
+            <Button variant="secondary" size="sm" onClick={() => void cw('preflight:wsl:restart')}>
+              {t('preflight.wsl.restartNow')}
+            </Button>
+            <Button variant="ghost" size="sm" onClick={() => setHidden(true)}>
+              {t('preflight.wsl.later')}
+            </Button>
+          </>
+        ) : (
+          <Button variant="secondary" size="sm" onClick={() => (setHidden(false), onRetry())}>
+            {t('preflight.retry')}
+          </Button>
+        )}
         <button
           type="button"
           aria-label={t('autoinstall.hide')}

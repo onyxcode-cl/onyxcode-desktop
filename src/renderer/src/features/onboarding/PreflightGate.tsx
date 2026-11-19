@@ -29,7 +29,8 @@ import {
 import { call } from '../../lib/api'
 import { useSettings } from '../../stores/settings'
 import { useT } from '../../lib/i18n'
-import { cw, hasTasksBridge } from '../tasks/impl/bridge'
+import { currentPlatform } from '../../lib/platform'
+import { cw, hasTasksBridge, onTasks } from '../tasks/impl/bridge'
 import { PreflightScreen } from './PreflightScreen'
 import { waitForMacPerms } from './perms-wait'
 import { runInstall, type InstallApi } from './preflight-run'
@@ -37,6 +38,7 @@ import { runtimesApi, runtimesPct } from '../settings/impl/runtimes-view'
 import { raceReport, type ReportRace } from './preflight-late'
 import { PREFLIGHT_OPEN_EVENT } from './preflight-open'
 import { AutoInstallPill } from './AutoInstallPill'
+import { afterWslNoticePaint, canAutoInstallWsl, needsWslInstall, rememberWslAttempt } from './wsl-auto'
 import {
   autoCompleted,
   autoBusy,
@@ -50,8 +52,10 @@ import {
 
 /** Plazo máximo de espera de la revisión: pasado, se entra a la app (la revisión nunca debe dejarla bloqueada). */
 export const PREFLIGHT_TIMEOUT_MS = 3500
-/** 20 s de comandos WSL + comprobaciones locales posteriores y margen IPC. Solo el primer recorrido espera más. */
+/** macOS conserva su plazo del primer recorrido, incluidos firma y permisos. */
 export const FIRST_RUN_PREFLIGHT_TIMEOUT_MS = 30_000
+/** Windows espera esenciales; WSL se comunica después por preflight:updated. */
+export const WINDOWS_FIRST_RUN_PREFLIGHT_TIMEOUT_MS = 6500
 const DISMISS_KEY = 'lazunox.preflight.dismissed'
 
 function readDismissed(): ReturnType<typeof parseDismissal> {
@@ -73,13 +77,14 @@ function saveDismissed(report: PreflightReport): void {
 /** Pide el informe con plazo. Si vence, `late` sigue esperando ese mismo pedido (ver `preflight-late.ts`). */
 async function fetchReport(firstRun: boolean): Promise<ReportRace<PreflightReport>> {
   if (!hasTasksBridge()) return { report: null, timedOut: false, late: Promise.resolve(null) }
-  return raceReport(cw('preflight:run'), firstRun ? FIRST_RUN_PREFLIGHT_TIMEOUT_MS : PREFLIGHT_TIMEOUT_MS)
+  const firstTimeout = currentPlatform() === 'win32' ? WINDOWS_FIRST_RUN_PREFLIGHT_TIMEOUT_MS : FIRST_RUN_PREFLIGHT_TIMEOUT_MS
+  return raceReport(cw('preflight:run'), firstRun ? firstTimeout : PREFLIGHT_TIMEOUT_MS)
 }
 
 type Phase = 'checking' | 'show' | 'clear'
 
 /** Las llamadas reales de instalación (las mismas para la pantalla y para la instalación automática en segundo plano). */
-function buildInstallApi(alive: () => boolean): InstallApi {
+function buildInstallApi(alive: () => boolean, report: PreflightReport): InstallApi {
   return {
     craftInstall: () => cw('craft:install').catch(() => undefined),
     craftProgress: async () => {
@@ -90,6 +95,18 @@ function buildInstallApi(alive: () => boolean): InstallApi {
     runtimesInstall: () => runtimesApi.install().catch(() => undefined),
     runtimesProgress: async () => runtimesPct(await runtimesApi.status()),
     trustInstall: () => cw('preflight:trust').catch(() => undefined),
+    ...(currentPlatform() === 'win32'
+      ? {
+          sandboxPrerequisite: async () => {
+            if (needsWslInstall(report)) {
+              await afterWslNoticePaint()
+              if (!alive()) return { ok: false, error: 'wsl-install' as const }
+              rememberWslAttempt(report)
+            }
+            return cw('preflight:wsl')
+          }
+        }
+      : {}),
     sandboxSetup: () => cw('tasks:sandbox:setup'),
     sandboxStatus: () => cw('tasks:sandbox:status', { force: true }),
     fail: (id, code, message) =>
@@ -103,17 +120,20 @@ function buildInstallApi(alive: () => boolean): InstallApi {
  * Instala sola lo instalable que falte (ArtCraft, Node.js y uv, entorno aislado de Windows); la pantalla y el aviso comparten su avance.
  * No descarga sin conexión ni si no alcanza el disco (regla `DISK_FACTOR`); entonces solo deja el aviso discreto. `after` vuelve a revisar.
  */
-function maybeStartAuto(r: PreflightReport, alive: () => boolean, after: () => void): void {
+function maybeStartAuto(r: PreflightReport, alive: () => boolean, after: () => void, wsl: { retry?: boolean; announce: () => void }): void {
   const failed = useAutoInstall.getState().failed
-  const plan = autoInstallPlan(r).filter((c) => !autoCompleted().has(c.id) && !failed[c.id])
+  const plan = autoInstallPlan(r).filter(
+    (c) => !autoCompleted().has(c.id) && !failed[c.id] && (c.id !== 'sandbox' || !needsWslInstall(r) || wsl.retry || canAutoInstallWsl(r))
+  )
   if (plan.length === 0) return clearAutoIfIdle()
   const ph = autoPhase()
   if (ph === 'running' || ph === 'waiting') return
   const ids = plan.map((c) => c.id)
   if (!autoDiskEnough(r, plan)) return markAutoBlocked('nodisk', ids)
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return markAutoBlocked('offline', ids)
+  if (ids.includes('sandbox') && needsWslInstall(r)) wsl.announce()
   void startAutoInstall(ids, {
-    api: buildInstallApi(alive),
+    api: buildInstallApi(alive, r),
     online: () => typeof navigator === 'undefined' || navigator.onLine !== false,
     wait: (ms) => new Promise((res) => setTimeout(res, ms))
   }).then(() => alive() && after())
@@ -135,6 +155,11 @@ export function PreflightGate({
   const [report, setReport] = useState<PreflightReport | null>(null)
   const [runtime, setRuntime] = useState<RuntimeMap>({})
   const [installing, setInstalling] = useState(false)
+  const [wslNotice, setWslNotice] = useState(false)
+  const announceWsl = useCallback((): void => {
+    setWslNotice(true)
+    setPhase('show')
+  }, [])
   /** Casillas desmarcadas: lo recomendado nace marcado y lo opcional (`UNCHECKED_BY_DEFAULT`) desmarcado; la persona elige qué. */
   const [unchecked, setUnchecked] = useState<PreflightId[]>([...UNCHECKED_BY_DEFAULT])
   /** Primer uso (aún sin asistente terminado): la pantalla es un paso del recorrido (instalar y, en Mac, permisos). */
@@ -203,18 +228,42 @@ export function PreflightGate({
 
   useEffect(() => {
     if (!report || welcoming) return
+    if (!continued.current && canAutoInstallWsl(report)) setPhase('show')
     const current = { ...report, components: report.components.map((c) => (autoCompleted().has(c.id) ? { ...c, ok: true } : c)) }
     maybeStartAuto(
       current,
       () => alive.current,
-      () => void check()
+      () => {
+        setWslNotice(false)
+        void check()
+      },
+      { announce: announceWsl }
     )
-  }, [report, welcoming, check])
+  }, [report, welcoming, check, announceWsl])
+
+  // El resultado tardío actualiza las piezas; si WSL necesita instalarse, el efecto anterior anuncia su UAC en la preparación.
+  useEffect(
+    () =>
+      onTasks('preflight:updated', (r) => {
+        if (alive.current) setReport(r)
+      }),
+    []
+  )
 
   const retryAuto = useCallback((): void => {
     retryAutoPieces(AUTO_INSTALL_IDS)
+    if (report)
+      maybeStartAuto(
+        report,
+        () => alive.current,
+        () => {
+          setWslNotice(false)
+          void check()
+        },
+        { retry: true, announce: announceWsl }
+      )
     void check()
-  }, [check])
+  }, [check, report, announceWsl])
 
   // Al volver internet se retoma la instalación que esperaba conexión.
   useEffect(() => {
@@ -264,7 +313,11 @@ export function PreflightGate({
         maybeStartAuto(
           report,
           () => alive.current,
-          () => void check()
+          () => {
+            setWslNotice(false)
+            void check()
+          },
+          { retry: automatic.includes('sandbox'), announce: announceWsl }
         )
       }
       const ids = wanted.filter((id) => !AUTO_INSTALL_IDS.includes(id))
@@ -273,7 +326,7 @@ export function PreflightGate({
       setDetails({})
       setBatch(ids)
       setDone([])
-      const api = buildInstallApi(() => alive.current)
+      const api = buildInstallApi(() => alive.current, report)
       await runInstall(ids, api, {
         onRuntime: (id, rt) => {
           if (!alive.current) return
@@ -292,7 +345,7 @@ export function PreflightGate({
       setInstalling(false)
       await check()
     },
-    [report, installing, unchecked, check]
+    [report, installing, unchecked, check, announceWsl]
   )
 
   const recheck = useCallback((): void => {
@@ -392,6 +445,7 @@ export function PreflightGate({
             ? report
             : { ...report, components: report.components.map((c) => (autoCompleted().has(c.id) ? { ...c, ok: true } : c)) }
         }
+        wslNotice={wslNotice}
         runtime={{ ...auto.runtime, ...runtime }}
         automatic={!forced.current}
         backgroundInstalling={autoBusy(auto)}
