@@ -3,6 +3,7 @@ import type { viewer as es } from '../es/viewer'
 
 export const viewer = {
   'viewer.video.ready': 'Video ready. Press play to watch.',
+  'viewer.video.unsupplied': 'Data you did not provide:',
   'viewer.video.warnings': 'Unresolved warnings: {warnings}',
   'viewer.video.kind': 'MP4',
   'viewer.video.preview': 'View video',

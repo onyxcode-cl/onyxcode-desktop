@@ -58,7 +58,10 @@ it('fotos genéricas de producto válidas, tú por defecto y producto que cambia
   expect(skill).toContain('español neutro con «tú»')
   expect(skill).toContain('usa las piezas')
   expect(skill).toContain('assets/vendor/lazunox-piezas.js')
-  expect(skill).toContain('su corteza revela la bolsa')
+  expect(skill).toContain('en una escena propia, no de fondo')
+  expect(skill).toContain('Si el pedido trae horario, apertura o dirección')
+  const example = skill.slice(skill.indexOf('## Ejemplo completo:'))
+  for (const name of ['dorar', 'cartelAbierto', 'reloj', 'pinMapa']) expect(example).toContain('P.' + name + '(tl,')
   const reference = readFileSync(join(dir, 'references/formato.md'), 'utf8')
   for (const value of [
     'todos los días',

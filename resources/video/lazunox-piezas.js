@@ -57,9 +57,9 @@
   const label = (parent, name, text, font, css = '') => child(parent, name, 'div', `margin:0;font-size:${font}px;line-height:1.16;overflow-wrap:break-word;${css}`, text);
 
   function dorar(tl, target, o = {}) {
-    const node = box(target), [at, d] = time(o, 3);
+    const node = box(target), [at, d] = time(o, 4);
     const surface = node.querySelector('[data-superficie]') || node;
-    tween(tl, surface, { filter: 'sepia(0.05) saturate(0.55) brightness(1.25)', scale: .96 }, { filter: 'sepia(0.6) saturate(1.65) brightness(0.88)', scale: 1.04 }, at, d);
+    tween(tl, surface, { filter: 'sepia(0) saturate(0.2) brightness(1.55) contrast(0.75)', scale: .96 }, { filter: 'sepia(0.85) saturate(2.1) brightness(0.72) contrast(1.18)', scale: 1.04 }, at, d);
     const light = child(node, 'calor', 'div', 'position:absolute;inset:-8%;border-radius:inherit;pointer-events:none;background:radial-gradient(ellipse at 50% 80%,#ff9c2244,transparent 65%);mix-blend-mode:screen;opacity:0');
     tween(tl, light, { opacity: 0, scale: .8 }, { opacity: .9, scale: 1.15 }, at, d);
     const shine = child(node, 'brillo', 'div', 'position:absolute;inset:0;border-radius:inherit;overflow:hidden;pointer-events:none;background:linear-gradient(110deg,transparent 25%,#fff3b455 46%,transparent 62%);opacity:0');
@@ -81,8 +81,8 @@
     return node;
   }
   function servir(tl, target, o = {}) {
-    const node = element(target), [at, d] = time(o, 1.1);
-    tween(tl, node, { y: -(o.altura ?? 360), rotation: o.giro ?? -9, scale: .86 }, { y: 0, rotation: 0, scale: 1 }, at, d, 'bounce.out');
+    const node = element(target), [at, d] = time(o, 2);
+    tween(tl, node, { x: -(o.recorrido ?? 180), y: -(o.altura ?? 600), rotation: o.giro ?? -16, scale: .75 }, { x: 0, y: 0, rotation: 0, scale: 1 }, at, d, 'bounce.out');
     if (o.sombra) tween(tl, element(o.sombra), { scaleX: .35, opacity: .08 }, { scaleX: 1, opacity: .3 }, at, d, 'power3.out');
     return node;
   }

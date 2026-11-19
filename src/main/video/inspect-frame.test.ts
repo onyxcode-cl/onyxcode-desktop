@@ -245,3 +245,81 @@ it('tolera unos píxeles junto al margen recomendado sin ocultar desbordamientos
   ;(document.querySelector('p') as HTMLElement).style.left = '-60px'
   expect(review().issues.join(' ')).toContain('área segura')
 })
+
+it('un SVG a pantalla completa con un círculo arriba mide la figura y no el viewport transparente', () => {
+  const review = scene('gap')
+  ;(document.querySelector('section') as HTMLElement).style.opacity = '0'
+  const stage = document.querySelector('[data-composition-id]')!
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  svg.setAttribute('style', 'position:absolute;left:0;top:0;width:1080px;height:1920px')
+  const circle = document.createElementNS(svg.namespaceURI!, 'circle')
+  circle.setAttribute('style', 'position:absolute;left:200px;top:300px;width:660px;height:660px;fill:gold')
+  svg.append(circle)
+  stage.append(svg)
+  expect(review().coverage).toBeCloseTo(660 / 1520)
+})
+
+it('un círculo de relleno tenue de fondo no llena el alto útil', () => {
+  const review = scene('gap')
+  ;(document.querySelector('section') as HTMLElement).style.opacity = '0'
+  const stage = document.querySelector('[data-composition-id]')!
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  svg.setAttribute('style', 'width:1080px;height:1920px')
+  const circle = document.createElementNS(svg.namespaceURI!, 'circle')
+  circle.setAttribute('style', 'width:900px;height:1600px;fill:gold;fill-opacity:.12')
+  svg.append(circle)
+  stage.append(svg)
+  expect(review().coverage).toBe(0)
+})
+
+it('recorre subcomposiciones en shadow DOM y respeta la visibilidad de su anfitrión', () => {
+  const review = scene('gap')
+  ;(document.querySelector('section') as HTMLElement).style.opacity = '0'
+  const host = document.createElement('div')
+  host.style.cssText = 'width:1080px;height:1920px'
+  document.querySelector('[data-composition-id]')!.append(host)
+  const shadow = host.attachShadow({ mode: 'open' })
+  shadow.innerHTML = '<p style="position:absolute;left:100px;top:500px;width:800px;height:100px">Subcomposición visible</p>'
+  expect(review().visibleText).toBe(1)
+  expect(review().coverage).toBeCloseTo(100 / 1520)
+  host.style.opacity = '0'
+  expect(review().visibleText).toBe(0)
+  expect(review().coverage).toBe(0)
+})
+
+it('un path abierto sin superficie de relleno no aporta su gran caja rotada a la cobertura', () => {
+  const review = scene('gap')
+  ;(document.querySelector('section') as HTMLElement).style.opacity = '0'
+  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+  path.setAttribute('style', 'width:900px;height:1500px;fill:black')
+  Object.defineProperties(path, {
+    getBBox: { value: () => ({ x: 0, y: 0, width: 900, height: 1500 }) },
+    isPointInFill: { value: () => false }
+  })
+  vi.stubGlobal(
+    'DOMPoint',
+    class {
+      constructor(
+        public x: number,
+        public y: number
+      ) {}
+    }
+  )
+  document.querySelector('[data-composition-id]')!.append(path)
+  expect(review().coverage).toBe(0)
+})
+
+it('mide el apoyo visual inferior sin contar una tarjeta con texto como producto', () => {
+  const review = scene('gap')
+  ;(document.querySelector('section') as HTMLElement).style.opacity = '0'
+  const stage = document.querySelector('[data-composition-id]')!
+  const product = document.createElement('div')
+  product.style.cssText = 'position:absolute;left:200px;top:420px;width:700px;height:700px;background:gold'
+  stage.append(product)
+  const lower = () => (review() as ReturnType<typeof review> & { lowerCoverage: number }).lowerCoverage
+  expect(lower()).toBeCloseTo(160 / 1920)
+  product.style.top = '900px'
+  expect(lower()).toBeCloseTo(640 / 1920)
+  product.textContent = 'Una tarjeta de texto'
+  expect(lower()).toBe(0)
+})

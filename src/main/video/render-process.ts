@@ -26,7 +26,7 @@ export interface RenderOutput {
   audio?: { codec: string; duration: number }
   ownedPids?: number[]
   avisos?: string[]
-  cobertura?: { segundo: number; proporcion: number }[]
+  cobertura?: { segundo: number; proporcion: number; inferior?: number }[]
 }
 export type RenderProcess = (job: RenderJob, signal: AbortSignal) => Promise<RenderOutput>
 

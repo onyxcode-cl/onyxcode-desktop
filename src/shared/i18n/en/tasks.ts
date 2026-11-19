@@ -484,6 +484,7 @@ export const tasks = {
   'tasks.deliv.loading': 'Loading preview…',
   'tasks.deliv.noPreview': 'There’s no preview for this type of file. Open it with its app.',
   'tasks.deliv.truncated': 'Preview truncated ({size} in total).',
+  'tasks.result.withWarnings': 'Ready with warnings',
   'tasks.result.title': 'Done: here’s what I left for you',
   'tasks.review.ok': 'Checked',
   'tasks.review.issues': '{n} issue(s)',

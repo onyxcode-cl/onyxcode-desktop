@@ -1,10 +1,20 @@
 /** Runs in the composition page. Geometry warnings are advisory and bounded, never authorization. */
 export function inspectFrame({ width, height }) {
   const stage = document.querySelector('[data-composition-id]')
-  const elements = [stage, ...Array.from(stage.querySelectorAll('*')).slice(0, 1999)]
+  // Las subcomposiciones de las referencias se montan en shadow roots.
+  const parent = (el) => el.parentElement ?? el.getRootNode()?.host ?? null
+  const elements = [stage]
+  const visit = (root) => {
+    for (const child of root.children) {
+      if (elements.length >= 2000) return
+      elements.push(child)
+      visit(child.shadowRoot ?? child)
+    }
+  }
+  visit(stage)
   const visible = (el) => {
     let opacity = 1
-    for (let p = el; p; p = p.parentElement) {
+    for (let p = el; p; p = parent(p)) {
       const s = getComputedStyle(p)
       if (s.display === 'none' || ['hidden', 'collapse'].includes(s.visibility)) return false
       opacity *= Number(s.opacity || '1')
@@ -45,7 +55,7 @@ export function inspectFrame({ width, height }) {
   let currentElement = stage
   const selector = (el) => {
     const parts = []
-    for (let p = el; p && parts.length < 6; p = p.parentElement) {
+    for (let p = el; p && parts.length < 6; p = parent(p)) {
       if (p.id) { parts.unshift('#' + p.id.slice(0, 80)); break }
       parts.unshift(p.tagName.toLowerCase() + ':nth-child(' + (Array.from(p.parentElement?.children ?? []).indexOf(p) + 1) + ')')
     }
@@ -75,7 +85,7 @@ export function inspectFrame({ width, height }) {
     if (overflow || rects.some((r) => r.left < box.left - 3 || r.right > box.right + 3)) add(`el texto "${text}" se sale de su caja`)
     // Un zoom de cámara recorta el mundo por diseño; no es un error de maquetación del texto.
     let cameraZoom = false
-    for (let p = el.parentElement; p && p !== stage; p = p.parentElement) {
+    for (let p = parent(el); p && p !== stage; p = parent(p)) {
       const matrix = getComputedStyle(p).transform.match(/^matrix\(([^)]+)\)/)
       if (matrix) {
         const [a, b, c, d] = matrix[1].split(',').map(Number)
@@ -83,7 +93,7 @@ export function inspectFrame({ width, height }) {
       }
     }
     if (!cameraZoom && rects.some((r) => outside(r, safe, Math.max(3, Math.min(width, height) * 0.01)))) add(`el texto "${text}" se sale del área segura del lienzo`)
-    for (let p = el.parentElement; p && p !== stage; p = p.parentElement) {
+    for (let p = parent(el); p && p !== stage; p = parent(p)) {
       const s = getComputedStyle(p)
       if (!cameraZoom && (['hidden', 'clip', 'scroll', 'auto'].includes(s.overflowX) || ['hidden', 'clip', 'scroll', 'auto'].includes(s.overflowY))) {
         if (rects.some((r) => outside(r, p.getBoundingClientRect()))) { add(`el texto "${text}" queda recortado por su contenedor`); break }
@@ -160,17 +170,36 @@ export function inspectFrame({ width, height }) {
     if (/^(IMG|CANVAS|VIDEO)$/.test(tag) || /^url\(/.test(style.backgroundImage ?? '')) return true
     // Barras de progreso y marcos no convierten un lienzo vacío en una escena llena.
     if ((r.width / Math.max(1, r.height) > 10 && r.height < height * 0.02) || (r.height / Math.max(1, r.width) > 10 && r.width < width * 0.02)) return false
-    if (/^(PATH|RECT|CIRCLE|LINE|POLYGON|ELLIPSE)$/.test(tag) && (style.fill === 'none' || r.width * r.height < width * height * 0.001)) return false
-    if (tag === 'SVG') {
-      const filledArea = [...el.querySelectorAll('path,rect,circle,polygon,ellipse,image')].filter((child) => visible(child) && getComputedStyle(child).fill !== 'none')
-        .reduce((sum, child) => { const b = child.getBoundingClientRect(); return sum + b.width * b.height }, 0)
-      return filledArea > r.width * r.height * 0.05
+    if (/^(PATH|RECT|CIRCLE|LINE|POLYGON|ELLIPSE)$/.test(tag) && (style.fill === 'none' || Number(style.fillOpacity || 1) < 0.15 || r.width * r.height < width * height * 0.001)) return false
+    // El viewport de un SVG transparente no es superficie pintada: cuentan sus
+    // figuras, con sus cajas reales. Un círculo arriba no llena el cierre entero.
+    if (tag === 'SVG') return false
+    // Un path de líneas abiertas puede heredar fill negro y aun así no pintar
+    // ninguna superficie: su caja rotada no cuenta como un rectángulo lleno.
+    if (tag === 'PATH' && typeof el.isPointInFill === 'function') {
+      const b = el.getBBox()
+      if (![0.19, 0.43, 0.77].some((x) => [0.19, 0.43, 0.77].some((y) => el.isPointInFill(new DOMPoint(b.x + b.width * x, b.y + b.height * y))))) return false
     }
+    if (/^(PATH|RECT|CIRCLE|LINE|POLYGON|ELLIPSE)$/.test(tag)) return r.width * r.height < width * height * 0.95
     const background = style.backgroundImage && style.backgroundImage !== 'none' || !['transparent', 'rgba(0, 0, 0, 0)', ''].includes(style.backgroundColor)
     return background && r.width * r.height < width * height * 0.95
   }
   const content = [...texts.flatMap((t) => t.rects), ...shapes.filter(meaningfulShape).map((e) => e.getBoundingClientRect())]
     .filter((r) => r.right > 0 && r.bottom > 0 && r.left < width && r.top < height)
+  // Un sujeto en la mitad inferior equilibra una escena de título y producto.
+  // No cuentan las tarjetas de texto, los fondos tenues ni sus viewports vacíos.
+  const lower = shapes.filter(meaningfulShape)
+    .filter((el) => !texts.some((t) => el === t.el || el.contains(t.el)))
+    .map((el) => el.getBoundingClientRect())
+    .filter((r) => r.width >= width * 0.2 && r.bottom > height / 2)
+    .map((r) => [Math.max(height / 2, r.top), Math.min(height, r.bottom)])
+    .sort((a, b) => a[0] - b[0])
+  let lowerHeight = 0, lowerEnd = height / 2
+  for (const [top, bottom] of lower) {
+    lowerHeight += Math.max(0, bottom - Math.max(top, lowerEnd))
+    lowerEnd = Math.max(lowerEnd, bottom)
+  }
+  const lowerCoverage = lowerHeight / height
   let coverage = 0
   if (content.length) {
     const t = Math.max(0, Math.min(...content.map((r) => r.top))), b = Math.min(height, Math.max(...content.map((r) => r.bottom)))
@@ -190,7 +219,7 @@ export function inspectFrame({ width, height }) {
     if (expectedContent && !hasText && !hasMedia) { currentElement = el; add('tarjeta sin contenido visible durante el cambio de escena') }
   }
   if (content.length && coverage < 0.6) add(`el contenido ocupa solo el ${Math.round(coverage * 100)} % del alto útil; revisa el espacio vacío`)
-  return { issues, details, visibleText: texts.length, coverage }
+  return { issues, details, visibleText: texts.length, coverage, lowerCoverage }
 }
 
 /** RGB thumbnail variation: a solid or nearly solid frame has very little color variation. */

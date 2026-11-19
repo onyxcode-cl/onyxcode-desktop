@@ -207,7 +207,12 @@ it('actualizar el segundo mensaje también renueva la tarjeta del primer mensaje
       video: {
         duration: 16,
         poster: 'data:image/jpeg;base64,nueva',
-        warnings: ['Texto fuera de su caja', 'Dato que la persona no dio', 'Sin pista de audio', 'Aviso cuarto']
+        warnings: [
+          'Texto fuera de su caja',
+          'Dato que la persona no dio: \"Av. Siempre Viva 742\" (5–11 s) [#e2 > div:nth-child(1)]',
+          'Sin pista de audio',
+          'Aviso cuarto'
+        ]
       }
     }
   ])
@@ -229,6 +234,8 @@ it('actualizar el segundo mensaje también renueva la tarjeta del primer mensaje
     expect(card.textContent).toContain('0:16')
     expect(card.querySelector('img')?.getAttribute('src')).toContain('nueva')
     expect(card.textContent).toContain('Avisos sin corregir: Texto fuera de su caja')
+    expect(card.textContent).toContain('Dato que no diste: \"Av. Siempre Viva 742\" (5–11 s)')
+    expect(card.textContent).not.toContain('nth-child')
     expect(card.textContent).not.toContain('Aviso cuarto')
   }
   invoke.mockResolvedValue([{ ...file, video: { duration: 16 } }])

@@ -222,6 +222,7 @@ async function main(): Promise<void> {
   try {
     if (arg('--review-projects')) {
       const reviews: Record<string, unknown> = {}
+      report.projectReviews = reviews
       for (const name of (await readdir(arg('--review-projects')!)).sort()) {
         const source = join(arg('--review-projects')!, name)
         if (!existsSync(join(source, 'index.html'))) continue
@@ -229,7 +230,29 @@ async function main(): Promise<void> {
         await mkdir(target)
         for (const entry of ['index.html', 'assets', 'compositions'])
           if (existsSync(join(source, entry))) await cp(join(source, entry), join(target, entry), { recursive: true })
-        reviews[name] = await call('cuadros', { composicion: `${name}/index.html`, formato: 'vertical', segundos: [1, 6, 10] })
+        const html = readFileSync(join(source, 'index.html'), 'utf8')
+        const width = Number(/data-width="(\d+)"/.exec(html)?.[1] ?? 1080)
+        const height = Number(/data-height="(\d+)"/.exec(html)?.[1] ?? 1920)
+        const formato = width > height ? 'horizontal' : width === height ? 'cuadrado' : 'vertical'
+        const renderReviewed = process.argv.includes('--render-reviewed')
+        const duration = Number(/data-duration="([\d.]+)"/.exec(html)?.[1] ?? 15)
+        const reviewed = await call(renderReviewed ? 'render' : 'cuadros', {
+          composicion: `${name}/index.html`,
+          formato,
+          ...(renderReviewed
+            ? { duracion: duration, fps: 30, nombre: name, aceptar_avisos: true }
+            : { segundos: [1, 6, 10].filter((t) => t < duration) })
+        })
+        reviews[name] = reviewed
+        console.log('Revisado', name, 'graves:', (reviewed.text.avisos as string[]).filter(seriousWarning).length)
+        if (arg('--report')) await writeFile(arg('--report')!, JSON.stringify(report, null, 2))
+        const evidence = arg('--evidence-dir')
+        if (evidence) {
+          await mkdir(evidence, { recursive: true })
+          if (renderReviewed) await cp(String(reviewed.text.ruta), join(evidence, `${name}.mp4`))
+          for (const [i, path] of (reviewed.text.cuadros as string[]).entries()) await cp(path, join(evidence, `${name}-${i}.png`))
+          if (reviewed.text.hojaContactos) await cp(String(reviewed.text.hojaContactos), join(evidence, `${name}-hoja.png`))
+        }
       }
       report.projectReviews = reviews
       report.ok = true

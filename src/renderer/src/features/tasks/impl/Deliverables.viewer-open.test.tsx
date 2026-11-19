@@ -9,7 +9,13 @@ const h = vi.hoisted(() => ({ files: [] as TasksDeliverable[], cw: vi.fn() }))
 vi.mock('./bridge', () => ({ cw: h.cw, onTasks: () => () => undefined, hasTasksBridge: () => true }))
 vi.mock('../../../lib/i18n', () => ({
   useT: () => (key: string, values?: Record<string, string>) =>
-    key === 'viewer.video.warnings' ? `Avisos sin corregir: ${values?.warnings}` : key
+    key === 'viewer.video.warnings'
+      ? `Avisos sin corregir: ${values?.warnings}`
+      : ({
+          'viewer.video.unsupplied': 'Dato que no diste:',
+          'tasks.result.withWarnings': 'Listo con avisos',
+          'tasks.result.title': 'Listo: esto es lo que dejé'
+        }[key] ?? key)
 }))
 vi.mock('../../../lib/useAppTheme', () => ({ useAppTheme: () => 'light' }))
 vi.mock('./FileReview', () => ({ FileReview: () => null }))
@@ -118,7 +124,13 @@ it.each(['darwin', 'win32'])(
     h.files = [{ path, relPath: 'final.mp4', size: 646200, mtime: 1 }]
     h.cw.mockImplementation(async (channel: string) =>
       channel === 'tasks:previewFile'
-        ? { video: { duration: 15, poster: 'data:image/jpeg;base64,/9j/2Q==', warnings: ['Texto fuera de su caja'] } }
+        ? {
+            video: {
+              duration: 15,
+              poster: 'data:image/jpeg;base64,/9j/2Q==',
+              warnings: ['Dato que la persona no dio: \"Av. Siempre Viva 742\" (5.1–10.67 s) [#e2 > div:nth-child(1)]']
+            }
+          }
         : undefined
     )
     useTasks.setState({ activeTaskId: 'final', deliverables: { final: h.files }, viewerRequest: null })
@@ -126,10 +138,21 @@ it.each(['darwin', 'win32'])(
     await act(async () => undefined)
     expect(mounted.host.textContent).toContain('0:15')
     expect(mounted.host.textContent).toContain('646 KB')
-    expect(mounted.host.textContent).toContain('Avisos sin corregir: Texto fuera de su caja')
+    expect(mounted.host.textContent).toContain('Avisos sin corregir: Dato que no diste: \"Av. Siempre Viva 742\" (5,1–10,67 s)')
+    expect(mounted.host.textContent).toContain('Listo con avisos')
+    expect(mounted.host.textContent).not.toContain('Listo: esto es lo que dejé')
+    expect(mounted.host.textContent).not.toContain('nth-child')
+    expect(mounted.q('[data-testid="result-card"]')!.className).toContain('border-warning')
     expect(mounted.q('img')!.getAttribute('src')).toContain('data:image/jpeg')
     click(mounted.qa('button').find((button) => button.textContent === 'final.mp4')!)
     expect(useTasks.getState().viewerRequest).toMatchObject({ path })
     expect(h.cw.mock.calls.some(([channel]) => channel === 'tasks:openPath')).toBe(false)
+    h.files = h.files.map((f) => ({ ...f, mtime: 2 }))
+    h.cw.mockResolvedValue({ video: { duration: 15, warnings: [] } })
+    await act(async () => {
+      useTasks.setState({ deliverables: { final: h.files } })
+    })
+    expect(mounted.host.textContent).toContain('Listo: esto es lo que dejé')
+    expect(mounted.host.textContent).not.toContain('Listo con avisos')
   }
 )

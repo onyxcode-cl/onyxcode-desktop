@@ -79,14 +79,35 @@ it('una corrección puede pedir música después de un reel mudo y volver a pedi
 describe('seriousWarning y la revisión oficial', () => {
   it('container_overflow oficial no es grave; el texto que se sale sí', async () => {
     const { seriousWarning } = await import('./content-review')
-    expect(seriousWarning('0–5.47 s: Revisión oficial (container_overflow): Element extends outside a clipping layout container. [#horno]')).toBe(false)
+    expect(
+      seriousWarning('0–5.47 s: Revisión oficial (container_overflow): Element extends outside a clipping layout container. [#horno]')
+    ).toBe(false)
     expect(seriousWarning('10.6 s: MP4 final: el texto "Ven" se sale del área segura del lienzo [#fin]')).toBe(true)
   })
 })
 
 describe('datos que pasan de largo', () => {
   it('ignora valores intermedios de un reloj y conserva los que se leen', () => {
-    const w = contentWarnings(['@video-text:"9:07" (4.3–4.3 s) [#reloj]', '@video-text:"Todos los días" (2–5 s) [#t]'], 'promo de cafetería')
+    const w = contentWarnings(
+      ['@video-text:"9:07" (4.3–4.3 s) [#reloj]', '@video-text:"Todos los días" (2–5 s) [#t]'],
+      'promo de cafetería'
+    )
     expect(w).toEqual(['Dato que la persona no dio: "Todos los días" (2–5 s) [#t]'])
   })
+})
+
+it('sin evidencia no acusa a la persona de omitir datos, y el límite de cobertura incluye la mitad', () => {
+  expect(unsupportedData('Av. Siempre Viva 742. 8:00 a 20:00', '  \n')).toBe(false)
+  expect(contentWarnings(['@video-text:"Todos los días" (5–11 s) [#datos]'], '')).toEqual([])
+  const samples = (value: number) => Array.from({ length: 13 }, (_, i) => ({ segundo: i / 4, proporcion: value }))
+  expect(coverageWarnings(samples(0.45))).toHaveLength(1)
+  expect(coverageWarnings(samples(0.5))).toHaveLength(1)
+  expect(coverageWarnings(samples(0.71))).toEqual([])
+})
+
+it('una escena con título y sujeto abajo conserva espacio; texto solo arriba avisa', () => {
+  const samples = (inferior: number) => Array.from({ length: 13 }, (_, i) => ({ segundo: i / 4, proporcion: 0.69, inferior }))
+  expect(coverageWarnings(samples(0.2))).toEqual([])
+  expect(coverageWarnings(samples(0).map(({ segundo, proporcion }) => ({ segundo, proporcion })))).toEqual([])
+  expect(coverageWarnings(samples(0.08))).toHaveLength(1)
 })

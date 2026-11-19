@@ -482,6 +482,7 @@ export const tasks = {
   'tasks.deliv.loading': 'Cargando vista previa…',
   'tasks.deliv.noPreview': 'No hay vista previa para este tipo de archivo. Ábrelo con su aplicación.',
   'tasks.deliv.truncated': 'Vista previa recortada ({size} en total).',
+  'tasks.result.withWarnings': 'Listo con avisos',
   'tasks.result.title': 'Listo: esto es lo que dejé',
   'tasks.review.ok': 'Revisado',
   'tasks.review.issues': '{n} aviso(s)',

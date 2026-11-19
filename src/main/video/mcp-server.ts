@@ -492,9 +492,11 @@ export class VideoMcpServer extends LoopbackMcpServer<VideoBinding> {
       if (session && (await session(root)) !== initial) return fail('La conversación o tarea ya no está activa.')
       const finalRequest = initial ? await binding.request?.(root, initial, chat).catch(() => null) : null
       if (request && finalRequest !== request) return fail('El pedido cambió mientras se preparaba el video.')
-      const human = initial && request ? (videoEvidence(initial, request) ?? request) : (request ?? '')
-      const instructions = initial && request ? (videoInstructions(initial, request) ?? request) : (request ?? '')
-      const evidence = human + '\n' + (!chat ? await humanFileText(root, instructions) : '')
+      // Un ID identifica el pedido, pero nunca es evidencia de su contenido.
+      const fallback = request && !/^msg_[A-Za-z0-9]+$/.test(request) ? request : ''
+      const human = initial && request ? (videoEvidence(initial, request) ?? fallback) : fallback
+      const instructions = initial && request ? (videoInstructions(initial, request) ?? fallback) : fallback
+      const evidence = human.trim() ? human + '\n' + (!chat ? await humanFileText(root, instructions) : '') : ''
       result.avisos = [
         ...contentWarnings(result.avisos ?? [], evidence),
         ...coverageWarnings(result.cobertura ?? []),
