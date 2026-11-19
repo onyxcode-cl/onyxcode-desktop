@@ -18,6 +18,9 @@ const c = (id: PreflightComponent['id'], o: Partial<PreflightComponent> = {}): P
 })
 let platform: 'darwin' | 'win32' = 'darwin'
 let trustResult: { ok: boolean; error?: string } = { ok: true }
+let wslResult: { ok: boolean; error?: string } = { ok: true }
+let wslRun: (() => Promise<typeof wslResult>) | undefined
+let updateReport: ((report: PreflightReport) => void) | undefined
 let craftResult: { ok: boolean; error?: string } = { ok: true }
 let craftRun: (() => Promise<typeof craftResult>) | undefined
 let freeBytes = 50e9
@@ -43,6 +46,12 @@ const report = (): PreflightReport => ({
 const calls: string[] = []
 vi.mock('../tasks/impl/bridge', () => ({
   hasTasksBridge: () => true,
+  onTasks: (_channel: string, listener: (report: PreflightReport) => void) => {
+    updateReport = listener
+    return () => {
+      updateReport = undefined
+    }
+  },
   cw: vi.fn(async (channel: string) => {
     calls.push(channel)
     if (channel === 'preflight:run') {
@@ -50,6 +59,7 @@ vi.mock('../tasks/impl/bridge', () => ({
       const r = report()
       return allReady ? { ...r, components: r.components.map((c) => ({ ...c, ok: true })) } : r
     }
+    if (channel === 'preflight:wsl') return wslRun ? wslRun() : wslResult
     if (channel === 'preflight:trust') return trustResult
     if (channel === 'craft:status') return { installing: true, progress: { total: 100, done: 37 } }
     if (channel === 'craft:install') return craftRun ? craftRun() : craftResult
@@ -97,6 +107,8 @@ beforeEach(() => {
   vi.unstubAllGlobals()
   calls.length = 0
   runtimesInstall.mockClear()
+  wslResult = { ok: true }
+  wslRun = undefined
   trustResult = { ok: true }
   craftResult = { ok: true }
   craftRun = undefined
@@ -570,5 +582,174 @@ describe('antes de cargar los ajustes', () => {
     })
     expect(q('firstrun-loading')?.className).toContain('fixed inset-0')
     expect(calls).not.toContain('preflight:run')
+  })
+})
+
+describe('V32: WSL en preparación', () => {
+  it('UAC rechazado: deja reintentar y continuar; no crea la distro', async () => {
+    wslResult = { ok: false, error: 'wsl-uac' }
+    await mount(false, 'win32')
+    await act(async () => btn('Empezar')!.click())
+    await flush()
+    expect(q('preflight-row-sandbox')?.textContent).toContain('No se concedió permiso')
+    expect(calls).not.toContain('tasks:sandbox:setup')
+    expect(btn('Reintentar')).toBeDefined()
+    await act(async () => btn('Más tarde')!.click())
+    expect(q('wizard-step')).not.toBeNull()
+  })
+  it('reinicio: ofrece Reiniciar ahora y Más tarde, sin crear la distro antes del reinicio', async () => {
+    wslResult = { ok: false, error: 'wsl-restart' }
+    await mount(false, 'win32')
+    await act(async () => btn('Empezar')!.click())
+    await flush()
+    expect(btn('Reiniciar ahora')).toBeDefined()
+    expect(btn('Más tarde')).toBeDefined()
+    expect(calls).not.toContain('tasks:sandbox:setup')
+    await act(async () => btn('Reiniciar ahora')!.click())
+    expect(calls).toContain('preflight:wsl:restart')
+  })
+  it('un informe WSL tardío actualiza sin volver a abrir la preparación tras continuar', async () => {
+    allReady = true
+    await mount(false, 'win32')
+    await act(async () => btn('Empezar')!.click())
+    await flush()
+    await act(async () => btn('Continuar')!.click())
+    expect(q('wizard-step')).not.toBeNull()
+    await act(async () => updateReport?.(report()))
+    await flush()
+    expect(q('preflight-screen')).toBeNull()
+    expect(q('wizard-step')).not.toBeNull()
+  })
+})
+
+it('V32: Reintentar tras rechazar UAC instala solo el entorno pendiente', async () => {
+  wslResult = { ok: false, error: 'wsl-uac' }
+  await mount(false, 'win32')
+  await act(async () => btn('Empezar')!.click())
+  await flush()
+  expect(calls.filter((c) => c === 'preflight:wsl')).toHaveLength(1)
+  wslResult = { ok: true }
+  await act(async () => btn('Reintentar')!.click())
+  await flush()
+  await flush()
+  expect(calls.filter((c) => c === 'preflight:wsl')).toHaveLength(2)
+  expect(calls.filter((c) => c === 'tasks:sandbox:setup')).toHaveLength(1)
+  expect(calls.filter((c) => c === 'craft:install')).toHaveLength(1)
+})
+
+describe('V36: WSL automático después de actualizar', () => {
+  const settleWsl = async (): Promise<void> => {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30))
+    })
+  }
+  let version: string
+  let sandbox: PreflightComponent
+  const reopen = async (): Promise<void> => {
+    await act(async () => root.unmount())
+    resetAutoInstall()
+    root = createRoot(host)
+    await mount(true, 'win32')
+    await settleWsl()
+  }
+  beforeEach(() => {
+    version = '1.8.36'
+    sandbox = c('sandbox', { ok: false, reason: 'needsWsl' })
+    reportRun = async () => ({ ...report(), appVersion: version, components: [c('storage'), c('engine'), sandbox] })
+  })
+
+  it.each([
+    ['needsWsl', undefined],
+    ['needsWsl2', 'old-wsl'],
+    ['needsWsl2', 'kernel']
+  ])('versión nueva con %s/%s: instala sola y muestra el aviso antes del IPC UAC', async (reason, detail) => {
+    sandbox = { ...sandbox, reason, detail }
+    wslRun = async () => {
+      expect(q('preflight-screen')).not.toBeNull()
+      expect(q('preflight-wsl-notice')?.textContent).toBe('Lazunox va a instalar WSL para Overdrive. Windows te pedirá permiso')
+      expect(host.querySelector('input[type="checkbox"]')).toBeNull()
+      return { ok: true }
+    }
+    await mount(true, 'win32')
+    await settleWsl()
+    expect(calls.filter((x) => x === 'preflight:wsl')).toHaveLength(1)
+    expect(calls.filter((x) => x === 'tasks:sandbox:setup')).toHaveLength(1)
+  })
+
+  it.each(['wsl-uac', 'wsl-install'])('%s: continuar, reabrir sin repetir y volver a intentar en la versión siguiente', async (error) => {
+    wslResult = { ok: false, error }
+    await mount(true, 'win32')
+    await settleWsl()
+    expect(calls.filter((x) => x === 'preflight:wsl')).toHaveLength(1)
+    expect(calls).not.toContain('tasks:sandbox:setup')
+    const leave = btn('Más tarde') ?? btn('Continuar de todos modos')
+    expect(leave).toBeDefined()
+    await act(async () => leave!.click())
+    expect(q('wizard-step')).not.toBeNull()
+    await reopen()
+    expect(calls.filter((x) => x === 'preflight:wsl')).toHaveLength(1)
+    expect(btn('Reintentar')).toBeDefined()
+    version = '1.8.37'
+    await reopen()
+    expect(calls.filter((x) => x === 'preflight:wsl')).toHaveLength(2)
+  })
+
+  it('misma versión: el botón Reintentar permite otro UAC tras reabrir', async () => {
+    wslResult = { ok: false, error: 'wsl-uac' }
+    await mount(true, 'win32')
+    await settleWsl()
+    await reopen()
+    wslResult = { ok: true }
+    await act(async () => btn('Reintentar')!.click())
+    await settleWsl()
+    expect(calls.filter((x) => x === 'preflight:wsl')).toHaveLength(2)
+    expect(calls.filter((x) => x === 'tasks:sandbox:setup')).toHaveLength(1)
+  })
+
+  it('WSL y entorno listos: entrada directa, sin instalar ni UAC', async () => {
+    sandbox = c('sandbox')
+    await mount(true, 'win32')
+    expect(q('preflight-screen')).toBeNull()
+    expect(calls).not.toContain('preflight:wsl')
+    expect(calls).not.toContain('tasks:sandbox:setup')
+  })
+
+  it.each([
+    ['needsWsl', 'restart'],
+    ['needsWsl', 'org'],
+    ['needsVirtualization', undefined],
+    ['policyDisabled', undefined]
+  ])('%s/%s: solo aviso, sin UAC aunque cambie la versión', async (reason, detail) => {
+    sandbox = { ...sandbox, reason, detail, installable: false }
+    await mount(true, 'win32')
+    version = '1.8.37'
+    await reopen()
+    expect(calls).not.toContain('preflight:wsl')
+    expect(calls).not.toContain('tasks:sandbox:setup')
+    if (detail === 'restart') expect(btn('Reiniciar ahora')).toBeDefined()
+  })
+
+  it('WSL ausente llega tarde: abre preparación y avisa antes de instalar', async () => {
+    reportRun = async () => ({ ...report(), appVersion: version, components: [c('storage'), c('engine')] })
+    await mount(true, 'win32')
+    expect(q('preflight-screen')).toBeNull()
+    await act(async () => updateReport?.({ ...report(), appVersion: version, components: [c('storage'), c('engine'), sandbox] }))
+    await settleWsl()
+    expect(calls.filter((x) => x === 'preflight:wsl')).toHaveLength(1)
+  })
+
+  it('primer uso: WSL también se instala solo después de la bienvenida', async () => {
+    await mount(false, 'win32')
+    expect(calls).not.toContain('preflight:wsl')
+    await act(async () => btn('Empezar')!.click())
+    await settleWsl()
+    expect(calls.filter((x) => x === 'preflight:wsl')).toHaveLength(1)
+    expect(calls).toContain('tasks:sandbox:setup')
+  })
+
+  it('Mac: no intenta WSL aunque un informe incluya ese pendiente', async () => {
+    await mount(true, 'darwin')
+    expect(calls).not.toContain('preflight:wsl')
+    expect(q('preflight-wsl-notice')).toBeNull()
   })
 })

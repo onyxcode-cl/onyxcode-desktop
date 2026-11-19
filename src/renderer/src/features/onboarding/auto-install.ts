@@ -2,7 +2,7 @@
  * Instalación AUTOMÁTICA en segundo plano de lo que la app necesita para funcionar al nivel de siempre (ArtCraft, Node.js y uv y, en
  * Windows, el entorno aislado de Overdrive): comparte su avance con la pantalla, sin casillas ni aprobación adicional. Reutiliza `runInstall` (las mismas descargas,
  * con las mismas verificaciones de integridad: no se debilita nada) y solo añade: avance no bloqueante, esperas silenciosas si falla la red y
- * un error claro con «Reintentar» cuando falla de verdad. No toca lo que exige a una persona (permisos de macOS, contraseña, administrador).
+ * un error claro con «Reintentar» cuando falla de verdad. Los permisos de macOS siguen aparte. El requisito WSL de Windows pide UAC solo para su instalador.
  * Sin React ni IPC directo: se prueba con `auto-install.test.ts`.
  */
 import { create } from 'zustand'

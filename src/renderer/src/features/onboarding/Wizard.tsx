@@ -81,6 +81,11 @@ function OnboardingHost({ total }: { total: number }): React.JSX.Element | null 
   /** Paso actual; `null` = todavía no se decidió mostrar el asistente. Una vez mostrado, no se oculta solo. */
   const [step, setStep] = useState<OnboardingStep | null>(null)
   const completed = useRef(false)
+  const [waitExpired, setWaitExpired] = useState(false)
+  useEffect(() => {
+    const timer = setTimeout(() => setWaitExpired(true), 1000)
+    return () => clearTimeout(timer)
+  }, [])
   /** ¿Lleva el paso del motor? Se decide al mostrar el asistente y no cambia a mitad del recorrido (el contador de pasos sería inestable). */
   const [withEngine, setWithEngine] = useState(true)
 
@@ -117,7 +122,8 @@ function OnboardingHost({ total }: { total: number }): React.JSX.Element | null 
     binary: info === null ? 'unknown' : info.found ? 'found' : 'missing',
     source: info?.source ?? null,
     server: serverStatus.state,
-    connected
+    connected,
+    waitExpired
   })
 
   useEffect(() => {

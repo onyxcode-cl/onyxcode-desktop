@@ -31,9 +31,11 @@ import { useT } from '../../lib/i18n'
 import { ComponentPick } from './ComponentPick'
 import { AppAccessGuide, AppLocationNotice, PermsHelp, ScreenRestartNotice } from './PermsNotices'
 import { LABELS, STATE_LABELS, failureKey, hintKey, sizeParts } from './preflight-view'
+import { needsWslInstall } from './wsl-auto'
 import { officeMb } from '../settings/impl/component-install'
 
 export interface PreflightScreenProps {
+  wslNotice?: boolean
   report: PreflightReport
   runtime: RuntimeMap
   /** Hay una instalación en curso. */
@@ -110,6 +112,7 @@ export function PreflightScreen(p: PreflightScreenProps): React.JSX.Element {
   const guided = stage === 'install' && p.onAcceptAll !== undefined
   const permsPending = stage === 'perms' && report.components.some((c) => c.id === 'perms' && !c.ok)
   const size = sizeParts(bytes)
+  const reboot = report.components.some((c) => c.id === 'sandbox' && c.detail === 'restart') || runtime.sandbox?.error === 'wsl-restart'
 
   const stateText = (c: PreflightComponent): string => {
     const st = rowState(c, runtime)
@@ -163,6 +166,11 @@ export function PreflightScreen(p: PreflightScreenProps): React.JSX.Element {
                     })}
         </p>
 
+        {p.wslNotice && (
+          <p className="mt-3 text-sm text-fg" role="status" data-testid="preflight-wsl-notice">
+            {t('preflight.wsl.notice')}
+          </p>
+        )}
         <ul className="mt-6 w-full space-y-2 text-left" aria-live="polite">
           {rows.map((c) => {
             const st = rowState(c, runtime)
@@ -202,24 +210,35 @@ export function PreflightScreen(p: PreflightScreenProps): React.JSX.Element {
                       {hint && <p className="text-muted">{hint}</p>}
                     </>
                   )}
-                  {st === 'failed' && (
+                  {c.id === 'sandbox' && reboot && (
                     <div className="mt-2 flex flex-wrap gap-2">
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        onClick={() => p.onInstall([c.id])}
-                        disabled={p.installing || (AUTO_INSTALL_IDS.includes(c.id) && p.backgroundInstalling)}
-                      >
-                        <RefreshCw size={13} /> {t('preflight.retry')}
+                      <Button variant="primary" size="sm" onClick={() => void cw('preflight:wsl:restart')}>
+                        {t('preflight.wsl.restartNow')}
                       </Button>
-                      {p.details[c.id] && (
-                        <Button variant="secondary" size="sm" onClick={() => p.onCopy(c.id)}>
-                          {p.copied === c.id ? <Check size={13} /> : <Copy size={13} />}{' '}
-                          {p.copied === c.id ? t('preflight.copied') : t('preflight.copy')}
-                        </Button>
-                      )}
+                      <Button variant="secondary" size="sm" onClick={p.onContinue}>
+                        {t('preflight.wsl.later')}
+                      </Button>
                     </div>
                   )}
+                  {(st === 'failed' || (c.id === 'sandbox' && needsWslInstall(report) && !runtime.sandbox)) &&
+                    !(c.id === 'sandbox' && reboot) && (
+                      <div className="mt-2 flex flex-wrap gap-2">
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => p.onInstall([c.id])}
+                          disabled={p.installing || (AUTO_INSTALL_IDS.includes(c.id) && p.backgroundInstalling)}
+                        >
+                          <RefreshCw size={13} /> {t('preflight.retry')}
+                        </Button>
+                        {p.details[c.id] && (
+                          <Button variant="secondary" size="sm" onClick={() => p.onCopy(c.id)}>
+                            {p.copied === c.id ? <Check size={13} /> : <Copy size={13} />}{' '}
+                            {p.copied === c.id ? t('preflight.copied') : t('preflight.copy')}
+                          </Button>
+                        )}
+                      </div>
+                    )}
                   {c.id === 'engine' && st === 'missing' && (
                     <div className="mt-2">
                       <Button variant="secondary" size="sm" onClick={p.onPickEngine}>

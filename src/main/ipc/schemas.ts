@@ -1158,6 +1158,8 @@ const TASKS_SCHEMAS: { [C in TasksInvokeChannel]: Validator<TasksRequest<C>> } =
   'video:cancel': none,
   'video:remove': none,
   'preflight:run': none,
+  'preflight:wsl': none,
+  'preflight:wsl:restart': none,
   'preflight:trust': none,
   'preflight:trust:remove': none,
   'preflight:fail': obj({ id: literal(...PREFLIGHT_ORDER), code: optional(str({ max: 80 })), message: optional(str({ max: 1000 })) }),
