@@ -75,37 +75,35 @@ El detalle y los errores de la herramienta están en `references/formato.md`.
     - las comunes a Mac y Windows: `Arial`, `Arial Black`, `Verdana`, `Tahoma`, `Trebuchet MS`, `Georgia`, `Times New Roman`, `Courier New` o `Impact`.
     - Otra fuente necesita `@font-face` a un archivo de `assets/fonts/` que ya esté en el proyecto o que entregó la persona (en Chat no se pueden enviar archivos de fuente).
     - `line-height` va entre 1.15 y 1.25 (Arial Black necesita más).
-11. Los IDs son únicos. No dejes nada visible creado por script que podría ir escrito en el HTML.
+11. Los IDs son únicos. Escribe tus sujetos en HTML; las piezas solo añaden sus detalles de vapor, reloj, mapa y composición al construir la escena.
 
-## Movimiento real: las reglas que más pesan
+## Movimiento real: usa las piezas
 
-**Receta obligatoria por escena:** un elemento con movimiento continuo durante toda la escena; entrada y salida con causa (el objeto abre, empuja o revela lo siguiente); nada casi quieto durante 2 s o más. Un título puede quedar fijo mientras el producto, el fondo o la cámara sigue actuando.
+**Receta obligatoria por escena:** usa `escenaFoto` para cámara con movimiento continuo durante toda la escena, una pieza que cambie el estado del producto y `transformarEn` para entrada y salida con causa. Cierra con `escenaCierre`. Escribe animaciones a mano solo para lo que no cubra una pieza; los detalles están en `references/movimiento.md`.
 
-El oficio completo, las 9 transiciones medidas y las fallas comunes están en `references/movimiento.md`.
+Carga después de GSAP `<script src="assets/vendor/lazunox-piezas.js"></script>`. La app sirve la biblioteca con licencia MIT, sin red; no la copies ni la bajes. Usa `const P = LazunoxPiezas`. Todas reciben `(tl, elementoOSelector, opciones)` y devuelven el elemento. `inicio` es un segundo absoluto (por defecto 0); `duracion` es positiva. Nunca crean otra línea de tiempo ni la reproducen.
 
-1. **Cada elemento llega con desplazamiento, escala, desenfoque o recorte, no solo con opacidad.** Un movimiento rápido dura 0,3–0,6 s y es un solo tween.
-2. **Llegar lento, salir limpio.** Para llegar usa `expo.out` o `power4.out`. Para salir o hacer un zoom a través de algo usa `power3.in`, y para la cámara o un cambio de color, `power2.inOut`. Lo constante (giros, barras) va con `none`. Nunca uses el mismo `power2.out` de 0,5 s para todo.
-3. **Las salidas duran 40–50 % menos** que las entradas. El siguiente elemento empieza cuando el anterior va al 30–50 %.
-4. **Escalonado:** letras a 1 cuadro (0,033 s), o a 0,1 s si es un nombre; palabras a 60–120 ms; elementos de lista a 40–80 ms. Separa en `<span>` escritos en el HTML.
-5. **Desenfoque de movimiento:** 6–12 px en un texto y 15–20 px si se mueve todo el cuadro. Es máximo a mitad del movimiento y llega a 0 al aterrizar.
-6. **Resortes** solo en posición y tamaño (`back.out(1.4)`, `elastic.out(1, 0.5)`), nunca en opacidad ni en color, y nunca en la interfaz de un producto.
-7. **Varía la entrada de los títulos** dentro del mismo video. Algunas opciones:
-   - por palabra con `blur(6px)` → 0 en 0,13 s;
-   - la línea desenfocada que se enfoca (8 px → 0 en 0,13–0,2 s);
-   - por letra;
-   - un rótulo que se descubre con `clipPath`.
+| Pieza | Para qué | Ejemplo |
+| --- | --- | --- |
+| `dorar` | Foto o figura que toma color, volumen, brillo y calor | `P.dorar(tl,'#pan',{inicio:0,duracion:3})` |
+| `vapor` | Tres columnas que suben y se disipan | `P.vapor(tl,'#taza',{inicio:1,duracion:4})` |
+| `servir` | Caída con rebote; sombra opcional por selector | `P.servir(tl,'#pan',{sombra:'#sombra'})` |
+| `armar` | Junta los hijos `data-parte` en su posición final | `P.armar(tl,'#producto',{duracion:3})` |
+| `llenar` | Recorta el líquido desde abajo y vierte un chorro | `P.llenar(tl,'#vaso',{color:'#a25a2a',nivel:88})` |
+| `sellar` | Cierra hijos `data-pliegue`, o solapa y sello | `P.sellar(tl,'#bolsa',{inicio:6,duracion:2})` |
+| `cartelAbierto` | Gira el cartel de CERRADO a ABIERTO | `P.cartelAbierto(tl,'#cartel',{inicio:1})` |
+| `reloj` | Dibuja reloj, mueve ambas agujas y muestra la hora | `P.reloj(tl,'#reloj',{desde:8,hasta:20})` |
+| `pinMapa` | Dibuja calles sin red y deja caer un pin con onda | `P.pinMapa(tl,'#mapa',{inicio:4,duracion:2})` |
+| `contador` | Cuenta cifras; admite prefijo, sufijo y decimales | `P.contador(tl,'#precio',{hasta:2490,prefijo:'$'})` |
+| `transformarEn` | El objeto crece hasta cubrir y revelar otra escena | `P.transformarEn(tl,'#pan',{inicio:4.7,duracion:.8,siguiente:'#cierre',color:'#183e35'})` |
+| `escenaFoto` | Foto a sangre, cámara y titular en la zona segura inferior | `P.escenaFoto(tl,'#escena',{titulo:'Pan recién hecho',rotulo:'PANADERÍA',duracion:5})` |
+| `escenaCierre` | Marca, dato y llamado repartidos en el alto | `P.escenaCierre(tl,'#cierre',{inicio:10,duracion:5,marca:'La marca',dato:'Tu dato',llamada:'Ven a conocernos'})` |
 
-   Nunca «aparece y sube» en todos.
-8. **Un título que ya llegó queda quieto.** El movimiento pasa al siguiente elemento, al fondo o a la cámara. No le pongas una escala lenta encima ni un acercamiento lento al final, ni bucles de «respirar», flotar o latir.
-9. **Siempre se mueve algo con sentido:** la interfaz funcionando, una foto que se recorre despacio, un objeto que gira, una órbita del fondo a 3–5° por segundo. Algo nuevo pasa cada 2–4 s, y evita tramos de más de 2 s casi quietos. La herramienta devuelve `movimiento` (porcentaje y tramos quietos): corrige sus avisos con movimiento continuo del fondo, cámara u objetos.
-10. **Transiciones con causa.**
-    - Usa de 3 a 5 tipos por video: el objeto que crece y se vuelve el mundo (0,65 s), un empuje, un barrido de 0,13–0,3 s, un iris con `clipPath: circle()` o el cambio de color de fondo (~0,4 s).
-    - Como máximo un tercio de las costuras son cortes secos.
-    - Dos mundos distintos nunca se funden con un fundido cruzado.
-11. **Nunca un cuadro vacío.** Superpón las ventanas de dos escenas seguidas 0,2–0,6 s, y deja que un fondo u objeto siga visible mientras cambia el contenido.
-12. **Tiempo de lectura:** 0,5 s + 0,3 s por palabra. La última línea del video se sostiene al menos 2 s.
-13. **Tamaños:** el título protagonista ocupa el 4–9 % del alto o el 60–90 % del ancho. El protagonista de cada plano ocupa al menos el 40 % del cuadro. Usa un solo acento de color, y que signifique algo.
-14. **Contrasta velocidades.** Planos de 1,8–3 s en promedio, con movimiento dentro de ellos. Sostén 0,3–0,75 s antes del remate.
+- Escribe los elementos en HTML con su tamaño y posición finales. `dorar` admite un hijo `data-superficie`; `llenar`, un hijo `data-liquido`. Si faltan, las piezas usan el elemento o añaden sus detalles al construir la composición. No añadas esos detalles a mano.
+- `escenaFoto` necesita una foto o figura hija `data-foto`; la recorta y adapta al lienzo. Las dos escenas detectan vertical, cuadrado u horizontal según su caja. Opciones comunes: `fondo`, `tinta`, `fuente`. No coloques texto adicional encima del titular.
+- No animes con dos piezas la misma propiedad del mismo elemento a la vez. Para combinar cámara y producto, usa elementos distintos (como abajo). La transformación final conserva el estado que ya alcanzó el objeto.
+- **Nunca un cuadro vacío:** conserva fondos y solapa escenas 0,2–0,6 s; `siguiente` debe tener su `.clip` y empezar durante la transformación. El primer titular ya se lee en el segundo 0.
+- Un título asentado queda fijo; la cámara, producto o fondo sigue actuando. La última línea se sostiene al menos 2 s. Comprueba los avisos de quietud y mira también los cambios de estado, no solo las entradas de texto.
 
 ## Formatos y márgenes
 
@@ -155,134 +153,46 @@ Para comida, un local o un producto real, busca 2–3 fotos del sujeto antes de 
 - Días, precios, horarios y cifras: solo los que dio la persona; si faltan, déjalos fuera. Nunca inventes «todos los días».
 - Escribe en español neutro con «tú», o en la variante que usa la persona. Si no usó voseo, escribe «Ven», «Pasa», «Pruébalo», «Tienes»; evita «Vení», «Pasá», «Probalo», «Tenés».
 
-## Ejemplo mínimo de la receta: 4 s
+## Ejemplo completo: 15 s con piezas
 
-El producto actúa: se arma, se dora, se llena o se sirve. En vez de flotar o girar por adorno, cambia de estado y causa lo siguiente. Ejemplo completo: el pan se dora y su corteza crece hasta convertirse en el fondo del cierre; adapta el objeto al pedido.
-
-```html
-<!doctype html><html lang="es"><meta charset="utf-8">
-<style>html,body{margin:0;width:1080px;height:1920px;overflow:hidden}#main{position:relative;width:1080px;height:1920px;background:#25392b;overflow:hidden;font:80px Arial;color:#fff}#pan{position:absolute;left:180px;top:640px;width:720px;height:520px;background:#f1dfaa;border-radius:50%}h1{position:absolute;left:90px;top:240px;width:900px;margin:0;font-size:80px;line-height:1.2}#cierre{opacity:0;color:#25392b}</style>
-<div id="main" data-composition-id="main" data-start="0" data-width="1080" data-height="1920" data-duration="4" data-fps="30"><div id="pan"></div><h1 id="inicio">Pan recién hecho</h1><h1 id="cierre">Para compartir</h1></div>
-<script src="assets/vendor/gsap.min.js"></script><script>
-const tl=gsap.timeline({paused:true});
-// Actúa: la masa se hincha y cambia a corteza dorada.
-tl.fromTo('#pan',{scale:0.85,backgroundColor:'#f1dfaa'},{scale:1,backgroundColor:'#bc7537',duration:1.2,ease:'power2.inOut'},0);
-// La misma corteza cubre el cuadro y se vuelve el mundo siguiente.
-tl.to('#pan',{scale:7,duration:0.6,ease:'power3.in'},1.2);
-tl.to('#inicio',{opacity:0,duration:0.2},1.2);
-tl.to('#cierre',{opacity:1,duration:0.2},1.8);
-tl.to({},{duration:4},0);
-window.__timelines={main:tl};
-</script></html>
-```
-
-## Ejemplo: 8 s vertical, un solo `index.html`
-
-Este ejemplo se probó con el motor de la app, sin avisos de la app. Quedan dos avisos oficiales esperables: `nested_structure_needs_subcomposition` (sale siempre con un solo `index.html` y escenas `<section>`) y, a mitad del empuje (≈4,05 s), texto fuera del lienzo en lo que sale. Los dos se explican en `references/formato.md` §13.
-
-Muestra:
-- entradas con desplazamiento y escala;
-- título letra por letra;
-- bajada palabra por palabra con desenfoque;
-- tarjeta con resorte;
-- una rueda que gira todo el video;
-- una transición de empuje entre 2 escenas superpuestas;
-- un cierre que se sostiene.
-
-Cambia el contenido, la paleta y los movimientos para cada pedido. En `references/formato.md` §14 hay tres ejemplos más: uno de 12 s, uno con escenas en archivos y foto, y uno con canvas.
+Funciona tal cual con figuras originales, sin fotos ni audio. Para un pedido con fotos, cambia las figuras `data-foto` por `<img data-foto src="assets/fotos/pan.jpg" alt="Pan">` y prepara `fotos` con la herramienta. En una promo agrega la pista en `video_render`. Aquí el pan se dora, su corteza revela la bolsa, la bolsa se sirve y se sella, y abre el cierre.
 
 ```html
-<!doctype html>
-<html lang="es">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=1080,height=1920">
-<script src="assets/vendor/gsap.min.js"></script>
+<!doctype html><html lang="es"><head><meta charset="utf-8">
 <style>
-  * { box-sizing: border-box; }
-  html, body { margin: 0; width: 1080px; height: 1920px; overflow: hidden; background: #0f1a2b; }
-  #main { position: relative; width: 1080px; height: 1920px; overflow: hidden; background: #0f1a2b; color: #f4efe6; font-family: Arial, sans-serif; }
-  #fondo { position: absolute; inset: 0; background: #0f1a2b; }
-  /* La rueda vive todo el video (sin tiempo propio) y une las dos escenas. */
-  #rueda { position: absolute; left: 290px; top: 1220px; width: 500px; height: 500px; z-index: 0; }
-  #rueda circle, #rueda line { fill: none; stroke: #ffb347; stroke-width: 10; }
-  #suelo { position: absolute; left: 0; right: 0; top: 1714px; height: 6px; background: #ffb347; z-index: 0; }
-  .escena { position: absolute; inset: 0; }
-  /* Texto entre 240 y 1180 px, 90 px a los lados (zona segura vertical). */
-  .mundo { position: absolute; left: 90px; right: 90px; top: 240px; height: 940px; }
-  .kicker { font-weight: bold; font-size: 48px; line-height: 1.2; letter-spacing: 6px; color: #ffb347; margin: 0; }
-  #e1-titulo { font-size: 230px; font-weight: bold; line-height: 1.2; margin: 40px 0 0; }
-  #e1-titulo span, #e1-sub span { display: inline-block; }
-  #e1-sub { font-size: 64px; line-height: 1.25; margin: 40px 0 0; }
-  #e1-tarjeta { position: absolute; left: 0; right: 0; bottom: 0; height: 300px; border-radius: 40px; background: #ffb347; color: #0f1a2b; padding: 56px; font-size: 72px; font-weight: bold; line-height: 1.2; }
-  #e2-nombre { font-family: Georgia, "Times New Roman", serif; font-size: 180px; line-height: 1.15; margin: 40px 0 0; }
-  #e2-cta { display: inline-block; margin-top: 60px; background: #f4efe6; color: #0f1a2b; font-weight: bold; font-size: 56px; line-height: 1.2; padding: 30px 56px; border-radius: 80px; }
-  #e2-dato { position: absolute; left: 0; right: 0; bottom: 0; border-top: 4px solid #ffb347; padding-top: 30px; font-size: 52px; line-height: 1.3; margin: 0; }
-</style>
-</head>
-<body>
-<div id="main" data-composition-id="main" data-start="0" data-duration="8" data-width="1080" data-height="1920" data-fps="30">
-  <div id="fondo"></div>
-  <div id="suelo"></div>
-  <svg id="rueda" viewBox="0 0 500 500" aria-hidden="true">
-    <circle cx="250" cy="250" r="235"/><circle cx="250" cy="250" r="40"/>
-    <line x1="250" y1="15" x2="250" y2="485"/><line x1="15" y1="250" x2="485" y2="250"/>
-    <line x1="84" y1="84" x2="416" y2="416"/><line x1="416" y1="84" x2="84" y2="416"/>
-  </svg>
-
-  <section id="e1" class="escena clip" data-start="0" data-duration="4.4" style="z-index:1">
-    <div id="e1-mundo" class="mundo">
-      <p id="e1-kicker" class="kicker">TALLER DE BICICLETAS</p>
-      <h1 id="e1-titulo"><span>R</span><span>U</span><span>E</span><span>D</span><span>A</span></h1>
-      <p id="e1-sub"><span>Tu</span> <span>bici,</span> <span>lista</span><br><span>en</span> <span>un</span> <span>día.</span></p>
-      <div id="e1-tarjeta">Frenos, cambios<br>y ruedas</div>
-    </div>
-  </section>
-
-  <section id="e2" class="escena clip" data-start="3.8" data-duration="4.2" style="z-index:2">
-    <div id="e2-mundo" class="mundo">
-      <p id="e2-kicker" class="kicker">TE ESPERAMOS</p>
-      <h2 id="e2-nombre">Taller<br>Rueda</h2>
-      <div id="e2-cta">Pasa hoy</div>
-      <p id="e2-dato">Lunes a sábado<br>de 9:00 a 19:00</p>
-    </div>
-  </section>
+*{box-sizing:border-box}html,body{margin:0;width:1080px;height:1920px;overflow:hidden}
+#main{position:relative;width:1080px;height:1920px;overflow:hidden;background:#183e35}
+.clip{position:absolute;inset:0}.producto{position:absolute;left:20%;top:27%;width:60%;height:22%}
+#pan{border-radius:48% 48% 20% 20%;background:radial-gradient(ellipse at 40% 30%,#ffdf9b,#b97736);box-shadow:0 35px 30px #0004}
+#pan span{position:absolute;top:22%;left:22%;width:56%;height:40%;border-top:18px solid #ffe6ac;border-bottom:18px solid #ffe6ac;border-radius:50%}
+#bolsa{left:28%;width:44%;height:24%;top:25%;background:linear-gradient(90deg,#b78a56,#d9b980 75%,#a67440);box-shadow:20px 30px 30px #0003}
+</style></head><body>
+<div id="main" data-composition-id="main" data-start="0" data-width="1080" data-height="1920" data-duration="15" data-fps="30">
+<section id="horno" class="clip" data-start="0" data-duration="5.5" style="z-index:1">
+<svg data-foto viewBox="0 0 1080 1920"><rect width="1080" height="1920" fill="#853e2c"/><path d="M80 1100V720a460 460 0 0 1 920 0v380" fill="#231810" stroke="#b56138" stroke-width="60"/><path d="M120 1090h840" stroke="#efa44e" stroke-width="24"/></svg>
+<div id="pan" class="producto"><span></span></div>
+</section>
+<section id="mesa" class="clip" data-start="5.1" data-duration="5.5" style="z-index:2">
+<svg data-foto viewBox="0 0 1080 1920"><rect width="1080" height="1920" fill="#9b592e"/><path d="M0 1400Q540 1150 1080 1400v520H0" fill="#713d25"/></svg>
+<div id="bolsa" class="producto"></div>
+</section>
+<section id="cierre" class="clip" data-start="10.2" data-duration="4.8" style="z-index:3"></section>
 </div>
+<script src="assets/vendor/gsap.min.js"></script>
+<script src="assets/vendor/lazunox-piezas.js"></script>
 <script>
-  const tl = gsap.timeline({ paused: true });
-
-  // Movimiento continuo: la rueda gira todo el video (15° por segundo, sin ease).
-  tl.fromTo("#rueda", { rotation: 0 }, { rotation: 120, duration: 8, ease: "none" }, 0);
-  tl.fromTo("#suelo", { scaleX: 0.3, transformOrigin: "0% 50%" }, { scaleX: 1, duration: 0.8, ease: "expo.out" }, 0);
-
-  // Escena 1. El cuadro 0 ya muestra rótulo, letras tenues, rueda y suelo: nunca empieza vacío.
-  // El rótulo se descubre con un recorte en su sitio (un desplazamiento lo sacaría del margen en el cuadro 0).
-  tl.fromTo("#e1-kicker", { clipPath: "inset(0% 50% 0% 0%)" }, { clipPath: "inset(0% 0% 0% 0%)", duration: 0.8, ease: "expo.out" }, 0);
-  // Título letra por letra (es un nombre): sube, crece y se endereza; 0,1 s entre letras.
-  tl.fromTo("#e1-titulo span", { opacity: 0.2, y: 140, scale: 0.6, rotation: -8 }, { opacity: 1, y: 0, scale: 1, rotation: 0, duration: 0.55, ease: "power4.out", stagger: 0.1 }, 0);
-  // Bajada palabra por palabra con desenfoque (90 ms entre palabras).
-  tl.fromTo("#e1-sub span", { opacity: 0, filter: "blur(8px)", y: 24 }, { opacity: 1, filter: "blur(0px)", y: 0, duration: 0.3, ease: "power3.out", stagger: 0.09 }, 1.1);
-  // Tarjeta: llega desde abajo con escala y un resorte suave.
-  tl.fromTo("#e1-tarjeta", { opacity: 0, y: 220, scale: 0.85 }, { opacity: 1, y: 0, scale: 1, duration: 0.7, ease: "back.out(1.4)" }, 1.5);
-  // La rueda da un empujón cuando llega la tarjeta (repetición finita).
-  tl.fromTo("#rueda", { scale: 1 }, { scale: 1.08, duration: 0.25, ease: "power2.out", yoyo: true, repeat: 1 }, 1.6);
-
-  // Transición de empuje (3.8–4.35 s): las dos escenas suben juntas con el mismo ease,
-  // como una sola tira; la que sale se desenfoca. Las dos están vivas a la vez: nunca hay un cuadro vacío.
-  tl.fromTo("#e1-mundo", { y: 0, filter: "blur(0px)" }, { y: -1200, filter: "blur(15px)", duration: 0.55, ease: "power3.inOut" }, 3.8);
-  tl.fromTo("#e2-mundo", { y: 1200 }, { y: 0, duration: 0.55, ease: "power3.inOut" }, 3.8);
-
-  // Escena 2: cada pieza entra con su propio movimiento, una tras otra.
-  tl.fromTo("#e2-nombre", { scale: 1.15, filter: "blur(10px)", transformOrigin: "0% 50%" }, { scale: 1, filter: "blur(0px)", duration: 0.7, ease: "expo.out" }, 4.15);
-  tl.fromTo("#e2-cta", { opacity: 0, scale: 0.7 }, { opacity: 1, scale: 1, duration: 0.6, ease: "back.out(1.4)" }, 4.7);
-  tl.fromTo("#e2-dato", { opacity: 0, y: 40 }, { opacity: 1, y: 0, duration: 0.5, ease: "power3.out" }, 5.0);
-  // Final: el texto ya llegó y queda quieto 3 s (la última línea pide al menos 2 s); solo la rueda sigue.
-
-  window.__timelines = window.__timelines || {};
-  window.__timelines["main"] = tl;
-</script>
-</body>
-</html>
+const P=LazunoxPiezas,tl=gsap.timeline({paused:true});
+P.escenaFoto(tl,'#horno',{titulo:'Pan recién hecho',rotulo:'PANADERÍA',duracion:5.5});
+P.dorar(tl,'#pan',{inicio:0,duracion:3.8});
+P.vapor(tl,'#pan',{inicio:1.5,duracion:3.8});
+P.transformarEn(tl,'#pan',{inicio:4.7,duracion:.8,siguiente:'#mesa',color:'#9b592e'});
+P.escenaFoto(tl,'#mesa',{inicio:5.1,duracion:5.5,titulo:'Listo para compartir',rotulo:'DEL HORNO A TU MESA'});
+P.servir(tl,'#bolsa',{inicio:5.1,duracion:1});
+P.sellar(tl,'#bolsa',{inicio:6.3,duracion:2.8});
+P.transformarEn(tl,'#bolsa',{inicio:9.8,duracion:.8,siguiente:'#cierre',color:'#183e35'});
+P.escenaCierre(tl,'#cierre',{inicio:10.2,duracion:4.8,marca:'Tu panadería',dato:'Pan para compartir',llamada:'Ven a probarlo'});
+window.__timelines={main:tl};
+</script></body></html>
 ```
 
 ## Si faltan piezas

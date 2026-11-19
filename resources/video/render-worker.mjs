@@ -4,7 +4,8 @@ import { createRequire } from 'node:module'
 import { createServer } from 'node:http'
 import { readFile, writeFile, lstat, rename, readdir } from 'node:fs/promises'
 import { join, resolve, sep, extname } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { pathToFileURL, fileURLToPath } from 'node:url'
+import { vendorAsset } from './vendor-assets.mjs'
 import { randomBytes } from 'node:crypto'
 import { FONT_NAMES, embeddedFonts, groupWarnings, audioFilter } from './offline-tools.mjs'
 import { once } from 'node:events'
@@ -81,8 +82,8 @@ async function main() {
       if (rel.includes('\\') || rel.includes('\0')) throw Error('path')
       let file = resolve(inputRoot, rel)
       if (!file.startsWith(inputRoot + sep)) throw Error('path')
-      // The only library exposed is the installed GSAP. Nothing else in node_modules is served.
-      if (rel === 'node_modules/gsap/dist/gsap.min.js' || rel === 'composition/node_modules/gsap/dist/gsap.min.js' || rel === 'composition/assets/vendor/gsap.min.js') file = join(modules, 'gsap/dist/gsap.min.js')
+      // Only the two bundled libraries; no arbitrary node_modules or resource paths.
+      file = vendorAsset(rel, modules, fileURLToPath(new URL('.', import.meta.url))) ?? file
       const font = rel.startsWith('_lzx/fonts/') ? fonts.files.get(rel.slice('_lzx/fonts/'.length)) : undefined
       const st = font ? { isFile: () => true, isSymbolicLink: () => false, size: font.length } : await lstat(file)
       if (!st.isFile() || st.isSymbolicLink() || st.size > (/\.(mp3|m4a|wav|aac|ogg)$/i.test(file) ? 50 : 32) * 1024 * 1024) throw Error('file')

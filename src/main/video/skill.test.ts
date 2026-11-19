@@ -46,7 +46,7 @@ it('incluye reglas breves para cualquier modelo: música, datos, idioma, persona
     'movimiento continuo durante toda la escena',
     'entrada y salida con causa',
     'nueva_version: true',
-    'Ejemplo mínimo de la receta'
+    'Ejemplo completo: 15 s con piezas'
   ])
     expect(skill).toContain(rule)
 })
@@ -56,8 +56,9 @@ it('fotos genéricas de producto válidas, tú por defecto y producto que cambia
   expect(skill).toContain('es justo lo que se quiere')
   expect(skill).toContain('No descartes los avisos de texto tapado o escena vacía')
   expect(skill).toContain('español neutro con «tú»')
-  expect(skill).toContain('se arma, se dora, se llena o se sirve')
-  expect(skill).toContain('su corteza crece hasta convertirse en el fondo')
+  expect(skill).toContain('usa las piezas')
+  expect(skill).toContain('assets/vendor/lazunox-piezas.js')
+  expect(skill).toContain('su corteza revela la bolsa')
   const reference = readFileSync(join(dir, 'references/formato.md'), 'utf8')
   for (const value of [
     'todos los días',
@@ -70,4 +71,29 @@ it('fotos genéricas de producto válidas, tú por defecto y producto que cambia
     'de crecimiento en el año'
   ])
     expect(reference).not.toContain(value)
+})
+
+// La documentación debe usar la API pública completa, sin enseñar a copiar la biblioteca.
+it('documenta las 13 piezas y el ejemplo usa solo la línea de tiempo entregada', () => {
+  const names = [
+    'dorar',
+    'vapor',
+    'servir',
+    'armar',
+    'llenar',
+    'sellar',
+    'cartelAbierto',
+    'reloj',
+    'pinMapa',
+    'contador',
+    'transformarEn',
+    'escenaFoto',
+    'escenaCierre'
+  ]
+  for (const name of names) expect(skill).toContain('P.' + name + '(tl,')
+  const example = skill.slice(skill.indexOf('## Ejemplo completo:'))
+  expect(example).toContain('data-duration="15"')
+  expect(example).toContain('window.__timelines={main:tl}')
+  expect(example).not.toMatch(/tl\.(?:from|fromTo|to|set)\(/)
+  expect(Buffer.byteLength(skill)).toBeLessThanOrEqual(30762)
 })
