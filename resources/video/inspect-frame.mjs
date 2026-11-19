@@ -95,6 +95,14 @@ export function inspectFrame({ width, height }) {
       const b = other.getBoundingClientRect()
       if (el.contains(other) && !['absolute', 'fixed'].includes(getComputedStyle(other).position)) continue
       if (other.tagName.toUpperCase() === 'SVG') continue
+      {
+        // Un velo de degradado translúcido (sombra para leer el titular) oscurece, pero no tapa el texto de abajo.
+        const st = getComputedStyle(other)
+        const colors = /gradient/.test(st.backgroundImage) ? st.backgroundImage.match(/rgba?\([^)]*\)|transparent/g) ?? [] : []
+        // Chrome puede escribir rgba(0, 0, 0, 0.5) o rgb(0 0 0 / 0.5); sin alfa, el color es opaco.
+        const translucent = (c) => { if (c === 'transparent') return true; const a = /(?:,\s*|\/\s*)([\d.]+%?)\s*\)$/.exec(c); if (!a) return false; const v = a[1].endsWith('%') ? parseFloat(a[1]) / 100 : Number(a[1]); return (c.split(',').length === 4 || c.includes('/')) && v < 0.9 }
+        if (colors.length && colors.every(translucent) && ['transparent', 'rgba(0, 0, 0, 0)', ''].includes(st.backgroundColor) && !other.textContent.trim()) continue
+      }
       let covered = false
       const paintedAt = (x, y) => {
         const style = getComputedStyle(other)
@@ -126,7 +134,7 @@ export function inspectFrame({ width, height }) {
         }
         if (inside && blocked / inside > 0.5) { covered = true; break }
       }
-      if (covered) { add(`el texto "${text}" queda tapado por otro elemento`); break }
+      if (covered) { add(`el texto "${text}" queda tapado por otro elemento (${selector(other)})`); break }
     }
   }
   // Reúne palabras o letras animadas por separado; solo nodos visibles, sin scripts ni texto oculto.
