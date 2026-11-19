@@ -112,7 +112,7 @@ export function translationIssue(original: string, translated: string | undefine
     if (
       /\b(?:LTDA|SPA|S\.?A|CÍA|CIA|INC|LLC|LTD|S\.?R\.?L|GMBH|E\.?I\.?R\.?L)\b\.?/u.test(src) &&
       ws.every((w) => /^\p{Lu}+$/u.test(w)) &&
-      score(src, lang, target) <= 1
+      (!lang || score(src, lang, target) <= 1)
     )
       return undefined
     return 'This text came back untranslated: translate all its words.'
