@@ -9,7 +9,9 @@ describe.skipIf(MODE !== 'dev')('traducción completa', () => {
     const { page } = app()
     const id = await page.evaluate(async () => {
       const modulePath = '/src/features/translate-pdf/jobs.ts'
-      const jobs = await (new Function('p', 'return import(p)') as (p: string) => Promise<any>)(modulePath) // fuera del transform de vitest
+      const jobs = await (
+        new Function('p', 'return import(p)') as (p: string) => Promise<typeof import('../../src/renderer/src/features/translate-pdf/jobs')>
+      )(modulePath) // fuera del transform de vitest
       const segments = [
         { id: 'd1-0', pagina: 1, texto: 'La póliza cubre los daños a terceros.' },
         { id: 'd1-1', pagina: 1, texto: 'El asegurado deberá informar el siniestro.' }
@@ -43,7 +45,9 @@ describe.skipIf(MODE !== 'dev')('traducción completa', () => {
     expect(await card.textContent()).not.toContain('Listo:')
     const sent = await page.evaluate(async (id) => {
       const modulePath = '/src/features/translate-pdf/jobs.ts'
-      const jobs = await (new Function('p', 'return import(p)') as (p: string) => Promise<any>)(modulePath) // fuera del transform de vitest
+      const jobs = await (
+        new Function('p', 'return import(p)') as (p: string) => Promise<typeof import('../../src/renderer/src/features/translate-pdf/jobs')>
+      )(modulePath) // fuera del transform de vitest
       const seen: string[] = []
       await jobs.retryPendingJob(
         id,
