@@ -4,7 +4,7 @@ import type { TranslateLangCode } from './translate-pdf'
 const WORDS: Record<TranslateLangCode, Set<string>> = Object.fromEntries(
   Object.entries({
     es: 'el la los las un una unos unas de del que y en por para con sin se su sus es son al como esta este estas estos daños terceros causados cubren presente póliza cubrir gastos defensa ninguna reclamación asegurado cobertura siniestro monto nombre informe confidencial primero antes después nota importante texto cláusula contrato debe deberá será no hola',
-    en: 'the a an of that and in by for with without is are as this these those its their shall will must not be been damage third parties caused covered policy cover costs defence defense claim insured coverage loss amount name report confidential first before after note important text clause contract no',
+    en: 'the a an of that and in by for with without is are as this these those its their shall will must not be been damage third parties caused covered policy cover costs defence defense claim insured coverage loss amount name report confidential first before after note important text clause contract no on to from or any all which such under each every within upon where whether has have may including following liability exclusion applies wording standard use other any',
     pt: 'o a os as um uma uns umas de do da dos das que e em por para com sem se seu sua seus suas é são ao como esta este estas estes danos terceiros causados apólice cobrir despesas defesa nenhuma reclamação segurado cobertura sinistro relatório nome contrato deverá será não',
     fr: 'le la les un une des du de que et en par pour avec sans se son ses est sont au aux comme cette ces dommages tiers causés police couvrir frais défense aucune réclamation assuré couverture sinistre rapport nom contrat doit sera ne pas',
     de: 'der die das ein eine eines einer den dem des und in von für mit ohne ist sind als diese dieser dieses schäden dritte verursacht versicherung deckung kosten verteidigung anspruch versicherte bericht name vertrag muss wird nicht',
@@ -30,7 +30,9 @@ function sourceLanguage(text: string, target: TranslateLangCode): TranslateLangC
 }
 
 /** Solo identidades reconocibles, direcciones, siglas o nombres cortos sin palabras de origen. */
-function invariant(text: string, source: TranslateLangCode | undefined): boolean {
+const SPANISH_ENDING =
+  /(?:dad|ción|cion|sión|sion|miento|ado|ada|ados|adas|ido|ida|ante|encia|ancia|anza|ero|era|ivo|iva|ales|ores|ones)$/iu
+function invariant(text: string, source: TranslateLangCode | undefined, target?: TranslateLangCode): boolean {
   if (/^(?:https?:\/\/\S+|\S+@\S+\.\S+|(?:[A-Za-z]:)?[/\\][^\n]+)$/.test(text)) return true
   if (/^(?:(?:RUT|RUN|UF|USD|EUR|CLP|IVA|ID|N[°º.]?)\s*)?[\d\s.,+%$€£/():–-]+[kK]?$/.test(text)) return true
   if (/^(?:calle|avenida|av\.?|pasaje|camino|street|road|rue|via)\s+.{1,100}\d[\w\s.,#/-]*$/iu.test(text)) return true
@@ -40,12 +42,15 @@ function invariant(text: string, source: TranslateLangCode | undefined): boolean
   const particles = new Set(['de', 'del', 'la', 'las', 'los', 'da', 'do', 'dos', 'das', 'di', 'van', 'von'])
   const distinctive = ws.filter((w) => !particles.has(w.toLowerCase()))
   const proper = distinctive.filter((w) => /^\p{Lu}/u.test(w) && !Object.values(WORDS).some((set) => set.has(w.toLowerCase())))
-  if (ws.length <= 8 && distinctive.length >= 2 && proper.length === distinctive.length) return true
+  // Un título en mayúsculas («RESPONSABILIDAD CIVIL CRUZADA», «VIGENCIA») no es un nombre: la mitad o más de sus palabras tiene
+  // terminaciones de sustantivo o adjetivo del español, cosa rara en apellidos o marcas.
+  const titleLike = target !== 'es' && distinctive.filter((w) => SPANISH_ENDING.test(w)).length * 2 >= distinctive.length
+  if (!titleLike && ws.length <= 8 && distinctive.length >= 2 && proper.length === distinctive.length) return true
   if (source && score(text, source) > 0) return false
-  if (ws.length <= 8 && ws.every((w) => /^\p{Lu}/u.test(w))) return true
+  if (!titleLike && ws.length <= 8 && ws.every((w) => /^\p{Lu}/u.test(w))) return true
   // Códigos (al menos una cifra), sin una frase de prosa entre ellos.
-  if (/^[\p{Lu}\d_.:/ -]+$/u.test(text) && /\d/.test(text) && ws.length <= 3) return true
-  return text.length <= 20 && ws.length <= 2 && !source
+  if (!titleLike && /^[\p{Lu}\d_.:/ -]+$/u.test(text) && /\d/.test(text) && ws.length <= 3) return true
+  return text.length <= 20 && ws.length <= 2 && !source && !titleLike
 }
 
 function numericValues(text: string): string[] {
@@ -78,7 +83,7 @@ function validTags(text: string): boolean {
 /** `undefined` = aceptable; el motivo concreto se devuelve al modelo al reintentar. No certifica calidad semántica. */
 export function translationIssue(original: string, translated: string | undefined, target: TranslateLangCode): string | undefined {
   if (!translated?.trim())
-    return invariant(translationPlain(original), sourceLanguage(translationPlain(original), target))
+    return invariant(translationPlain(original), sourceLanguage(translationPlain(original), target), target)
       ? undefined
       : 'Missing or empty translation: translate this text.'
   const tags = (s: string): string[] => (s.match(TAG) ?? []).sort()
@@ -96,8 +101,21 @@ export function translationIssue(original: string, translated: string | undefine
     return `Numbers changed: preserve the original figures ${src.match(/[+-]?\d[\d.,]*/g)?.join(', ') ?? ''}.`
   const lang = sourceLanguage(src, target)
   if (src.toLowerCase() === dst.toLowerCase()) {
-    if (invariant(src, lang)) return undefined
-    if (!(score(src, target) >= 2 && !lang)) return 'This text came back untranslated: translate all its words.'
+    if (invariant(src, lang, target)) return undefined
+    // Ya está en el idioma de destino: sin señales del origen y con palabras propias solo del destino.
+    const own = words(src).filter(
+      (w) => WORDS[target].has(w) && !(Object.keys(WORDS) as TranslateLangCode[]).some((l) => l !== target && WORDS[l].has(w))
+    )
+    if (!lang && own.length >= 1) return undefined
+    // Razón social en mayúsculas, con sufijo de sociedad y a lo más una partícula del origen («COMERCIAL BRETTI Y CÍA. LTDA.»).
+    const ws = src.match(/\p{L}+/gu) ?? []
+    if (
+      /\b(?:LTDA|SPA|S\.?A|CÍA|CIA|INC|LLC|LTD|S\.?R\.?L|GMBH|E\.?I\.?R\.?L)\b\.?/u.test(src) &&
+      ws.every((w) => /^\p{Lu}+$/u.test(w)) &&
+      score(src, lang, target) <= 1
+    )
+      return undefined
+    return 'This text came back untranslated: translate all its words.'
   }
   if (lang && score(dst, lang, target) >= 2 && score(dst, lang, target) > score(dst, target, lang))
     return `This text is still in the source language (${lang}); translate it into ${target}.`

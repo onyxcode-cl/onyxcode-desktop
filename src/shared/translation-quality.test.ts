@@ -71,3 +71,27 @@ describe('validación común de traducciones', () => {
     expect(translationIssue(original, english + ' Extra coverage.'.repeat(40), 'en')).toContain('length')
   })
 })
+
+describe('textos que vuelven iguales y están bien', () => {
+  it('acepta un texto que ya estaba en el idioma de destino', () => {
+    expect(
+      translationIssue(
+        'Lloyd’s Market Association wording applies as per LMA standard',
+        'Lloyd’s Market Association wording applies as per LMA standard',
+        'en'
+      )
+    ).toBeUndefined()
+    expect(
+      translationIssue('Sanction Limitation and Exclusion Clause (LMA3100)', 'Sanction Limitation and Exclusion Clause (LMA3100)', 'en')
+    ).toBeUndefined()
+  })
+  it('acepta razones sociales en mayúsculas', () => {
+    expect(translationIssue('COMERCIAL BRETTI Y CÍA. LTDA.', 'COMERCIAL BRETTI Y CÍA. LTDA.', 'en')).toBeUndefined()
+    expect(translationIssue('8. RESPONSABILIDAD CIVIL CRUZADA', '8. RESPONSABILIDAD CIVIL CRUZADA', 'en')).toBeDefined()
+  })
+  it('sigue rechazando español devuelto sin traducir', () => {
+    const es = 'Se cubren los daños a terceros causados por conductores dependientes del asegurado.'
+    expect(translationIssue(es, es, 'en')).toMatch(/untranslated/)
+    expect(translationIssue('Siniestro', 'Siniestro', 'en')).toBeDefined()
+  })
+})
