@@ -19,31 +19,63 @@ export async function videoRequest(
 ): Promise<string | null> {
   if (!/^ses_[A-Za-z0-9]+$/.test(session)) return null
   try {
-    const res = await fetchImpl(`${connection.baseUrl}/session/${session}/message?directory=${encodeURIComponent(directory)}&limit=100`, {
-      headers: { authorization: connection.authorization },
-      redirect: 'error',
-      signal: AbortSignal.timeout(3000)
-    })
-    if (!res.ok) {
-      await res.body?.cancel()
-      return null
-    }
-    const reader = res.body?.getReader()
-    if (!reader) return null
-    const chunks: Uint8Array[] = []
-    let size = 0
-    for (;;) {
-      const next = await reader.read()
-      if (next.done) break
-      size += next.value.byteLength
-      if (size > 2 * 1024 * 1024) {
-        await reader.cancel()
+    // Las respuestas de cuadros incluyen imágenes base64. Un turno de Overdrive supera
+    // fácilmente 2 MiB aunque el pedido humano sea corto: leer por páginas, no truncarlo.
+    const messages: Array<{
+      info?: { id?: string; role?: string; sessionID?: string; time?: { created?: number } }
+      parts?: { type?: string; text?: string; synthetic?: boolean; ignored?: boolean; url?: string }[]
+    }> = []
+    const signal = AbortSignal.timeout(15000)
+    let before: string | undefined,
+      limit = 100,
+      total = 0
+    const cursors = new Set<string>()
+    for (let page = 0; page < 128; page++) {
+      const url = new URL(`${connection.baseUrl}/session/${session}/message`)
+      url.search = `directory=${encodeURIComponent(directory)}`
+      url.searchParams.set('limit', String(limit))
+      if (before) url.searchParams.set('before', before)
+      const res = await fetchImpl(url.href, {
+        headers: { authorization: connection.authorization },
+        redirect: 'error',
+        signal
+      })
+      if (!res.ok) {
+        await res.body?.cancel()
         return null
       }
-      chunks.push(next.value)
+      const reader = res.body?.getReader()
+      if (!reader) return null
+      const chunks: Uint8Array[] = []
+      let size = 0,
+        oversized = false
+      for (;;) {
+        const next = await reader.read()
+        if (next.done) break
+        size += next.value.byteLength
+        total += next.value.byteLength
+        if (size > 2 * 1024 * 1024 || total > 32 * 1024 * 1024) {
+          await reader.cancel()
+          oversized = true
+          break
+        }
+        chunks.push(next.value)
+      }
+      if (total > 32 * 1024 * 1024) return null
+      if (oversized) {
+        if (limit === 1) return null
+        limit = Math.max(1, Math.floor(limit / 2))
+        continue
+      }
+      const items: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+      if (!Array.isArray(items)) return null
+      messages.push(...items)
+      const next = res.headers.get('x-next-cursor')
+      if (!next) break
+      if (next.length > 1024 || cursors.has(next) || messages.length >= 1000 || page === 127) return null
+      cursors.add(next)
+      before = next
     }
-    const messages: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'))
-    if (!Array.isArray(messages)) return null
     const users = messages
       .map((m) => m?.info)
       .filter(
@@ -55,20 +87,20 @@ export async function videoRequest(
           typeof m.time?.created === 'number' &&
           Number.isFinite(m.time.created)
       )
-      .sort((a, b) => b.time.created - a.time.created || b.id.localeCompare(a.id))
+      .sort((a, b) => b!.time!.created! - a!.time!.created! || b!.id!.localeCompare(a!.id!))
     const request = users[0]?.id
     if (request) {
       const humanMessages = messages
-        .filter((m) => m?.info?.role === 'user' && m.info.sessionID === session)
-        .sort((a, b) => (a.info.time?.created ?? 0) - (b.info.time?.created ?? 0))
+        .filter((m) => m?.info?.role === 'user' && m.info?.sessionID === session)
+        .sort((a, b) => (a.info?.time?.created ?? 0) - (b.info?.time?.created ?? 0))
       const instructions = humanMessages
         .flatMap((m) => (Array.isArray(m.parts) ? m.parts : []))
         .filter((p) => p?.type === 'text' && !p.synthetic && !p.ignored && typeof p.text === 'string')
-        .map((p) => p.text)
+        .map((p) => p.text!)
         .join('\n')
         .slice(0, 1024 * 1024)
       const text = humanMessages
-        .filter((m) => m?.info?.role === 'user' && m.info.sessionID === session)
+        .filter((m) => m?.info?.role === 'user' && m.info?.sessionID === session)
         .flatMap((m) => (Array.isArray(m.parts) ? m.parts : []))
         .flatMap((p) => {
           if (p?.type === 'text' && !p.synthetic && !p.ignored && typeof p.text === 'string') return [p.text]

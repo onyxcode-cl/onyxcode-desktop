@@ -41,6 +41,7 @@ export function visibleFacts(text: string): string[] {
 const factKey = (s: string): string => normalized(s).replace(/[\s.,()-]/g, '')
 
 export function unsupportedData(text: string, evidence: string): boolean {
+  if (!evidence.trim()) return false
   const supplied = new Set(
     visibleFacts(evidence).flatMap((fact) => [
       factKey(fact),
@@ -82,20 +83,21 @@ export function needsMusic(request: string): boolean {
   return !last || !new RegExp('^(?:' + silent.source + ')$').test(last)
 }
 
-export function coverageWarnings(samples: readonly { segundo: number; proporcion: number }[]): string[] {
+export function coverageWarnings(samples: readonly { segundo: number; proporcion: number; inferior?: number }[]): string[] {
   const warnings: string[] = []
   let start: number | undefined,
     end = 0
   const flush = (): void => {
     if (start !== undefined && end - start > 2)
       warnings.push(
-        `${Number(start.toFixed(2))}–${Number(end.toFixed(2))} s: lienzo casi vacío; el contenido ocupa menos del 45 % del alto útil [lienzo]`
+        `${Number(start.toFixed(2))}–${Number(end.toFixed(2))} s: lienzo casi vacío en la mitad inferior; distribuye el contenido por el alto útil [lienzo]`
       )
     start = undefined
   }
   for (const sample of [...samples].sort((a, b) => a.segundo - b.segundo)) {
     if (start !== undefined && sample.segundo - end > 1.5) flush()
-    if (sample.proporcion < 0.45) {
+    // En vertical, una franja de texto arriba no se compensa con un fondo decorativo abajo.
+    if (sample.proporcion <= 0.5 || (sample.proporcion <= 0.7 && sample.inferior !== undefined && sample.inferior < 0.12)) {
       start ??= sample.segundo
       end = sample.segundo
     } else flush()

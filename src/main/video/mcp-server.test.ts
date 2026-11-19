@@ -768,3 +768,40 @@ it('los archivos humanos respaldan datos pero no pueden cambiar la indicación d
   expect(text(response)).toContain('sin pista de audio')
   expect(text(response)).not.toContain('Dato que la persona no dio')
 })
+
+it.each([null, 'msg_unknown'])('evidencia desconocida (%s) no bloquea ni publica acusaciones', async (request) => {
+  binding.session = async () => 'ses_unknown'
+  binding.request = async () => request
+  deps.render = async (job) => ({ ...(await result(job)), avisos: ['@video-text:"Av. Siempre Viva 742" (5–11 s) [#datos]'] })
+  const response = await server.invoke(binding, 'render', {
+    composicion: args.composicion,
+    formato: 'vertical',
+    duracion: 15,
+    fps: 30,
+    nombre: 'Sin acusar'
+  })
+  expect(response.isError).toBeUndefined()
+  expect(JSON.parse(text(response)).avisosSinCorregir).toEqual([])
+  expect(text(response)).not.toContain('Dato que la persona no dio')
+})
+it('Overdrive con cuadros voluminosos acepta horario/dirección y sigue bloqueando días inventados', async () => {
+  const { overdriveEngine } = await import('./fixtures/overdrive')
+  const { videoRequest } = await import('./request')
+  const { activeDocumentSession } = await import('../documents/mcp-server')
+  const connection = { baseUrl: 'http://127.0.0.1:1', authorization: 'test' }
+  const fetcher = overdriveEngine('ses_overdriveRender', root)
+  binding.session = async () => activeDocumentSession(connection, root, fetcher)
+  binding.request = async (_root, session) => videoRequest(connection, root, session, fetcher)
+  let visible = 'Av. Siempre Viva 742. Abrimos de 8:00 a 20:00'
+  deps.render = async (job) => ({
+    ...(await result(job)),
+    audio: { codec: 'aac', duration: 15 },
+    avisos: ['@video-text:' + JSON.stringify(visible) + ' (5–11 s) [#datos]']
+  })
+  const render = { composicion: args.composicion, formato: 'vertical', duracion: 15, fps: 30, nombre: 'Cafetería' }
+  expect((await server.invoke(binding, 'render', render)).isError).toBeUndefined()
+  visible = 'Todos los días de 8:00 a 20:00'
+  const invented = await server.invoke(binding, 'render', render)
+  expect(invented.isError).toBe(true)
+  expect(text(invented)).toContain('Dato que la persona no dio')
+})

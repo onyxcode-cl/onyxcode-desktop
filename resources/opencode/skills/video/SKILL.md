@@ -79,6 +79,8 @@ El detalle y los errores de la herramienta están en `references/formato.md`.
 
 ## Movimiento real: usa las piezas
 
+**Si el pedido trae horario, apertura o dirección, usa `reloj`, `cartelAbierto` y `pinMapa` para esos datos. Si trae comida o bebida, haz actuar al producto con `dorar`, `vapor` o `servir` en una escena propia, no de fondo.**
+
 **Receta obligatoria por escena:** usa `escenaFoto` para cámara con movimiento continuo durante toda la escena, una pieza que cambie el estado del producto y `transformarEn` para entrada y salida con causa. Cierra con `escenaCierre`. Escribe animaciones a mano solo para lo que no cubra una pieza; los detalles están en `references/movimiento.md`.
 
 Carga después de GSAP `<script src="assets/vendor/lazunox-piezas.js"></script>`. La app sirve la biblioteca con licencia MIT, sin red; no la copies ni la bajes. Usa `const P = LazunoxPiezas`. Todas reciben `(tl, elementoOSelector, opciones)` y devuelven el elemento. `inicio` es un segundo absoluto (por defecto 0); `duracion` es positiva. Nunca crean otra línea de tiempo ni la reproducen.
@@ -155,17 +157,17 @@ Para comida, un local o un producto real, busca 2–3 fotos del sujeto antes de 
 
 ## Ejemplo completo: 15 s con piezas
 
-Funciona tal cual con figuras originales, sin fotos ni audio. Para un pedido con fotos, cambia las figuras `data-foto` por `<img data-foto src="assets/fotos/pan.jpg" alt="Pan">` y prepara `fotos` con la herramienta. En una promo agrega la pista en `video_render`. Aquí el pan se dora, su corteza revela la bolsa, la bolsa se sirve y se sella, y abre el cierre.
+Funciona tal cual con figuras originales, sin fotos ni audio. Para un pedido con fotos, cambia las figuras `data-foto` por `<img data-foto src="assets/fotos/pan.jpg" alt="Pan">` y prepara `fotos` con la herramienta. En una promo agrega la pista en `video_render`. Ejemplo para una panadería que anuncia apertura, horario de 8 a 20 y dirección Av. Siempre Viva 742: el pan se dora en su escena propia; después actúan el cartel, el reloj y el pin. Usa esos datos solo si vienen en el pedido.
 
 ```html
 <!doctype html><html lang="es"><head><meta charset="utf-8">
 <style>
 *{box-sizing:border-box}html,body{margin:0;width:1080px;height:1920px;overflow:hidden}
 #main{position:relative;width:1080px;height:1920px;overflow:hidden;background:#183e35}
-.clip{position:absolute;inset:0}.producto{position:absolute;left:20%;top:27%;width:60%;height:22%}
+.clip{position:absolute;inset:0}.producto{position:absolute;left:20%;top:28%;width:60%;height:34%}
 #pan{border-radius:48% 48% 20% 20%;background:radial-gradient(ellipse at 40% 30%,#ffdf9b,#b97736);box-shadow:0 35px 30px #0004}
 #pan span{position:absolute;top:22%;left:22%;width:56%;height:40%;border-top:18px solid #ffe6ac;border-bottom:18px solid #ffe6ac;border-radius:50%}
-#bolsa{left:28%;width:44%;height:24%;top:25%;background:linear-gradient(90deg,#b78a56,#d9b980 75%,#a67440);box-shadow:20px 30px 30px #0003}
+#cartel{position:absolute;left:12%;top:18%;width:76%;height:18%}#hora{position:absolute;left:26%;top:38%;width:48%;height:27%}#mapa{position:absolute;left:60%;top:46%;width:31%;height:18%}
 </style></head><body>
 <div id="main" data-composition-id="main" data-start="0" data-width="1080" data-height="1920" data-duration="15" data-fps="30">
 <section id="horno" class="clip" data-start="0" data-duration="5.5" style="z-index:1">
@@ -174,9 +176,9 @@ Funciona tal cual con figuras originales, sin fotos ni audio. Para un pedido con
 </section>
 <section id="mesa" class="clip" data-start="5.1" data-duration="5.5" style="z-index:2">
 <svg data-foto viewBox="0 0 1080 1920"><rect width="1080" height="1920" fill="#9b592e"/><path d="M0 1400Q540 1150 1080 1400v520H0" fill="#713d25"/></svg>
-<div id="bolsa" class="producto"></div>
+<div id="cartel"></div><div id="hora"></div>
 </section>
-<section id="cierre" class="clip" data-start="10.2" data-duration="4.8" style="z-index:3"></section>
+<section id="cierre" class="clip" data-start="10.2" data-duration="4.8" style="z-index:3"><div id="mapa"></div></section>
 </div>
 <script src="assets/vendor/gsap.min.js"></script>
 <script src="assets/vendor/lazunox-piezas.js"></script>
@@ -186,11 +188,12 @@ P.escenaFoto(tl,'#horno',{titulo:'Pan recién hecho',rotulo:'PANADERÍA',duracio
 P.dorar(tl,'#pan',{inicio:0,duracion:3.8});
 P.vapor(tl,'#pan',{inicio:1.5,duracion:3.8});
 P.transformarEn(tl,'#pan',{inicio:4.7,duracion:.8,siguiente:'#mesa',color:'#9b592e'});
-P.escenaFoto(tl,'#mesa',{inicio:5.1,duracion:5.5,titulo:'Listo para compartir',rotulo:'DEL HORNO A TU MESA'});
-P.servir(tl,'#bolsa',{inicio:5.1,duracion:1});
-P.sellar(tl,'#bolsa',{inicio:6.3,duracion:2.8});
-P.transformarEn(tl,'#bolsa',{inicio:9.8,duracion:.8,siguiente:'#cierre',color:'#183e35'});
-P.escenaCierre(tl,'#cierre',{inicio:10.2,duracion:4.8,marca:'Tu panadería',dato:'Pan para compartir',llamada:'Ven a probarlo'});
+P.escenaFoto(tl,'#mesa',{inicio:5.1,duracion:5.5,titulo:'',rotulo:'DE 8 A 20'});
+P.cartelAbierto(tl,'#cartel',{inicio:5.6,duracion:2});
+P.reloj(tl,'#hora',{inicio:6,duracion:3.5,desde:8,hasta:20});
+P.transformarEn(tl,'#cartel',{inicio:9.8,duracion:.8,siguiente:'#cierre',color:'#183e35'});
+P.escenaCierre(tl,'#cierre',{inicio:10.2,duracion:4.8,marca:'Tu panadería',dato:'Av. Siempre Viva 742',llamada:'Ven a probarlo'});
+P.pinMapa(tl,'#mapa',{inicio:10.8,duracion:3});
 window.__timelines={main:tl};
 </script></body></html>
 ```

@@ -213,7 +213,7 @@ async function main() {
       sheetFrames.push(file)
     }
     // La geometría se revisa en todos los instantes; el informe resume hasta 256 coberturas.
-    if (coverageTimes.has(time)) cobertura.push({ segundo: time, proporcion: review.coverage })
+    if (coverageTimes.has(time)) cobertura.push({ segundo: time, proporcion: review.coverage, inferior: width < height ? review.lowerCoverage : undefined })
     // Los textos DOM pueden estar detrás de una cortina o un clip-path: no son prueba de píxeles visibles.
     await page.screenshot({ path: join(work, `audit-${String(checkTimes.indexOf(time)).padStart(4, '0')}.png`), type: 'png', clip: { x: 0, y: 0, width, height, scale: 16 / width } })
   }

@@ -388,3 +388,25 @@ it('Overdrive Windows ata video al host y recibe solo URL/token del proxy; al pa
   await m.stopAll()
   expect(videoState.revoked).toEqual(['real-video-test'])
 })
+
+it('la atadura real de Overdrive recupera la evidencia paginada desde el directorio del motor', async () => {
+  const { overdriveEngine, overdriveRequest } = await import('../video/fixtures/overdrive')
+  const { videoEvidence } = await import('../video/request')
+  videoState.enabled = true
+  seed()
+  nextPaths.value = { map: { kind: 'identity' }, directory: '/caja-del-motor' }
+  const m = mk({ tasksWin: true, winBackend })
+  await m.start(A)
+  const original = globalThis.fetch
+  globalThis.fetch = overdriveEngine('ses_overdriveBinding', '/caja-del-motor')
+  try {
+    const binding = videoState.binding!
+    expect(await binding.session!(A)).toBe('ses_overdriveBinding')
+    const request = await binding.request!(A, 'ses_overdriveBinding', false)
+    expect(request).toBe('msg_human')
+    expect(videoEvidence('ses_overdriveBinding', request!)).toBe(overdriveRequest)
+  } finally {
+    globalThis.fetch = original
+    await m.stopAll()
+  }
+})

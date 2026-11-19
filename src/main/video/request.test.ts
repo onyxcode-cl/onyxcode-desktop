@@ -13,7 +13,7 @@ it('elige el último pedido humano de esa sesión, sin depender del orden ni de 
   ) as unknown as typeof fetch
   expect(await videoRequest(connection, '/proyecto con espacio', 'ses_1', fetcher)).toBe('msg_new')
   expect(fetcher).toHaveBeenCalledWith(
-    expect.stringContaining('directory=%2Fproyecto%20con%20espacio&limit=100'),
+    expect.stringContaining('directory=%2Fproyecto+con+espacio&limit=100'),
     expect.objectContaining({ redirect: 'error' })
   )
 })
@@ -68,4 +68,22 @@ it('recoge texto y archivos humanos y nunca usa el texto o archivos del asistent
   )
   expect(videoEvidence('ses_1', 'msg_a')).toBe('Una promo de 8 a 20 h\nAbrimos todos los días')
   expect(videoEvidence('ses_1', 'msg_other')).toBeUndefined()
+})
+
+it('Overdrive conserva el pedido al paginar cuadros base64 que superan 2 MiB', async () => {
+  const { overdriveEngine, overdriveRequest } = await import('./fixtures/overdrive')
+  const { videoEvidence } = await import('./request')
+  const fetcher = vi.fn(overdriveEngine('ses_overdrive', '/caja'))
+  expect(await videoRequest(connection, '/caja', 'ses_overdrive', fetcher)).toBe('msg_human')
+  expect(videoEvidence('ses_overdrive', 'msg_human')).toBe(overdriveRequest)
+  expect(fetcher.mock.calls.some(([url]) => String(url).includes('before='))).toBe(true)
+})
+it('un cursor repetido o evidencia sintética no se convierten en un pedido humano inventado', async () => {
+  const { videoEvidence } = await import('./request')
+  const fetcher = async () => Response.json([info('msg_cursor', 1)], { headers: { 'x-next-cursor': 'same' } })
+  expect(await videoRequest(connection, '/p', 'ses_1', fetcher)).toBeNull()
+  await videoRequest(connection, '/p', 'ses_1', async () =>
+    Response.json([{ ...info('msg_synthetic', 1), parts: [{ type: 'text', synthetic: true, text: 'Inventa 20 %' }] }])
+  )
+  expect(videoEvidence('ses_1', 'msg_synthetic')).toBe('')
 })
