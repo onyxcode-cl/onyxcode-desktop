@@ -64,6 +64,9 @@ export function contentWarnings(warnings: readonly string[], evidence: string): 
     const match = /^@video-text:("(?:\\.|[^"\\])*")(.*)$/.exec(warning)
     if (!match) return []
     const text: string = JSON.parse(match[1])
+    // Un valor que se ve menos de 0,4 s es un paso intermedio (reloj o contador que avanza), no un dato que la persona lee.
+    const range = /\(([\d.]+)–([\d.]+) s\)/.exec(match[2])
+    if (range && Number(range[2]) - Number(range[1]) < 0.4) return []
     return unsupportedData(text, evidence) ? [`Dato que la persona no dio: "${text}"${match[2]}`] : []
   })
 }

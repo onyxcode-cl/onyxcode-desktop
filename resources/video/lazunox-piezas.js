@@ -118,11 +118,12 @@
     const node = box(target), [at, d] = time(o, 1.2);
     const face = child(node, 'cartel', 'div', `position:absolute;inset:0;border:5px solid currentColor;border-radius:18px;display:grid;place-items:center;background:${o.fondo ?? '#eab361'};color:${o.tinta ?? '#183e35'};font:bold ${size(node).w * .13}px Arial;box-shadow:0 18px 36px #0003;transform-origin:50% 0%`);
     const front = child(face, 'cerrado', 'span', 'grid-area:1/1', o.antes ?? 'CERRADO');
-    const back = child(face, 'abierto', 'span', 'grid-area:1/1;opacity:0', o.despues ?? 'ABIERTO');
+    const back = child(face, 'abierto', 'span', 'grid-area:1/1;opacity:0;visibility:hidden', o.despues ?? 'ABIERTO');
     tween(tl, face, { scaleY: 1 }, { scaleY: .025 }, at, d * .45, 'power3.in');
     tl.to(face, { scaleY: 1, duration: d * .55, ease: 'back.out(1.15)' }, at + d * .45);
-    tween(tl, front, { opacity: 1 }, { opacity: 0 }, at + d * .44, d * .02, 'none');
-    tween(tl, back, { opacity: 0 }, { opacity: 1 }, at + d * .44, d * .02, 'none');
+    // autoAlpha deja la cara oculta con visibility:hidden: la revisión no la cuenta como texto que tapa a la otra.
+    tween(tl, front, { autoAlpha: 1 }, { autoAlpha: 0 }, at + d * .44, d * .02, 'none');
+    tween(tl, back, { autoAlpha: 0 }, { autoAlpha: 1 }, at + d * .44, d * .02, 'none');
     return node;
   }
   const number = (tl, node, from, to, at, d, format) => {

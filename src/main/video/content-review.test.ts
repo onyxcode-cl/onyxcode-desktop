@@ -83,3 +83,10 @@ describe('seriousWarning y la revisión oficial', () => {
     expect(seriousWarning('10.6 s: MP4 final: el texto "Ven" se sale del área segura del lienzo [#fin]')).toBe(true)
   })
 })
+
+describe('datos que pasan de largo', () => {
+  it('ignora valores intermedios de un reloj y conserva los que se leen', () => {
+    const w = contentWarnings(['@video-text:"9:07" (4.3–4.3 s) [#reloj]', '@video-text:"Todos los días" (2–5 s) [#t]'], 'promo de cafetería')
+    expect(w).toEqual(['Dato que la persona no dio: "Todos los días" (2–5 s) [#t]'])
+  })
+})
