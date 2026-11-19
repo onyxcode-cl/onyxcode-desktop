@@ -9,6 +9,10 @@ import { asegurarPiezasVideo, installVideo, type VideoDeps } from '../../src/mai
 import { appRuntimeBins, installRuntimes, runtimesStatus, type RuntimeDeps } from '../../src/main/runtimes/runtime-install'
 import { parseRuntimePin } from '../../src/main/runtimes/runtime-pin'
 import { parseVideoPin } from '../../src/main/video/video-pin'
+import { bakerySample } from '../../src/main/video/fixtures/piezas'
+import { piecesSmoke } from './piezas-smoke'
+import { piecesState } from './piezas-state.mjs'
+import { pieceNames, pieceSample } from '../../src/main/video/fixtures/piezas'
 import { qualityComposition } from '../../src/main/video/fixtures/quality'
 import { parseRenderError } from '../../src/main/video/render-errors'
 import { readVideoWarnings } from '../../src/main/video/review-store'
@@ -80,7 +84,8 @@ async function main(): Promise<void> {
   if (compositionProject) {
     for (const name of ['index.html', 'compositions', 'assets'])
       await cp(join(compositionProject, name), join(folder, 'promo', name), { recursive: true })
-  } else await cp(join(project, 'hyperframes/15-vertical/index.html'), join(folder, 'promo/index.html'))
+  } else if (process.argv.includes('--pieces-suite')) await writeFile(join(folder, 'promo/index.html'), bakerySample())
+  else await cp(join(project, 'hyperframes/15-vertical/index.html'), join(folder, 'promo/index.html'))
   const worker = join(resources, 'video/render-worker.mjs')
   const children = new Set<ReturnType<typeof spawn>>()
   const ownGroups: number[] = []
@@ -281,6 +286,59 @@ async function main(): Promise<void> {
         for (const checked of [second, clean])
           await cp(String(checked.text.ruta), join(evidence, String(checked.text.ruta).split(/[\\/]/).at(-1)!))
       }
+      report.ok = true
+      return
+    }
+    if (process.argv.includes('--pieces-suite')) {
+      const evidence = arg('--evidence-dir')
+      if (!evidence) throw Error('--evidence-dir obligatorio para las piezas')
+      const ready = asegurarPiezasVideo(deps)
+      if (ready.state !== 'ready') throw Error('Faltan piezas')
+      report.estadosPiezas = await piecesState(
+        ready.paths,
+        join(work, 'piezas-profile'),
+        join(resources, 'video/lazunox-piezas.js'),
+        pieceNames.map((name) => [name, pieceSample(name)])
+      )
+      report.pieces = await piecesSmoke(
+        async (name, args) => {
+          const out = await call(name, args)
+          if (!out.text) throw Error('Respuesta sin resultado')
+          return { text: out.text }
+        },
+        folder,
+        evidence,
+        ready.paths.ffmpeg,
+        ready.paths.ffprobe,
+        arg('--only-sample')
+      )
+      if (!arg('--only-sample') || ['videos', 'ejemplo'].includes(arg('--only-sample')!)) {
+        const skill = readFileSync(join(resources, 'opencode/skills/video/SKILL.md'), 'utf8')
+        const example = skill.match(/```html\n([\s\S]*?)\n```/)?.[1]
+        if (!example) throw Error('La skill no tiene ejemplo completo')
+        await mkdir(join(folder, 'ejemplo-skill'))
+        await writeFile(join(folder, 'ejemplo-skill/index.html'), example)
+        const checked = await call('cuadros', {
+          composicion: 'ejemplo-skill/index.html',
+          formato: 'vertical',
+          segundos: [0, 5.3, 10.4, 14.8]
+        })
+        report.ejemploSkill = checked
+        await cp(String(checked.text!.hojaContactos), join(evidence, 'ejemplo-skill-hoja.png'))
+        await writeFile(join(evidence, 'ejemplo-skill.html'), example)
+      }
+      report.temporaryRendersLeft = await readdir(join(userData, 'video-render-tmp'))
+      report.childrenLeft = children.size
+      report.ownedDirectPidsLeft = ownPids.filter((pid) => {
+        try {
+          process.kill(pid, 0)
+          return true
+        } catch {
+          return false
+        }
+      })
+      if (children.size || (report.temporaryRendersLeft as string[]).length || (report.ownedDirectPidsLeft as number[]).length)
+        throw Error('Quedan procesos o temporales propios')
       report.ok = true
       return
     }
