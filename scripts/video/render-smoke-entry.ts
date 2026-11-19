@@ -1,5 +1,5 @@
 import { mkdtemp, mkdir, writeFile, cp, realpath, readdir, rm } from 'node:fs/promises'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -11,6 +11,8 @@ import { parseRuntimePin } from '../../src/main/runtimes/runtime-pin'
 import { parseVideoPin } from '../../src/main/video/video-pin'
 import { qualityComposition } from '../../src/main/video/fixtures/quality'
 import { parseRenderError } from '../../src/main/video/render-errors'
+import { readVideoWarnings } from '../../src/main/video/review-store'
+import { seriousWarning } from '../../src/main/video/content-review'
 import { VideoMcpServer } from '../../src/main/video/mcp-server'
 import { createRenderProcess, renderEnvironment, type RenderProcess } from '../../src/main/video/render-process'
 
@@ -177,7 +179,7 @@ async function main(): Promise<void> {
     window.__hf = window.__hf || {}; window.__hf.buildReady = {network:probe};
   </script>`
   )
-  const { token, port } = await server.clientFor({ folder })
+  const { token, port } = await server.clientFor({ folder, session: async () => 'ses_smoke', request: async () => arg('--request') ?? '' })
   const call = async (name: string, args: Record<string, unknown>, expectedError?: string) => {
     const t0 = performance.now()
     const response = await fetch(`http://127.0.0.1:${port}/mcp`, {
@@ -213,18 +215,92 @@ async function main(): Promise<void> {
     diagnosticOnly: diagnostic
   }
   try {
+    if (arg('--review-projects')) {
+      const reviews: Record<string, unknown> = {}
+      for (const name of (await readdir(arg('--review-projects')!)).sort()) {
+        const source = join(arg('--review-projects')!, name)
+        if (!existsSync(join(source, 'index.html'))) continue
+        const target = join(folder, name)
+        await mkdir(target)
+        for (const entry of ['index.html', 'assets', 'compositions'])
+          if (existsSync(join(source, entry))) await cp(join(source, entry), join(target, entry), { recursive: true })
+        reviews[name] = await call('cuadros', { composicion: `${name}/index.html`, formato: 'vertical', segundos: [1, 6, 10] })
+      }
+      report.projectReviews = reviews
+      report.ok = true
+      return
+    }
+    if (arg('--review-html')) {
+      await writeFile(join(folder, 'promo/index.html'), readFileSync(arg('--review-html')!, 'utf8'))
+      report.archivedReview = await call('cuadros', { composicion: 'promo/index.html', formato: 'vertical', segundos: [1, 6, 10] })
+      report.ok = true
+      return
+    }
+    if (arg('--calibrate-root')) {
+      const reviews: Record<string, unknown> = {}
+      for (const kind of ['panaderia', 'cafeteria', 'calculadora']) {
+        const target = join(folder, kind)
+        await mkdir(target)
+        for (const name of ['index.html', 'compositions', 'assets'])
+          await cp(join(arg('--calibrate-root')!, kind, name), join(target, name), { recursive: true })
+        reviews[kind] = await call('cuadros', {
+          composicion: `${kind}/index.html`,
+          formato: kind === 'calculadora' ? 'horizontal' : 'vertical',
+          segundos: [1, 7, 13]
+        })
+      }
+      report.calibration = reviews
+      report.ok = true
+      return
+    }
+    if (process.argv.includes('--quality-gate')) {
+      for (const kind of ['overflow', 'clean', 'data'] as const) {
+        await mkdir(join(folder, kind))
+        await writeFile(
+          join(folder, kind, 'index.html'),
+          qualityComposition(kind === 'data' ? 'clean' : kind).replace(
+            'Contenido claro',
+            kind === 'data' ? 'Todos los días' : 'Contenido claro'
+          )
+        )
+      }
+      const args = (kind: string) => ({ composicion: `${kind}/index.html`, formato: 'vertical', duracion: 9, fps: 30, nombre: kind })
+      report.blocked = await call('render', args('overflow'), 'Corrige y vuelve a llamar a video_render')
+      if ((await readdir(folder)).includes('overflow.mp4')) throw Error('El primer intento publicó el MP4')
+      const second = await call('render', args('overflow'))
+      if (!(second.text.avisosSinCorregir as string[]).length) throw Error('Falta nota de avisos pendientes')
+      if (!(await readVideoWarnings(String(second.text.ruta))).length) throw Error('La nota no está en el registro privado')
+      const clean = await call('render', args('clean'))
+      if ((clean.text.avisos as string[]).some(seriousWarning)) throw Error('Falso positivo en composición limpia')
+      report.published = second
+      report.clean = clean
+      report.data = await call('render', args('data'), 'Dato que la persona no dio')
+      const evidence = arg('--evidence-dir')
+      if (evidence) {
+        await mkdir(evidence, { recursive: true })
+        for (const checked of [second, clean])
+          await cp(String(checked.text.ruta), join(evidence, String(checked.text.ruta).split(/[\\/]/).at(-1)!))
+      }
+      report.ok = true
+      return
+    }
     if (process.argv.includes('--quality-step10')) {
-      // Un hueco corto fuera de los segundos solicitados; repetir no debe ocultarlo.
+      // Un hueco de más de un segundo fuera de las muestras; repetir conserva la nota.
       const gap = qualityComposition('clean')
         .replace(
           '</div><script',
           '<div id="cover" style="position:absolute;inset:0;background:#18251d;z-index:99;opacity:0"></div></div><script'
         )
-        .replace('window.__timelines=', "tl.set('#cover',{opacity:1},5.3);tl.set('#cover',{opacity:0},5.4);window.__timelines=")
+        .replace('window.__timelines=', "tl.set('#cover',{opacity:1},5.3);tl.set('#cover',{opacity:0},6.6);window.__timelines=")
       await mkdir(join(folder, 'paso10'))
       await writeFile(join(folder, 'paso10/index.html'), gap)
       const first = await call('cuadros', { composicion: 'paso10/index.html', formato: 'vertical', segundos: [0, 2, 7] })
       const second = await call('cuadros', { composicion: 'paso10/index.html', formato: 'vertical', segundos: [1, 3, 8] })
+      await call(
+        'render',
+        { composicion: 'paso10/index.html', formato: 'vertical', duracion: 9, fps: 30, nombre: 'hueco-persistente' },
+        'Corrige y vuelve a llamar a video_render'
+      )
       const final = await call('render', {
         composicion: 'paso10/index.html',
         formato: 'vertical',
@@ -538,6 +614,21 @@ async function main(): Promise<void> {
   } finally {
     await server.stop()
     await new Promise<void>((done) => canary.close(() => done()))
+    report.ownedDirectPidsLeft = ownPids.filter((pid) => {
+      try {
+        process.kill(pid, 0)
+        return true
+      } catch {
+        return false
+      }
+    })
+    report.childrenLeft = children.size
+    report.temporaryRendersLeft = await readdir(join(userData, 'video-render-tmp')).catch(() => [])
+    if ((report.ownedDirectPidsLeft as number[]).length || children.size || (report.temporaryRendersLeft as string[]).length) {
+      report.ok = false
+      report.cleanupError = 'Quedan procesos o temporales propios'
+      process.exitCode = 1
+    }
     const reportFile = arg('--report') ?? join(work, 'report.json')
     await writeFile(reportFile, JSON.stringify(report, null, 2))
     console.log(JSON.stringify(report, null, 2))

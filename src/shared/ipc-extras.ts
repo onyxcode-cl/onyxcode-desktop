@@ -130,6 +130,7 @@ export type ChatDocOpenResult = { ok: true; bytes?: number } | { ok: false; reas
 export type ChatFileKind = 'image' | 'pdf' | 'office' | 'html' | 'markdown' | 'text' | 'code' | 'other' | 'blocked'
 
 export interface VideoFilePreview {
+  warnings?: string[]
   duration: number
   poster?: string
 }

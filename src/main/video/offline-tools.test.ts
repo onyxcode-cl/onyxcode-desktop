@@ -53,8 +53,21 @@ it('el filtro recorta, retrasa, cambia volumen y fundidos, mezcla y rellena hast
 it('los avisos de MP4 y texto tapado preceden al lint aunque haya más de 80 hallazgos', () => {
   const warnings = groupWarnings([
     ...Array.from({ length: 100 }, (_, i) => ({ message: `Revisión oficial: estructura ${i}` })),
-    { time: 5.3, message: 'MP4 final: cuadro casi vacío' },
-    { time: 5.4, message: 'el texto queda tapado' }
+    ...Array.from({ length: 7 }, (_, i) => ({ time: 5.3 + i / 4, message: 'MP4 final: cuadro casi vacío' })),
+    ...Array.from({ length: 7 }, (_, i) => ({ time: 5.4 + i / 4, message: 'el texto queda tapado' }))
   ])
-  expect(warnings.slice(0, 2)).toEqual(['5.3 s: MP4 final: cuadro casi vacío', '5.4 s: el texto queda tapado'])
+  expect(warnings.slice(0, 2)).toEqual(['5.3–6.8 s: MP4 final: cuadro casi vacío', '5.4–6.9 s: el texto queda tapado'])
+})
+
+it('ignora entradas y salidas breves, no une episodios y conserva errores continuos de más de un segundo', () => {
+  const samples = (start: number, count: number) =>
+    Array.from({ length: count }, (_, i) => ({ time: start + i / 4, selector: '#titulo', message: 'el texto se sale de su caja' }))
+  expect(groupWarnings([...samples(0, 3), ...samples(4, 3)])).toEqual([])
+  expect(groupWarnings(samples(0.75, 7))).toEqual(['0.75–2.25 s: el texto se sale de su caja [#titulo]'])
+  expect(
+    groupWarnings([
+      { time: 5.3, message: 'MP4 final: cuadro casi vacío entre 5.30 y 5.40 s (poca variación de color)' },
+      { time: 8, message: 'MP4 final: cuadro casi vacío entre 8.00 y 10.00 s (poca variación de color)' }
+    ])
+  ).toEqual(['MP4 final: cuadro casi vacío entre 8.00 y 10.00 s (poca variación de color)'])
 })

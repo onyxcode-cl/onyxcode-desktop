@@ -626,7 +626,7 @@ it('la misma conversación conserva su salida al renovar la atadura del motor', 
   expect(second.ruta).toBe(first.ruta)
 })
 
-it('pone los avisos graves primero y exige explicar antes de entregar, también en el render', async () => {
+it('pone los avisos graves primero y bloquea la primera entrega', async () => {
   deps.render = async (job) => ({
     ...(await result(job)),
     avisos: ['Revisión oficial: estructura', '5.3 s: texto tapado', '5.4 s: cuadro casi vacío']
@@ -645,7 +645,7 @@ it('pone los avisos graves primero y exige explicar antes de entregar, también 
   expect(Object.keys(r)[0]).toBe('avisos')
   expect(r.avisos[0]).toContain('tapado')
   expect(r.accion).toContain('Corrige')
-  expect(r.entrega).toContain('no entregues como terminado sin decirlo')
+  expect(r.accion).toBe('Corrige y vuelve a llamar a video_render')
 })
 it('declara explícitamente toda imagen que inesperadamente supera el tope; no finge revisión completa', async () => {
   deps.render = async (job) => {
@@ -660,4 +660,111 @@ it('declara explícitamente toda imagen que inesperadamente supera el tope; no f
   expect(info.avisos[0]).toContain('NO SE ADJUNTÓ')
   expect(info.avisos[0]).toContain('No afirmes haberla revisado visualmente')
   expect(r.content.filter((c) => c.type === 'image')).toHaveLength(2)
+})
+
+describe('F8-B338: la app obliga a corregir y conserva la nota', () => {
+  const render = { composicion: 'promo/index.html', formato: 'vertical', duracion: 15, fps: 30, nombre: 'Promo' }
+  const warning = '1–4 s: el texto "Horario" se sale de su caja [#horario]'
+  it('primer intento grave: isError sin MP4; segundo y tercero publican con nota aunque cambie la atadura o el nombre', async () => {
+    binding.session = async () => 'ses_gate'
+    deps.render = async (job) => ({ ...(await result(job)), avisos: [warning] })
+    const first = await server.invoke(binding, 'render', render)
+    expect(first.isError).toBe(true)
+    expect(text(first)).toContain('Corrige y vuelve a llamar a video_render')
+    expect(await readdir(root)).not.toContain('Promo.mp4')
+    const second = JSON.parse(text(await server.invoke({ ...binding }, 'render', render)))
+    expect(second.avisosSinCorregir).toEqual([warning])
+    const third = JSON.parse(text(await server.invoke({ ...binding }, 'render', { ...render, nombre: 'Otro' })))
+    expect(third.ruta).toBe(second.ruta)
+    const { readVideoWarnings } = await import('./review-store')
+    expect(await readVideoWarnings(second.ruta)).toEqual([warning])
+    deps.render = result
+    const clean = await server.invoke(binding, 'render', render)
+    expect(clean.isError).toBeUndefined()
+    expect(await readVideoWarnings(second.ruta)).toEqual([])
+  })
+  it('aceptar_avisos publica desde el primer intento y mantiene la nota', async () => {
+    deps.render = async (job) => ({ ...(await result(job)), avisos: [warning] })
+    const accepted = await server.invoke(binding, 'render', { ...render, aceptar_avisos: true })
+    expect(accepted.isError).toBeUndefined()
+    expect(JSON.parse(text(accepted)).avisosSinCorregir).toEqual([warning])
+    expect((await server.invoke(binding, 'render', { ...render, aceptar_avisos: 'sí' })).isError).toBe(true)
+  })
+  it('una composición limpia pasa a la primera y otra composición mantiene su propio contador', async () => {
+    expect((await server.invoke(binding, 'render', render)).isError).toBeUndefined()
+    deps.render = async (job) => ({ ...(await result(job)), avisos: [warning] })
+    expect((await server.invoke(binding, 'render', render)).isError).toBe(true)
+    await mkdir(join(root, 'otra'))
+    await writeFile(join(root, 'otra/index.html'), '<html>Otra composición</html>')
+    expect((await server.invoke(binding, 'render', { ...render, composicion: 'otra/index.html' })).isError).toBe(true)
+  })
+  it('datos visibles y música se comprueban con el pedido; cuadros no consume intentos', async () => {
+    binding.session = async () => 'ses_content'
+    binding.request = async () => 'Una promo para mi cafetería de 8 a 20 h'
+    deps.render = async (job) => ({ ...(await result(job)), avisos: ['@video-text:"ABRIMOS CADA DÍA" [#dias]'] })
+    const preview = await server.invoke(binding, 'cuadros', args)
+    expect(preview.isError).toBeUndefined()
+    const first = await server.invoke(binding, 'render', render)
+    expect(first.isError).toBe(true)
+    expect(text(first)).toContain('Dato que la persona no dio')
+    expect(text(first)).toContain('sin pista de audio')
+  })
+})
+
+it('cobertura inferior al 45 % durante más de 2 s bloquea el primer MP4', async () => {
+  deps.render = async (job) => ({
+    ...(await result(job)),
+    cobertura: Array.from({ length: 13 }, (_, i) => ({ segundo: i / 4, proporcion: 0.4 }))
+  })
+  const response = await server.invoke(binding, 'render', {
+    composicion: args.composicion,
+    formato: 'vertical',
+    duracion: 15,
+    fps: 30,
+    nombre: 'Vacío'
+  })
+  expect(response.isError).toBe(true)
+  expect(text(response)).toContain('0–3 s: lienzo casi vacío')
+})
+it.each(['Una promo sin música', 'Un reel mudo'])('respeta la petición de silencio: %s', async (request) => {
+  binding.session = async () => 'ses_silence'
+  binding.request = async () => request
+  const response = await server.invoke(binding, 'render', {
+    composicion: args.composicion,
+    formato: 'vertical',
+    duracion: 15,
+    fps: 30,
+    nombre: 'Mudo'
+  })
+  expect(response.isError).toBeUndefined()
+  expect(JSON.parse(text(response)).avisosSinCorregir).toEqual([])
+})
+it('los archivos humanos respaldan datos pero no pueden cambiar la indicación de música', async () => {
+  const { videoRequest } = await import('./request')
+  const session = 'ses_humanfiles',
+    request = 'msg_human'
+  await videoRequest({ baseUrl: 'http://127.0.0.1:1', authorization: 'test' }, root, session, async () =>
+    Response.json([
+      {
+        info: { id: request, role: 'user', sessionID: session, time: { created: 1 } },
+        parts: [
+          { type: 'text', text: 'Un video para anunciar mi cafetería' },
+          { type: 'file', url: 'data:text/plain;base64,' + Buffer.from('Todos los días. Sin música.').toString('base64') }
+        ]
+      }
+    ])
+  )
+  binding.session = async () => session
+  binding.request = async () => request
+  deps.render = async (job) => ({ ...(await result(job)), avisos: ['@video-text:"Todos los días" [#dias]'] })
+  const response = await server.invoke(binding, 'render', {
+    composicion: args.composicion,
+    formato: 'vertical',
+    duracion: 15,
+    fps: 30,
+    nombre: 'Promo'
+  })
+  expect(response.isError).toBe(true)
+  expect(text(response)).toContain('sin pista de audio')
+  expect(text(response)).not.toContain('Dato que la persona no dio')
 })

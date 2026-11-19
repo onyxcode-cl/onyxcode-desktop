@@ -8,6 +8,15 @@ export function inspectFrame({ width, height }) {
       const s = getComputedStyle(p)
       if (s.display === 'none' || ['hidden', 'collapse'].includes(s.visibility)) return false
       opacity *= Number(s.opacity || '1')
+      const inset = s.clipPath?.match(/^inset\(([^)]+)\)/)
+      if (inset) {
+        const values = inset[1].split(/\s+round\s+/)[0].trim().split(/\s+/)
+        const four = [values[0], values[1] ?? values[0], values[2] ?? values[0], values[3] ?? values[1] ?? values[0]]
+        const box = p.getBoundingClientRect()
+        const n = (value, length) => parseFloat(value) * (value.endsWith('%') ? length / 100 : 1)
+        if (n(four[0], box.height) + n(four[2], box.height) >= box.height - 0.5 || n(four[1], box.width) + n(four[3], box.width) >= box.width - 0.5) return false
+      }
+      if (/^circle\(0(?:px|%)(?:\s|\))/.test(s.clipPath ?? '')) return false
     }
     const r = el.getBoundingClientRect()
     return opacity > 0.06 && r.width > 0 && r.height > 0 && r.right > 0 && r.bottom > 0 && r.left < width && r.top < height
@@ -57,12 +66,26 @@ export function inspectFrame({ width, height }) {
     const voseo = text.match(/(?:^|[^a-záéíóúñ])(vení|pasá|probalo|tenés|querés|podés|hacé|vos)(?=$|[^a-záéíóúñ])/i)
     if (voseo) add(`posible voseo en el texto "${text}": si la persona no lo usó, corrige a español neutro con tú`)
     const box = el.getBoundingClientRect()
-    const overflow = (el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 2) || (el.clientHeight > 0 && el.scrollHeight > el.clientHeight + 2)
-    if (overflow || rects.some((r) => outside(r, box))) add(`el texto "${text}" se sale de su caja`)
-    if (rects.some((r) => outside(r, safe))) add(`el texto "${text}" se sale del área segura del lienzo`)
+    const style = getComputedStyle(el)
+    const lineHeight = parseFloat(style.lineHeight) || parseFloat(style.fontSize)
+    const lines = new Set(rects.map((r) => Math.round(r.top / Math.max(1, lineHeight / 2)))).size
+    const overflow = (el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 3) ||
+      (el.clientHeight > 0 && lineHeight * lines > el.clientHeight + 3)
+    // Range mide la caja de la fuente, que sobresale de line-height ajustados sin recortar ningún glifo.
+    if (overflow || rects.some((r) => r.left < box.left - 3 || r.right > box.right + 3)) add(`el texto "${text}" se sale de su caja`)
+    // Un zoom de cámara recorta el mundo por diseño; no es un error de maquetación del texto.
+    let cameraZoom = false
+    for (let p = el.parentElement; p && p !== stage; p = p.parentElement) {
+      const matrix = getComputedStyle(p).transform.match(/^matrix\(([^)]+)\)/)
+      if (matrix) {
+        const [a, b, c, d] = matrix[1].split(',').map(Number)
+        if (Math.max(Math.hypot(a, b), Math.hypot(c, d)) > 1.2) cameraZoom = true
+      }
+    }
+    if (!cameraZoom && rects.some((r) => outside(r, safe, Math.max(3, Math.min(width, height) * 0.01)))) add(`el texto "${text}" se sale del área segura del lienzo`)
     for (let p = el.parentElement; p && p !== stage; p = p.parentElement) {
       const s = getComputedStyle(p)
-      if (['hidden', 'clip', 'scroll', 'auto'].includes(s.overflowX) || ['hidden', 'clip', 'scroll', 'auto'].includes(s.overflowY)) {
+      if (!cameraZoom && (['hidden', 'clip', 'scroll', 'auto'].includes(s.overflowX) || ['hidden', 'clip', 'scroll', 'auto'].includes(s.overflowY))) {
         if (rects.some((r) => outside(r, p.getBoundingClientRect()))) { add(`el texto "${text}" queda recortado por su contenedor`); break }
       }
     }
@@ -70,33 +93,80 @@ export function inspectFrame({ width, height }) {
     for (const other of new Set(others)) {
       if (other === el || other.contains(el)) continue
       const b = other.getBoundingClientRect()
+      if (el.contains(other) && !['absolute', 'fixed'].includes(getComputedStyle(other).position)) continue
+      if (other.tagName.toUpperCase() === 'SVG') continue
       let covered = false
+      const paintedAt = (x, y) => {
+        const style = getComputedStyle(other)
+        if (['transparent', 'rgba(0, 0, 0, 0)', ''].includes(style.backgroundColor) &&
+          (!style.backgroundImage || style.backgroundImage === 'none') && !/^(IMG|IMAGE|CANVAS|VIDEO|PATH|RECT|CIRCLE|LINE|POLYGON|ELLIPSE)$/.test(other.tagName.toUpperCase()) &&
+          !texts.some((t) => t.el === other)) {
+          return x - b.left <= parseFloat(style.borderLeftWidth) || b.right - x <= parseFloat(style.borderRightWidth) ||
+            y - b.top <= parseFloat(style.borderTopWidth) || b.bottom - y <= parseFloat(style.borderBottomWidth)
+        }
+        return true
+      }
       for (const a of rects) {
-        const l = Math.max(0, a.left, b.left), r = Math.min(width, a.right, b.right)
-        const t = Math.max(0, a.top, b.top), bottom = Math.min(height, a.bottom, b.bottom)
-        if (r - l < 2 || bottom - t < 2) continue
-        // Include decorations with pointer-events:none (e.g. clock hands), restoring the inline value afterwards.
+        if (Math.min(a.right, b.right) - Math.max(a.left, b.left) < 2 || Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) < 2) continue
         const saved = [el, other].map((e) => [e, e.style.getPropertyValue('pointer-events'), e.style.getPropertyPriority('pointer-events')])
         for (const [e] of saved) e.style.setProperty('pointer-events', 'auto', 'important')
-        const stack = document.elementsFromPoint((l + r) / 2, (t + bottom) / 2)
+        let blocked = 0, inside = 0
+        for (const fx of [0.2, 0.5, 0.8]) for (const fy of [0.2, 0.5, 0.8]) {
+          const x = a.left + a.width * fx, y = a.top + a.height * fy
+          if (x < 0 || y < 0 || x >= width || y >= height) continue
+          inside++
+          if (x < b.left || x > b.right || y < b.top || y > b.bottom || !paintedAt(x, y)) continue
+          const stack = document.elementsFromPoint(x, y)
+          const above = stack.indexOf(other), below = stack.indexOf(el)
+          if (above >= 0 && below >= 0 && above < below) blocked++
+        }
         for (const [e, value, priority] of saved) {
           if (value) e.style.setProperty('pointer-events', value, priority)
           else e.style.removeProperty('pointer-events')
         }
-        const above = stack.findIndex((e) => e === other || other.contains(e))
-        const below = stack.indexOf(el)
-        if (above >= 0 && (below < 0 || above < below)) { covered = true; break }
+        if (inside && blocked / inside > 0.5) { covered = true; break }
       }
       if (covered) { add(`el texto "${text}" queda tapado por otro elemento`); break }
     }
   }
-  const content = [...texts.flatMap((t) => t.rects), ...shapes.map((e) => e.getBoundingClientRect()).filter((r) => r.width * r.height < width * height * 0.95)]
+  // Reúne palabras o letras animadas por separado; solo nodos visibles, sin scripts ni texto oculto.
+  const blocks = new Map()
+  for (const item of texts) {
+    const block = item.el.closest('p,h1,h2,h3,h4,h5,h6,address,li,button') ?? item.el.parentElement ?? item.el
+    const group = blocks.get(block) ?? []
+    group.push(item.text)
+    blocks.set(block, group)
+  }
+  const dataTexts = new Set()
+  for (const [el, values] of blocks) {
+    const text = values.join(/^(P|H[1-6]|ADDRESS|LI|BUTTON)$/.test(el.tagName) && values.every((v) => v.length === 1) ? '' : ' ').slice(0, 200)
+    if (dataTexts.has(text) || dataTexts.size >= 40) continue
+    if (/\d|todos? los dias|cada dia|diariamente|a diario|lunes|martes|miercoles|jueves|viernes|sabados?|domingos?|@/i.test(text.normalize('NFD').replace(/[\u0300-\u036f]/g, ''))) {
+      dataTexts.add(text)
+      details.push({ code: 'visible-text', selector: selector(el), message: '@video-text:' + JSON.stringify(text) })
+    }
+  }
+  const meaningfulShape = (el) => {
+    const r = el.getBoundingClientRect(), style = getComputedStyle(el)
+    const tag = el.tagName.toUpperCase()
+    if (/^(IMG|CANVAS|VIDEO)$/.test(tag) || /^url\(/.test(style.backgroundImage ?? '')) return true
+    // Barras de progreso y marcos no convierten un lienzo vacío en una escena llena.
+    if ((r.width / Math.max(1, r.height) > 10 && r.height < height * 0.02) || (r.height / Math.max(1, r.width) > 10 && r.width < width * 0.02)) return false
+    if (/^(PATH|RECT|CIRCLE|LINE|POLYGON|ELLIPSE)$/.test(tag) && (style.fill === 'none' || r.width * r.height < width * height * 0.001)) return false
+    if (tag === 'SVG') {
+      const filledArea = [...el.querySelectorAll('path,rect,circle,polygon,ellipse,image')].filter((child) => visible(child) && getComputedStyle(child).fill !== 'none')
+        .reduce((sum, child) => { const b = child.getBoundingClientRect(); return sum + b.width * b.height }, 0)
+      return filledArea > r.width * r.height * 0.05
+    }
+    const background = style.backgroundImage && style.backgroundImage !== 'none' || !['transparent', 'rgba(0, 0, 0, 0)', ''].includes(style.backgroundColor)
+    return background && r.width * r.height < width * height * 0.95
+  }
+  const content = [...texts.flatMap((t) => t.rects), ...shapes.filter(meaningfulShape).map((e) => e.getBoundingClientRect())]
     .filter((r) => r.right > 0 && r.bottom > 0 && r.left < width && r.top < height)
   let coverage = 0
   if (content.length) {
-    const l = Math.max(0, Math.min(...content.map((r) => r.left))), r = Math.min(width, Math.max(...content.map((r) => r.right)))
     const t = Math.max(0, Math.min(...content.map((r) => r.top))), b = Math.min(height, Math.max(...content.map((r) => r.bottom)))
-    coverage = Math.max(0, (r - l) * (b - t) / (width * height))
+    coverage = Math.max(0, (Math.min(safe.bottom, b) - Math.max(safe.top, t)) / (safe.bottom - safe.top))
   }
   currentElement = stage
   if (!content.length) add('cuadro casi vacío: no hay contenido visible dentro del lienzo')
@@ -111,7 +181,7 @@ export function inspectFrame({ width, height }) {
     const expectedContent = el.textContent.trim() || el.querySelector('img,svg,canvas,video')
     if (expectedContent && !hasText && !hasMedia) { currentElement = el; add('tarjeta sin contenido visible durante el cambio de escena') }
   }
-  if (content.length && coverage < 0.6) add(`el contenido ocupa solo el ${Math.round(coverage * 100)} % del lienzo; revisa el espacio vacío`)
+  if (content.length && coverage < 0.6) add(`el contenido ocupa solo el ${Math.round(coverage * 100)} % del alto útil; revisa el espacio vacío`)
   return { issues, details, visibleText: texts.length, coverage }
 }
 

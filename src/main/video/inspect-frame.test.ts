@@ -85,7 +85,9 @@ describe('revisión automática de composiciones', () => {
     const review = scene('overlap')
     const [label, second] = document.querySelectorAll('p')
     second.remove()
-    label.appendChild(document.querySelector('div div')!)
+    const cover = document.querySelector('div div') as HTMLElement
+    cover.style.height = '80px'
+    label.appendChild(cover)
     expect(review().issues.join(' ')).toContain('"HORARIO" queda tapado')
   })
   it('detecta contenido en una franja angosta', () => {
@@ -184,4 +186,62 @@ it('MP4: detecta incluso un único cuadro vacío, con tiempo absoluto y sin depe
     { time: 5.3, message: 'MP4 final: cuadro casi vacío entre 5.30 y 5.40 s (poca variación de color)' }
   ])
   expect(() => encodedEmptyFrames(new Uint8Array(1))).toThrow('incompleta')
+})
+
+it('una fotografía a pantalla completa detrás del texto cuenta como contenido, sin texto tapado', () => {
+  const review = scene('clean')
+  const stage = document.querySelector('[data-composition-id]')!
+  const image = document.createElement('img')
+  image.setAttribute('aria-hidden', 'true')
+  image.setAttribute('style', 'position:absolute;left:0;top:0;width:1080px;height:1920px')
+  stage.prepend(image)
+  expect(review().issues.join(' ')).not.toContain('tapado')
+  expect(review().coverage).toBe(1)
+})
+
+it('un borde hueco sobre texto no lo tapa; una superficie opaca sí', () => {
+  const review = scene('clean')
+  const border = document.createElement('div')
+  border.setAttribute('style', 'position:absolute;left:40px;top:40px;width:820px;height:100px;border:2px solid red')
+  document.querySelector('section')!.append(border)
+  expect(review().issues.join(' ')).not.toContain('tapado')
+  border.style.backgroundColor = 'red'
+  expect(review().issues.join(' ')).toContain('tapado')
+})
+it('un scrollHeight tipográfico mayor que line-height sin recorte no es desbordamiento', () => {
+  const review = scene('clean')
+  const p = document.querySelector('p')!
+  Object.defineProperties(p, { clientHeight: { value: 100 }, scrollHeight: { value: 120 } })
+  expect(review().issues.join(' ')).not.toContain('se sale de su caja')
+})
+
+it('una escena sin texto no se llena por una barra de progreso o un aro hueco', () => {
+  const review = scene('gap')
+  ;(document.querySelector('section') as HTMLElement).style.opacity = '0'
+  const stage = document.querySelector('[data-composition-id]')!
+  const decoration = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  decoration.setAttribute('aria-hidden', 'true')
+  decoration.setAttribute('style', 'position:absolute;left:240px;top:1180px;width:600px;height:600px')
+  const circle = document.createElementNS('http://www.w3.org/2000/svg', 'circle')
+  circle.setAttribute('style', 'fill:none;stroke:red;width:560px;height:560px')
+  decoration.append(circle)
+  stage.append(decoration)
+  const bar = document.createElement('div')
+  bar.setAttribute('style', 'position:absolute;left:0;top:0;width:600px;height:12px;background:red')
+  stage.append(bar)
+  expect(review().coverage).toBe(0)
+  expect(review().issues.join(' ')).toContain('cuadro casi vacío')
+})
+it('un contenedor completamente recortado con clip-path no aporta texto ni cobertura', () => {
+  const review = scene('clean')
+  ;(document.querySelector('section') as HTMLElement).style.clipPath = 'inset(100% 0% 0% 0%)'
+  expect(review().visibleText).toBe(0)
+  expect(review().coverage).toBe(0)
+})
+it('tolera unos píxeles junto al margen recomendado sin ocultar desbordamientos reales', () => {
+  const review = scene('clean')
+  ;(document.querySelector('p') as HTMLElement).style.left = '-4px'
+  expect(review().issues.join(' ')).not.toContain('área segura')
+  ;(document.querySelector('p') as HTMLElement).style.left = '-60px'
+  expect(review().issues.join(' ')).toContain('área segura')
 })

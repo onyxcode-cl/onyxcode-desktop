@@ -12,6 +12,12 @@ Las tarjetas no ofrecen persistir permisos para acciones `hard`, peticiones con 
 
 El arranque de Windows no consulta ni prepara WSL: se retira el sondeo de la revisión inicial y la precarga de la última carpeta. La preparación se solicita al abrir Overdrive y se espera en `TasksManager.start` antes de ejecutar una tarea aislada. Sigue pasando por `selectBackend` con propósito `setup`; el arranque posterior mantiene la puerta estricta `run` (elevación, pin, paquete, carga, estado y política). No cambia el código de importación o baja de la distro. El cierre sin uso tampoco sondea WSL. Las llamadas simultáneas comparten la preparación y sus eventos de progreso.
 
+### Video V36 (F8-B338): calidad independiente del modelo
+
+Los avisos pendientes se guardan por ruta en un registro privado de main (`video-reviews/`, una entrada por ruta, nombrada por su hash), fuera de la composición y del resultado textual de las herramientas. Las tarjetas los obtienen con los metadatos del MP4 por los canales existentes; escribir «sin avisos» en la respuesta no los elimina. La puerta de calidad no modifica permisos, CSP, aislamiento ni las políticas del modo Tareas.
+
+Para contrastar datos se usa exclusivamente texto de mensajes humanos de la sesión y sus adjuntos. Los archivos locales enumerados por la persona se leen dentro de la raíz concedida, con límite de cantidad y bytes, rechazo de enlaces y comprobación de identidad del descriptor; no se recorren los archivos de la composición como evidencia. Los adjuntos de oficina se extraen con los lectores existentes, sin ejecutar contenido. Los datos de diagnóstico del worker se tratan como texto acotado, nunca como rutas autorizadas.
+
 ## 1. Renderer y ventanas
 
 | Control                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | Dónde                                                           |

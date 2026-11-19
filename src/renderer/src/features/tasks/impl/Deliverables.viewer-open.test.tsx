@@ -7,7 +7,10 @@ import { makeSession } from '../../../../../test/fixtures/events'
 
 const h = vi.hoisted(() => ({ files: [] as TasksDeliverable[], cw: vi.fn() }))
 vi.mock('./bridge', () => ({ cw: h.cw, onTasks: () => () => undefined, hasTasksBridge: () => true }))
-vi.mock('../../../lib/i18n', () => ({ useT: () => (key: string) => key }))
+vi.mock('../../../lib/i18n', () => ({
+  useT: () => (key: string, values?: Record<string, string>) =>
+    key === 'viewer.video.warnings' ? `Avisos sin corregir: ${values?.warnings}` : key
+}))
 vi.mock('../../../lib/useAppTheme', () => ({ useAppTheme: () => 'light' }))
 vi.mock('./FileReview', () => ({ FileReview: () => null }))
 vi.mock('../../../components/Markdown', () => ({ Markdown: () => null }))
@@ -107,20 +110,26 @@ it.each([
   expect(h.cw.mock.calls.filter(([channel]) => channel === 'tasks:previewFile')).toHaveLength(2)
 })
 
-it('la tarjeta final de Overdrive muestra miniatura, duración y KB decimales; el nombre abre el visor', async () => {
-  Object.assign(window, { api: { platform: 'darwin' } })
-  const path = '/proyecto/final.mp4'
-  h.files = [{ path, relPath: 'final.mp4', size: 646200, mtime: 1 }]
-  h.cw.mockImplementation(async (channel: string) =>
-    channel === 'tasks:previewFile' ? { video: { duration: 15, poster: 'data:image/jpeg;base64,/9j/2Q==' } } : undefined
-  )
-  useTasks.setState({ activeTaskId: 'final', deliverables: { final: h.files }, viewerRequest: null })
-  mounted = mount(<ResultCard taskId="final" />)
-  await act(async () => undefined)
-  expect(mounted.host.textContent).toContain('0:15')
-  expect(mounted.host.textContent).toContain('646 KB')
-  expect(mounted.q('img')!.getAttribute('src')).toContain('data:image/jpeg')
-  click(mounted.qa('button').find((button) => button.textContent === 'final.mp4')!)
-  expect(useTasks.getState().viewerRequest).toMatchObject({ path })
-  expect(h.cw.mock.calls.some(([channel]) => channel === 'tasks:openPath')).toBe(false)
-})
+it.each(['darwin', 'win32'])(
+  '%s: la tarjeta final de Overdrive muestra miniatura, duración, avisos y KB decimales; el nombre abre el visor',
+  async (platform) => {
+    Object.assign(window, { api: { platform } })
+    const path = '/proyecto/final.mp4'
+    h.files = [{ path, relPath: 'final.mp4', size: 646200, mtime: 1 }]
+    h.cw.mockImplementation(async (channel: string) =>
+      channel === 'tasks:previewFile'
+        ? { video: { duration: 15, poster: 'data:image/jpeg;base64,/9j/2Q==', warnings: ['Texto fuera de su caja'] } }
+        : undefined
+    )
+    useTasks.setState({ activeTaskId: 'final', deliverables: { final: h.files }, viewerRequest: null })
+    mounted = mount(<ResultCard taskId="final" />)
+    await act(async () => undefined)
+    expect(mounted.host.textContent).toContain('0:15')
+    expect(mounted.host.textContent).toContain('646 KB')
+    expect(mounted.host.textContent).toContain('Avisos sin corregir: Texto fuera de su caja')
+    expect(mounted.q('img')!.getAttribute('src')).toContain('data:image/jpeg')
+    click(mounted.qa('button').find((button) => button.textContent === 'final.mp4')!)
+    expect(useTasks.getState().viewerRequest).toMatchObject({ path })
+    expect(h.cw.mock.calls.some(([channel]) => channel === 'tasks:openPath')).toBe(false)
+  }
+)

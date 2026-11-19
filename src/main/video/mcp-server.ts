@@ -24,6 +24,11 @@ import { searchVideoMusic, type MusicSearchDeps } from './music-search'
 import { copyComposition } from './composition'
 import type { RenderOutput, RenderProcess } from './render-process'
 import { VideoRenderError, explainRenderError } from './render-errors'
+import { contentWarnings, coverageWarnings, needsMusic, seriousWarning } from './content-review'
+import { humanFileText } from './human-files'
+import { videoEvidence, videoInstructions } from './request'
+import { configureVideoReviews, saveVideoWarnings } from './review-store'
+type VideoOutputState = { abs?: string; rel?: string; sha?: string; attempts?: number }
 
 export const VIDEO_TIMEOUT_MS = 300_000
 export const VIDEO_RESPONSE_TIMEOUT_MS = 960_000 // consentimiento + instalación + render
@@ -49,8 +54,7 @@ export interface VideoRenderDeps {
 const COMPOSITION_CONTRACT =
   'HTML obligatorio: elemento con data-composition-id="main", data-width, data-height y data-duration que coincidan con el formato (vertical 1080×1920, cuadrado 1080×1080, horizontal 1920×1080). Timeline GSAP pausada en window.__timelines.main que dure todo el clip; Escenas <template> en compositions/ y recursos en assets/. GSAP local en assets/vendor/gsap.min.js. Fuentes sin red: ' +
   FONT_FAMILIES +
-  '. Corrige los avisos antes de entregar o explícalos a la persona.'
-const seriousWarning = (s: string): boolean => /vacío|sin contenido visible|tapado|recortado|se sale|overflow|overlap|occlu/i.test(s)
+  '. El primer render con avisos graves se bloquea: corrige y vuelve a llamar a video_render. Si persisten, la app los muestra junto al MP4.'
 const fail = (text: string): McpToolResult => ({ isError: true, content: [{ type: 'text', text }] })
 
 export class VideoMcpServer extends LoopbackMcpServer<VideoBinding> {
@@ -58,12 +62,13 @@ export class VideoMcpServer extends LoopbackMcpServer<VideoBinding> {
   protected readonly instructions =
     'Compón un index.html con una línea de tiempo de HyperFrames y recursos locales. Primero pide cuadros, MIRA todas las imágenes, corrige y recién después pide el MP4. Declara data-width, data-height y data-duration en el elemento data-composition-id. Sin internet. En Chat envía html o archivos en cuadros; se guarda solo en esa conversación.'
   private readonly completion = new Map<VideoBinding, Promise<void>>()
-  private readonly outputs = new WeakMap<VideoBinding, Map<string, { abs: string; rel: string; sha: string }>>()
-  private readonly sessionOutputs = new Map<string, { abs: string; rel: string; sha: string }>()
+  private readonly outputs = new WeakMap<VideoBinding, Map<string, VideoOutputState>>()
+  private readonly sessionOutputs = new Map<string, VideoOutputState>()
   private readonly mediaCache = new WeakMap<VideoBinding, Map<string, Awaited<ReturnType<typeof downloadVideoMedia>>>>()
   private readonly running = new Map<VideoBinding, AbortController>()
   constructor(private readonly deps: VideoRenderDeps) {
     super('video-mcp')
+    configureVideoReviews(join(dirname(deps.privateDir), 'video-reviews'))
   }
   override async stop(): Promise<void> {
     const pending = [...this.completion.values()]
@@ -172,6 +177,10 @@ export class VideoMcpServer extends LoopbackMcpServer<VideoBinding> {
             duracion: { type: 'number', exclusiveMinimum: 0, maximum: 120 },
             fps: { type: 'integer', enum: [30] },
             nombre: { type: 'string', maxLength: 80 },
+            aceptar_avisos: {
+              type: 'boolean',
+              description: 'Solo true si la persona pide entregarlo igual. La tarjeta conserva los avisos.'
+            },
             nueva_version: { type: 'boolean', description: 'Solo true cuando la persona pide explícitamente otra versión aparte.' }
           },
           required: ['composicion', 'formato', 'duracion', 'fps', 'nombre']
@@ -211,7 +220,7 @@ export class VideoMcpServer extends LoopbackMcpServer<VideoBinding> {
     const permitted =
       name === 'cuadros'
         ? ['composicion', 'formato', 'carpeta', 'segundos', 'html', 'archivos', 'fotos', 'audio']
-        : ['composicion', 'formato', 'carpeta', 'duracion', 'fps', 'nombre', 'fotos', 'audio', 'nueva_version']
+        : ['composicion', 'formato', 'carpeta', 'duracion', 'fps', 'nombre', 'fotos', 'audio', 'nueva_version', 'aceptar_avisos']
     if (Object.keys(args).some((k) => !permitted.includes(k))) return fail('Hay argumentos de video no admitidos.')
     if (typeof args.formato !== 'string' || !Object.hasOwn(VIDEO_FORMATS, args.formato))
       return fail('Usa formato vertical, cuadrado u horizontal.')
@@ -227,7 +236,8 @@ export class VideoMcpServer extends LoopbackMcpServer<VideoBinding> {
         typeof args.nombre !== 'string' ||
         !args.nombre.trim() ||
         args.nombre.length > 80 ||
-        (args.nueva_version !== undefined && typeof args.nueva_version !== 'boolean'))
+        (args.nueva_version !== undefined && typeof args.nueva_version !== 'boolean') ||
+        (args.aceptar_avisos !== undefined && typeof args.aceptar_avisos !== 'boolean'))
     )
       return fail('El render requiere duración de hasta 120 s (en cuadros de 1/30 s), fps 30 y nombre de salida.')
     if (name === 'render') {
@@ -482,6 +492,34 @@ export class VideoMcpServer extends LoopbackMcpServer<VideoBinding> {
       if (session && (await session(root)) !== initial) return fail('La conversación o tarea ya no está activa.')
       const finalRequest = initial ? await binding.request?.(root, initial, chat).catch(() => null) : null
       if (request && finalRequest !== request) return fail('El pedido cambió mientras se preparaba el video.')
+      const human = initial && request ? (videoEvidence(initial, request) ?? request) : (request ?? '')
+      const instructions = initial && request ? (videoInstructions(initial, request) ?? request) : (request ?? '')
+      const evidence = human + '\n' + (!chat ? await humanFileText(root, instructions) : '')
+      result.avisos = [
+        ...contentWarnings(result.avisos ?? [], evidence),
+        ...coverageWarnings(result.cobertura ?? []),
+        ...(name === 'render' && !result.audio && needsMusic(instructions)
+          ? [`0–${result.duration ?? seconds} s: promo o reel sin pista de audio; agrega música o respeta el pedido de silencio [audio].`]
+          : [])
+      ].sort((a, b) => Number(seriousWarning(b)) - Number(seriousWarning(a)))
+      const serious = result.avisos.filter(seriousWarning)
+      if (name === 'render') {
+        const outputs = this.outputState(binding, initial)
+        const key = JSON.stringify([root, initial, String(composition), 'mp4', undefined])
+        const previous = outputs.get(key)
+        const attempts = serious.length ? (previous?.attempts ?? 0) + 1 : 0
+        if (!outputs.has(key) && outputs.size >= 256) outputs.delete(outputs.keys().next().value!)
+        outputs.set(key, { ...previous, attempts })
+        if (attempts === 1 && serious.length && args.aceptar_avisos !== true)
+          return fail(
+            JSON.stringify({
+              avisos: result.avisos,
+              composicion: composition,
+              intento: attempts,
+              accion: 'Corrige y vuelve a llamar a video_render'
+            })
+          )
+      }
       const output = await this.publish(
         root,
         work,
@@ -503,6 +541,7 @@ export class VideoMcpServer extends LoopbackMcpServer<VideoBinding> {
             type: 'text',
             text: JSON.stringify({
               avisos,
+              ...(name === 'render' ? { avisosSinCorregir: serious.slice(0, 3) } : {}),
               ...(avisos.length ? { accion: 'Corrige estos avisos o explícalos a la persona antes de entregar.' } : {}),
               ...(name === 'render' && (avisos.some(seriousWarning) || output.missing.length)
                 ? { entrega: 'Hay avisos graves pendientes: no entregues como terminado sin decirlo.' }
@@ -558,6 +597,12 @@ export class VideoMcpServer extends LoopbackMcpServer<VideoBinding> {
       complete()
     }
   }
+  private outputState(binding: VideoBinding, session: string | null): Map<string, VideoOutputState> {
+    if (session) return this.sessionOutputs
+    let outputs = this.outputs.get(binding)
+    if (!outputs) this.outputs.set(binding, (outputs = new Map()))
+    return outputs
+  }
   private async publish(
     root: string,
     work: string,
@@ -583,16 +628,18 @@ export class VideoMcpServer extends LoopbackMcpServer<VideoBinding> {
     const missing: string[] = []
     const path = (p: string): string => binding.toAgentPath?.(p) ?? p
     // La conversación conserva su identidad aunque el motor renueve la atadura MCP.
-    let outputs = session ? this.sessionOutputs : this.outputs.get(binding)
-    if (!outputs) this.outputs.set(binding, (outputs = new Map()))
+    const outputs = this.outputState(binding, session)
     const write = async (name: string, ext: string, bytes: Buffer, maxBytes: number, subfolder?: string) => {
       const key = JSON.stringify([root, session, composition, ext, subfolder])
       const previous = !newVersion ? outputs!.get(key) : undefined
       const written =
-        (previous && rewriteCreated(root, previous, bytes, maxBytes)) ||
+        (previous?.abs &&
+          previous.rel &&
+          previous.sha &&
+          rewriteCreated(root, { abs: previous.abs, rel: previous.rel, sha: previous.sha }, bytes, maxBytes)) ||
         (await writeNewFile(root, { name, ext, bytes, maxBytes, subfolder }))
       if (outputs!.size >= 256) outputs!.delete(outputs!.keys().next().value!)
-      outputs!.set(key, { ...written, sha: createHash('sha256').update(bytes).digest('hex') })
+      outputs!.set(key, { attempts: outputs.get(key)?.attempts, ...written, sha: createHash('sha256').update(bytes).digest('hex') })
       return written
     }
     const frames = `.lazunox/trabajo/video/${createHash('sha256').update(composition).digest('hex').slice(0, 16)}`
@@ -634,6 +681,7 @@ export class VideoMcpServer extends LoopbackMcpServer<VideoBinding> {
         throw new Error('El MP4 supera los límites.')
       const bytes = await readFile(result.mp4)
       const written = await write(name, 'mp4', bytes, 256 * 1024 * 1024)
+      await saveVideoWarnings(written.abs, (result.avisos ?? []).filter(seriousWarning))
       info.ruta = path(written.abs)
       info.bytes = written.bytes
     }

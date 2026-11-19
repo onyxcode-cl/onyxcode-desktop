@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process'
 import { open, realpath, stat } from 'node:fs/promises'
 import type { FileHandle } from 'node:fs/promises'
 import type { VideoFilePreview } from '@shared/ipc-extras'
+import { readVideoWarnings } from './review-store'
 import { MAX_BYTES, sniffDocKind } from '../viewer/doc-kind'
 
 async function durationOf(file: FileHandle, size: number): Promise<number | null> {
@@ -120,7 +121,8 @@ export async function videoPreview(
     if (duration === null) return undefined
     const poster = ffmpeg ? await contentFrame(file, info.size, ffmpeg, duration * 0.4) : undefined
     if (assertPath(path) !== real) return undefined
-    return { duration, ...(poster ? { poster } : {}) }
+    const warnings = await readVideoWarnings(real)
+    return { duration, ...(poster ? { poster } : {}), ...(warnings.length ? { warnings } : {}) }
   } catch {
     return undefined
   } finally {

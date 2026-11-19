@@ -9,11 +9,13 @@ export function VideoThumbnail({
   path,
   onOpen,
   task = false,
-  preview
+  preview,
+  onPreview
 }: {
   path: string
   onOpen: () => void
   task?: boolean
+  onPreview?: (video: VideoFilePreview | undefined) => void
   preview?: VideoFilePreview
 }): React.JSX.Element {
   const t = useT()
@@ -28,13 +30,16 @@ export function VideoThumbnail({
           .then((r) => r[0]?.video)
     void request
       ?.then((video) => {
-        if (alive) setResult({ path, video })
+        if (alive) {
+          setResult({ path, video })
+          onPreview?.(video)
+        }
       })
       .catch(() => undefined)
     return () => {
       alive = false
     }
-  }, [path, task, preview])
+  }, [path, task, preview, onPreview])
   const video = preview ?? (result?.path === path ? result.video : undefined)
   const seconds = video ? Math.round(video.duration) : null
   const duration = seconds === null ? null : `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`

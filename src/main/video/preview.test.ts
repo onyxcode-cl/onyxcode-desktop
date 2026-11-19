@@ -51,3 +51,16 @@ describe('videoPreview', () => {
     expect(await videoPreview(mp4(), realpathSync, '/inexistente/ffmpeg')).toEqual({ duration: 15 })
   })
 })
+
+it('los avisos de main sobreviven a volver a configurar el registro y solo se borran con una revisión limpia', async () => {
+  const { configureVideoReviews, saveVideoWarnings } = await import('./review-store')
+  const file = mp4()
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'lzx-video-reviews-')))
+  dirs.push(dir)
+  configureVideoReviews(dir)
+  await saveVideoWarnings(file, ['Texto fuera de su caja'])
+  configureVideoReviews(dir)
+  expect(await videoPreview(file, realpathSync)).toEqual({ duration: 15, warnings: ['Texto fuera de su caja'] })
+  await saveVideoWarnings(file, [])
+  expect(await videoPreview(file, realpathSync)).toEqual({ duration: 15 })
+})

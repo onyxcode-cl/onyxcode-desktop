@@ -17,25 +17,44 @@ export function embeddedFonts(data, base) {
   return { files, css: css.join('\n') }
 }
 export function seriousWarning(message) {
-  return /vacío|sin contenido visible|tapado|recortado|se sale|overflow|overlap|occlu/i.test(message)
+  return !/^(?:[\d.]+(?:–[\d.]+)? s: )?el contenido ocupa solo/.test(message) && /vacío|sin contenido visible|tapado|recortado|se sale|overflow|overlap|occlu/i.test(message)
 }
 export function groupWarnings(findings) {
   const groups = new Map()
   for (const finding of findings) {
-    const message = String(finding.message).replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 320)
+    const message = String(finding.message).replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, String(finding.message).startsWith('@video-text:') ? 600 : 320)
     const selector = String(finding.selector ?? '').slice(0, 180)
     const key = `${finding.code ?? ''}|${selector}|${message.replace(/ocupa solo el \d+ %/, 'ocupa poco')}`
     const entry = groups.get(key) ?? { message, selector, times: [] }
     if (Number.isFinite(finding.time)) entry.times.push(finding.time)
     groups.set(key, entry)
   }
-  const priority = (s) => /cuadro casi vacío|tarjeta sin contenido visible/.test(s) ? 3 : s.startsWith('MP4 final:') ? 2 : Number(seriousWarning(s))
-  return [...groups.values()].sort((a, b) => priority(b.message) - priority(a.message)).slice(0, 80).map(({ message, selector, times }) => {
+  const priority = (s) => s.startsWith('@video-text:') ? 4 : /cuadro casi vacío|tarjeta sin contenido visible/.test(s) ? 3 : s.startsWith('MP4 final:') ? 2 : Number(seriousWarning(s))
+  let dataCount = 0
+  return [...groups.values()].sort((a, b) => priority(b.message) - priority(a.message)).flatMap(({ message, selector, times }) => {
     const sorted = [...new Set(times)].sort((a, b) => a - b)
+    const encodedSpan = /cuadro casi vacío entre ([\d.]+) y ([\d.]+) s/.exec(message)
+    if (encodedSpan) return Number(encodedSpan[2]) - Number(encodedSpan[1]) > 1 ? [message] : []
     const label = (n) => Number(n.toFixed(2))
-    const span = sorted.length ? `${label(sorted[0])}${sorted.length > 1 ? `–${label(sorted.at(-1))}` : ''} s: ` : ''
-    return `${span}${message}${selector ? ` [${selector}]` : ''}`
-  })
+    if (message.startsWith('@video-text:')) return [message + (sorted.length ? ` (${label(sorted[0])}–${label(sorted.at(-1))} s)` : '') + (selector ? ` [${selector}]` : '')]
+    // Los informes oficiales incluyen intersecciones geométricas sin comprobar el orden de pintura.
+    // La puerta usa los hallazgos propios, que comprueban el texto y la pila visible.
+    if (/^Revisión oficial/.test(message) && seriousWarning(message)) return []
+    if (!seriousWarning(message)) return [`${sorted.length ? `${label(sorted[0])}${sorted.length > 1 ? `–${label(sorted.at(-1))}` : ''} s: ` : ''}${message}${selector ? ` [${selector}]` : ''}`]
+    const spans = []
+    for (const time of sorted) {
+      const last = spans.at(-1)
+      if (last && time - last.at(-1) <= 0.30001) last.push(time)
+      else spans.push([time])
+    }
+    if (!spans.length) {
+      const encoded = /cuadro casi vacío entre ([\d.]+) y ([\d.]+) s/.exec(message)
+      if (encoded && Number(encoded[2]) - Number(encoded[1]) <= 1) return []
+      return [message + (selector ? ` [${selector}]` : '')]
+    }
+    return spans.filter((span) => !seriousWarning(message) || span.at(-1) - span[0] > 1).map((span) =>
+      `${label(span[0])}${span.length > 1 ? `–${label(span.at(-1))}` : ''} s: ${message}${selector ? ` [${selector}]` : ''}`)
+  }).filter((warning) => !warning.startsWith('@video-text:') || ++dataCount <= 40).slice(0, 80)
 }
 /** Filtro sin rutas ni expresiones del autor; todos los números ya están comprobados. */
 export function audioFilter(tracks, seconds) {

@@ -1,3 +1,15 @@
+// Evidencia leída de mensajes humanos. El ID mantiene su contrato para detectar cambios de pedido.
+const evidence = new Map<string, { request: string; text: string; instructions: string }>()
+export function videoEvidence(session: string, request: string): string | undefined {
+  const entry = evidence.get(session)
+  return entry?.request === request ? entry.text : undefined
+}
+
+export function videoInstructions(session: string, request: string): string | undefined {
+  const entry = evidence.get(session)
+  return entry?.request === request ? entry.instructions : undefined
+}
+
 /** Identidad del pedido comprobada contra el motor, nunca elegida por la IA. Un fallo impide reemplazar salidas. */
 export async function videoRequest(
   connection: { baseUrl: string; authorization: string },
@@ -44,7 +56,34 @@ export async function videoRequest(
           Number.isFinite(m.time.created)
       )
       .sort((a, b) => b.time.created - a.time.created || b.id.localeCompare(a.id))
-    return users[0]?.id ?? null
+    const request = users[0]?.id
+    if (request) {
+      const humanMessages = messages
+        .filter((m) => m?.info?.role === 'user' && m.info.sessionID === session)
+        .sort((a, b) => (a.info.time?.created ?? 0) - (b.info.time?.created ?? 0))
+      const instructions = humanMessages
+        .flatMap((m) => (Array.isArray(m.parts) ? m.parts : []))
+        .filter((p) => p?.type === 'text' && !p.synthetic && !p.ignored && typeof p.text === 'string')
+        .map((p) => p.text)
+        .join('\n')
+        .slice(0, 1024 * 1024)
+      const text = humanMessages
+        .filter((m) => m?.info?.role === 'user' && m.info.sessionID === session)
+        .flatMap((m) => (Array.isArray(m.parts) ? m.parts : []))
+        .flatMap((p) => {
+          if (p?.type === 'text' && !p.synthetic && !p.ignored && typeof p.text === 'string') return [p.text]
+          if (p?.type === 'file' && typeof p.url === 'string') {
+            const data = /^data:(?:text\/[a-z.+-]+|application\/(?:json|csv));base64,([A-Za-z0-9+/]*={0,2})$/.exec(p.url)
+            if (data) return [Buffer.from(data[1], 'base64').toString('utf8')]
+          }
+          return []
+        })
+        .join('\n')
+        .slice(0, 1024 * 1024)
+      if (evidence.size >= 256) evidence.delete(evidence.keys().next().value!)
+      evidence.set(session, { request, text, instructions })
+    }
+    return request ?? null
   } catch {
     return null
   }

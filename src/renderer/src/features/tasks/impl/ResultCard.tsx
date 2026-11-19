@@ -1,3 +1,5 @@
+import type { VideoFilePreview } from '@shared/ipc-extras'
+import { VideoWarnings } from '../../../components/artifacts/VideoWarnings'
 /** Tarjeta de resultado al final de una tarea terminada: los archivos que dejó el agente, con su icono, tamaño y accesos directos. */
 import { useState } from 'react'
 import { CheckCircle2, ExternalLink, FolderOpen } from 'lucide-react'
@@ -19,6 +21,7 @@ export { isHelperFile }
 /** Una fila de archivo de la tarjeta. */
 function ResultRow({ f }: { f: TasksDeliverable }): React.JSX.Element {
   const t = useT()
+  const [preview, setPreview] = useState<VideoFilePreview>()
   const { icon: Icon, tone } = fileIcon(f.path)
   const video = extOf(f.path) === 'mp4'
   const view = (): void => {
@@ -28,7 +31,7 @@ function ResultRow({ f }: { f: TasksDeliverable }): React.JSX.Element {
   return (
     <li className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 rounded-ctl bg-elevated px-2.5 py-2 ring-1 ring-inset ring-border">
       {video ? (
-        <VideoThumbnail key={`${f.path}:${f.mtime}:${f.size}`} path={f.path} task onOpen={view} />
+        <VideoThumbnail key={`${f.path}:${f.mtime}:${f.size}`} path={f.path} task onOpen={view} onPreview={setPreview} />
       ) : (
         <Icon size={18} className={`shrink-0 ${tone}`} aria-hidden />
       )}
@@ -61,6 +64,7 @@ function ResultRow({ f }: { f: TasksDeliverable }): React.JSX.Element {
         <ExternalLink size={12} /> {t('tasks.deliv.open')}
       </button>
       <FileReview file={f} />
+      {video && <VideoWarnings warnings={preview?.warnings} />}
     </li>
   )
 }

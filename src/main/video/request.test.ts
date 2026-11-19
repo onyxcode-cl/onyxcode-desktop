@@ -52,3 +52,20 @@ it('solo entrega adjuntos humanos de la sesión; nombre ambiguo exige id y nunca
     expect(await videoAttachment(connection, '/chat', 'ses_1', origin, 'photo', fetcher)).toBeNull()
   expect(await videoAttachment(connection, '/chat', 'ses_1', 'prt_1', 'audio', fetcher)).toBeNull()
 })
+
+it('recoge texto y archivos humanos y nunca usa el texto o archivos del asistente como evidencia', async () => {
+  const { videoEvidence } = await import('./request')
+  const parts = [
+    { type: 'text', text: 'Una promo de 8 a 20 h' },
+    { type: 'file', url: 'data:text/plain;base64,' + Buffer.from('Abrimos todos los días').toString('base64') }
+  ]
+  await videoRequest(connection, '/p', 'ses_1', async () =>
+    Response.json([
+      { ...info('msg_a', 1), parts },
+      { ...info('msg_b', 2, { role: 'assistant' }), parts: [{ type: 'text', text: '20 % inventado' }] },
+      { ...info('msg_c', 3, { sessionID: 'ses_other' }), parts: [{ type: 'text', text: 'Otro dato' }] }
+    ])
+  )
+  expect(videoEvidence('ses_1', 'msg_a')).toBe('Una promo de 8 a 20 h\nAbrimos todos los días')
+  expect(videoEvidence('ses_1', 'msg_other')).toBeUndefined()
+})
