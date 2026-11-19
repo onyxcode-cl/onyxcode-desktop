@@ -35,6 +35,8 @@ export interface PdfSegment {
   sigue?: string
   /** Partes resaltadas del texto, o `'todo'`. */
   resaltado?: string[] | 'todo'
+  /** Texto que se conserva por seguridad (p. ej. control de cambios): exige entrega explícita. */
+  omitido?: string
 }
 
 export type PdfFailReason =
@@ -110,7 +112,7 @@ export function batchSegments(segments: PdfSegment[], maxChars = 3500, maxItems 
   let chars = 0
   for (const s of segments) {
     const len = s.texto.length
-    if (cur.length > 0 && (cur.length >= maxItems || chars + len > maxChars)) {
+    if (cur.length > 0 && (cur.length >= maxItems || chars + len > maxChars || len > 1500 || (chars > 1500 && cur.length === 1))) {
       out.push(cur)
       cur = []
       chars = 0
@@ -147,6 +149,8 @@ export function buildTranslatePrompt(opts: {
   pageImage?: boolean
   /** Solo se manda al modelo lo del glosario que aparece en este lote (más lo de la ficha), no «los más recientes». */
   relevantGlossary?: boolean
+  /** Errores de la respuesta anterior, por id; solo viajan los pendientes. */
+  retryReasons?: Record<string, string>
 }): string {
   const lang = TRANSLATE_LANGS.find((l) => l.code === opts.target)?.name ?? opts.target
   const items: Record<string, string> = {}
@@ -170,6 +174,8 @@ export function buildTranslatePrompt(opts: {
         marks.map((s) => `  ${s.id}: ${s.resaltado.map((r) => JSON.stringify(r)).join(' + ')}`).join('\n')
       : '',
     '- Never merge, split, drop or reorder the items: answer every id you received.',
+    '- Preserve numbered placeholders ⟦1⟧ exactly and in their original order. Keep <g1>…</g1> tags around the equivalent translated words; they carry the exact original character formatting.',
+    ...(opts.retryReasons ? ['Correct these previous errors (id: reason):', JSON.stringify(opts.retryReasons)] : []),
     ...(opts.pageImage
       ? [
           '- The attached image is the page these texts come from. The texts were read from a SCANNED page by OCR, so they may contain recognition errors, broken words or lines out of order: use the image to understand the page and silently correct obvious OCR mistakes in your translation, but never invent text that is not on the page.'

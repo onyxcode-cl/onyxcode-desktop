@@ -9,7 +9,8 @@ Tres pasos (el modelo traduce en el del medio), igual que `translate_pdf.py`:
 
 Dentro de cada texto hay etiquetas que se deben conservar: <b>…</b> negrita, <i>…</i> cursiva, <u>…</u> subrayado, <c=#rrggbb>…</c> color
 y <l=N>…</l> enlace. El tabulador va como \\t y el salto de línea como \\n. Usa python-docx (MIT).
-Se omiten (y se informan) los párrafos con imágenes, campos, cuadros de texto o cambios controlados: no se pueden reescribir sin dañarlos.
+Los elementos no textuales viajan como ⟦N⟧ y el formato mixto como <gN>…</gN>; se reinserta el XML original.
+Los cambios controlados se conservan y se informan como pendientes.
 """
 from __future__ import annotations
 
@@ -20,6 +21,7 @@ import os
 import re
 import sys
 import zipfile
+from types import SimpleNamespace
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "_shared"))
 import normalizar_paquete  # noqa: E402  (copia limpia antes de traducir)
@@ -44,9 +46,9 @@ try:
     import docx
     import docx.document
     from docx.oxml.ns import qn
-    from docx.oxml import OxmlElement
+    from docx.oxml import OxmlElement, parse_xml
+    from lxml import etree
     from docx.text.paragraph import Paragraph
-    from docx.table import Table
 except ImportError:  # pragma: no cover
     error("falta python-docx en este Python (pip install python-docx).")
 
@@ -60,26 +62,25 @@ def _traducible(texto):
     return bool(re.search(r"[^\W\d_]", texto))
 
 
+_PARTES_XML = {}
+
 # ---------------------------------------------------------------- recorrido del documento
 
 def _parrafos_de(contenedor):
     """Párrafos de un contenedor (cuerpo, celda, encabezado) en orden, incluidas las tablas (recursivo)."""
-    if isinstance(contenedor, docx.document.Document):
-        elemento = contenedor.element.body
-    else:
-        elemento = contenedor._element
-    for hijo in elemento.iterchildren():
-        if hijo.tag == W + "p":
-            yield Paragraph(hijo, contenedor)
-        elif hijo.tag == W + "tbl":
-            tabla = Table(hijo, contenedor)
-            vistos = []   # se guardan los elementos (no sus id): un id puede reutilizarse tras liberarse el objeto
-            for fila in tabla.rows:
-                for celda in fila.cells:
-                    if any(celda._tc is v for v in vistos):   # celdas combinadas aparecen varias veces
-                        continue
-                    vistos.append(celda._tc)
-                    yield from _parrafos_de(celda)
+    if hasattr(contenedor, "_pendientes"):
+        for texto in contenedor._pendientes:
+            el = OxmlElement("w:p")
+            r, t = OxmlElement("w:r"), OxmlElement("w:t")
+            t.text = texto
+            r.append(t)
+            el.append(r)
+            yield SimpleNamespace(_p=el, _omitido="texto de gráfico, SmartArt o dibujo (se conserva sin traducir)")
+        return
+    elemento = contenedor.element.body if isinstance(contenedor, docx.document.Document) else contenedor._element
+    # Incluye tablas, controles de contenido y párrafos anidados en cuadros de texto, exactamente una vez.
+    for el in elemento.iter(W + "p"):
+        yield Paragraph(el, contenedor)
 
 
 def _partes(documento):
@@ -96,31 +97,40 @@ def _partes(documento):
                 partes.append(("%s s%d" % (nombre, n), parte))
             except Exception:  # noqa: BLE001
                 continue
+    for parte in sorted(documento.part.package.parts, key=lambda p: str(p.partname)):
+        nombre = str(parte.partname)
+        if re.match(r"/word/(footnotes|endnotes|comments)\.xml$", nombre):
+            raiz = parte._element if hasattr(parte, "_element") else parse_xml(parte.blob)
+            partes.append((nombre, SimpleNamespace(_element=raiz, _parte_xml=parte)))
+    # Aún no se reescribe DrawingML de Word. Sus textos también cuentan como pendientes: nunca se ocultan.
+    a = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+    c = "{http://schemas.openxmlformats.org/drawingml/2006/chart}"
+    for parte in sorted(documento.part.package.parts, key=lambda p: str(p.partname)):
+        if not re.match(r"/word/(document|header[^/]*|footer[^/]*|footnotes|endnotes|comments|(?:charts|diagrams|drawings)/[^/]+)\.xml$", str(parte.partname)):
+            continue
+        raiz = parte._element if hasattr(parte, "_element") else parse_xml(parte.blob)
+        textos = [t.text for t in raiz.iter() if t.text and (t.tag == a + "t" or
+                  t.tag == c + "v" and any(x.tag in {c + "strCache", c + "strLit", c + "tx"} for x in t.iterancestors()))]
+        if textos:
+            partes.append((str(parte.partname) + " (pendiente)", SimpleNamespace(_pendientes=textos)))
+    # Conserva las raíces genéricas para volver a serializarlas antes del guardado de python-docx.
+    _PARTES_XML[id(documento)] = [c for _, c in partes if hasattr(c, "_parte_xml")]
     return partes
 
 
 def _motivo_omision(p):
     """Por qué un párrafo no se puede reescribir sin dañarlo (None si se puede)."""
+    if getattr(p, "_omitido", None):
+        return p._omitido
     el = p._p
-    if el.xpath(".//w:drawing | .//w:pict | .//w:object"):
-        return "imagen u objeto"
-    if el.xpath(".//w:fldChar | .//w:fldSimple | .//w:instrText"):
-        return "campo (número de página, índice, referencia…)"
-    if el.xpath(".//w:txbxContent"):
-        return "cuadro de texto"
-    if el.xpath(".//w:ins | .//w:del | .//w:moveFrom | .//w:moveTo"):
-        return "cambios controlados"
-    if el.xpath(".//w:sdt") or el.xpath(".//w:commentReference | .//w:commentRangeStart | .//w:commentRangeEnd"):
-        return "control de contenido o comentario"
-    # contenedores de texto que `_runs_de` no recorre: reescribir el párrafo borraría su texto sin que el modelo lo viera
-    if el.xpath(".//w:smartTag | .//w:customXml | .//w:bdo | .//w:dir | .//w:subDoc"):
-        return "etiquetas inteligentes o XML personalizado"
-    if el.xpath(".//w:footnoteReference | .//w:endnoteReference | .//w:sym | .//w:ptab | .//w:annotationRef"):
-        return "nota al pie, símbolo o tabulador de posición"
-    if el.xpath(".//w:br[@w:type='page' or @w:type='column']"):
-        return "salto de página o de columna"
-    if _props_mixtas(p):
-        return "tipos de letra, tamaños, superíndices o estilos de carácter distintos dentro del párrafo"
+    if any(n.tag in {W + x for x in ("ins", "del", "moveFrom", "moveTo")} for n in list(el.iter()) + list(el.iterancestors())):
+        return "cambios controlados (se conservan sin traducir)"
+    for r in el.iter(W + "r"):
+        for h in r:
+            if h.tag not in (W + "t", W + "rPr") and any(True for _ in h.iter(W + "t")) and not any(True for _ in h.iter(W + "p")):
+                return "contenedor de texto no compatible (se conserva sin traducir)"
+    if any(re.search(r"⟦\d+⟧|</?g\d+>", t.text or "") for t in el.iter(W + "t")):
+        return "texto con marcadores reservados (se conserva sin traducir)"
     return None
 
 
@@ -196,7 +206,7 @@ def _hipervinculos(p):
     return [h for h in p._p.iterchildren(W + "hyperlink")]
 
 
-def segmento_de(p):
+def _segmento_simple(p):
     """Texto del párrafo con etiquetas: <b> <i> <u> <c=#…> por run y <l=N> por hipervínculo."""
     runs = [(r, k) for r, k in _runs_de(p) if _texto_run(r) != ""]
     if not runs:
@@ -223,6 +233,100 @@ def segmento_de(p):
         prev = txt
         txt = re.sub(r"</(b|i|u)><\1>", "", txt)
     return txt
+
+
+def _necesita_marcadores(p):
+    return _props_mixtas(p) or any(
+        el.tag not in {W + n for n in ("p", "pPr", "r", "rPr", "t", "hyperlink", "proofErr")} and
+        not any(a.tag in (W + "pPr", W + "rPr") for a in el.iterancestors() if a is not p._p)
+        for el in p._p.iter() if el is not p._p
+    )
+
+
+def _marcar(p):
+    """Serializa texto y guarda plantillas XML por id. Ningún objeto opaco se reconstruye desde texto del modelo."""
+    marcas, grupos = {}, {}
+
+    def marca(accion, el):
+        clave = "⟦%d⟧" % (len(marcas) + 1)
+        marcas[clave] = (accion, copy.deepcopy(el))
+        return clave
+
+    def recorrer(el):
+        if el.tag == W + "r" and any(h.tag == W + "t" for h in el):
+            n = len(grupos) + 1
+            grupos[str(n)] = copy.deepcopy(el)
+            contenido = "".join((h.text or "") if h.tag == W + "t" else marca("atom", h)
+                                for h in el if h.tag != W + "rPr")
+            return "<g%d>%s</g%d>" % (n, contenido, n)
+        if el.tag in {W + n for n in ("hyperlink", "sdt", "sdtContent", "smartTag", "customXml", "bdo", "dir", "fldSimple")} or (
+                any(True for _ in el.iter(W + "t")) and not any(True for _ in el.iter(W + "p")) and el.tag != W + "r"):
+            shell = copy.deepcopy(el)
+            for h in list(shell):
+                shell.remove(h)
+            return marca("open", shell) + "".join(recorrer(h) for h in el) + marca("close", shell)
+        return marca("atom", el)
+
+    txt = "".join(recorrer(h) for h in p._p if h.tag != W + "pPr")
+    return txt, marcas, grupos
+
+
+def segmento_de(p):
+    if _motivo_omision(p):
+        return "".join(t.text or "" for t in p._p.iter(W + "t"))
+    return _marcar(p)[0] if _necesita_marcadores(p) else _segmento_simple(p)
+
+
+def _reescribir_marcado(p, traduccion):
+    original, marcas, grupos = _marcar(p)
+    tokens = r"⟦\d+⟧|</?g\d+>"
+    # Conserva también el orden de las etiquetas: no se permite mover texto a otro contenedor/objeto.
+    if re.findall(tokens, original) != re.findall(tokens, traduccion):
+        return False
+    raiz = OxmlElement("w:p")
+    pila = [raiz]
+    for tok in re.split("(" + tokens + ")", traduccion):
+        if not tok:
+            continue
+        if tok in marcas:
+            accion, el = marcas[tok]
+            if accion == "close":
+                if len(pila) < 2 or pila[-1].tag != el.tag:
+                    return False
+                pila.pop()
+            else:
+                nuevo = copy.deepcopy(el)
+                pila[-1].append(nuevo)
+                if accion == "open":
+                    pila.append(nuevo)
+        elif tok.startswith("<g"):
+            run = copy.deepcopy(grupos[tok[2:-1]])
+            for h in list(run):
+                if h.tag != W + "rPr":
+                    run.remove(h)
+            pila[-1].append(run)
+            pila.append(run)
+        elif tok.startswith("</g"):
+            if pila[-1].tag != W + "r":
+                return False
+            pila.pop()
+        else:
+            if pila[-1].tag != W + "r":
+                if tok.strip():
+                    return False
+                continue
+            t = OxmlElement("w:t")
+            t.text = tok
+            t.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+            pila[-1].append(t)
+    if len(pila) != 1:
+        return False
+    for h in list(p._p):
+        if h.tag != W + "pPr":
+            p._p.remove(h)
+    for h in list(raiz):
+        p._p.append(h)
+    return True
 
 
 def _tokens(texto):
@@ -318,6 +422,8 @@ def _formatear(r, neg, cur, sub, col):
 def reescribir(p, traduccion):
     """Reemplaza el texto del párrafo `p` por `traduccion` (con etiquetas). Cada trozo parte del primer run (fuente, tamaño…) sin
     negrita/cursiva/subrayado/color/idioma y recibe solo el formato que pide su etiqueta; los enlaces se conservan."""
+    if _necesita_marcadores(p):
+        return _reescribir_marcado(p, traduccion)
     runs = [(r, k) for r, k in _runs_de(p) if _texto_run(r) != ""]
     if not runs:
         return False
@@ -362,7 +468,7 @@ def _recorrer(documento):
         i = 0
         for p in _parrafos_de(contenedor):
             txt = segmento_de(p)
-            if not txt or not _traducible(re.sub(TAGS, "", txt)):
+            if not txt or not _traducible(re.sub(r"⟦\d+⟧|</?g\d+>|" + TAGS, "", txt)):
                 continue
             yield "d%d-%d" % (n_parte, i), etiqueta, p, txt
             i += 1
@@ -401,8 +507,7 @@ def cmd_extraer(a):
         motivo = _motivo_omision(p)
         if motivo:
             omitidos[motivo] = omitidos.get(motivo, 0) + 1
-            continue
-        salida.append({"id": sid, "pagina": 1, "parte": etiqueta, "texto": txt})
+        salida.append({"id": sid, "pagina": 1, "parte": etiqueta, "texto": txt, **({"omitido": motivo} if motivo else {})})
         chars += len(txt)
     if not salida:
         print("AVISO: el documento no tiene texto que traducir.", file=sys.stderr)
@@ -429,7 +534,8 @@ def cmd_aplicar(a):
     informe = {"traducidos": 0, "sin_traduccion": [], "iguales": 0, "omitidos": {}, "enlaces_quitados": 0, "formato_perdido": 0,
                "avisos": []}
     usados = set()
-    for sid, _etq, p, txt in _recorrer(d):
+    # Los cuadros de texto anidados se actualizan antes de copiar el objeto que los contiene.
+    for sid, _etq, p, txt in reversed(list(_recorrer(d))):
         motivo = _motivo_omision(p)
         if motivo:
             informe["omitidos"][motivo] = informe["omitidos"].get(motivo, 0) + 1
@@ -452,6 +558,8 @@ def cmd_aplicar(a):
         except Exception:  # noqa: BLE001 — un párrafo malo no debe tumbar el documento entero
             informe["sin_traduccion"].append(sid)
             continue
+        if not hecho:
+            informe["sin_traduccion"].append(sid)
         if hecho:
             informe["traducidos"] += 1
             usados_l = set(int(m) for m in re.findall(r"<l=(\d+)>", nuevo))
@@ -460,6 +568,8 @@ def cmd_aplicar(a):
     if extra:
         informe["ids_desconocidos"] = extra
     guardado = os.path.join(normalizar_paquete._carpeta_temporal(), "guardado.docx")
+    for c in _PARTES_XML.pop(id(d), []):
+        c._parte_xml._blob = etree.tostring(c._element, xml_declaration=True, encoding="UTF-8", standalone=True)
     d.save(guardado)
     print("OK: %d textos traducidos -> %s" % (informe["traducidos"], a.salida))
     if informe["sin_traduccion"]:

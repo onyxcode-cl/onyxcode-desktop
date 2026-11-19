@@ -6,6 +6,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { AlertCircle, CheckCircle2, Eye, Languages, Loader2, X } from 'lucide-react'
 import type { TranslateLangCode } from '@shared/translate-pdf'
+import { translationPlain } from '@shared/translation-quality'
 import { useT } from '../../lib/i18n'
 import { call } from '../../lib/api'
 import { getExtras } from '../../lib/extrasApi'
@@ -16,6 +17,7 @@ import {
   dismissTranslateJob,
   markJobSaved,
   retryApplyJob,
+  retryPendingJob,
   retryTranslateJob,
   useTranslateJobs,
   type TranslateJob
@@ -79,15 +81,34 @@ function JobCard({ job }: { job: TranslateJob }): React.JSX.Element {
           {state.kind === 'error' && (
             <>
               <p role="alert" className="mt-1 break-words text-ui text-danger">
-                {state.apply
-                  ? t('translate.pdf.err.apply', { detail: state.detail ?? '' })
-                  : t(
-                      (KNOWN_ERRORS.includes(state.reason)
-                        ? `translate.pdf.err.${state.reason}`
-                        : 'translate.pdf.err.failed') as 'translate.pdf.err.failed',
-                      { detail: state.detail ?? '' }
-                    )}
+                {state.pending
+                  ? t(Object.keys(state.pending.issues).length === 1 ? 'translate.pdf.incompleteOne' : 'translate.pdf.incomplete', {
+                      n: Object.keys(state.pending.issues).length
+                    })
+                  : state.apply
+                    ? t('translate.pdf.err.apply', { detail: state.detail ?? '' })
+                    : t(
+                        (KNOWN_ERRORS.includes(state.reason)
+                          ? `translate.pdf.err.${state.reason}`
+                          : 'translate.pdf.err.failed') as 'translate.pdf.err.failed',
+                        { detail: state.detail ?? '' }
+                      )}
               </p>
+              {state.pending && (
+                <ul className="mt-1 list-disc pl-5 text-[12.5px] text-muted">
+                  {state.pending.extraction.segments
+                    .filter((s) => state.pending!.issues[s.id])
+                    .slice(0, 5)
+                    .map((s) => (
+                      <li key={s.id}>
+                        <span className="font-medium">{s.id}</span>
+                        {': '}
+                        {translationPlain(s.texto).slice(0, 240)}
+                        {translationPlain(s.texto).length > 240 ? '…' : ''}
+                      </li>
+                    ))}
+                </ul>
+              )}
               {state.apply && <p className="mt-0.5 text-[12.5px] text-muted">{t('translate.pdf.err.applyHint')}</p>}
             </>
           )}
@@ -98,14 +119,25 @@ function JobCard({ job }: { job: TranslateJob }): React.JSX.Element {
               {t('translate.pdf.cancel')}
             </button>
           )}
+          {state.kind === 'error' && state.pending && (
+            <button type="button" onClick={() => void retryPendingJob(job.id, true)} className={btn}>
+              {t('translate.pdf.deliverPending')}
+            </button>
+          )}
           {state.kind === 'error' && state.apply?.canDeliver && (
             <button type="button" onClick={() => void retryApplyJob(job.id, true)} className={btn}>
               {t('translate.pdf.deliverAnyway')}
             </button>
           )}
           {state.kind === 'error' && state.reason !== 'aborted' && (
-            <button type="button" onClick={() => (state.apply ? void retryApplyJob(job.id) : retryTranslateJob(job.id))} className={btn}>
-              {t('translate.pdf.retry')}
+            <button
+              type="button"
+              onClick={() =>
+                state.pending ? void retryPendingJob(job.id) : state.apply ? void retryApplyJob(job.id) : retryTranslateJob(job.id)
+              }
+              className={btn}
+            >
+              {t(state.pending ? 'translate.pdf.retryPending' : 'translate.pdf.retry')}
             </button>
           )}
           {state.kind !== 'running' && (
@@ -187,7 +219,7 @@ function Done({
   const notes: string[] = []
   if (r.shrunk > 0) notes.push(t('translate.pdf.doneShrunk', { n: r.shrunk }))
   if (r.overflow.length > 0) notes.push(t('translate.pdf.doneOverflow', { n: r.overflow.length }))
-  const untranslated = r.untranslated + outcome.failedSegments
+  const untranslated = Math.max(r.untranslated, outcome.failedSegments)
   if (untranslated > 0) notes.push(t('translate.pdf.doneUntranslated', { n: untranslated }))
   if (outcome.pagesWithoutText.length > 0) notes.push(t('translate.pdf.doneNoText', { pages: outcome.pagesWithoutText.join(', ') }))
   if ((r.formatLost ?? 0) > 0) notes.push(t('translate.pdf.doneFormat', { n: r.formatLost ?? 0 }))

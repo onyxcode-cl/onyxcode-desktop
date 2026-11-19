@@ -10,14 +10,29 @@ import {
   type TranslateProgress
 } from './translate'
 
-const seg = (n: number): PdfSegment => ({ id: `p1-${n}`, pagina: 1, texto: `texto ${n} ` + 'x'.repeat(200) })
+const seg = (n: number): PdfSegment => ({
+  id: `p1-${n}`,
+  pagina: 1,
+  texto: `La póliza ${n} cubre daños a terceros causados por el asegurado. ` + 'x'.repeat(160)
+})
 const segs = (n: number): PdfSegment[] => Array.from({ length: n }, (_, i) => seg(i))
 
 /** Respuesta del «modelo»: traduce todo lo que ve en el prompt. */
 function answerAll(prompt: string, glossary: Record<string, string> = {}): string {
   const body = prompt.slice(prompt.indexOf('Texts:') + 6)
   const items = JSON.parse(body) as Record<string, string>
-  return JSON.stringify({ translations: Object.fromEntries(Object.entries(items).map(([k, v]) => [k, 'TR ' + v.slice(0, 8)])), glossary })
+  return JSON.stringify({
+    translations: Object.fromEntries(
+      Object.entries(items).map(([k, v]) => [
+        k,
+        v
+          .replace('La póliza', 'The policy')
+          .replace('cubre daños a terceros causados por el asegurado.', 'covers damage to third parties caused by the insured.')
+          .replace('texto', 'text')
+      ])
+    ),
+    glossary
+  })
 }
 
 function makeDeps(over: Partial<TranslateDeps> = {}, extract?: PdfExtractResult): TranslateDeps {
@@ -123,17 +138,20 @@ describe('translatePdf', () => {
     expect(calls).toBe(3)
   })
 
-  it('si el modelo no devuelve más de un 30 % de los textos, aborta y borra el trabajo', async () => {
+  it('si falta cualquier texto conserva el trabajo y no lo entrega', async () => {
     const deps = makeDeps({ ask: vi.fn(async () => '{"translations": {}}') })
-    await expect(translatePdf(deps, opts())).rejects.toMatchObject({ reason: 'tooManyFailures' })
-    expect(deps.discard).toHaveBeenCalledWith('aaaaaaaaaaaaaaaa')
+    await expect(translatePdf(deps, opts())).rejects.toMatchObject({ reason: 'incomplete' })
+    expect(deps.discard).not.toHaveBeenCalled()
     expect(deps.apply).not.toHaveBeenCalled()
   })
 
-  it('un fallo del modelo en los 3 intentos es «model» con el detalle', async () => {
+  it('un fallo del modelo tras los reintentos deja los textos pendientes con el detalle', async () => {
     const deps = makeDeps({ ask: vi.fn(async () => Promise.reject(new Error('sin cuota'))) })
-    await expect(translatePdf(deps, opts())).rejects.toMatchObject({ reason: 'model', message: 'sin cuota' })
-    expect(deps.discard).toHaveBeenCalled()
+    await expect(translatePdf(deps, opts())).rejects.toMatchObject({
+      reason: 'incomplete',
+      pending: { issues: expect.objectContaining({ 'p1-0': expect.stringContaining('sin cuota') }) }
+    })
+    expect(deps.discard).not.toHaveBeenCalled()
   })
 
   it('cancelar a mitad borra el trabajo y no aplica nada', async () => {
@@ -189,14 +207,14 @@ describe('translatePdf', () => {
     expect(retry.mock.calls[1][0]).toMatchObject({ deliver: true })
   })
 
-  it('un fallo antes de escribir (modelo, cancelación) sigue borrando el trabajo', async () => {
+  it('un fallo del modelo conserva el trabajo para reintentar lo pendiente', async () => {
     const deps = makeDeps({
       ask: vi.fn(async () => {
         throw new Error('sin red')
       })
     })
-    await expect(translatePdf(deps, opts())).rejects.toMatchObject({ reason: 'model' })
-    expect(deps.discard).toHaveBeenCalled()
+    await expect(translatePdf(deps, opts())).rejects.toMatchObject({ reason: 'incomplete' })
+    expect(deps.discard).not.toHaveBeenCalled()
   })
 })
 
@@ -360,4 +378,117 @@ describe('versión limpia de un escaneo', () => {
     expect(r.failedSegments).toBe(0)
     expect(r.outName).toBe('x (en).pdf')
   })
+})
+
+describe('traducción completa y reintento dirigido', () => {
+  it.each(['docx', 'xlsx', 'pdf'] as const)(
+    '%s: omisiones y español residual del 5 %% se corrigen sin repetir textos válidos',
+    async (kind) => {
+      const segments = Array.from({ length: kind === 'docx' ? 350 : 40 }, (_, i) => ({
+        id: `p1-${i}`,
+        pagina: 1,
+        texto: `La póliza ${i} cubre los daños a terceros causados por el asegurado y los gastos de defensa.`
+      }))
+      const seen = new Map<string, number>()
+      const prompts: string[] = []
+      const deps = makeDeps(
+        {
+          ask: vi.fn(async (p) => {
+            prompts.push(p)
+            const items = JSON.parse(p.slice(p.indexOf('Texts:') + 6)) as Record<string, string>
+            const translations: Record<string, string> = {}
+            for (const [id, text] of Object.entries(items)) {
+              const n = seen.get(id) ?? 0
+              seen.set(id, n + 1)
+              const i = Number(id.split('-')[1])
+              if (!n && i % 20 === 0) {
+                if (i % 40 === 0) translations[id] = text
+                continue
+              }
+              translations[id] = text
+                .replace('La póliza', 'The policy')
+                .replace(
+                  'cubre los daños a terceros causados por el asegurado y los gastos de defensa.',
+                  'covers damage to third parties caused by the insured and defence costs.'
+                )
+            }
+            return JSON.stringify({ translations })
+          })
+        },
+        { ok: true, jobId: 'aaaaaaaaaaaaaaaa', pages: 1, segments, pagesWithoutText: [] }
+      )
+      const result = await translatePdf(deps, { ...opts(), kind })
+      expect(result.failedSegments).toBe(0)
+      expect(Object.keys(vi.mocked(deps.apply).mock.calls[0][0].translations)).toHaveLength(segments.length)
+      expect([...seen.entries()].filter(([id]) => Number(id.split('-')[1]) % 20 !== 0).every(([, n]) => n === 1)).toBe(true)
+      expect(prompts.some((p) => p.includes('came back untranslated'))).toBe(true)
+      expect(prompts.some((p) => p.includes('Missing or empty'))).toBe(true)
+    }
+  )
+
+  it('un solo texto persistente bloquea la entrega y reanudar no extrae ni repite los aceptados', async () => {
+    const segments = segs(20)
+    const deps = makeDeps(
+      {
+        ask: vi.fn(async (p) => {
+          const r = JSON.parse(answerAll(p)) as { translations: Record<string, string> }
+          r.translations['p1-3'] = segments[3].texto
+          return JSON.stringify(r)
+        })
+      },
+      { ok: true, jobId: 'aaaaaaaaaaaaaaaa', pages: 1, segments, pagesWithoutText: [] }
+    )
+    const err = await translatePdf(deps, opts()).catch((e: TranslateError) => e)
+    expect(err).toBeInstanceOf(TranslateError)
+    if (!(err instanceof TranslateError) || !err.pending) throw new Error('falta pendiente')
+    expect(Object.keys(err.pending.issues)).toEqual(['p1-3'])
+    expect(Object.keys(err.pending.apply.translations)).toHaveLength(19)
+    expect(deps.apply).not.toHaveBeenCalled()
+    expect(deps.discard).not.toHaveBeenCalled()
+    const asked: string[][] = []
+    deps.ask = vi.fn(async (p) => {
+      asked.push(Object.keys(JSON.parse(p.slice(p.indexOf('Texts:') + 6))))
+      return answerAll(p)
+    })
+    await translatePdf(deps, { ...opts(), resume: err.pending })
+    expect(asked).toEqual([['p1-3']])
+    expect(deps.extract).toHaveBeenCalledTimes(1)
+    expect(Object.keys(vi.mocked(deps.apply).mock.calls[0][0].translations)).toHaveLength(20)
+  })
+
+  it('los textos de más de 1500 caracteres van solos; el último intento es individual', async () => {
+    const segments = [seg(0), { ...seg(1), texto: seg(1).texto.repeat(8) }, ...segs(12).map((s, i) => ({ ...s, id: `p2-${i}` }))]
+    const calls: string[][] = []
+    const deps = makeDeps(
+      {
+        ask: vi.fn(async (p) => {
+          calls.push(Object.keys(JSON.parse(p.slice(p.indexOf('Texts:') + 6))))
+          return '{"translations":{}}'
+        })
+      },
+      { ok: true, jobId: 'aaaaaaaaaaaaaaaa', pages: 2, segments, pagesWithoutText: [] }
+    )
+    await expect(translatePdf(deps, opts())).rejects.toMatchObject({ reason: 'incomplete' })
+    expect(calls.filter((c) => c.includes('p1-1')).every((c) => c.length === 1)).toBe(true)
+    expect(calls.filter((c) => c.length === 1)).toHaveLength(segments.length + 4)
+    expect(calls.every((c) => c.length <= 12)).toBe(true)
+  })
+})
+
+it('los componentes de Word aún no compatibles cuentan como pendientes y nunca van al modelo ni a la entrega automática', async () => {
+  const deps = makeDeps(
+    {},
+    {
+      ok: true,
+      jobId: 'aaaaaaaaaaaaaaaa',
+      pages: 1,
+      pagesWithoutText: [],
+      segments: [{ id: 'd4-0', pagina: 1, texto: 'Cobertura de terceros', omitido: 'SmartArt (se conserva sin traducir)' }]
+    }
+  )
+  const err = await translatePdf(deps, opts()).catch((e: TranslateError) => e)
+  expect(err).toMatchObject({ reason: 'incomplete', pending: { issues: { 'd4-0': 'SmartArt (se conserva sin traducir)' } } })
+  expect(deps.ask).not.toHaveBeenCalled()
+  expect(deps.apply).not.toHaveBeenCalled()
+  expect(deps.discard).not.toHaveBeenCalled()
 })
