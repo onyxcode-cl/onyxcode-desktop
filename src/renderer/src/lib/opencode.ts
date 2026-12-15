@@ -28,41 +28,54 @@ export function startEventStream(
   onEvent: OcEventHandler,
   hooks: { onOpen?: () => void; onError?: (err: unknown) => void } = {}
 ): () => void {
-  const controller = new AbortController()
   let stopped = false
+  let controller: AbortController | undefined
+  let retry: ReturnType<typeof setTimeout> | undefined
+  let attempt = 0
 
-  const loop = async (): Promise<void> => {
-    let attempt = 0
-    while (!stopped) {
-      try {
-        const { stream } = await client.global.event({
-          signal: controller.signal,
-          sseMaxRetryAttempts: 0,
-          onSseError: (err: unknown) => hooks.onError?.(err)
-        })
-        let opened = false
-        for await (const ev of stream) {
-          if (!opened) {
-            opened = true
-            attempt = 0
-            hooks.onOpen?.()
-          }
-          if (ev && typeof ev === 'object' && 'payload' in ev) onEvent(ev.payload, ev.directory)
+  const connect = async (): Promise<void> => {
+    controller = new AbortController()
+    let failure: unknown
+    try {
+      // El SDK termina el iterador tanto al cerrar normalmente como después de onSseError.
+      const { stream } = await client.global.event({
+        signal: controller.signal,
+        sseMaxRetryAttempts: 0,
+        onSseError: (err: unknown) => {
+          failure = err
         }
-      } catch (err) {
-        if (stopped) return
-        hooks.onError?.(err)
-      }
+      })
       if (stopped) return
-      attempt++
-      await new Promise((r) => setTimeout(r, Math.min(500 * 2 ** attempt, 10_000)))
+      let opened = false
+      for await (const ev of stream) {
+        if (stopped) return
+        if (!ev || typeof ev !== 'object' || !('payload' in ev)) continue
+        if (!opened) {
+          opened = true
+          attempt = 0
+          hooks.onOpen?.()
+          if (stopped) return
+        }
+        onEvent(ev.payload, ev.directory)
+      }
+    } catch (err) {
+      failure = err
+    } finally {
+      // Cierra también la petición si el consumidor interrumpió el iterador.
+      controller.abort()
     }
+    if (stopped) return
+    hooks.onError?.(failure ?? new Error('SSE stream closed'))
+    if (stopped) return
+    attempt++
+    retry = setTimeout(() => void connect(), Math.min(500 * 2 ** attempt, 10_000))
   }
-  void loop()
+  void connect()
 
   return () => {
     stopped = true
-    controller.abort()
+    clearTimeout(retry)
+    controller?.abort()
   }
 }
 

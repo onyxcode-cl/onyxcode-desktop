@@ -4,6 +4,7 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Provider } from '@opencode-ai/sdk/v2/client'
+import type { ModelCost } from '@shared/ai-availability'
 import { DEFAULT_SETTINGS } from '@shared/types'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -15,7 +16,7 @@ import { freeProviders, ModelFallbackBlock } from './ModelFallbackBlock'
 import { useSettings } from '../../../stores/settings'
 import { applyLangPref } from '../../../lib/i18n'
 
-const model = (id: string, cost?: { input: number; output: number }, status = 'active'): unknown => ({
+const model = (id: string, cost?: ModelCost, status = 'active'): unknown => ({
   id,
   name: `Modelo ${id}`,
   status,
@@ -59,6 +60,20 @@ describe('ModelFallbackBlock', () => {
     const all = freeProviders(providers, [])
     expect(all.flatMap((p) => Object.keys(p.models).map((m) => `${p.id}/${m}`))).toEqual(['opencode/big-free', 'otro/gratis'])
     expect(freeProviders(providers, ['otro/gratis']).map((p) => p.id)).toEqual(['opencode'])
+  })
+
+  it('descarta cobros de caché y de contexto largo, y tarifas sin verificar aunque el nombre diga gratis', () => {
+    const zero = { input: 0, output: 0 }
+    const paid = { ...zero, cache: { read: 0.2, write: 0 } }
+    const models = {
+      cache: model('cache', paid),
+      tiers: model('tiers', { ...zero, tiers: [zero, paid] }),
+      largo: model('largo', { ...zero, experimentalOver200K: paid }),
+      'duda-free': model('duda-free', { ...zero, unverified: true }),
+      gratis: model('gratis', { ...zero, tiers: [zero], experimentalOver200K: zero })
+    }
+    const choices = freeProviders([{ ...providers[0], models } as Provider], [])
+    expect(Object.keys(choices[0].models)).toEqual(['gratis'])
   })
 
   it('«otro servicio» está apagado por defecto y el aviso solo sale al encenderlo; al encender guarda true', () => {

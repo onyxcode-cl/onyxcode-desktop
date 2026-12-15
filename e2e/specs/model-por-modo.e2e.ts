@@ -7,10 +7,11 @@ import type { Page } from 'playwright-core'
 import { afterAll, afterEach, describe, expect, it } from 'vitest'
 import { startApp, type E2EApp } from '../lib/launch'
 import { makeGitRepo, openCodeProject } from '../lib/fase6'
-import { setMode, storeCall } from '../lib/stores'
+import { setMode, storeCall, storeState } from '../lib/stores'
 import { expectAttr, expectVisible } from '../lib/wait'
 
 const DEF = { providerID: 'opencode-go', modelID: 'fake-go-model' }
+const DEFAULT_LABEL = 'Predeterminado: Fake Go Model · OpenCode Go'
 const REASONER = { providerID: 'fake', modelID: 'fake-reasoner' }
 const FAKE = { providerID: 'fake', modelID: 'fake-model' }
 const GONE = { providerID: 'opencode-go', modelID: 'gpt-5.6-luna' }
@@ -130,7 +131,9 @@ describe('cada modo recuerda su modelo sin tocar el predeterminado', () => {
 
     app = await restart(app, userData)
     await expectAttr(picker(app.page), 'title', 'fake/fake-model') // Chat
-    await openCodeProject(app, repo)
+    // La carpeta ya se aprobó. Al reiniciar, Code la restaura tras verificar su huella sin pedir confianza otra vez.
+    await app.page.locator('nav[aria-label="Modo"]').getByRole('button', { name: 'Code' }).click()
+    await expect.poll(() => storeState(app.page, 'useCode', 'directory'), { timeout: 15_000 }).toBe(repo)
     await expectAttr(picker(app.page), 'title', 'fake/fake-reasoner') // Code
     await shot(app.page, 'b-code-tras-reiniciar')
     await setMode(app.page, 'chat')
@@ -138,7 +141,7 @@ describe('cada modo recuerda su modelo sin tocar el predeterminado', () => {
     expect(diskDefault(userData)).toEqual(DEF)
   })
 
-  it('(c) Ajustes › Modelos refleja y edita lo mismo que los selectores; «Usar el predeterminado» borra el override', async () => {
+  it('(c) Ajustes › Modelos refleja y edita lo mismo que los selectores; elegir el predeterminado borra el override', async () => {
     const userData = newUserData()
     const first = await launch(userData)
     const page = first.page
@@ -147,7 +150,7 @@ describe('cada modo recuerda su modelo sin tocar el predeterminado', () => {
 
     await openModels(page)
     await expect.poll(async () => (await modeRow(page, 'Chat').innerText()).includes('Fake Reasoner')).toBe(true)
-    expect(await modeRow(page, 'Code').innerText()).toContain('Usar el predeterminado')
+    expect(await modeRow(page, 'Code').innerText()).toBe(DEFAULT_LABEL)
     await shot(page, 'c1-ajustes-reflejan-chat')
 
     // Editar desde Ajustes cambia el selector de Chat.
@@ -158,10 +161,10 @@ describe('cada modo recuerda su modelo sin tocar el predeterminado', () => {
     await setMode(page, 'chat')
     await expectAttr(picker(page), 'title', 'fake/fake-model')
 
-    // «Usar el predeterminado» borra el override: Chat vuelve al predeterminado global.
+    // Elegir el predeterminado borra el override y Chat vuelve al modelo global.
     await openModels(page)
     await modeRow(page, 'Chat').click()
-    await page.getByRole('option', { name: /Usar el predeterminado/ }).click()
+    await page.getByRole('option', { name: DEFAULT_LABEL, exact: true }).click()
     await expect.poll(() => diskMode(userData, 'chat')).toBeUndefined()
     await shot(page, 'c2-usar-predeterminado')
     await closeSettings(page)

@@ -167,4 +167,12 @@ describe('isFreeModel', () => {
     expect(isFreeModel('opencode', 'x-free', [])).toBe(true)
     expect(isFreeModel('otro', 'x-free', [])).toBe(false)
   })
+  it('una tarifa declarada tiene prioridad sobre el sufijo -free', () => {
+    const base = { input: 0, output: 0 }
+    const models = {
+      'duda-free': { cost: { ...base, unverified: true } },
+      'largo-free': { cost: { ...base, tiers: [{ ...base, output: 1 }] } }
+    }
+    for (const id of Object.keys(models)) expect(isFreeModel('opencode', id, [{ id: 'opencode', models }])).toBe(false)
+  })
 })

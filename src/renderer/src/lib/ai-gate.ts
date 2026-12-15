@@ -71,7 +71,7 @@ function computeAiGate(
   const unavailable = strict && isChoiceUnavailable(wanted, providers)
   // Con la elección no disponible no hay modelo efectivo: nunca se envía con otro y nada se persiste.
   const effective = unavailable ? null : resolveModel(wanted, providers, defaults)
-  return { effective, gate: sendGate(avail, effective, unavailable), avail, free: firstFreeModel(providers), unavailable }
+  return { effective, gate: sendGate(avail, effective, unavailable, providers), avail, free: firstFreeModel(providers), unavailable }
 }
 
 /** Igual que `useAiGate` pero no reactivo: para acciones (enviar) que leen el estado actual. */

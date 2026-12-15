@@ -207,6 +207,29 @@ describe('sidecar principal: permisos de los conectores en Code (F8-B203)', () =
     expect(server.inlineStale()).toBe(false)
   })
 
+  it('descubrir chat_fotos conserva la denegación y no obliga a reiniciar el motor recién arrancado', async () => {
+    const { server } = await inline({})
+    const before = server.appliedInlineKey()
+    const fetch = vi.spyOn(globalThis, 'fetch')
+    try {
+      fetch.mockResolvedValueOnce(Response.json({ chat_fotos: { status: 'connected' } })).mockResolvedValueOnce(Response.json({}))
+      expect(await server.refreshEngineMcpServers()).toBe(false)
+      expect(server.wantedInlineKey()).toBe(before)
+      expect(server.codeMcpPermission()).toMatchObject({
+        'chat_fotos_*': 'deny',
+        chat_fotos_imagenes_buscar: 'deny',
+        chat_fotos_imagenes_ver: 'deny',
+        chat_fotos_imagenes_usar: 'deny'
+      })
+      // Un conector externo nuevo sí debe cambiar la huella y pedir la recarga.
+      fetch.mockResolvedValueOnce(Response.json({ crm: { status: 'connected' } })).mockResolvedValueOnce(Response.json({}))
+      expect(await server.refreshEngineMcpServers()).toBe(true)
+      expect(server.codeMcpPermission()['crm_*']).toBe('ask')
+    } finally {
+      fetch.mockRestore()
+    }
+  })
+
   it('herramienta bloqueada del archivo de la app: alias exacto al final', async () => {
     state.appServers = { gmail: {} }
     state.appPermission = { gmail_send: 'deny' }

@@ -44,7 +44,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSyn
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { mediana, percentil } from './lib.mjs'
+import { agregados, mediana, percentil } from './lib.mjs'
 import { iniciarProveedorFalso } from './proveedor-falso.mjs'
 import { cargarTareas } from './tareas/index.mjs'
 
@@ -397,17 +397,9 @@ function resumir(corridas) {
   }
 }
 
-function agregados(porTarea) {
-  const filas = Object.values(porTarea).filter((t) => !t.omitida)
-  const todas = filas.flatMap((t) => t.corridas).filter((c) => !c.cuota)
-  const exitos = todas.filter((c) => c.ok)
-  return {
-    corridas: todas.length,
-    exitos: exitos.length,
-    tasa_exito: todas.length ? exitos.length / todas.length : null,
-    tokens_por_exito_med: exitos.length ? mediana(exitos.map((c) => c.tokens.enviados + c.tokens.salida)) : null,
-    minutos_p90: percentil(todas.map((c) => c.tiempo_ms / 60_000), 90)
-  }
+function resolucion(a) {
+  const tasa = a.tasa_resolucion === null ? '' : ` (${num(100 * a.tasa_resolucion, 1)} %)`
+  return `${a.exitos}/${a.intentos}${tasa} · bloqueos por cuota ${a.bloqueos_cuota}`
 }
 
 const num = (v, d = 0) => (v === null || v === undefined ? '—' : Number(v).toLocaleString('es-CL', { maximumFractionDigits: d }))
@@ -424,7 +416,8 @@ function imprimirTabla(salida) {
     L.push(`| ${id} ${t.nombre} | ${exito} | ${num(r.tokens_enviados_med)} | ${num(r.tokens_salida_med)} | ${num(r.cache_pct_med, 1)} | ${num(r.pasos_med, 1)} | ${num(r.tokens_por_paso_med)} · ${num(r.tokens_por_paso_p90)} | ${num(r.llamadas_med, 1)} | ${num(r.llamadas_por_paso_med, 2)} | ${num(r.minutos_med, 2)} | ${num(r.tokens_por_exito)} |`)
   }
   const a = salida.agregados
-  L.push('', `Éxito total: ${a.exitos}/${a.corridas}${a.tasa_exito === null ? '' : ` (${(100 * a.tasa_exito).toFixed(0)} %)`} · mediana de tokens por éxito: ${num(a.tokens_por_exito_med)} · p90 de minutos: ${num(a.minutos_p90, 2)}`)
+  L.push('', `Resolución sobre los intentos registrados: ${resolucion(a)}`)
+  L.push(`Éxito sin bloqueos de cuota: ${a.exitos}/${a.corridas}${a.tasa_exito === null ? '' : ` (${(100 * a.tasa_exito).toFixed(0)} %)`} · mediana de tokens por éxito: ${num(a.tokens_por_exito_med)} · p90 de minutos: ${num(a.minutos_p90, 2)}`)
   console.log(L.join('\n'))
 }
 
@@ -458,7 +451,12 @@ const validas = (t) => (t.corridas ?? []).filter((c) => !c.cuota)
 
 /** Lee un resultado: un archivo `.json` del banco o una carpeta de `--guardar-corridas` (un JSON por tarea/repetición). */
 export function cargarResultado(ruta) {
-  if (!statSync(ruta).isDirectory()) return JSON.parse(readFileSync(ruta, 'utf8'))
+  if (!statSync(ruta).isDirectory()) {
+    const salida = JSON.parse(readFileSync(ruta, 'utf8'))
+    // Los JSON históricos conservan cada corrida aunque aún no incluyan las métricas de servicio.
+    if (salida.agregados?.intentos == null) salida.agregados = agregados(salida.tareas)
+    return salida
+  }
   const archivos = readdirSync(ruta).filter((n) => /^T\d\d-r\d+\.json$/.test(n)).sort()
   if (!archivos.length) throw new Error(`${ruta}: no hay archivos TNN-rNN.json`)
   let salida = null
@@ -517,7 +515,9 @@ function comparar(rutaA, rutaB) {
   console.log(L.join('\n'))
   const aa = A.agregados
   const ab = B.agregados
-  console.log(`\nÉxito total: ${aa.exitos}/${aa.corridas} → ${ab.exitos}/${ab.corridas} · tokens por éxito (med): ${num(aa.tokens_por_exito_med)} → ${num(ab.tokens_por_exito_med)} (${delta(aa.tokens_por_exito_med, ab.tokens_por_exito_med)}) · p90 de minutos: ${num(aa.minutos_p90, 2)} → ${num(ab.minutos_p90, 2)}`)
+  console.log(`\nResolución sobre los intentos registrados: ${resolucion(aa)} → ${resolucion(ab)}`)
+  console.log(`Éxito sin bloqueos de cuota: ${aa.exitos}/${aa.corridas} → ${ab.exitos}/${ab.corridas} · tokens por éxito (med): ${num(aa.tokens_por_exito_med)} → ${num(ab.tokens_por_exito_med)} (${delta(aa.tokens_por_exito_med, ab.tokens_por_exito_med)}) · p90 de minutos: ${num(aa.minutos_p90, 2)} → ${num(ab.minutos_p90, 2)}`)
+  if (aa.bloqueos_cuota || ab.bloqueos_cuota) console.log('AVISO: hubo bloqueos por cuota. El criterio de ola evalúa el éxito sin estos bloqueos. Revisa la resolución antes de declarar una mejora del servicio.')
   if (pocas.length) console.log(`\nRUIDO: con menos de ${MIN_REPS_RUIDO} repeticiones por lado no se puede separar mejora de ruido (${pocas.join(', ')}); no declares mejoras con estas cifras.`)
   if (ruido.length) console.log(`RUIDO: diferencia dentro del ruido (los rangos de tokens enviados se solapan) en ${ruido.join(', ')}; no cuenta como mejora ni como empeoramiento.`)
   const veredicto = []

@@ -1,5 +1,15 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B344 — Arranque, reconexión y modelos gratuitos
+
+El primer inicio conserva el orden de las reglas de `chat_fotos` al descubrir los conectores. Así evita reiniciar el motor en plena configuración. Una conexión cerrada vuelve a intentarse con espera progresiva. Al cambiar de motor se cancelan los reintentos anteriores y se descartan eventos y respuestas tardías.
+
+La lista de respaldos, el selector gratuito, la traducción de PDF y la vista de uso revisan también el precio de la caché y los tramos de contexto. Una tarifa marcada como desconocida por el motor queda fuera de los respaldos gratuitos. Se conserva la compatibilidad del selector con fichas antiguas sin precio del proveedor incluido.
+
+El banco de tareas informa por separado cuántas corridas resolvió el modelo entre las que pudieron ejecutarse y cuántas resolvió el servicio contando los bloqueos por cuota. Lee los resultados anteriores sin modificarlos. Se añadieron pruebas del cálculo, del orden de los permisos, de los cambios de conexión y de los precios. Los recorridos de Electron comprueban el asistente inicial, la restauración de una carpeta aprobada y la selección del modelo por modo.
+
+El binario del motor sigue en `v1.19.0-lazunox.34`. Los cambios del motor en la rama local requieren el proceso de distribución documentado en [Mantenimiento del motor](docs/MANTENIMIENTO-MOTOR.md).
+
 ## F8-B343 — Rutas de Git y pruebas de escritorio en Windows
 
 Code reconoce los árboles de trabajo directos de la app cuando Git devuelve rutas de Windows con barras inclinadas. Al declarar y revocar la confianza conserva la ruta original. La prueba de regresión cubre separadores mixtos y descarta un directorio anidado con `..`. La búsqueda con ripgrep usa las carpetas de la plataforma solicitada al construir el PATH.

@@ -6,6 +6,7 @@
 import { useMemo } from 'react'
 import type { Provider } from '@opencode-ai/sdk/v2/client'
 import { X } from 'lucide-react'
+import { hasZeroCost } from '@shared/ai-availability'
 import { MODEL_FALLBACK_MAX, normalizeModelFallback } from '@shared/model-fallback'
 import { useT } from '../../../lib/i18n'
 import { useSettings } from '../../../stores/settings'
@@ -19,8 +20,7 @@ export function freeProviders(providers: Provider[], chosen: readonly string[]):
       ...p,
       models: Object.fromEntries(
         Object.entries(p.models).filter(([id, m]) => {
-          const c = m.cost
-          return !!c && c.input === 0 && c.output === 0 && m.status !== 'deprecated' && !chosen.includes(`${p.id}/${id}`)
+          return hasZeroCost(m.cost) && m.status !== 'deprecated' && !chosen.includes(`${p.id}/${id}`)
         })
       )
     }))

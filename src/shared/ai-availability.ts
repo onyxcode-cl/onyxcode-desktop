@@ -11,6 +11,41 @@ export interface ProviderLike {
   models: Record<string, unknown>
 }
 
+interface ModelRate {
+  input: number
+  output: number
+  cache?: { read: number; write: number }
+}
+
+export interface ModelCost extends ModelRate {
+  tiers?: readonly ModelRate[]
+  experimentalOver200K?: ModelRate
+  /** El motor rellenó la ficha con ceros por falta de una tarifa conocida. */
+  unverified?: boolean
+}
+
+function zeroRate(rate: ModelRate): boolean {
+  return rate?.input === 0 && rate.output === 0 && (rate.cache === undefined || (rate.cache?.read === 0 && rate.cache.write === 0))
+}
+
+/** Una tarifa base a cero no descarta cobros de caché o de contextos más largos. */
+export function hasZeroCost(cost: ModelCost | undefined): boolean {
+  return (
+    !!cost &&
+    cost.unverified !== true &&
+    zeroRate(cost) &&
+    (cost.tiers === undefined || (Array.isArray(cost.tiers) && cost.tiers.every(zeroRate))) &&
+    (cost.experimentalOver200K === undefined || zeroRate(cost.experimentalOver200K))
+  )
+}
+
+/** Solo para el proveedor gratuito preinstalado. Sus catálogos antiguos podían omitir la tarifa. */
+function freeOffer(model: unknown): boolean {
+  if (!model || typeof model !== 'object') return false
+  const cost = (model as { cost?: ModelCost }).cost
+  return cost === undefined || hasZeroCost(cost)
+}
+
 /** Proveedor gratuito preinstalado en el servidor de OpenCode. */
 export const FREE_PROVIDER_ID = 'opencode'
 /** Proveedor preferido (mismo criterio que `sortProviders`). */
@@ -102,7 +137,7 @@ export const FREE_MODEL_PREFERENCE: readonly string[] = [
 export function firstFreeModel(providers: ProviderLike[] | null): ModelRef | null {
   const p = providers?.find((x) => x.id === FREE_PROVIDER_ID)
   if (!p) return null
-  const ids = liveModelIds(p)
+  const ids = liveModelIds(p).filter((id) => freeOffer(p.models[id]))
   const id = FREE_MODEL_PREFERENCE.find((m) => ids.includes(m)) ?? ids[0]
   return id ? { providerID: FREE_PROVIDER_ID, modelID: id } : null
 }
@@ -115,12 +150,20 @@ export interface SendGate {
 }
 
 /** Decide si se puede enviar (`unavailable` = la elección explícita falta, ver `isChoiceUnavailable`). Con `unknown` nunca bloquea (se envía el modelo pedido tal cual). */
-export function sendGate(avail: AiAvailability, effective: ModelRef | null, unavailable = false): SendGate {
+export function sendGate(
+  avail: AiAvailability,
+  effective: ModelRef | null,
+  unavailable = false,
+  providers: ProviderLike[] | null = null
+): SendGate {
   // El modelo elegido no está: no se envía con otro a escondidas; hay que elegir uno disponible.
   if (unavailable) return { blocked: true, reason: 'model-unavailable', freeNote: false }
   if (avail === 'unknown') return { blocked: false, reason: null, freeNote: false }
   if (effective === null) return { blocked: true, reason: 'no-ai', freeNote: false }
-  return { blocked: false, reason: null, freeNote: avail === 'free-only' }
+  const freeNote =
+    avail === 'free-only' &&
+    (providers === null || freeOffer(providers.find((p) => p.id === effective.providerID)?.models[effective.modelID]))
+  return { blocked: false, reason: null, freeNote }
 }
 
 // ───────────── Reconciliar las elecciones guardadas al cambiar de proveedor ─────────────

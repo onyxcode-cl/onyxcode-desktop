@@ -11,7 +11,7 @@ import { startApp, type E2EApp } from '../lib/launch'
 import { fakeOutsideUserData } from '../lib/lotes'
 import { passWelcome } from '../lib/welcome'
 import { expectCount, expectVisible } from '../lib/wait'
-import { IS_WIN, STEPS_TOTAL, isolatedHomeEnv } from '../lib/proc'
+import { IS_WIN, isolatedHomeEnv } from '../lib/proc'
 
 const settingsOf = (userData: string): Record<string, unknown> =>
   JSON.parse(readFileSync(join(userData, 'settings.json'), 'utf8')) as Record<string, unknown>
@@ -50,7 +50,8 @@ describe('asistente de primer uso', () => {
     await passWelcome(app.page)
     const d = dialog()
     await expectVisible(d.getByRole('heading', { name: 'Falta el programa de la IA' }))
-    await expectVisible(d.getByText(`Paso 1 de ${STEPS_TOTAL}`))
+    // En E2E se omite la revisión del equipo. Tras la bienvenida, todo el asistente es el segundo paso.
+    await expectVisible(d.getByText('Conectar tu IA · Paso 2 de 2', { exact: true }))
     await expectVisible(d.getByRole('alert').filter({ hasText: 'No se encontró el motor de la IA' }))
     for (const name of ['Copiar comando de instalación', 'Abrir instrucciones', 'Elegir el programa…', 'Reintentar']) {
       await expectVisible(d.getByRole('button', { name }))
@@ -153,7 +154,7 @@ describe('asistente con el motor incluido (source bundled simulado)', () => {
     for (const d of [userData, home]) if (d) rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 })
   })
 
-  it('(e) sin CLI ni proveedor: abre directo en «Conecta tu IA» (paso 1 de 4), sin paso del motor ni nada que instalar', async () => {
+  it('(e) sin CLI ni proveedor: abre directo en «Conecta tu IA», sin paso del motor ni nada que instalar', async () => {
     // El falso arranca sin proveedores conectados (lee `connected.json` de su carpeta).
     writeFileSync(join(dirname(fakeBin.bin), 'connected.json'), '[]')
     // OPENCODE_BIN vacío (no gana), HOME/PATH sin CLI y el «Resources/opencode» simulado con el falso en un tmp fuera del userData.
@@ -169,10 +170,9 @@ describe('asistente con el motor incluido (source bundled simulado)', () => {
     })
     await passWelcome(app.page)
     const d = app.page.getByRole('dialog')
-    // Con el motor incluido no hay paso del motor (engineStepNeeded): sin proveedor conectado el asistente abre directo en
-    // «Conecta tu IA», que es el paso 1 de 4 (no 1 de 5), y no hay «Atrás» porque no hay nada antes.
+    // Con el motor incluido, la primera pantalla de este paso es la conexión. No hay «Atrás».
     await expectVisible(d.getByRole('heading', { name: 'Conecta tu IA' }))
-    await expectVisible(d.getByText(`Paso 1 de ${STEPS_TOTAL - 1}`))
+    await expectVisible(d.getByText('Conectar tu IA · Paso 2 de 2', { exact: true }))
     await expectCount(d.getByRole('button', { name: 'Atrás' }), 0)
     // Nada que instalar: ni paso del motor, ni comando, ni instrucciones, ni programa a elegir, ni error.
     await expectCount(d.getByRole('heading', { name: /Todo listo para empezar|Falta el programa de la IA/ }), 0)

@@ -24,7 +24,7 @@ import type { OpencodeConnection, ServerStatus } from '@shared/types'
 import { buildInlineConfig } from './config'
 import { modelFallbackKey } from '@shared/model-fallback'
 import { bearerOf } from '../util/loopback-mcp'
-import { CODE_BINDING_FOLDER, DOCUMENTS_SERVER, documentsConfigPermission } from '@shared/documents-permissions'
+import { CHAT_PHOTOS_SERVER, CODE_BINDING_FOLDER, DOCUMENTS_SERVER, documentsConfigPermission } from '@shared/documents-permissions'
 import { codeDocsInstructions } from './code-docs-instructions'
 import { cachedCliVersion, pickOpencode, warmCliVersion, type ResolvedOpencode } from './binary'
 import { killPids, killTree, trackPid, untrackPid } from './pids'
@@ -161,7 +161,8 @@ export class OpencodeServer extends EventEmitter<ServerEvents> {
       // `documentos` (Word/Excel/PowerPoint/PDF): `documentos_crear` pregunta (como escribir un archivo) y `documentos_renderizar` pasa; no es
       // «interno» (eso sería `allow` total). El bloque de modo de cada sesión de Code lo ajusta (`documentsSessionRules`).
       fixed: { ...bgshellConfigPermission(), ...documentsConfigPermission(), ...videoConfigPermission() },
-      fixedServers: [SHELL_BG_SERVER, DOCUMENTS_SERVER, VIDEO_SERVER]
+      // chat_fotos ya tiene reglas fijas en documentsConfigPermission. Descubrirlo no debe reordenarlas y forzar un reinicio.
+      fixedServers: [SHELL_BG_SERVER, DOCUMENTS_SERVER, CHAT_PHOTOS_SERVER, VIDEO_SERVER]
     })
   }
 

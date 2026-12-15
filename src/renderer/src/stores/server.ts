@@ -31,12 +31,14 @@ export function onStreamReconnect(listener: () => void): () => void {
   return () => reconnectListeners.delete(listener)
 }
 
-let stopStream: (() => void) | null = null
-
 export const useServer = create<ServerState>((set, get) => {
+  let stopStream: (() => void) | null = null
+  let dispose: (() => void) | null = null
+  let request = 0
+
   const applyConnection = (conn: OpencodeConnection): void => {
     const prev = get().connection
-    if (prev && prev.baseUrl === conn.baseUrl && prev.authorization === conn.authorization && get().client) return
+    if (stopStream && prev && prev.baseUrl === conn.baseUrl && prev.authorization === conn.authorization && get().client) return
     stopStream?.()
     const client = createClient(conn)
     stopStream = startEventStream(
@@ -52,7 +54,18 @@ export const useServer = create<ServerState>((set, get) => {
         onError: () => set({ streaming: false })
       }
     )
-    set({ connection: conn, client, error: null })
+    set({ connection: conn, client, error: null, streaming: false })
+  }
+
+  // El aviso de conexión del motor puede llegar antes que la respuesta IPC del arranque o reinicio.
+  const requestConnection = async (channel: 'opencode:connection' | 'opencode:restart'): Promise<void> => {
+    const id = ++request
+    try {
+      const conn = await call(channel)
+      if (id === request) applyConnection(conn)
+    } catch (err) {
+      if (id === request) set({ error: errorMessage(err) })
+    }
   }
 
   return {
@@ -63,30 +76,39 @@ export const useServer = create<ServerState>((set, get) => {
     error: null,
 
     init: () => {
+      dispose?.()
+      let awaitingStatus = true
       const offStatus = api.on('opencode:status', (status) => {
+        awaitingStatus = false
         set({ status })
         if (status.state !== 'ready') set({ streaming: false })
       })
-      const offConn = api.on('opencode:connection', applyConnection)
-      void api.invoke('opencode:status').then((r) => r.ok && set({ status: r.data }))
-      call('opencode:connection')
-        .then(applyConnection)
-        .catch((err: unknown) => set({ error: errorMessage(err) }))
-      return () => {
+      const offConn = api.on('opencode:connection', (conn) => {
+        request++
+        applyConnection(conn)
+      })
+      void api.invoke('opencode:status').then((r) => {
+        if (awaitingStatus && r.ok) set({ status: r.data })
+      })
+      void requestConnection('opencode:connection')
+      const close = (): void => {
+        if (dispose !== close) return
+        dispose = null
+        awaitingStatus = false
+        request++
         offStatus()
         offConn()
         stopStream?.()
         stopStream = null
+        set({ streaming: false })
       }
+      dispose = close
+      return close
     },
 
     restart: async () => {
       set({ error: null })
-      try {
-        applyConnection(await call('opencode:restart'))
-      } catch (err) {
-        set({ error: errorMessage(err) })
-      }
+      await requestConnection('opencode:restart')
     }
   }
 })

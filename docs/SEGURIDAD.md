@@ -6,6 +6,10 @@ Resumen de las defensas del proceso principal, las ventanas y los procesos hijos
 hallazgos y su estado en `AUDIT.md`; motivación en notas privadas (fuera del repositorio)
 («Lecciones para Lazunox», bloques A y B).
 
+### F8-B344 — Permisos estables al descubrir conectores
+
+`chat_fotos` forma parte de los servidores internos fijos. Si también aparece en la respuesta de `/mcp`, las reglas conservan la misma posición y las cuatro denegaciones. Así se evita un reinicio por una diferencia de orden. El descubrimiento de un conector externo nuevo sigue provocando la actualización de la configuración. La prueba `src/main/opencode/server.engine-flags.test.ts` comprueba este comportamiento.
+
 ### V29, ronda 8 (F8-B319): confirmaciones y preparación diferida
 
 Las tarjetas no ofrecen persistir permisos para acciones `hard`, peticiones con carpetas externas ni `external_directory`. Es coherencia de presentación; la autorización del motor y la política remota siguen siendo las autoridades. Cada familia de riesgo lleva un aviso traducido visible.

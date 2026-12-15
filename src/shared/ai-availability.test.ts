@@ -3,6 +3,7 @@ import { DEFAULT_MODEL } from './types'
 import {
   aiAvailability,
   firstFreeModel,
+  hasZeroCost,
   isChoiceUnavailable,
   isConfiguredProvider,
   reconcileChoices,
@@ -16,6 +17,42 @@ const free: ProviderLike = { id: 'opencode', source: 'custom', models: { 'fake-f
 const other: ProviderLike = { id: 'acme', source: 'api', models: { 'acme-1': {}, 'acme-2': {} } }
 const saved = { providerID: 'opencode-go', modelID: 'deepseek-v4.1-flash' }
 const defaults = { 'opencode-go': 'other-go', acme: 'acme-2' }
+
+describe('tarifas de modelos gratuitos', () => {
+  const zero = { input: 0, output: 0, cache: { read: 0, write: 0 } }
+  const paid = { ...zero, cache: { read: 0, write: 0.001 } }
+
+  it('acepta la tarifa base antigua y las tarifas con todos los tramos a cero', () => {
+    expect(hasZeroCost({ input: 0, output: 0 })).toBe(true)
+    expect(hasZeroCost({ ...zero, tiers: [zero], experimentalOver200K: zero, unverified: false })).toBe(true)
+    expect(hasZeroCost(undefined)).toBe(false)
+  })
+
+  it.each([
+    { ...zero, input: 1 },
+    { ...zero, output: 1 },
+    { ...zero, cache: { read: 0.01, write: 0 } },
+    paid,
+    { ...zero, tiers: [zero, { ...zero, output: 1 }] },
+    { ...zero, tiers: [paid] },
+    { ...zero, experimentalOver200K: { ...zero, input: 1 } },
+    { ...zero, experimentalOver200K: paid },
+    { ...zero, unverified: true }
+  ])('la oferta gratuita descarta tarifas con cobros o sin verificar (%#)', (cost) => {
+    const modelID = 'ling-3.1-flash-free'
+    const provider = { ...free, models: { [modelID]: { cost } } }
+    expect(firstFreeModel([provider])).toBeNull()
+    expect(firstFreeModel([{ ...provider, models: { ...provider.models, otro: { cost: zero } } }])).toEqual({
+      providerID: free.id,
+      modelID: 'otro'
+    })
+    expect(resolveModel({ providerID: free.id, modelID: 'ausente' }, [provider], {})).toBeNull()
+    // Una elección manual sigue disponible, sin presentar un precio dudoso como gratuito.
+    const wanted = { providerID: free.id, modelID }
+    expect(resolveModel(wanted, [provider], {})).toEqual(wanted)
+    expect(sendGate('free-only', wanted, false, [provider])).toEqual({ blocked: false, reason: null, freeNote: false })
+  })
+})
 
 describe('disponibilidad de IA', () => {
   it('el gratuito preinstalado no cuenta como configurado', () => {
@@ -63,6 +100,7 @@ describe('disponibilidad de IA', () => {
     const eff = resolveModel(wanted, [free], {})
     expect(eff).toEqual(wanted)
     expect(sendGate('free-only', eff)).toEqual({ blocked: false, reason: null, freeNote: true })
+    expect(sendGate('free-only', eff, false, [free]).freeNote).toBe(true)
   })
 
   it('Go con modelo guardado inválido cae al predeterminado de Go sin persistir', () => {
