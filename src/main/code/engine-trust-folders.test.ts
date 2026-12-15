@@ -6,7 +6,17 @@ vi.mock('../git/service', () => ({ listWorktrees: vi.fn() }))
 vi.mock('../opencode/engine-trust', () => ({ engineTrust: {} }))
 
 const wt = (path: string, over: Partial<GitWorktreeDetailed> = {}): GitWorktreeDetailed =>
-  ({ path, branch: null, head: '', main: false, bare: false, detached: false, locked: false, prunable: false, ...over }) as GitWorktreeDetailed
+  ({
+    path,
+    branch: null,
+    head: '',
+    main: false,
+    bare: false,
+    detached: false,
+    locked: false,
+    prunable: false,
+    ...over
+  }) as GitWorktreeDetailed
 
 const LIST = [
   wt('/r/app', { main: true }),
@@ -16,9 +26,7 @@ const LIST = [
   wt('/r/.app-worktrees/sub/profundo')
 ]
 
-function deps(
-  list: GitWorktreeDetailed[] | Error = LIST
-): CodeTrustDeps & { declared: string[]; revoked: string[]; opts: unknown[] } {
+function deps(list: GitWorktreeDetailed[] | Error = LIST): CodeTrustDeps & { declared: string[]; revoked: string[]; opts: unknown[] } {
   const d = {
     declared: [] as string[],
     opts: [] as unknown[],

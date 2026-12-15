@@ -35,7 +35,7 @@ vi.mock('../office/craft/web-open', () => ({
 import { registerTasksViewerHandlers } from './tasks-viewer-handlers'
 
 let dir: string
-let handlers: Record<string, (req: unknown, ev?: unknown) => Promise<any> | any>
+let handlers: Record<string, (req: unknown, ev?: unknown) => Promise<{ ok: boolean }> | { ok: boolean }>
 
 beforeEach(() => {
   state.craft = []

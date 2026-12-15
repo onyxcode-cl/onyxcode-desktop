@@ -436,7 +436,9 @@ const caseInsensitive = (): boolean => {
   writeFileSync(join(base, 'Zz'), 'x')
   return existsSync(join(base, 'zZ'))
 }
-const manifestOf = (id: string): any => {
+const manifestOf = (
+  id: string
+): { entries: Record<string, { hash: string | null; skip?: string }>; unreadableDirs: string[]; cloudStubs: number; createdAt: number } => {
   const dir = join(store, readdirSync(store)[0])
   return JSON.parse(readFileSync(join(dir, 'points', `${id}.json`), 'utf8'))
 }

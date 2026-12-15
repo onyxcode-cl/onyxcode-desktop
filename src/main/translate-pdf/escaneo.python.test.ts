@@ -115,7 +115,8 @@ describe.skipIf(!tienePython)('translate_pdf.py: hoja escaneada con capa OCR', (
   it('avisa cuando una cifra del original no está en la traducción', () => {
     const esc = JSON.parse(readFileSync(join(dir, 'seg.json'), 'utf8'))
     const tr: Record<string, string> = {}
-    for (const s of esc.segmentos as { id: string; texto: string }[]) tr[s.id] = s.texto.replace(/^2\./, '9.').replace('Insurers', 'Aseguradores')
+    for (const s of esc.segmentos as { id: string; texto: string }[])
+      tr[s.id] = s.texto.replace(/^2\./, '9.').replace('Insurers', 'Aseguradores')
     writeFileSync(join(dir, 'tr2.json'), JSON.stringify(tr))
     run(['aplicar', 'escaneo.pdf', '-t', 'tr2.json', '-o', 'salida2.pdf', '--informe', 'informe2.json'])
     const inf = JSON.parse(readFileSync(join(dir, 'informe2.json'), 'utf8'))
@@ -140,7 +141,10 @@ describe.skipIf(!tienePython)('translate_pdf.py: hoja escaneada con capa OCR', (
     writeFileSync(join(dir, 'tr-ang.json'), JSON.stringify(tr))
     run(['aplicar', 'angosto.pdf', '-t', 'tr-ang.json', '-o', 'salida-ang.pdf'])
     const m = JSON.parse(
-      execFileSync(PYTHON, ['-c', MEDIR, join(dir, 'angosto.pdf'), join(dir, 'salida-ang.pdf')], { env: { PYTHONDONTWRITEBYTECODE: '1' }, encoding: 'utf8' })
+      execFileSync(PYTHON, ['-c', MEDIR, join(dir, 'angosto.pdf'), join(dir, 'salida-ang.pdf')], {
+        env: { PYTHONDONTWRITEBYTECODE: '1' },
+        encoding: 'utf8'
+      })
     ) as { antes: number; despues: number; raya_antes: number; raya_despues: number }
     expect(m.antes).toBeGreaterThan(30) // en la foto hay inglés a la derecha de lo que cubre la capa OCR
     expect(m.despues).toBeLessThan(m.antes * 0.1) // y se tapó

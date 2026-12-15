@@ -2,7 +2,7 @@
 import { act, createElement } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { mount, type Mounted } from '../../../../../test/dom-render'
-const mock = vi.hoisted(() => ({ cw: vi.fn<(...args: any[]) => Promise<any>>() }))
+const mock = vi.hoisted(() => ({ cw: vi.fn<(...args: unknown[]) => Promise<unknown>>() }))
 vi.mock('./bridge', () => ({ cw: mock.cw }))
 import { useViewerViewport } from './useViewerViewport'
 let panel: Mounted | undefined

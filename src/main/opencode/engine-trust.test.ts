@@ -23,7 +23,9 @@ function fakeEngine(o: { routes?: boolean; failFor?: string[] } = {}) {
     lists.set(origin, set)
     if (init?.method === 'DELETE') set.delete(body.directory)
     else set.add(body.directory)
-    return new Response(JSON.stringify({ directory: body.directory, trusted: init?.method !== 'DELETE', changed: true, required: true }), { status: 200 })
+    return new Response(JSON.stringify({ directory: body.directory, trusted: init?.method !== 'DELETE', changed: true, required: true }), {
+      status: 200
+    })
   }) as unknown as typeof fetch
   return { calls, lists, fetchImpl }
 }
@@ -113,7 +115,8 @@ describe('EngineTrust (motor principal)', () => {
     let bad = true
     const fe = fakeEngine()
     const real = fe.fetchImpl
-    const t = new EngineTrust((async (i: string | URL | Request, init?: RequestInit) => (bad ? new Response('{}', { status: 500 }) : real(i, init))) as typeof fetch)
+    const t = new EngineTrust((async (i: string | URL | Request, init?: RequestInit) =>
+      bad ? new Response('{}', { status: 500 }) : real(i, init)) as typeof fetch)
     t.bind({ start: async () => A, peek: () => A })
     expect(await t.declare('/w/a')).toBe('failed')
     bad = false

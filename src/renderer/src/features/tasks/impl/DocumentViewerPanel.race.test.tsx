@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import type { TasksRequest } from '@shared/ipc-tasks'
 import { act, createElement } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { click, mount, type Mounted } from '../../../../../test/dom-render'
@@ -6,12 +7,12 @@ const mock = vi.hoisted(() => ({
   theme: 'dark',
   viewport: true,
   overlay: false,
-  listener: null as null | ((e: any) => void),
-  cw: vi.fn<(...args: any[]) => Promise<any>>(() => new Promise(() => undefined))
+  listener: null as null | ((e: unknown) => void),
+  cw: vi.fn<(...args: unknown[]) => Promise<unknown>>(() => new Promise(() => undefined))
 }))
 vi.mock('./bridge', () => ({
   cw: mock.cw,
-  onTasks: (_: string, cb: (e: any) => void) => {
+  onTasks: (_: string, cb: (e: unknown) => void) => {
     mock.listener = cb
     return () => {
       mock.listener = null
@@ -25,6 +26,12 @@ vi.mock('./useViewerViewport', () => ({
   useViewerViewport: (visible: boolean) => ({ hostRef: null, shouldShowNative: visible && !mock.overlay, hasViewport: mock.viewport })
 }))
 import { DocumentViewerPanel } from './DocumentViewerPanel'
+function opening(index: number): TasksRequest<'tasks:viewer:open'> {
+  const [channel, request] = mock.cw.mock.calls[index]
+  expect(channel).toBe('tasks:viewer:open')
+  return request as TasksRequest<'tasks:viewer:open'>
+}
+
 let panel: Mounted | null = null
 afterEach(() => {
   panel?.unmount()
@@ -39,13 +46,13 @@ afterEach(() => {
 it('cambiar de tema mientras carga cierra solo el id anterior; desmontar cierra el nuevo', () => {
   const element = () => createElement(DocumentViewerPanel, { path: '/docs/a.docx', visible: true, onClose: () => undefined })
   panel = mount(element())
-  const first = (mock.cw.mock.calls as unknown[][])[0]![1] as { openingId: string }
+  const first = opening(0)
   expect(first.openingId).toMatch(/^[0-9a-f-]{36}$/)
   mock.theme = 'light'
   panel.rerender(element())
-  const calls = mock.cw.mock.calls as unknown[][]
+  const calls = mock.cw.mock.calls
   expect(calls[1]).toEqual(['tasks:viewer:close', { openingId: first.openingId }])
-  const second = calls[2]![1] as { openingId: string; theme: string }
+  const second = opening(2)
   expect(second.openingId).not.toBe(first.openingId)
   expect(second.theme).toBe('light')
   panel.unmount()
@@ -65,7 +72,7 @@ it('a los 8 s sin respuesta muestra el motivo, cierra la vista y permite abrir e
       : Promise.resolve()
   )
   panel = mount(element())
-  const first = mock.cw.mock.calls[0][1]
+  const first = opening(0)
   await act(() => vi.advanceTimersByTimeAsync(8000))
   expect(panel.host.textContent).toContain('viewer.timeout')
   expect(mock.cw).toHaveBeenCalledWith('tasks:viewer:close', { openingId: first.openingId, reason: 'timeout' })
@@ -141,7 +148,7 @@ it('una caída del visor listo se comunica; un evento de otra apertura se ignora
   })
   act(() => mock.listener?.({ type: 'crashed', openingId: 'viejo' }))
   expect(panel.host.textContent).toContain('viewer.ready')
-  const { openingId } = mock.cw.mock.calls[0][1]
+  const { openingId } = opening(0)
   act(() => mock.listener?.({ type: 'crashed', openingId }))
   expect(panel.host.textContent).toContain('merr.viewer.openFailed')
 })

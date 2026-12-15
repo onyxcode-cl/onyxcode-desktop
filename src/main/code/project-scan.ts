@@ -684,7 +684,8 @@ class Scan {
       for (const e of Object.values(pk)) {
         if (!isPlain(e)) return false
         if (e.link === true) return false
-        if (e.resolved !== undefined && !(typeof e.resolved === 'string' && e.resolved.startsWith('https://registry.npmjs.org/'))) return false
+        if (e.resolved !== undefined && !(typeof e.resolved === 'string' && e.resolved.startsWith('https://registry.npmjs.org/')))
+          return false
       }
     } catch {
       return false

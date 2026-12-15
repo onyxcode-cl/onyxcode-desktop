@@ -9,8 +9,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 type Listener = (details: { url: string }, cb: (r: { cancel: boolean }) => void) => void
 const state = vi.hoisted(() => ({
   listener: null as Listener | null,
-  reqH: null as null | ((...a: any[]) => void),
-  chkH: null as null | ((...a: any[]) => boolean),
+  reqH: null as null | ((...a: unknown[]) => void),
+  chkH: null as null | ((...a: unknown[]) => boolean),
   downloadPrevented: false
 }))
 

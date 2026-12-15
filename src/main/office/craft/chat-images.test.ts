@@ -18,7 +18,7 @@ const img = (w = 400, h = 200): ResolvedImage => ({
   bytes: 10
 })
 const mapOf = (rel: string, i = img()): ImageMap => new Map([[rel, i]])
-const j = (c: string): any => JSON.parse(c.slice(c.indexOf('=') + 1))
+const j = (c: string): { text: string; rect: number[]; width: number; path: string; alt: string } => JSON.parse(c.slice(c.indexOf('=') + 1))
 
 const PPTX: PptxSpec = {
   slides: [

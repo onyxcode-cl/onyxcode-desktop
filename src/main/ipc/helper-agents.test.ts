@@ -226,7 +226,8 @@ describe('listar', () => {
   })
 
   it('motor con confianza obligatoria: 403 folder_not_trusted = carpeta sin confianza (sin error); otro 403 sigue siendo error', async () => {
-    const res = (status: number, body: unknown): typeof fetch => (async () => new Response(JSON.stringify(body), { status })) as unknown as typeof fetch
+    const res = (status: number, body: unknown): typeof fetch =>
+      (async () => new Response(JSON.stringify(body), { status })) as unknown as typeof fetch
     expect(await listHelpers(deps({ fetchImpl: res(403, { error: 'folder_not_trusted' }) }), { directory: root })).toEqual({
       available: false,
       notTrusted: true

@@ -17,14 +17,14 @@ describe('1. colores con #', () => {
       fill: { color: '#112233' },
       line: { color: '#445566', width: 2 },
       chartColors: ['#010203', 'FFFFFF']
-    }) as any
+    }) as { color: string; fill: { color: string }; line: unknown; chartColors: string[] }
     expect(o.color).toBe('AABBCC')
     expect(o.fill.color).toBe('112233')
     expect(o.line).toEqual({ color: '445566', width: 2 })
     expect(o.chartColors).toEqual(['010203', 'FFFFFF'])
   })
   it('un color inválido se quita en vez de romper el archivo', () => {
-    expect((safeShapeOptions({ color: 'azul' }) as any).color).toBeUndefined()
+    expect(safeShapeOptions({ color: 'azul' })?.color).toBeUndefined()
   })
 })
 
@@ -54,7 +54,7 @@ describe('3. etiquetas outEnd en barras apiladas', () => {
       { type: 'line', options: {} }
     ]
     safeChartOptions(combo, {})
-    expect((combo[0].options as any).dataLabelPosition).toBe('ctr')
+    expect(combo[0].options.dataLabelPosition).toBe('ctr')
   })
 })
 
@@ -67,8 +67,8 @@ describe('4. ejes secundarios sin declarar', () => {
     const o = safeChartOptions(combo, {})
     expect(o.valAxes).toHaveLength(2)
     expect(o.catAxes).toHaveLength(2)
-    expect((o.catAxes as any[])[1]).toEqual({ catAxisHidden: true })
-    expect((combo[1].options as any).secondaryCatAxis).toBe(true)
+    expect((o.catAxes as unknown[])[1]).toEqual({ catAxisHidden: true })
+    expect((combo[1].options as { secondaryCatAxis?: boolean }).secondaryCatAxis).toBe(true)
   })
   it('si ya están declarados no los pisa', () => {
     const combo = [{ type: 'line', options: { secondaryValAxis: true, secondaryCatAxis: true } }]
@@ -122,7 +122,7 @@ describe('de punta a punta con pptxgenjs real', () => {
           showValue: true,
           dataLabelPosition: 'outEnd',
           chartColors: ['#336699', '#CC6600']
-        } as any
+        } as PptxGenJS.IChartOpts
       )
     })
     const chartFile = Object.keys(z.files).find((n) => /ppt\/charts\/chart\d+\.xml$/.test(n))!

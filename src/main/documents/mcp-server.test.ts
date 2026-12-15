@@ -39,7 +39,15 @@ afterEach(async () => {
 
 interface Resp {
   status: number
-  body: any
+  body: {
+    error?: unknown
+    result: {
+      content: Array<{ text: string; type: string; data: string; mimeType: string }>
+      isError?: boolean
+      tools: Array<{ name: string }>
+      serverInfo: { name: string }
+    }
+  }
 }
 
 function post(port: number, token: string | undefined, body: unknown, extra: Record<string, string> = {}, rawBody?: string): Promise<Resp> {
@@ -70,7 +78,7 @@ function post(port: number, token: string | undefined, body: unknown, extra: Rec
           } catch {
             /* texto */
           }
-          resolve({ status: res.statusCode ?? 0, body: parsed })
+          resolve({ status: res.statusCode ?? 0, body: parsed as Resp['body'] })
         })
       }
     )
@@ -102,7 +110,7 @@ describe('transporte y autenticación', () => {
 
   it('cuerpo mayor de 1 MiB → 413 y JSON roto → 400', async () => {
     const { token, port } = await server.clientFor({ folder })
-    const big = await post(port, token, null, {}, JSON.stringify({ x: 'a'.repeat(1024 * 1024 + 10) })).catch(() => ({ status: 413 }))
+    const big = await post(port, token, null, {}, JSON.stringify({ x: 'a'.repeat(1024 * 1024 + 10) }))
     expect(big.status).toBe(413)
     expect((await post(port, token, null, {}, '{no es json')).status).toBe(400)
   })
@@ -248,10 +256,12 @@ describe('crear', () => {
 
   it('un spec de más de 1 MB se rechaza', async () => {
     const { token, port } = await server.clientFor({ folder })
+    // El texto ocupa 1 MiB y la estructura JSON rebasa el límite en el último bloque.
+    // Si quedan más bloques por enviar, el cierre del servidor puede provocar EPIPE antes de leer el 413.
     const big = {
       blocks: [
-        { type: 'paragraph', text: 'a'.repeat(600_000) },
-        { type: 'paragraph', text: 'b'.repeat(600_000) }
+        { type: 'paragraph', text: 'a'.repeat(512 * 1024) },
+        { type: 'paragraph', text: 'b'.repeat(512 * 1024) }
       ]
     }
     const r = await post(
@@ -657,7 +667,9 @@ describe('errores de datos: mensaje accionable, no «Error interno»', () => {
 
   it('un fallo inesperado del programa no es «Error interno»: avisa que no es del contenido, sin rutas ni traza, y lo deja en el registro', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    vi.spyOn(server as any, 'callToolInner').mockRejectedValue(new Error(`boom en ${folder}/secreto`))
+    vi.spyOn(server as unknown as { callToolInner: () => Promise<never> }, 'callToolInner').mockRejectedValue(
+      new Error(`boom en ${folder}/secreto`)
+    )
     const { token, port } = await server.clientFor({ folder })
     const r = await call(port, token, { tipo: 'docx', spec: DOCX })
     expect(r.body.error).toBeUndefined()

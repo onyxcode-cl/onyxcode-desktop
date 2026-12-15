@@ -50,7 +50,14 @@ afterEach(async () => {
   rmSync(base, { recursive: true, force: true })
 })
 
-function post(port: number, token: string, body: unknown): Promise<{ status: number; body: any }> {
+function post(
+  port: number,
+  token: string,
+  body: unknown
+): Promise<{
+  status: number
+  body: { result: { content: Array<{ text: string }>; isError?: boolean; tools: Array<{ name: string }>; serverInfo: { name: string } } }
+}> {
   const payload = JSON.stringify(body)
   return new Promise((resolve, reject) => {
     const req = request(
@@ -74,8 +81,12 @@ function post(port: number, token: string, body: unknown): Promise<{ status: num
 }
 const call = (port: number, token: string, args: Record<string, unknown>, name = 'crear') =>
   post(port, token, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } })
-const textOf = (r: { body: any }): string => r.body.result.content[0].text
-const isErr = (r: { body: any }): boolean => r.body.result.isError === true
+const textOf = (r: {
+  body: { result: { content: Array<{ text: string }>; isError?: boolean; tools: Array<{ name: string }>; serverInfo: { name: string } } }
+}): string => r.body.result.content[0].text
+const isErr = (r: {
+  body: { result: { content: Array<{ text: string }>; isError?: boolean; tools: Array<{ name: string }>; serverInfo: { name: string } } }
+}): boolean => r.body.result.isError === true
 
 async function code() {
   return server.clientFor({ folder: CODE_BINDING_FOLDER, code: { roots: () => roots } })

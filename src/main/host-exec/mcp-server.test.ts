@@ -49,7 +49,7 @@ afterEach(async () => {
 
 interface Resp {
   status: number
-  body: any
+  body: { result: { content: Array<{ text: string }>; isError?: boolean; tools: Array<{ name: string }>; serverInfo: { name: string } } }
 }
 
 function post(port: number, token: string | undefined, body: unknown, extra: Record<string, string> = {}): Promise<Resp> {
@@ -80,7 +80,7 @@ function post(port: number, token: string | undefined, body: unknown, extra: Rec
           } catch {
             /* texto */
           }
-          resolve({ status: res.statusCode ?? 0, body: parsed })
+          resolve({ status: res.statusCode ?? 0, body: parsed as Resp['body'] })
         })
       }
     )

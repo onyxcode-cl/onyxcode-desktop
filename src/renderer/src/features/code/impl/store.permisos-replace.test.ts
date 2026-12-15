@@ -174,6 +174,8 @@ describe('permissionMode: "replace" (motor lazunox.16)', () => {
     expect(sessionRulesUpToDate('x', undefined, block)).toBe(false)
     expect(sessionRulesUpToDate('x', [...rulesetForMode('plan'), ...(block as Rule[])] as never, block)).toBe(false)
     expect(sessionRulesUpToDate('x', [MARK, ...(block as Rule[])] as never, block)).toBe(true)
-    expect(sessionRulesUpToDate('x', [MARK, ...(block as Rule[]), { permission: 'x', pattern: '*', action: 'ask' }] as never, block)).toBe(false)
+    expect(sessionRulesUpToDate('x', [MARK, ...(block as Rule[]), { permission: 'x', pattern: '*', action: 'ask' }] as never, block)).toBe(
+      false
+    )
   })
 })

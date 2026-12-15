@@ -4,8 +4,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 type Listener = (details: unknown, cb: (r: { cancel: boolean }) => void) => void
 const state = vi.hoisted(() => ({
-  reqH: null as null | ((...a: any[]) => void),
-  chkH: null as null | ((...a: any[]) => boolean),
+  reqH: null as null | ((...a: unknown[]) => void),
+  chkH: null as null | ((...a: unknown[]) => boolean),
   listener: null as Listener | null,
   always: new Set<string>(),
   dns: {} as Record<string, string[]>

@@ -10,16 +10,16 @@ El replay final ejecuta 14 peticiones de metadatos antes y 17 después. Openvers
 
 `../search-battery-results.json` conserva el commit anterior, los requisitos, las consultas efectivamente ejecutadas, el orden y la evaluación individual de cada candidata. «Útil por metadatos» es una evaluación conservadora por título, descripción y categorías, no una selección visual: exige evidencia del sujeto, actividad y lugar pedidos. Se excluyen cadenas para cafetería de barrio, polillas y colibríes sin evidencia conjunta de vuelo y flores, fauna de la reserva sin pingüino, galerías genéricas, estereoscopía, edificios de mercados sin evidencia de puestos/frutas y estaciones ferroviarias. El pingüino mantiene `place: Chile`; un zoológico extranjero no cuenta.
 
-| Caso | Mostradas antes → después | Útiles por metadatos antes → después |
-| --- | --- | --- |
-| Cafetería de barrio, interior | 2 → 6 | 2 → 5 |
-| Colibrí en vuelo junto a flores | 5 → 6 | 2 → 3 |
-| Pingüino de Humboldt en Chile | 6 → 6 | 1 → 6 |
-| Fósil de dinosaurio en museo | 2 → 6 | 1 → 5 |
-| Mercado de frutas | 6 → 6 | 1 → 2 |
-| Sala de clases | 5 → 6 | 5 → 6 |
-| Puerto de Valparaíso | 3 → 6 | 2 → 5 |
-| **Total** | **29 → 42** | **14 → 32** |
+| Caso                            | Mostradas antes → después | Útiles por metadatos antes → después |
+| ------------------------------- | ------------------------- | ------------------------------------ |
+| Cafetería de barrio, interior   | 2 → 6                     | 2 → 5                                |
+| Colibrí en vuelo junto a flores | 5 → 6                     | 2 → 3                                |
+| Pingüino de Humboldt en Chile   | 6 → 6                     | 1 → 6                                |
+| Fósil de dinosaurio en museo    | 2 → 6                     | 1 → 5                                |
+| Mercado de frutas               | 6 → 6                     | 1 → 2                                |
+| Sala de clases                  | 5 → 6                     | 5 → 6                                |
+| Puerto de Valparaíso            | 3 → 6                     | 2 → 5                                |
+| **Total**                       | **29 → 42**               | **14 → 32**                          |
 
 Quedan candidatas irrelevantes: el mercado todavía muestra cuatro edificios/patios, el café una cadena, el puerto una estación, y algunos colibríes no acreditan ambos requisitos. Una hoja con seis fotos no significa seis fotos útiles. La búsqueda no sustituye a `imagenes_ver` ni a la evaluación del modelo/persona.
 

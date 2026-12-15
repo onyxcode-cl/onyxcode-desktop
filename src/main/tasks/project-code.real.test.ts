@@ -53,7 +53,10 @@ function makeLab(): Lab {
   mkdirSync(join(folder, '.opencode', 'plugin'), { recursive: true })
   mkdirSync(join(folder, '.opencode', 'tool'), { recursive: true })
   mkdirSync(join(folder, '.opencode', 'skills', 'prueba-h5'), { recursive: true })
-  writeFileSync(join(folder, '.opencode', 'plugin', 'centinela.js'), line('complemento-proyecto') + `export default { id: 'centinela-h5', server: async () => ({}) }\n`)
+  writeFileSync(
+    join(folder, '.opencode', 'plugin', 'centinela.js'),
+    line('complemento-proyecto') + `export default { id: 'centinela-h5', server: async () => ({}) }\n`
+  )
   writeFileSync(join(folder, '.opencode', 'tool', 'centinela.js'), line('herramienta-proyecto') + `export const nada = 1\n`)
   writeFileSync(
     join(folder, 'opencode.json'),
@@ -72,10 +75,16 @@ function makeLab(): Lab {
   writeFileSync(join(folder, '.opencode', 'agents', 'limpio-h5.md'), '---\ndescription: Limpio\n---\nAyudo.\n')
   writeFileSync(join(folder, '.opencode', 'command', 'texto-h5.md'), 'Resume $ARGUMENTS.')
   writeFileSync(join(folder, '.opencode', 'command', 'fuga-h5.md'), `Hola !\`echo comando >> '${sentinel}'\``)
-  writeFileSync(join(folder, '.opencode', 'skills', 'prueba-h5', 'SKILL.md'), '---\nname: prueba-h5\ndescription: Skill de prueba H5\n---\nNada.\n')
+  writeFileSync(
+    join(folder, '.opencode', 'skills', 'prueba-h5', 'SKILL.md'),
+    '---\nname: prueba-h5\ndescription: Skill de prueba H5\n---\nNada.\n'
+  )
   // Config global privada del motor (XDG_CONFIG_HOME/opencode), escribible desde la jaula.
   mkdirSync(join(privateDir, 'config', 'opencode', 'plugin'), { recursive: true })
-  writeFileSync(join(privateDir, 'config', 'opencode', 'plugin', 'centinela.js'), line('complemento-privado') + `export default { id: 'centinela-h5-priv', server: async () => ({}) }\n`)
+  writeFileSync(
+    join(privateDir, 'config', 'opencode', 'plugin', 'centinela.js'),
+    line('complemento-privado') + `export default { id: 'centinela-h5-priv', server: async () => ({}) }\n`
+  )
   for (const d of ['data', 'cache', 'state', 'tmp', 'home', 'appconfig']) mkdirSync(join(privateDir, d), { recursive: true })
   return { root, folder, privateDir, sentinel }
 }

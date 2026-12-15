@@ -39,9 +39,7 @@ describe('flujo Zone.Identifier', () => {
       const f = join(dir, 'a.txt')
       writeFileSync(f, 'x')
       writeFileSync(`${f}:Zone.Identifier`, zoneIdentifierContent('https://u:p@example.com/a.txt'))
-      expect(readFileSync(`${f}:Zone.Identifier`, 'utf8')).toBe(
-        '[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://example.com/a.txt\r\n'
-      )
+      expect(readFileSync(`${f}:Zone.Identifier`, 'utf8')).toBe('[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://example.com/a.txt\r\n')
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

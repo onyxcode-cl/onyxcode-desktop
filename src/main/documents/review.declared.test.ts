@@ -27,7 +27,10 @@ const spec = {
 async function asGridCraft(realValue: string): Promise<Buffer> {
   const zip = await JSZip.loadAsync(await renderBytes({ kind: 'xlsx', data: spec }, 'prueba'))
   zip.file('docProps/app.xml', '<Properties><Application>GridCraft</Application></Properties>')
-  const sheet = (await zip.file('xl/worksheets/sheet1.xml')!.async('string')).replace(/(<f>SUM\(B2:B3\)<\/f><v>)[^<]*(<\/v>)/, `$1${realValue}$2`)
+  const sheet = (await zip.file('xl/worksheets/sheet1.xml')!.async('string')).replace(
+    /(<f>SUM\(B2:B3\)<\/f><v>)[^<]*(<\/v>)/,
+    `$1${realValue}$2`
+  )
   zip.file('xl/worksheets/sheet1.xml', sheet)
   return zip.generateAsync({ type: 'nodebuffer' })
 }

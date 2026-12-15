@@ -70,10 +70,7 @@ const STAGING_RETRY_WAITS_MS = [150, 400, 1000, 2000]
  * `.crdownload` y el borrado falla con ENOTEMPTY/EBUSY/EPERM: se reintenta unas pocas veces con espera corta, sin bloquear el proceso
  * principal. Si sigue ocupada se deja para la limpieza de arranque (`cleanStagingLeftovers`) sin ensuciar el registro. Otros errores sí se registran.
  */
-export async function removeStagingWithRetry(
-  dir: string,
-  opts: { rm?: (p: string) => void; waits?: number[] } = {}
-): Promise<void> {
+export async function removeStagingWithRetry(dir: string, opts: { rm?: (p: string) => void; waits?: number[] } = {}): Promise<void> {
   const rm = opts.rm ?? ((p: string) => rmSync(p, { recursive: true, force: true }))
   const waits = opts.waits ?? STAGING_RETRY_WAITS_MS
   for (let i = 0; ; i++) {

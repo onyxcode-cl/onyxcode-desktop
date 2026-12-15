@@ -35,7 +35,8 @@ const flush = async (): Promise<void> => {
     await Promise.resolve()
   })
 }
-const agentsTab = (): HTMLButtonElement => [...host.querySelectorAll('button')].find((b) => b.textContent?.includes('AGENTS.md')) as HTMLButtonElement
+const agentsTab = (): HTMLButtonElement =>
+  [...host.querySelectorAll('button')].find((b) => b.textContent?.includes('AGENTS.md')) as HTMLButtonElement
 const saveBtn = (): HTMLButtonElement => [...host.querySelectorAll('footer button')].pop() as HTMLButtonElement
 
 beforeEach(() => {

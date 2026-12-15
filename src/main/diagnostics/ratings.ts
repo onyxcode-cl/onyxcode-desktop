@@ -26,7 +26,10 @@ const count = (v: unknown): number | undefined =>
 
 /** Recorta el comentario y quita rutas de archivos (por si la persona pegó una). */
 export function cleanComment(raw: string): string | undefined {
-  const s = raw.replace(PATH_RE, (m) => (m.length > 1 && /[\\/]/.test(m.slice(1)) ? '[ruta]' : m)).replace(/\s+/g, ' ').trim()
+  const s = raw
+    .replace(PATH_RE, (m) => (m.length > 1 && /[\\/]/.test(m.slice(1)) ? '[ruta]' : m))
+    .replace(/\s+/g, ' ')
+    .trim()
   return s ? s.slice(0, RATING_COMMENT_MAX) : undefined
 }
 
