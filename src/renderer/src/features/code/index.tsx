@@ -2,8 +2,8 @@ import { Code2 } from 'lucide-react'
 import { t } from '@shared/i18n'
 import { MODE_LABELS } from '@shared/labels'
 import type { ModeDefinition } from '../../app/types'
-import { CodeSidebar, CodeWorkspace, newCodeSession } from './impl/CodeWorkspace'
-import { pickAndOpenFolder } from './impl/ProjectPicker'
+import { CodeSidebar, CodeWorkspace } from './impl/CodeWorkspace'
+import { newCodeSession, pickAndOpenFolder } from './impl/new-code-session'
 import { useCode } from './impl/store'
 
 function showCodeProjectPicker(): void {

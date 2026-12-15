@@ -28,8 +28,6 @@ import { t } from '@shared/i18n'
 import { MODE_LABELS, UI_LABELS } from '@shared/labels'
 import { ErrorBoundary } from '../../../components/ErrorBoundary'
 import { IconButton } from '../../../components/IconButton'
-import { ConnectionCard } from '../../../app/mobile/ConnectionCard'
-import { ListGroup, ListRow } from '../../../components/mobile/List'
 import { useT } from '../../../lib/i18n'
 import { isMacPlatform, isRemoteSurface, platformCaps } from '../../../lib/platform'
 import { useUi } from '../../../stores/ui'
@@ -41,6 +39,7 @@ import { DiagnosticsSection } from './DiagnosticsSection'
 import { EngineExperimentsSection } from './EngineExperimentsSection'
 import { TasksSection } from './TasksSection'
 import { initExtrasPrefs } from './extras'
+import { MobileSettings } from './MobileSettings'
 import { GeneralSection } from './GeneralSection'
 import { HelpersSection } from './HelpersSection'
 import { InstructionsSection } from './InstructionsSection'
@@ -300,34 +299,6 @@ export function SettingsView(props: SettingsViewProps = {}): React.JSX.Element {
     <ErrorBoundary label={t('settings.title')}>
       {props.mobile ? <MobileSettings initial={props.initial} onOpen={props.mobile.onOpen} /> : <SettingsPanel {...props} />}
     </ErrorBoundary>
-  )
-}
-
-/** Secciones de Ajustes que se ofrecen en el celular (tema, idioma y modelos); lo demás se cambia desde el Mac. */
-const MOBILE_SECTION_IDS: SettingsSectionId[] = ['general', 'models']
-
-function MobileSettings({ initial, onOpen }: { initial?: SettingsSectionId; onOpen: (id: SettingsSectionId) => void }): React.JSX.Element {
-  const t = useT()
-  useEffect(() => initExtrasPrefs(), [])
-  const sections = SECTIONS.filter((s) => MOBILE_SECTION_IDS.includes(s.id))
-  const current = initial ? sections.find((s) => s.id === initial) : undefined
-  if (current) {
-    const Current = current.View
-    return (
-      <div className="px-[var(--m-gutter)] pt-2 pb-6">
-        <Current />
-      </div>
-    )
-  }
-  return (
-    <div className="flex flex-col gap-6 px-[var(--m-gutter)] py-4" data-m="settings-list">
-      <ConnectionCard />
-      <ListGroup title={t('mobile.more.group.general')} footer={t('mobile.settings.moreOnMac')}>
-        {sections.map(({ id, label, icon }) => (
-          <ListRow key={id} icon={icon} label={label()} onClick={() => onOpen(id)} />
-        ))}
-      </ListGroup>
-    </div>
   )
 }
 

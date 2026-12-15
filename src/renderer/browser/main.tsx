@@ -15,6 +15,7 @@ import type { BrowserProduct } from '@shared/ipc-browser'
 import { BrowserPanel } from '../src/features/browser'
 import { useAssignedOwner } from '../src/features/browser/useAssignedOwner'
 import '../src/app/globals.css'
+import '../src/app/native.css'
 
 function syncSystemTheme(): void {
   const mq = window.matchMedia('(prefers-color-scheme: dark)')

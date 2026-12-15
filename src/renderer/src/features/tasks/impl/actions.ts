@@ -20,6 +20,7 @@ import { errorMessage } from '../../../lib/opencode'
 import { useSessions } from '../../../stores/sessions'
 import { isChildRequest, liveBackgroundChildIds } from '../../code/impl/child-sessions'
 import { useSettings } from '../../../stores/settings'
+import { resolveModelForMode } from '../../settings/impl/extras'
 import { useUi } from '../../../stores/ui'
 import { cw, hasTasksBridge } from './bridge'
 import { forgetChatSession } from './chatIndex'
@@ -241,11 +242,16 @@ export async function selectFolder(folder: string): Promise<void> {
  * Modo unificado: al enviar el primer mensaje sin carpeta, main crea una carpeta propia del chat (ya aprobada) y se conecta en
  * modo aislado. Si el usuario había elegido «Automático» antes de tener carpeta, se aplica ahora a esa carpeta.
  */
-export async function openChatFolder(): Promise<string> {
+export async function openChatFolder(): Promise<string | null> {
+  const origin = useTasks.getState()
   const created = await cw('tasks:chatFolder:create')
   await loadFolders()
+  const now = useTasks.getState()
+  if (now.folder !== origin.folder || now.activeTaskId !== origin.activeTaskId || now.conn !== origin.conn) return null
   useUnified.setState({ chatFolder: created.path })
   await connectFolder(created.path, false)
+  const connected = useTasks.getState()
+  if (connected.folder && (connected.folder !== created.path || connected.activeTaskId)) return null
   await applyWantedAuto(created.path)
   return created.path
 }
@@ -274,8 +280,7 @@ async function prepareFolderForSend(): Promise<boolean> {
     return true
   }
   try {
-    await openChatFolder()
-    return true
+    return (await openChatFolder()) !== null
   } catch (err) {
     throw new Error(t('tasksComputer.unified.chatFolderError', { detail: errorMessage(err) }))
   }
@@ -656,152 +661,156 @@ function withAttachments(text: string, files = useTasks.getState().attachments):
  * quedan guardados en la sesión; `metadata.folders` recuerda las carpetas adicionales de la tarea.
  */
 export async function sendToTask(rawText: string, model?: ModelRef, opts?: { variant?: string }): Promise<void> {
-  // Protección contra doble envío: mientras uno está en curso (comprobaciones, punto de restauración, creación de la tarea)
-  // el compositor se ve bloqueado y un segundo clic/Enter no crea otra tarea con el mismo texto.
-  if (useTasks.getState().sending) return
   const state = useTasks.getState()
+  // El compositor se bloquea durante las comprobaciones, la creación y el punto de restauración.
+  if (state.sending) return
   const id = state.activeTaskId
   const run = id ? useSessions.getState().status[id] : undefined
   if (run === 'busy') return
+  const target = taskDestination()
+  const current = (): boolean => sameTaskConnection(target) && useTasks.getState().activeTaskId === id
+  const wanted = model ?? currentTasksModel()
+  const variant = opts?.variant ?? currentTasksVariant()
   useTasks.setState({ sending: true })
   try {
     if (id && run === 'retry') {
-      const { client, folder } = ctx()
-      const res = await client.session.abort({ sessionID: id, directory: sdkDir(folder) })
+      const res = await target.client.session.abort({ sessionID: id, directory: target.directory })
+      if (!current()) return
       if (res.error) throw new Error(errorMessage(res.error))
-      const now = useTasks.getState()
-      if (now.activeTaskId !== id || now.client !== client || now.folder !== folder || now.conn !== state.conn) return
     }
-    await sendToTaskNow(rawText, model, opts)
+    await sendToTaskNow(rawText, target, id, wanted, variant, current, state)
   } finally {
     useTasks.setState({ sending: false })
   }
 }
 
-async function sendToTaskNow(rawText: string, model?: ModelRef, opts?: { variant?: string }): Promise<void> {
+function taskDestination() {
   const { client, folder } = ctx()
-  let sessionID = useTasks.getState().activeTaskId
-  const connection = useTasks.getState().conn
-  const current = (): boolean => {
-    const now = useTasks.getState()
-    return now.activeTaskId === sessionID && now.client === client && now.folder === folder && now.conn === connection
-  }
-  // Sandbox: el servidor solo tiene los proveedores con clave de API (SANDBOX_PROVIDER_IDS); con un modelo de otro proveedor, error claro (no fallo silencioso).
-  // Modelo efectivo contra las IA conectadas (globales): sin ninguna, no se envía; no se persiste nada.
-  const wanted = model ?? currentTasksModel()
+  return { client, folder, connection: useTasks.getState().conn, directory: sdkDir(folder) }
+}
+
+function sameTaskConnection({ client, folder, connection }: ReturnType<typeof taskDestination>): boolean {
+  const now = useTasks.getState()
+  return now.client === client && now.folder === folder && now.conn === connection
+}
+
+type TaskComposerSnapshot = Pick<ReturnType<typeof useTasks.getState>, 'attachments' | 'elements' | 'draft'>
+
+async function sendToTaskNow(
+  rawText: string,
+  { client, folder, connection, directory }: ReturnType<typeof taskDestination>,
+  sessionID: string | null,
+  wanted: ModelRef,
+  variant: string | undefined,
+  current: () => boolean,
+  composer?: TaskComposerSnapshot
+): Promise<boolean> {
   const aiGate = currentAiGate(wanted)
   if (aiGate.gate.blocked || !aiGate.effective) throw NO_AI_ERROR
-  const sendModel = aiGate.effective
-  const conn0 = useTasks.getState().conn
-  if (conn0 && conn0.sandboxed && !conn0.fullAccess) {
-    const providers = await client.config.providers({ directory: sdkDir(folder) }).catch(() => null)
+  const useModel = aiGate.effective
+  const fullAccess = connection?.fullAccess === true
+  const agent = fullAccess ? COMPUTER_AGENT_ID : TASKS_AGENT_ID
+  if (connection?.sandboxed && !fullAccess) {
+    const providers = await client.config.providers({ directory }).catch(() => null)
+    if (!current()) return false
     const available = providers?.data ? providers.data.providers.map((p) => p.id) : null
-    const blocked = sandboxSendBlocked(available, sendModel.providerID)
+    const blocked = sandboxSendBlocked(available, useModel.providerID)
     if (blocked) throw new Error(blocked)
   }
-  if (useTasks.getState().conn?.fullAccess === true) {
+  if (fullAccess) {
     // Tras una parada NO se reanuda solo: hace falta "Reanudar control" (estado en main).
     const st = await cw('computer:state').catch(() => null)
+    if (!current()) return false
     const stopped = st ? st.stopped : !!useTasks.getState().controlStoppedAt
     useTasks.setState({ controlStoppedAt: stopped ? (st?.stoppedAt ?? Date.now()) : null })
     if (stopped) throw new Error(controlStoppedSendError())
   }
-  // La memoria (`.lazunox/memoria.md`) puede haber cambiado desde que se conectó: se relee antes de armar el prompt.
+  // La memoria puede haber cambiado desde la conexión. Releerla antes de armar el prompt.
   await loadProjectAndMemory(folder)
-  if (!current()) return
-  const prevAttachments = useTasks.getState().attachments
-  const prevElements = useTasks.getState().elements
-  const text = withAttachments(rawText, prevAttachments)
-  // Elementos del navegador: texto sintético (+ captura `data:` si la casilla está marcada). El modo selección se apaga al enviar.
-  const elementParts = elementPartsOf(prevElements)
-  useTasks.setState({ attachments: [], elements: [], draft: '' })
-  stopPicking({ kind: 'tasks', folder })
-  const useModel = sendModel
-  const variant = opts?.variant ?? currentTasksVariant()
+  if (!current()) return false
+  const text = withAttachments(rawText, composer?.attachments ?? [])
+  const elementParts = elementPartsOf(composer?.elements ?? [])
   const sessions = useSessions.getState()
-  const createdHere = !sessionID
-  if (!sessionID) {
-    const folders = extraFolders()
-    const res = await client.session.create({
-      directory: sdkDir(folder),
-      agent: currentAgent(),
-      title: rawText.slice(0, 80),
-      model: { id: useModel.modelID, providerID: useModel.providerID, ...(variant ? { variant } : {}) },
-      metadata: {
-        mode: 'tasks',
-        fullAccess: useTasks.getState().conn?.fullAccess === true,
-        ...(folders.length > 0 ? { folders: folders.map((f) => ({ path: f.path, mode: f.mode })) } : {})
-      }
-    })
-    if (res.error || !res.data) throw new Error(errorMessage(res.error))
-    sessions.upsertSession(res.data)
-    sessionID = res.data.id
-    if (useUnified.getState().on) await setConversationAuto(sessionID, useUnified.getState().lastAuto)
-    const id = sessionID
-    useSessions.setState((s) => ({ messages: { ...s.messages, [id]: s.messages[id] ?? [] }, loaded: { ...s.loaded, [id]: true } }))
-    useTasks.setState({ activeTaskId: id })
-  }
-  const fullAccess = useTasks.getState().conn?.fullAccess === true
-  if (fullAccess) useTasks.setState({ lastAction: null })
-  // Punto de restauración: copia de la carpeta justo antes de que el agente toque nada. Si falla o
-  // se salta, el mensaje se envía igualmente y se avisa en la conversación.
-  await saveRestorePoint(folder, sessionID, rawText.slice(0, 80))
-  if (!current()) return
-  sessions.touchSession(sessionID)
-  sessions.setError(sessionID, null)
-  sessions.setStatus(sessionID, 'busy')
-  const created = sessionID
-  // Tarea recién creada en este envío cuyo primer mensaje no salió: se deshace para que la persona no pierda lo escrito
-  // (vuelve la pantalla de inicio con el borrador y los adjuntos). En una tarea ya existente el error se queda en ella.
-  const rollbackNew = (): void => {
-    void client.session.delete({ sessionID: created, directory: sdkDir(folder) }).catch(() => undefined)
-    useSessions.getState().removeSession(created)
-    useSessions.setState((s) => {
-      const status = { ...s.status }
-      const errors = { ...s.errors }
-      delete status[created]
-      delete errors[created]
-      return { status, errors }
-    })
-    if (useTasks.getState().activeTaskId === created) useTasks.setState({ activeTaskId: null })
-    forgetTaskMeta(created)
-    void cw('tasks:restore:forget', { sessionId: created }).catch(() => {})
-    setRestoreWarning(created, null)
-    useTasks.setState({ draft: rawText, attachments: prevAttachments, elements: prevElements })
-  }
-  let promptError: unknown
+  let created: string | null = null
+  let accepted = false
   try {
+    if (!sessionID) {
+      const folders = extraFolders()
+      const res = await client.session.create({
+        directory,
+        agent,
+        title: rawText.slice(0, 80),
+        model: { id: useModel.modelID, providerID: useModel.providerID, ...(variant ? { variant } : {}) },
+        metadata: {
+          mode: 'tasks',
+          fullAccess,
+          ...(folders.length > 0 ? { folders: folders.map((f) => ({ path: f.path, mode: f.mode })) } : {})
+        }
+      })
+      if (res.error || !res.data) throw new Error(errorMessage(res.error))
+      created = sessionID = res.data.id
+      if (!current()) return false
+      sessions.upsertSession(res.data)
+      const id = sessionID
+      useSessions.setState((s) => ({ messages: { ...s.messages, [id]: s.messages[id] ?? [] }, loaded: { ...s.loaded, [id]: true } }))
+      if (useUnified.getState().on) await setConversationAuto(id, useUnified.getState().lastAuto)
+      if (!current()) return false
+    }
+    if (fullAccess) useTasks.setState({ lastAction: null })
+    // El punto se guarda en la carpeta capturada, antes de que el agente cambie archivos.
+    await saveRestorePoint(folder, sessionID, rawText.slice(0, 80))
+    if (!current()) return false
+    sessions.touchSession(sessionID)
+    sessions.setError(sessionID, null)
+    sessions.setStatus(sessionID, 'busy')
     useRejectionNotices.getState().clearConversation({ mode: 'tasks', directory: folder, sessionID })
     const res = await client.session.promptAsync({
       sessionID,
-      directory: sdkDir(folder),
-      agent: fullAccess ? COMPUTER_AGENT_ID : TASKS_AGENT_ID,
+      directory,
+      agent,
       model: { providerID: useModel.providerID, modelID: useModel.modelID },
       ...(variant ? { variant } : {}),
       system: buildSystemPrompt(),
       parts: [{ type: 'text', text }, ...elementParts]
     })
-    promptError = res.error
+    const error: unknown = res.error
+    if (error) {
+      if (created || !composer) throw new Error(errorMessage(error))
+      sessions.setStatus(sessionID, 'idle')
+      sessions.setError(sessionID, typeof error === 'object' ? error : errorMessage(error))
+      return false
+    }
+    accepted = true
+    if (current() && composer) {
+      useTasks.setState((now) => ({
+        ...(created ? { activeTaskId: created } : {}),
+        ...(now.draft === composer.draft ? { draft: '' } : {}),
+        attachments: now.attachments.filter((item) => !composer.attachments.includes(item)),
+        elements: now.elements.filter((item) => !composer.elements.includes(item))
+      }))
+      stopPicking({ kind: 'tasks', folder })
+    }
+    if (text.trim()) {
+      markFirstStepDone('message')
+      markFirstStepDone('model')
+    }
+    return true
   } catch (err) {
-    if (!createdHere) {
+    if (!created && sessionID) {
       sessions.setStatus(sessionID, 'idle')
       sessions.setError(sessionID, errorMessage(err))
-      throw err
     }
-    rollbackNew()
+    if (!accepted && composer && current() && !useTasks.getState().draft) useTasks.setState({ draft: rawText })
     throw err
-  }
-  if (promptError) {
-    if (createdHere) {
-      rollbackNew()
-      throw new Error(errorMessage(promptError))
+  } finally {
+    if (created && !accepted) {
+      // Una tarea nueva sin primer mensaje se retira del servidor que la creó.
+      void client.session.delete({ sessionID: created, directory }).catch(() => undefined)
+      sessions.removeSession(created)
+      forgetTaskMeta(created)
+      void cw('tasks:restore:forget', { sessionId: created }).catch(() => undefined)
+      setRestoreWarning(created, null)
     }
-    sessions.setStatus(sessionID, 'idle')
-    sessions.setError(sessionID, typeof promptError === 'object' ? promptError : errorMessage(promptError))
-  } else if (text.trim()) {
-    // El motor aceptó el mensaje: también cuenta como «primera pregunta» y «ya hay un modelo» en Primeros pasos.
-    markFirstStepDone('message')
-    markFirstStepDone('model')
   }
 }
 
@@ -844,8 +853,14 @@ async function saveRestorePoint(folder: string, sessionId: string, label: string
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
 
 /** Aplica un punto; si el monitor aún ve la carpeta ocupada (sondeo cada 3 s) espera y reintenta. */
-async function applyRestorePoint(folder: string, pointId: string, paths?: string[]): ReturnType<typeof applyOnce> {
+async function applyRestorePoint(
+  folder: string,
+  pointId: string,
+  paths?: string[],
+  ensureConnected?: () => void
+): ReturnType<typeof applyOnce> {
   for (let i = 0; ; i++) {
+    ensureConnected?.()
     try {
       return await applyOnce(folder, pointId, paths)
     } catch (err) {
@@ -870,12 +885,12 @@ function messageCreatedAt(taskId: string, messageId: string): number | null {
   return e ? e.info.time.created : null
 }
 
-async function stopIfBusy(taskId: string): Promise<void> {
-  const { client, folder } = ctx()
+async function stopIfBusy(taskId: string, target = taskDestination()): Promise<void> {
+  const { client, directory } = target
   const run = useSessions.getState().status[taskId]
   if (run && run !== 'idle') {
-    await client.session.abort({ sessionID: taskId, directory: sdkDir(folder) }).catch(() => undefined)
-    await waitUntilIdle(taskId)
+    await client.session.abort({ sessionID: taskId, directory }).catch(() => undefined)
+    await waitUntilIdle(taskId, target)
   }
 }
 
@@ -1318,11 +1333,11 @@ export async function replyPermissionAlways(req: PermissionRequest): Promise<voi
 // ───────────────────────────── Conversación: editar, continuar, exportar ─────────────────────────────
 
 /** Espera (hasta `ms`) a que la tarea deje de estar ocupada, consultando al servidor. */
-async function waitUntilIdle(taskId: string, ms = 4000): Promise<void> {
-  const { client, folder } = ctx()
+async function waitUntilIdle(taskId: string, target: ReturnType<typeof taskDestination>, ms = 4000): Promise<void> {
+  const { client, directory } = target
   const until = Date.now() + ms
-  while (Date.now() < until) {
-    const res = await client.session.status({ directory: sdkDir(folder) }).catch(() => null)
+  while (sameTaskConnection(target) && Date.now() < until) {
+    const res = await client.session.status({ directory }).catch(() => null)
     const t = res?.data?.[taskId]?.type
     if (!t || t === 'idle') {
       useSessions.getState().setStatus(taskId, 'idle')
@@ -1340,18 +1355,47 @@ async function waitUntilIdle(taskId: string, ms = 4000): Promise<void> {
 export async function editAndRetry(taskId: string, userMessageId: string, text: string): Promise<void> {
   const trimmed = text.trim()
   if (!trimmed) return
-  const { client, folder } = ctx()
-  if (useTasks.getState().activeTaskId !== taskId) await openTask(taskId)
-  await stopIfBusy(taskId)
-  const at = messageCreatedAt(taskId, userMessageId)
-  const point = at === null ? null : pickPointForMessage(await listRestorePoints(folder, taskId).catch(() => []), at)
-  const restored = point ? await applyRestorePoint(folder, point.id) : null
-  const res = await client.session.revert({ sessionID: taskId, directory: sdkDir(folder), messageID: userMessageId })
-  if (res.error) throw new Error(errorMessage(res.error))
-  if (res.data) useSessions.getState().upsertSession(res.data)
-  await loadTask(taskId)
-  await sendToTask(trimmed)
-  if (restored && restored.failed.length > 0) setRestoreWarning(taskId, failedText(restored.failed))
+  const state = useTasks.getState()
+  if (state.sending) return
+  const target = taskDestination()
+  const { client, folder, directory } = target
+  const current = (): boolean => sameTaskConnection(target)
+  const ensureConnected = (): void => {
+    if (!current()) throw new Error(t('tasks.act.serverNotReady'))
+  }
+  const selection =
+    taskId === state.activeTaskId
+      ? { model: currentTasksModel(), variant: currentTasksVariant() }
+      : (state.taskModels[taskId] ?? taskModelOf(taskId))
+  const model = selection?.model ?? resolveModelForMode('tasks')
+  const variant = selection?.variant ?? undefined
+  useTasks.setState({ sending: true })
+  try {
+    await stopIfBusy(taskId, target)
+    ensureConnected()
+    const at = messageCreatedAt(taskId, userMessageId)
+    const point = at === null ? null : pickPointForMessage(await listRestorePoints(folder, taskId).catch(() => []), at)
+    ensureConnected()
+    const restored = point ? await applyRestorePoint(folder, point.id, undefined, ensureConnected) : null
+    ensureConnected()
+    const res = await client.session.revert({ sessionID: taskId, directory, messageID: userMessageId })
+    if (res.error) throw new Error(errorMessage(res.error))
+    if (res.data) useSessions.getState().upsertSession(res.data)
+    try {
+      ensureConnected()
+      await loadTask(taskId)
+      ensureConnected()
+      if (!(await sendToTaskNow(trimmed, target, taskId, model, variant, current))) ensureConnected()
+    } catch (err) {
+      const un = await client.session.unrevert({ sessionID: taskId, directory }).catch(() => null)
+      if (un?.data) useSessions.getState().upsertSession(un.data)
+      if (current()) await loadTask(taskId)
+      throw err
+    }
+    if (restored && restored.failed.length > 0) setRestoreWarning(taskId, failedText(restored.failed))
+  } finally {
+    useTasks.setState({ sending: false })
+  }
 }
 
 /** «Compactar» (error de contexto): resume la conversación de la tarea con `session.summarize`, como Code. */

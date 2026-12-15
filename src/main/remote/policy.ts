@@ -219,6 +219,7 @@ const SETTINGS_FIELDS: Record<string, PolicyClass> = {
   modoPlan: 'X', // bandera experimental del modo plan: solo el Mac
   // El resto no se toca desde el celular: ruta del binario, actualizaciones, carpetas recientes, onboarding, términos.
   opencodeBin: 'X',
+  preferBundledEngine: 'X',
   checkUpdates: 'X',
   recentFolders: 'X',
   onboarded: 'X',

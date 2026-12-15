@@ -35,7 +35,7 @@ import { useRoleModels } from './PlanExecStrip'
 import { roleOfAgent } from '@shared/plan-exec-models'
 import { nativeCode } from './client'
 import { sameDir } from './open-projects'
-import { pickAndOpenFolder } from './ProjectPicker'
+import { pickAndOpenFolder } from './new-code-session'
 import { useVisibleFsVersion } from './useVisibleFsVersion'
 import type { PermissionMode } from './types'
 

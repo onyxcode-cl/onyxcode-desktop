@@ -80,7 +80,9 @@ export function EngineNotice(): React.JSX.Element | null {
       await useServer.getState().restart()
       const err = useServer.getState().error
       if (err) return setPhase({ name: 'error', message: t('notices.engine.restartFailed', { error: err.split('\n')[0] }) })
-      setInfo(res.info)
+      const current = await call('app:opencodeInfo')
+      setInfo(current)
+      if (!current.found || current.source !== 'bundled') return setPhase({ name: 'error', message: t('notices.engine.unavailable') })
       setPhase({ name: 'done' })
     } catch {
       setPhase({ name: 'error', message: t('notices.engine.failed') })

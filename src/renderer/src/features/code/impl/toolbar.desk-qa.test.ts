@@ -9,7 +9,10 @@ const app = readFileSync(join(__dirname, '../../../app/App.tsx'), 'utf8')
 
 describe('barra superior de Code (escritorio, QA)', () => {
   it('la píldora de rama no reserva un ancho mínimo mayor que su contenido (antes 6,5 rem dejaban un hueco antes de «/»)', () => {
-    expect(ws).toContain('<Tip label={tip} className="no-drag desk:max-w-40 desk:shrink-0">')
+    const pill = readFileSync(join(__dirname, 'BranchPill.tsx'), 'utf8')
+    expect(ws).toContain('<BranchPill')
+    expect(pill).not.toContain('desk:min-w-[6.5rem]')
+    expect(pill).toContain('<Tip label={tip} className="no-drag desk:max-w-40 desk:shrink-0">')
     expect(ws).not.toContain('desk:min-w-[6.5rem]')
   })
   it('el título de la sesión depende del ancho de la barra (consulta de contenedor), no del punto de quiebre md de la ventana', () => {

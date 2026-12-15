@@ -330,18 +330,32 @@ async function main() {
     !(await step('Ajustes', () => clickBy('body', 'Ajustes', true), `!!document.querySelector('nav[aria-label="Secciones de ajustes"]')`))
   )
     return failures
-  const sections = await evalJs(
-    `[...document.querySelectorAll('nav[aria-label="Secciones de ajustes"] button')].map((b) => b.textContent.trim())`
-  )
-  if (sections.length < 5) fail('Ajustes', `pocas secciones: ${JSON.stringify(sections)}`)
-  for (const s of sections) {
-    const ok = await step(
-      `Ajustes > ${s}`,
-      () => clickBy('nav[aria-label="Secciones de ajustes"]', s),
-      `document.querySelector('nav[aria-label="Secciones de ajustes"] button[aria-current="page"]')?.textContent.trim() === ${JSON.stringify(s)}`
-    )
-    if (!ok) return failures
+  // La vista de vidrio presenta dos niveles. Al cambiar de grupo se vuelven a montar sus secciones.
+  const nav = 'nav[aria-label="Secciones de ajustes"]'
+  const tabs = await evalJs(`!!document.querySelector('${nav}[data-settings-tabs]')`)
+  const labels = (selector) => evalJs(`[...document.querySelectorAll('${selector} button')].map(b => b.textContent.trim())`)
+  const groups = tabs ? await labels(nav + ' [role="group"]') : [null]
+  let visited = 0
+  for (const group of groups) {
+    if (group !== null && !(await step(
+      `Ajustes > ${group}`,
+      () => clickBy(nav + ' [role="group"]', group),
+      `document.querySelector('${nav} button[aria-current="true"]')?.textContent.trim() === ${JSON.stringify(group)}`
+    ))) return failures
+    const container = tabs ? nav + ' > div:last-child' : nav
+    const sections = await labels(container)
+    if (!sections.length) fail('Ajustes', `grupo vacío: ${group}`)
+    for (const section of sections) {
+      const ok = await step(
+        `Ajustes > ${section}`,
+        () => clickBy(container, section),
+        `document.querySelector('${nav} button[aria-current="page"]')?.textContent.trim() === ${JSON.stringify(section)}`
+      )
+      if (!ok) return failures
+      visited++
+    }
   }
+  if (visited < 5) fail('Ajustes', `pocas secciones: ${visited}`)
   if (
     !(await step(
       'cerrar Ajustes',

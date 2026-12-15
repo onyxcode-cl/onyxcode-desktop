@@ -26,6 +26,32 @@ afterEach(() => {
 const LUNA = { providerID: 'opencode-go', modelID: 'gpt-5.6-luna' }
 
 describe('settings: defaultModel (modelo de Chat)', () => {
+  it('si falla el disco, ni la caché ni un cambio posterior conservan el valor rechazado', async () => {
+    const dir = userData()
+    const store = await openStore(dir)
+    store.set({ theme: 'light' })
+    const listener = vi.fn()
+    store.onChange(listener)
+    const tmp = join(dir, 'settings.json.tmp')
+    mkdirSync(tmp)
+    expect(() => store.set({ theme: 'dark' })).toThrow()
+    expect(store.get().theme).toBe('light')
+    expect(listener).not.toHaveBeenCalled()
+    rmSync(tmp, { recursive: true })
+    store.set({ language: 'es' })
+    expect((await openStore(dir)).get().theme).toBe('light')
+  })
+
+  it('recuerda el motor incluido tras reiniciar y permite volver a una ruta elegida', async () => {
+    const dir = userData()
+    const store = await openStore(dir)
+    store.set({ opencodeBin: '', preferBundledEngine: true })
+    const reopened = await openStore(dir)
+    expect(reopened.get().preferBundledEngine).toBe(true)
+    reopened.set({ opencodeBin: join(dir, 'otro') })
+    expect((await openStore(dir)).get().preferBundledEngine).toBe(false)
+  })
+
   it('se guarda tal cual aunque no sea el predeterminado de fábrica ni esté en ninguna lista', async () => {
     const dir = userData()
     const store = await openStore(dir)

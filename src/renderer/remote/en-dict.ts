@@ -1,13 +1,18 @@
-/** Trozo con el diccionario inglés real; llena el objeto vacío del shim `en-lazy.ts` (misma referencia que `DICTIONARIES.en`). */
-import { DICTIONARIES } from '@shared/i18n'
-import { en } from '@shared/i18n/en/index'
+/** Las áreas del diccionario inglés se piden solo al elegir ese idioma. */
+import { registerMessages, type Msg } from '@shared/i18n'
 
-let done = false
+const areas = import.meta.glob<Record<string, Record<string, Msg>>>('../../shared/i18n/en/!(index).ts')
+let installing: Promise<void> | undefined
 
-export const englishInstalled = (): boolean => done
-
-export function installEnglish(): void {
-  if (done) return
-  done = true
-  Object.assign(DICTIONARIES.en, en)
+export function installEnglish(): Promise<void> {
+  installing ??= Promise.all(Object.values(areas).map((load) => load())).then(
+    (modules) => {
+      for (const area of modules) for (const messages of Object.values(area)) registerMessages('en', messages)
+    },
+    (err: unknown) => {
+      installing = undefined
+      throw err
+    }
+  )
+  return installing
 }

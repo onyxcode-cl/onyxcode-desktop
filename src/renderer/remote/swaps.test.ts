@@ -103,8 +103,11 @@ describe('SWAPS de la PWA (pwa/vite.full.config.ts)', () => {
         startup.filter((f) => re.test(f)),
         `${re} entró en el arranque`
       ).toEqual([])
-    // Lo que el celular SÍ necesita en los mensajes ya enviados (burbuja del elemento elegido) sigue en el arranque.
-    expect(startup).toContain('src/renderer/src/features/browser/ElementChip.tsx')
+    // El elemento elegido sigue en las conversaciones. Solo se descarga junto a los mensajes.
+    const conversation = walk([resolve(repo, 'src/renderer/src/features/chat/ChatMessageList.tsx')])
+    const chip = 'src/renderer/src/features/browser/ElementChip.tsx'
+    expect(startup).not.toContain(chip)
+    expect([...conversation.files].map(rel)).toContain(chip)
     expect(startup.some((f) => f.endsWith('remote/shims/no-compare.tsx'))).toBe(true)
   })
 

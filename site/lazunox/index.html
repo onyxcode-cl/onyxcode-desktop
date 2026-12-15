@@ -329,7 +329,7 @@
           <article>
             <h3>En Mac</h3>
             <p class="dl-inline">
-              <a class="btn btn-primary btn-inline" href="descargas/Lazunox-1.8.36-arm64.dmg" download>Descargar el .dmg</a>
+              <a class="btn btn-primary btn-inline" id="install-mac" href="descargas/Lazunox-1.8.36-arm64.dmg" download>Descargar el .dmg</a>
             </p>
             <ol>
               <li>Abre el archivo <code>.dmg</code>.</li>
@@ -345,7 +345,7 @@
           <article>
             <h3>En Windows</h3>
             <p class="dl-inline">
-              <a class="btn btn-primary btn-inline" href="descargas/Lazunox-Setup-1.8.36-x64.exe" download>Descargar el .exe</a>
+              <a class="btn btn-primary btn-inline" id="install-win" href="descargas/Lazunox-Setup-1.8.36-x64.exe" download>Descargar el .exe</a>
             </p>
             <ol>
               <li>Abre el archivo <code>.exe</code>.</li>
@@ -381,7 +381,7 @@
             <pre><code id="cmd-mac">shasum -a 256 ~/Downloads/Lazunox-1.8.36-arm64.dmg</code></pre>
             <button type="button" class="copy" data-copy="cmd-mac">Copiar</button>
             <p class="sha">
-              Debe dar exactamente: <code id="sha-mac" class="hash">668d07bb22978654bf36a0ac0de29e1528f51a089ec94453e8bfc99193c5f209</code>
+              Compara el resultado con <span id="sha-mac" class="hash">la huella de este archivo en <a href="descargas/SHA256SUMS">SHA256SUMS</a></span>
             </p>
           </div>
           <div class="cmd">
@@ -389,7 +389,7 @@
             <pre><code id="cmd-win">Get-FileHash "$HOME\Downloads\Lazunox-Setup-1.8.36-x64.exe" -Algorithm SHA256</code></pre>
             <button type="button" class="copy" data-copy="cmd-win">Copiar</button>
             <p class="sha">
-              Debe dar exactamente: <code id="sha-win" class="hash">6aa7632a98f9179c750b3e1d94ee9830cbb359c6acb687721d3c64f7becd5774</code>
+              Compara el resultado con <span id="sha-win" class="hash">la huella de este archivo en <a href="descargas/SHA256SUMS">SHA256SUMS</a></span>
             </p>
           </div>
         </div>
@@ -464,6 +464,6 @@
       </ul>
     </footer>
 
-    <script src="app.js?v=3" defer></script>
+    <script src="app.js?v=5" defer></script>
   </body>
 </html>

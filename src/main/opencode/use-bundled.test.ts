@@ -18,7 +18,7 @@ function deps(over: Partial<UseBundledDeps> = {}): UseBundledDeps & { clear: Ret
     bundled: () => '/app/opencode',
     envBin: () => undefined,
     isExecutable: () => true,
-    clearConfigured: clear,
+    selectBundled: clear,
     resolve: async () => ({ path: '/app/opencode', source: 'bundled' as const }),
     describe: async () => info,
     clear,
@@ -31,6 +31,11 @@ describe('useBundledEngine', () => {
     const d = deps()
     expect(await useBundledEngine(d)).toEqual({ status: 'ok', info })
     expect(d.clear).toHaveBeenCalledTimes(1)
+  })
+
+  it('no confirma el cambio si la resolución todavía devuelve un CLI externo', async () => {
+    const d = deps({ resolve: async () => ({ path: '/cli', source: 'cli' }) })
+    expect(await useBundledEngine(d)).toEqual({ status: 'unavailable' })
   })
 
   it('sin motor incluido (app sin empaquetar) no toca nada', async () => {

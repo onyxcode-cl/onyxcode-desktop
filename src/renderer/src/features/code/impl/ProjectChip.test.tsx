@@ -8,7 +8,7 @@ const native = vi.hoisted(() => ({
 }))
 const pickAndOpen = vi.hoisted(() => vi.fn(() => Promise.resolve()))
 vi.mock('./client', async (orig) => ({ ...(await orig<typeof import('./client')>()), nativeCode: () => native }))
-vi.mock('./ProjectPicker', () => ({ pickAndOpenFolder: pickAndOpen }))
+vi.mock('./new-code-session', () => ({ pickAndOpenFolder: pickAndOpen }))
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'

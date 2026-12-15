@@ -5,7 +5,9 @@
  */
 export const SWAPS: Record<string, Record<string, string>> = {
   'src/renderer/src/features/tasks/index.ts': {
+    './impl/actions': 'tasks-runtime.ts',
     './impl/TasksWorkspace': 'lazy/TasksWorkspace.tsx',
+    './impl/TasksSearchBox': 'lazy/TasksSearchBox.tsx',
     './impl/TasksSidebar': 'lazy/TasksSidebar.tsx',
     './impl/MobileTasksHome': 'lazy/MobileTasksHome.tsx'
   },
@@ -25,6 +27,32 @@ export const SWAPS: Record<string, Record<string, string>> = {
     './RemoteConfirmHost': 'shims/no-remote-confirm-host.tsx',
     '../keybindings/dispatch': 'shims/no-keybindings.ts'
   },
+  'src/renderer/src/app/useAppRuntime.ts': {
+    './code-runtime': 'code-runtime.ts',
+    './tasks-runtime': 'tasks-runtime.ts',
+    '../lib/attention': 'shims/no-attention-badge.ts'
+  },
+  'src/renderer/src/features/code/index.tsx': {
+    './impl/CodeWorkspace': 'lazy/CodeWorkspace.tsx',
+    './impl/store': 'code-runtime.ts',
+    './impl/new-code-session': 'code-runtime.ts'
+  },
+  'src/renderer/src/app/mobile/MobileShell.tsx': {
+    '../../features/code/impl/MobileCode': 'lazy/MobileCode.tsx',
+    '../../features/code/impl/BranchPill': 'lazy/CodeWorkspace.tsx',
+    '../../features/code/impl/new-code-session': 'code-runtime.ts',
+    '../../features/code/impl/store': 'code-runtime.ts',
+    '../../features/tasks/impl/store': 'tasks-runtime.ts'
+  },
+  'src/renderer/src/app/mobile/adapters.ts': {
+    '../../features/code/impl/store': 'code-runtime.ts',
+    '../../features/tasks/impl/store': 'tasks-runtime.ts',
+    '../../features/tasks/impl/actions': 'tasks-runtime.ts'
+  },
+  'src/renderer/src/app/mobile/ApprovalNotice.tsx': { '../../features/tasks/impl/store': 'tasks-runtime.ts' },
+  'src/renderer/src/features/chat/actions.ts': { '../tasks/impl/util': '../src/lib/session-list.ts' },
+  'src/renderer/src/app/mobile/DrawerPanel.tsx': { '../../features/code/impl/store': 'code-runtime.ts' },
+  'src/renderer/src/features/chat/ChatFilePanel.tsx': { '../../components/Markdown': 'lazy/Markdown.tsx' },
   // Paneles de Code: se bajan al abrirlos.
   'src/renderer/src/features/code/impl/MobileCode.tsx': {
     './panels/ChangesPanel': 'lazy/ChangesPanel.tsx',
@@ -34,15 +62,35 @@ export const SWAPS: Record<string, Record<string, string>> = {
   // Detalle del elemento elegido (popover del chip): se baja al abrirlo.
   'src/renderer/src/features/browser/ElementChip.tsx': { './ElementDetailPopover': 'lazy/ElementDetailPopover.tsx' },
   // Markdown (react-markdown y compañía) y resaltado (highlight.js) en trozos aparte.
+  'src/renderer/src/features/tasks/impl/TasksWorkspace.tsx': {
+    './ProjectPanel': 'lazy/task-panels.tsx',
+    './DocumentViewerPanel': 'lazy/task-panels.tsx',
+    './SideChat': 'lazy/task-panels.tsx'
+  },
+  'src/renderer/src/features/tasks/impl/TaskConversation.tsx': { '../../../components/Markdown': 'lazy/Markdown.tsx' },
+  'src/renderer/src/features/tasks/impl/SideChat.tsx': { '../../../components/Markdown': 'lazy/Markdown.tsx' },
+  'src/renderer/src/features/tasks/impl/Deliverables.tsx': { '../../../components/Markdown': 'lazy/Markdown.tsx' },
   'src/renderer/src/features/code/impl/MessageStream.tsx': { '../../../components/Markdown': 'lazy/Markdown.tsx' },
   'src/renderer/src/features/chat/ChatMessageList.tsx': { '../../components/Markdown': 'lazy/Markdown.tsx' },
   'src/renderer/src/components/DiffView.tsx': { 'highlight.js/lib/common': 'shims/hljs-deferred.ts' },
   'src/renderer/src/components/conversation/DeferredMarkdown.tsx': { '../Markdown': 'lazy/Markdown.tsx' },
   'src/renderer/src/components/Markdown.tsx': { './highlight-plugins': 'shims/highlight-lazy.ts' },
   // «Comparar modelos» (columnas, diálogo, tienda…): el celular no la usa (`compareApi()` es null), así que todo su índice se sustituye.
-  'src/renderer/src/features/chat/ChatView.tsx': { '../compare': 'shims/no-compare.tsx' },
+  'src/renderer/src/features/chat/index.ts': { './ChatSidebar': 'lazy/secondary-views.tsx' },
+  'src/renderer/src/features/gallery/index.ts': { './impl/GalleryView': 'lazy/secondary-views.tsx' },
+  'src/renderer/src/features/chat/ChatView.tsx': {
+    '../compare': 'shims/no-compare.tsx',
+    './ChatMessageList': 'lazy/secondary-views.tsx',
+    '../code/impl/BackgroundJobsConnectors': 'lazy/secondary-views.tsx',
+    './ChatDocPanel': 'lazy/secondary-views.tsx',
+    './ChatFilePanel': 'lazy/secondary-views.tsx',
+    '../projects/ProjectView': 'lazy/secondary-views.tsx'
+  },
   'src/renderer/src/features/chat/ChatSidebar.tsx': { '../compare': 'shims/no-compare.tsx' },
-  'src/renderer/src/features/chat/ChatHomeBlocks.tsx': { '../compare': 'shims/no-compare.tsx' },
+  'src/renderer/src/features/chat/ChatHomeBlocks.tsx': {
+    '../compare': 'shims/no-compare.tsx',
+    '../tasks/impl/util': '../src/lib/session-list.ts'
+  },
   'src/renderer/src/features/code/impl/CodeWorkspace.tsx': {
     './panels/ChangesPanel': 'lazy/ChangesPanel.tsx',
     './panels/FilesPanel': 'lazy/FilesPanel.tsx',

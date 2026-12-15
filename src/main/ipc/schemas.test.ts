@@ -18,6 +18,9 @@ describe('settings:set', () => {
       expect(() => v({ summaryCardOrder: bad })).toThrow()
     }
   })
+  it('reserva la elección del motor al proceso principal', () => {
+    expect(() => IPC_SCHEMAS['settings:set']({ preferBundledEngine: true })).toThrow()
+  })
   it('acepta checkUpdates booleano y rechaza otros tipos', () => {
     const v = IPC_SCHEMAS['settings:set']
     expect(v({ checkUpdates: false })).toEqual({ checkUpdates: false })

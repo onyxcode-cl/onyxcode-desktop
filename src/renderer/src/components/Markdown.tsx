@@ -1,3 +1,4 @@
+import './code-highlighting.css'
 import {
   createContext,
   isValidElement,

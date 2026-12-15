@@ -1,0 +1,90 @@
+@import 'highlight.js/styles/github.css' layer(base);
+
+/* ---------- Resaltado de código en tema claro (ajuste sobre github.css) ---------- */
+[data-theme='light'] .hljs {
+  color: #1f2330;
+}
+[data-theme='light'] .hljs-keyword,
+[data-theme='light'] .hljs-type {
+  color: #c2185b;
+}
+[data-theme='light'] .hljs-title,
+[data-theme='light'] .hljs-title.function_,
+[data-theme='light'] .hljs-title.class_ {
+  color: #6a3fd1;
+}
+[data-theme='light'] .hljs-string {
+  color: #0b6e4f;
+}
+[data-theme='light'] .hljs-comment {
+  color: #8a91a3;
+  font-style: italic;
+}
+
+/* ---------- Resaltado de código en tema oscuro (sobre github.css claro) ---------- */
+[data-theme='dark'] .hljs {
+  color: #e2e6f3;
+}
+[data-theme='dark'] .hljs-keyword,
+[data-theme='dark'] .hljs-meta .hljs-keyword,
+[data-theme='dark'] .hljs-template-tag,
+[data-theme='dark'] .hljs-type,
+[data-theme='dark'] .hljs-variable.language_ {
+  color: #ff8fb3;
+}
+[data-theme='dark'] .hljs-title,
+[data-theme='dark'] .hljs-title.function_,
+[data-theme='dark'] .hljs-title.class_ {
+  color: #b9a4ff;
+}
+[data-theme='dark'] .hljs-attr,
+[data-theme='dark'] .hljs-attribute,
+[data-theme='dark'] .hljs-literal,
+[data-theme='dark'] .hljs-meta,
+[data-theme='dark'] .hljs-number,
+[data-theme='dark'] .hljs-operator,
+[data-theme='dark'] .hljs-selector-attr,
+[data-theme='dark'] .hljs-selector-class,
+[data-theme='dark'] .hljs-selector-id,
+[data-theme='dark'] .hljs-variable {
+  color: #8fb0ff;
+}
+[data-theme='dark'] .hljs-string,
+[data-theme='dark'] .hljs-regexp,
+[data-theme='dark'] .hljs-meta .hljs-string {
+  color: #8ee6b8;
+}
+[data-theme='dark'] .hljs-built_in,
+[data-theme='dark'] .hljs-symbol {
+  color: #f2c26b;
+}
+[data-theme='dark'] .hljs-comment,
+[data-theme='dark'] .hljs-code,
+[data-theme='dark'] .hljs-formula {
+  color: #6f778c;
+  font-style: italic;
+}
+[data-theme='dark'] .hljs-name,
+[data-theme='dark'] .hljs-quote,
+[data-theme='dark'] .hljs-selector-tag,
+[data-theme='dark'] .hljs-selector-pseudo {
+  color: #8ee6b8;
+}
+[data-theme='dark'] .hljs-subst {
+  color: #e2e6f3;
+}
+[data-theme='dark'] .hljs-section {
+  color: #7d97ff;
+  font-weight: bold;
+}
+[data-theme='dark'] .hljs-bullet {
+  color: #e6b84e;
+}
+[data-theme='dark'] .hljs-addition {
+  color: #aff5b4;
+  background-color: #0b3a22;
+}
+[data-theme='dark'] .hljs-deletion {
+  color: #ffdcd7;
+  background-color: #5a1218;
+}

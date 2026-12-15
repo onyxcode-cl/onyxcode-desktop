@@ -42,10 +42,10 @@ import { useProjects } from '../projects/store'
 import { markFirstStepDone, noteFirstStepsActivity } from '../../stores/first-steps'
 import type { Part } from '@opencode-ai/sdk/v2/client'
 
-function ctx(): { client: NonNullable<ReturnType<typeof useServer.getState>['client']>; directory: string } {
+function ctx() {
   const { client, connection } = useServer.getState()
   if (!client || !connection) throw new Error(t('chat.server.notReady'))
-  return { client, directory: connection.chatDirectory }
+  return { client, connection, directory: connection.chatDirectory }
 }
 
 // Guarda del LRU de `messages`: la conversación abierta nunca se desaloja.
@@ -293,43 +293,78 @@ export function reconcileChatVariant(model: ModelRef): string | null {
 
 /** Devuelve `true` si el motor aceptó el mensaje; `false` si lo rechazó (el error queda en la sesión). Lanza si no pudo ni intentarlo. */
 export async function sendChatMessage(text: string, files: ResendFile[] = []): Promise<boolean> {
+  return sendChatTo(captureChatSend(useChat.getState().activeSessionId), text, files)
+}
+
+function captureChatSend(sessionID: string | null) {
+  const target = ctx()
+  const { pendingId, viewId } = useProjects.getState()
+  // Modelo efectivo en el momento de enviar, también cuando se reintenta un mensaje.
+  const wanted = resolveModelForMode('chat')
+  const { effective, gate } = currentAiGate(wanted, { strict: true })
+  if (gate.reason === 'model-unavailable') throw new Error(t('chat.modelUnavailable.send', { model: wanted.modelID }))
+  if (gate.blocked || !effective) throw NO_AI_ERROR
+  const chat = useChat.getState()
+  const variant = sessionID === chat.activeSessionId ? reconcileChatVariant(effective) : (chat.variants[sessionID ?? ''] ?? null)
+  return { ...target, sessionID, pendingId, viewId, model: effective, variant }
+}
+
+function sameChatConnection({ client, connection }: ReturnType<typeof ctx>): boolean {
+  const current = useServer.getState()
+  return current.client === client && current.connection === connection
+}
+
+async function sendChatTo(target: ReturnType<typeof captureChatSend>, text: string, files: ResendFile[]): Promise<boolean> {
   // Seguridad: el agente `chat` no tiene acceso al disco, pero el motor LEE cualquier parte `file` con URL `file://`
   // sin pasar por los permisos del agente. Desde Chat solo salen adjuntos `data:` (contenido ya leído en el compositor).
   if (files.some((f) => !isSafeAttachmentUrl(f.url))) throw new Error(t('chat.attach.errUrl'))
-  const { client, directory } = ctx()
+  const { client, directory, model, variant, pendingId, viewId } = target
   const sessions = useSessions.getState()
-  // Modelo efectivo (el guardado si existe entre los proveedores cargados; si no, el de la primera IA conectada).
-  const wanted = resolveModelForMode('chat')
-  const { effective, gate } = currentAiGate(wanted, { strict: true })
-  // El modelo elegido no existe: no se envía con otro a escondidas (mensaje claro, sin el error crudo del motor).
-  if (gate.reason === 'model-unavailable') throw new Error(t('chat.modelUnavailable.send', { model: wanted.modelID }))
-  if (gate.blocked || !effective) throw NO_AI_ERROR
-  const model = effective
-  const variant = reconcileChatVariant(model)
+  const ensureConnected = (): void => {
+    if (!sameChatConnection(target)) throw new Error(t('chat.server.notReady'))
+  }
   files = await adaptFilesForModel(files, model.providerID, model.modelID)
-  let sessionID = useChat.getState().activeSessionId
-  // «Primeros pasos»: desde aquí hay actividad real de esta persona (no se la trata de usuaria antigua por la conversación que va a crear).
+  ensureConnected()
   noteFirstStepsActivity()
 
-  if (!sessionID) {
-    const res = await client.session.create({ directory, agent: CHAT_AGENT, metadata: { mode: 'chat' } })
-    if (res.error || !res.data) throw new Error(errorMessage(res.error))
-    sessions.upsertSession(res.data)
-    sessionID = res.data.id
-    useSessions.setState((s) => ({
-      messages: { ...s.messages, [res.data.id]: s.messages[res.data.id] ?? [] },
-      loaded: { ...s.loaded, [res.data.id]: true } // sesión nueva: no hay historial que cargar
-    }))
-    useChat.getState().setVariant(variant, sessionID)
-    useChat.getState().setActive(sessionID)
-    // La conversación nueva nace en el proyecto elegido en el chip (si hay): se anota ANTES de armar el `system`.
-    const pending = useProjects.getState().pendingId
-    if (pending) {
-      await useProjects.getState().assign(sessionID, pending)
-      useProjects.getState().setPending(null)
-    }
-  }
+  if (target.sessionID) return sendChatPrompt(target, target.sessionID, text, files)
 
+  const res = await client.session.create({ directory, agent: CHAT_AGENT, metadata: { mode: 'chat' } })
+  if (res.error || !res.data) throw new Error(errorMessage(res.error))
+  const sessionID = res.data.id
+  ensureConnected()
+  sessions.upsertSession(res.data)
+  useSessions.setState((s) => ({
+    messages: { ...s.messages, [sessionID]: s.messages[sessionID] ?? [] },
+    loaded: { ...s.loaded, [sessionID]: true }
+  }))
+  // La conversación nace en el proyecto elegido al enviar, aunque cambie la selección durante la creación.
+  if (pendingId) await useProjects.getState().assign(sessionID, pendingId)
+  // Un fallo de transporte no prueba que el motor descartara el primer mensaje.
+  // Conserva la sesión y el proyecto incluso si se perdió la respuesta.
+  if (!(await sendChatPrompt(target, sessionID, text, files))) throw useSessions.getState().errors[sessionID]
+
+  const projects = useProjects.getState()
+  const stillSelected =
+    sameChatConnection(target) && !useChat.getState().activeSessionId && projects.pendingId === pendingId && projects.viewId === viewId
+  useChat.getState().setVariant(variant, sessionID, stillSelected)
+  if (stillSelected) {
+    useChat.getState().setActive(sessionID)
+    projects.setPending(null)
+  }
+  return true
+}
+
+async function sendChatPrompt(
+  target: ReturnType<typeof captureChatSend>,
+  sessionID: string,
+  text: string,
+  files: ResendFile[]
+): Promise<boolean> {
+  const { client, directory, model, variant } = target
+  const sessions = useSessions.getState()
+  const system = await chatSystemPrompt(sessionID, text)
+  if (!sameChatConnection(target)) throw new Error(t('chat.server.notReady'))
   sessions.touchSession(sessionID)
   sessions.setError(sessionID, null)
   sessions.setStatus(sessionID, 'busy')
@@ -355,9 +390,7 @@ export async function sendChatMessage(text: string, files: ResendFile[] = []): P
       model: { providerID: model.providerID, modelID: model.modelID },
       // El esfuerzo va al nivel del pedido (como en Code y Overdrive): dentro de `model` el motor lo ignora.
       ...(variant ? { variant } : {}),
-      // Instrucciones personalizadas + memoria aprobada (relevada justo ahora, para que lo aprobado hace un momento ya valga).
-      // Nunca desde el celular: ver el comentario equivalente en `code/impl/store.ts`.
-      system: await chatSystemPrompt(sessionID, text),
+      system,
       // Un mensaje sin texto es válido si lleva adjuntos (reintento de un mensaje solo con archivos).
       parts: [...(text || files.length === 0 ? [{ type: 'text' as const, text }] : []), ...fileParts]
     })
@@ -447,8 +480,7 @@ export function lastUserMessageId(entries: readonly MessageEntry[]): string | nu
 }
 
 /** Si la conversación está ocupada la detiene y espera (hasta `ms`) a que el motor la dé por inactiva. */
-async function stopIfBusy(sessionID: string, ms = 5000): Promise<void> {
-  const { client, directory } = ctx()
+async function stopIfBusy(sessionID: string, { client, directory }: ReturnType<typeof ctx>, ms = 5000): Promise<void> {
   if ((useSessions.getState().status[sessionID] ?? 'idle') === 'idle') return
   await client.session.abort({ sessionID, directory }).catch(() => null)
   const until = Date.now() + ms
@@ -468,13 +500,16 @@ async function stopIfBusy(sessionID: string, ms = 5000): Promise<void> {
  * `revert` y recarga para no dejar la conversación recortada. Devuelve `false` si no se envió.
  */
 export async function resendFromMessage(sessionID: string, messageID: string, newText?: string): Promise<boolean> {
-  const { client, directory } = ctx()
-  const entry = (useSessions.getState().messages[sessionID] ?? []).find((e) => e.info.id === messageID)
+  const previous = useSessions.getState().messages[sessionID] ?? []
+  const entry = previous.find((e) => e.info.id === messageID)
   if (!entry || entry.info.role !== 'user') return false
   const { text, files } = userMessageContent(entry)
   const sendText = newText === undefined ? text : newText.trim()
   if (!sendText && files.length === 0) return false
-  await stopIfBusy(sessionID)
+  const target = captureChatSend(sessionID)
+  const { client, directory } = target
+  await stopIfBusy(sessionID, target)
+  if (!sameChatConnection(target)) throw new Error(t('chat.server.notReady'))
   const rev = await client.session.revert({ sessionID, directory, messageID })
   if (rev.error) throw new Error(errorMessage(rev.error))
   if (rev.data) useSessions.getState().upsertSession(rev.data)
@@ -488,11 +523,19 @@ export async function resendFromMessage(sessionID: string, messageID: string, ne
     await useSessions
       .getState()
       .loadMessages(client, sessionID, directory)
-      .catch(() => null)
+      .catch(() => {
+        useSessions.setState((s) => {
+          if (!s.sessions[sessionID]) return s
+          const entries = new Map(previous.map((entry) => [entry.info.id, entry]))
+          for (const entry of s.messages[sessionID] ?? []) entries.set(entry.info.id, entry)
+          const messages = [...entries.values()].sort((a, b) => a.info.id.localeCompare(b.info.id))
+          return { messages: { ...s.messages, [sessionID]: messages }, loaded: { ...s.loaded, [sessionID]: false } }
+        })
+      })
   }
   let ok = false
   try {
-    ok = await sendChatMessage(sendText, files)
+    ok = await sendChatTo(target, sendText, files)
   } catch (err) {
     await undo()
     throw err

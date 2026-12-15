@@ -1240,15 +1240,20 @@ async function syncRunStatus(client: OpencodeClient, folder: string): Promise<vo
 }
 
 export async function loadTask(sessionID: string, restoreModel = false): Promise<void> {
-  const { client, folder, taskModels } = useTasks.getState()
+  const { client, folder, conn, taskModels } = useTasks.getState()
   const selectionAtLoad = taskModels[sessionID]
   if (!client || !folder) return
+  const directory = sdkDirOf(conn, folder)
   const sessions = useSessions.getState()
+  const current = (): boolean => {
+    const now = useTasks.getState()
+    return now.client === client && now.folder === folder && now.conn === conn
+  }
   try {
-    await sessions.loadMessages(client, sessionID, sdkDir(folder))
+    await sessions.loadMessages(client, sessionID, directory)
+    if (!current()) return
     const now = useTasks.getState()
     // No restaurar un snapshot anterior sobre un evento/elección manual recibido durante la carga.
-    if (now.client !== client || now.folder !== folder) return
     if (!now.taskModels[sessionID] || (restoreModel && now.taskModels[sessionID] === selectionAtLoad)) {
       const selection = taskModelOf(sessionID)
       if (selection)
@@ -1257,15 +1262,17 @@ export async function loadTask(sessionID: string, restoreModel = false): Promise
           ...(s.activeTaskId === sessionID ? { taskModel: selection.model, taskVariant: selection.variant } : {})
         }))
     }
-    const todos = await client.session.todo({ sessionID, directory: sdkDir(folder) })
+    const todos = await client.session.todo({ sessionID, directory })
+    if (!current()) return
     if (todos.data) useTasks.setState((s) => ({ todos: { ...s.todos, [sessionID]: todos.data ?? [] } }))
-    const status = await client.session.status({ directory: sdkDir(folder) })
+    const status = await client.session.status({ directory })
+    if (!current()) return
     const st = status.data?.[sessionID]
     if (st) sessions.setStatus(sessionID, st.type === 'busy' || st.type === 'retry' ? st.type : 'idle')
   } catch (err) {
-    sessions.setError(sessionID, errorMessage(err))
+    if (current()) sessions.setError(sessionID, errorMessage(err))
   }
-  await refreshDeliverables(sessionID)
+  if (current()) await refreshDeliverables(sessionID)
 }
 
 // ── Kill-switch (estado en el proceso principal) ──

@@ -16,8 +16,9 @@ const HEIGHT = 76
 
 let quickWin: BrowserWindow | null = null
 let registered: string | null = null
-/** Prompt pendiente para una ventana principal que aún está cargando. */
-let pendingPrompt: QuickPromptEvent | null = null
+/** La ventana principal recoge los prompts en orden, también si se está montando o recargando. */
+const pendingPrompts: QuickPromptEvent[] = []
+const waitingForLoad = new WeakSet<BrowserWindow>()
 
 function createQuickWindow(): BrowserWindow {
   const isMac = process.platform === 'darwin'
@@ -144,25 +145,21 @@ export function deliverQuickPrompt(deps: MainWindowDeps, event: QuickPromptEvent
   if (!text) return
   hideQuickEntry()
   const { win, fresh } = showMainWindow(deps)
-  if (fresh || win.webContents.isLoading()) {
-    // El renderer lo recoge con `extras:takePendingPrompt` al montar; además se reenvía al terminar
-    // de cargar por si ya estaba escuchando.
-    pendingPrompt = { text }
-    win.webContents.once('did-finish-load', () => {
-      setTimeout(() => {
-        if (pendingPrompt && !win.isDestroyed()) {
-          win.webContents.send('extras:quick-prompt', pendingPrompt)
-          pendingPrompt = null
-        }
-      }, 800)
-    })
-    return
+  pendingPrompts.push({ text })
+  const wake = (): void => {
+    if (!win.isDestroyed() && pendingPrompts.length) win.webContents.send('extras:quick-prompt', null)
   }
-  win.webContents.send('extras:quick-prompt', { text })
+  if (!fresh && !win.webContents.isLoading()) {
+    wake()
+  } else if (!waitingForLoad.has(win)) {
+    waitingForLoad.add(win)
+    win.webContents.once('did-finish-load', () => {
+      waitingForLoad.delete(win)
+      wake()
+    })
+  }
 }
 
 export function takePendingPrompt(): QuickPromptEvent | null {
-  const p = pendingPrompt
-  pendingPrompt = null
-  return p
+  return pendingPrompts.shift() ?? null
 }

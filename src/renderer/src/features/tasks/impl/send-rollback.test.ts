@@ -70,9 +70,33 @@ describe('sendToTask: deshacer la tarea nueva si el primer mensaje no sale', () 
 
   it('session.create falla: no se toca activeTaskId ni se borra nada', async () => {
     const { C, A, create, del } = await setup(async () => ({ data: {} }), null)
+    C.useTasks.setState({ draft: 'hola' })
     create.mockResolvedValueOnce({ error: new Error('sin red') } as never)
     await expect(A.sendToTask('hola', model)).rejects.toThrow()
     expect(del).not.toHaveBeenCalled()
     expect(C.useTasks.getState().activeTaskId).toBeNull()
+    expect(C.useTasks.getState().draft).toBe('hola')
+    expect(C.useTasks.getState().attachments).toEqual([ATT])
   })
+})
+
+it('la creación pendiente no toma el control del compositor de otra tarea', async () => {
+  const prompt = vi.fn(async () => ({ data: {} }))
+  const { C, A, create, del } = await setup(prompt, null)
+  const gate = Promise.withResolvers<void>()
+  const finishCreate = create.getMockImplementation()!
+  create.mockImplementationOnce(async () => {
+    await gate.promise
+    return finishCreate()
+  })
+  const sending = A.sendToTask('hola', model)
+  await vi.waitFor(() => expect(create).toHaveBeenCalled())
+  const other = { name: 'b.txt', relPath: 'b.txt', path: '/tmp/p/b.txt', size: 20, mtime: 1 }
+  C.useTasks.setState({ activeTaskId: 'otra', draft: 'otro borrador', attachments: [other] })
+  gate.resolve()
+  await sending
+
+  expect(prompt).not.toHaveBeenCalled()
+  expect(del).toHaveBeenCalledWith({ sessionID: 'ses_new', directory: '/tmp/p' })
+  expect(C.useTasks.getState()).toMatchObject({ activeTaskId: 'otra', draft: 'otro borrador', attachments: [other] })
 })

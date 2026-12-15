@@ -1,3 +1,6 @@
+/** Máximo de ejecuciones perdidas contadas por intervalo de revisión. */
+export const MISSED_RUNS_COUNT_CAP = 500
+
 /**
  * Contrato IPC tipado de Tareas + Rutinas (tareas programadas).
  *

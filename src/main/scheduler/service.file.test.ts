@@ -244,6 +244,59 @@ describe('ejecuciones perdidas y bandeja', () => {
     return { svc, exec }
   }
 
+  it('revierte el inicio cuando falla el guardado y permite reintentar', async () => {
+    seed()
+    const { svc } = make()
+    const internal = svc as unknown as { save: () => void; perform: () => Promise<string> }
+    const save = vi.spyOn(internal, 'save').mockImplementationOnce(() => {
+      throw new Error('disco')
+    })
+    internal.perform = vi.fn().mockResolvedValue('ok')
+    expect(() => svc.runNow('r1')).toThrow('disco')
+    expect(svc.history()).toHaveLength(0)
+    expect(svc.list()[0].running).toBe(false)
+    expect(() => svc.runNow('r1')).not.toThrow()
+    await vi.advanceTimersByTimeAsync(1)
+    save.mockRestore()
+  })
+
+  it('detener cancela el primer tick y el trabajo que espera política', async () => {
+    seed({ onMissed: 'run' })
+    const { svc, exec } = mk()
+    svc.start()
+    svc.stop()
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(exec).not.toHaveBeenCalled()
+  })
+
+  it('un tick pendiente no ejecuta tras detener y volver a iniciar', async () => {
+    seed({ onMissed: 'run' })
+    const { svc, exec } = mk()
+    let release!: () => void
+    const internal = svc as unknown as { syncWatchersFresh: () => Promise<void> }
+    internal.syncWatchersFresh = () =>
+      new Promise<void>((resolve) => {
+        release = resolve
+      })
+    svc.start()
+    const pending = tick(svc)
+    svc.stop()
+    svc.start()
+    release()
+    await pending
+    expect(exec).not.toHaveBeenCalled()
+    svc.stop()
+  })
+
+  it('conserva más de 200 decisiones pendientes', () => {
+    seed()
+    const { svc } = make()
+    const internal = svc as unknown as { load: () => { inbox: unknown[] }; pruneInbox: () => void }
+    internal.load().inbox = Array.from({ length: 201 }, (_, i) => ({ id: String(i), status: 'pending', createdAt: i }))
+    internal.pruneInbox()
+    expect(svc.inboxList()).toHaveLength(201)
+  })
+
   it('por defecto pregunta: deja UNA entrada en la bandeja aunque se hayan perdido decenas', async () => {
     seed()
     const { svc, exec } = mk()
@@ -302,7 +355,8 @@ describe('ejecuciones perdidas y bandeja', () => {
     const s = { kind: 'interval', hours: 1 } as const
     expect(missedRuns(s, 0, 30 * 60_000)).toBeNull()
     expect(missedRuns(s, 0, 5 * HOUR + 1)).toEqual({ latest: 5 * HOUR, count: 5 })
-    expect(missedRuns(s, 0, 10_000 * HOUR, 20)?.count).toBe(20)
+    expect(missedRuns(s, 0, 10_000 * HOUR, 20)).toEqual({ latest: 10_000 * HOUR, count: 20 })
+    expect(missedRuns({ kind: 'cron', expr: '0 * * * *' }, 0, 600 * HOUR, 500)).toEqual({ latest: 600 * HOUR, count: 500 })
     expect(missedRuns({ kind: 'file', folder: '/x', patterns: [], on: 'create', settleSec: 1, maxPerHour: 1 }, 0, HOUR)).toBeNull()
   })
 

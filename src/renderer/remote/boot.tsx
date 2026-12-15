@@ -1,7 +1,8 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { DISPLAY_NAME } from '@shared/brand'
-import { App } from '@renderer/app/App'
+import { MobileShell } from '@renderer/app/mobile/MobileShell'
+import { useAppRuntime } from '@renderer/app/useAppRuntime'
 import { LangRoot } from '@renderer/app/LangRoot'
 import { initLang, useLang } from '@renderer/lib/i18n'
 import { installModalFocus } from '@renderer/lib/modal-focus'
@@ -20,6 +21,11 @@ function idle(fn: () => void): void {
   const w = globalThis as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => void }
   if (w.requestIdleCallback) w.requestIdleCallback(fn, { timeout: 3000 })
   else setTimeout(fn, 1500)
+}
+
+function RemoteApp(): React.JSX.Element {
+  useAppRuntime()
+  return <MobileShell />
 }
 
 /**
@@ -44,7 +50,7 @@ export function mountRemoteApp(): void {
   const render = (): void =>
     root.render(
       <StrictMode>
-        <LangRoot key={n} render={() => <App />} />
+        <LangRoot key={n} render={() => <RemoteApp />} />
       </StrictMode>
     )
   // Red de seguridad del diccionario partido (`i18n-split.ts`): si alguna vez una clave no está en el núcleo del arranque, se
@@ -91,13 +97,17 @@ export function mountRemoteApp(): void {
     })
   )
   // Si más tarde se cambia a inglés (el diccionario inglés va aparte), se baja y se vuelve a pintar una vez.
-  useLang.subscribe((s) => {
-    if (s.lang !== 'en') return
-    void import('./en-dict').then((m) => {
-      if (m.englishInstalled()) return
-      m.installEnglish()
-      n++
-      render()
-    })
+  const repaintEnglish = (): void => {
+    void import('./en-dict')
+      .then((m) => m.installEnglish())
+      .then(() => {
+        if (useLang.getState().lang !== 'en') return
+        n++
+        render()
+      })
+      .catch(() => undefined)
+  }
+  useLang.subscribe((s, prev) => {
+    if (s.lang === 'en' && prev.lang !== 'en') repaintEnglish()
   })
 }

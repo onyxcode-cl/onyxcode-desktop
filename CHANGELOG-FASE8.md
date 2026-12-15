@@ -1,5 +1,15 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B342 — Envíos, recuperación y arranque en el celular
+
+Chat conserva el destino original cuando se preparan archivos o se reintenta un mensaje. Overdrive vincula la edición a la tarea y la carpeta originales, y conserva los adjuntos y el borrador hasta que se acepta el envío. Entrada rápida entrega los mensajes en orden, incluso si la ventana sigue cargando. Un fallo de guardado conserva la configuración confirmada. El botón del motor incluido guarda esa preferencia y comprueba el origen al reiniciar.
+
+Rutinas revierte el inicio si no puede guardar, cancela el primer temporizador al detenerse y conserva las decisiones pendientes. La bandeja muestra «500+» sin perder la fecha de la última ejecución omitida. Al corregir documentos o videos se comprueba la huella del archivo anterior en bloques de 64 KiB. Los botones y comandos de descarga usan el mismo manifiesto que las huellas.
+
+La PWA carga Code, Overdrive, paneles y recursos de traducción por demanda. El arranque medido ocupa 280,5 KB gzip y 701,5 KB de JavaScript minificado. Se mantienen los límites de `pwa/budget.json`. Al actualizar PDF.js hay que verificar las divisiones de `remote/pdf-chunks.ts` y probar lectura y renderizado.
+
+Las pruebas cubren cambios de sesión, desconexión, escrituras rechazadas, montaje de Entrada rápida, historial, huellas y manifiestos inválidos. Se verificaron `test:smoke`, `test:transform`, `size:pwa`, los escenarios móviles con datos ficticios y las pruebas dirigidas de Electron para envío, ajustes, video y traducción.
+
 ## F8-B341 — V37: validar cada traducción y hacer visible todo lo pendiente
 
 Se valida cada texto de Word, Excel y PDF antes de aceptarlo: ausencia/vacío, original sin traducir (con excepciones explícitas para identidades, cifras, siglas y direcciones), palabras frecuentes del idioma de origen, cifras normalizadas, etiquetas/marcadores y largo razonable. Los rechazados se reintentan con el motivo concreto en tandas menores y finalmente uno por petición; los párrafos de más de 1.500 caracteres van solos. El motor puro compartido vive en `src/shared/translate-document.ts`, con la entrada anterior del renderer conservada.

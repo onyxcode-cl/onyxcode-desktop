@@ -8,7 +8,7 @@ import { RejectionNotices } from '../../../components/conversation/RejectionNoti
  * Plan, Entregables y Actividad (o la Consulta lateral) a la derecha (colapsable).
  */
 import { IconButton } from '../../../components/IconButton'
-import { useUnifiedApps } from './unified'
+import { useUnified, useUnifiedApps } from './unified'
 import { FolderAccessCard } from '../../code/impl/ProjectPicker'
 import '../../../app/mobile/switch.css'
 import { ErrorNotice } from '../../../components/conversation/ErrorNotice'
@@ -694,23 +694,20 @@ function TasksWorkspaceContent(): React.JSX.Element {
 
   const send = async (text: string): Promise<void> => {
     setSendError(null)
-    try {
-      if (!(await ensureFolderForSend())) {
-        // Sin carpeta lista (el aviso con el motivo ya está en pantalla): el texto no se pierde.
-        if (!useTasks.getState().draft) useTasks.setState({ draft: text })
-        return
-      }
-    } catch (err) {
-      // Modo unificado: no se pudo preparar la carpeta del chat; el texto no se pierde.
-      setSendError(err)
-      if (!useTasks.getState().draft) useTasks.setState({ draft: text })
-      return
+    const origin = useTasks.getState()
+    let destination = origin
+    const sameComposer = (): boolean => {
+      const now = useTasks.getState()
+      return now.activeTaskId === destination.activeTaskId && now.folder === destination.folder && now.conn === destination.conn
     }
     try {
+      if (!(await ensureFolderForSend())) return
+      if (origin.folder ? !sameComposer() : useTasks.getState().folder !== useUnified.getState().chatFolder) return
+      destination = useTasks.getState()
+      if (destination.activeTaskId !== origin.activeTaskId) return
       await sendToTask(text, currentTasksModel())
     } catch (err) {
-      setSendError(err)
-      if (!useTasks.getState().draft) useTasks.setState({ draft: text })
+      if (sameComposer()) setSendError(err)
     }
   }
 

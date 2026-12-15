@@ -549,16 +549,19 @@ export function rewriteCreated(
     fd = openSync(entry.abs, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
     const opened = fstatSync(fd)
     if (opened.dev !== st.dev || opened.ino !== st.ino || opened.nlink !== 1 || opened.size > maxBytes) return null
-    const previous = Buffer.alloc(opened.size)
+    // El video nuevo ya está en memoria. Verifica el anterior sin cargar una segunda copia completa.
+    const hash = createHash('sha256')
+    const chunk = Buffer.alloc(Math.min(opened.size, 64 * 1024))
     let offset = 0
-    while (offset < previous.length) {
-      const n = readSync(fd, previous, offset, previous.length - offset, offset)
+    while (offset < opened.size) {
+      const n = readSync(fd, chunk, 0, Math.min(chunk.length, opened.size - offset), offset)
       if (!n) return null
+      hash.update(chunk.subarray(0, n))
       offset += n
     }
     const read = fstatSync(fd)
     if (read.size !== opened.size || read.mtimeMs !== opened.mtimeMs || read.nlink !== 1) return null
-    if (createHash('sha256').update(previous).digest('hex') !== entry.sha) return null
+    if (hash.digest('hex') !== entry.sha) return null
     const after = lstatSync(entry.abs)
     if (after.isSymbolicLink() || after.dev !== opened.dev || after.ino !== opened.ino || after.nlink !== 1) return null
     closeSync(fd)

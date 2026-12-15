@@ -626,10 +626,11 @@ function isExecutable(path: string): boolean {
   }
 }
 
-/** Binario elegido en el asistente (`settings.opencodeBin`); '' si no hay o los ajustes no están disponibles. */
-function configuredBinary(): string {
+/** Ruta del asistente, cadena vacía para detección automática o null para usar el incluido. */
+function configuredBinary(): string | null {
   try {
-    return settingsStore.get().opencodeBin
+    const settings = settingsStore.get()
+    return settings.preferBundledEngine ? null : settings.opencodeBin
   } catch {
     return ''
   }
@@ -726,13 +727,13 @@ function findCliBinary(): string | null {
  * → CLI compatible → embebido → CLI incompatible. Sin embebido nunca mide versiones.
  */
 export function resolveOpencode(
-  configured: string = configuredBinary(),
+  configured: string | null = configuredBinary(),
   bundled: string | null = bundledOpencodePath()
 ): ResolvedOpencode | null {
   return pickOpencode({
     env: process.env.OPENCODE_BIN,
-    configured,
-    cli: findCliBinary(),
+    configured: configured ?? undefined,
+    cli: configured === null ? null : findCliBinary(),
     bundled,
     isExecutable,
     cliVersion: cachedCliVersion
@@ -740,9 +741,9 @@ export function resolveOpencode(
 }
 
 /** Igual que `resolveOpencode`, pero midiendo antes (async, con timeout y cacheado por ruta+mtime) la versión del CLI si hace falta. */
-export async function resolveOpencodeAsync(configured: string = configuredBinary()): Promise<ResolvedOpencode | null> {
+export async function resolveOpencodeAsync(configured: string | null = configuredBinary()): Promise<ResolvedOpencode | null> {
   const bundled = bundledOpencodePath()
-  if (bundled) {
+  if (bundled && configured !== null) {
     const env = process.env.OPENCODE_BIN
     const decided = (env && isExecutable(env)) || (configured && isExecutable(configured))
     const cli = decided ? null : findCliBinary()
@@ -752,6 +753,6 @@ export async function resolveOpencodeAsync(configured: string = configuredBinary
 }
 
 /** Ruta del binario según `resolveOpencode` (firma histórica; sin medir versiones). */
-export function findOpencodeBinary(configured: string = configuredBinary()): string | null {
+export function findOpencodeBinary(configured: string | null = configuredBinary()): string | null {
   return resolveOpencode(configured)?.path ?? null
 }

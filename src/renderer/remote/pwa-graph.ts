@@ -1,5 +1,5 @@
 /**
- * Ayuda de pruebas (no se incluye en ninguna build): recorre el grafo de importaciones ESTÁTICAS que ve la PWA completa desde
+ * Recorre el grafo de importaciones ESTÁTICAS que ve la PWA completa desde
  * `main.tsx`, aplicando los SWAPS como hace `pwa/vite.full.config.ts`, y extrae las claves de i18n que ese código puede pedir.
  * Los `import()` no se siguen (son los trozos perezosos); se devuelven aparte para recorrerlos por separado.
  */
@@ -80,4 +80,18 @@ export function keysIn(src: string, all: ReadonlySet<string>): Set<string> {
   for (const m of src.matchAll(/['"]([a-z][A-Za-z0-9.-]*\.)['"]\s*\+/g)) prefixes.add(m[1])
   for (const p of prefixes) for (const k of all) if (k.startsWith(p)) out.add(k)
   return out
+}
+
+/** Archivos fuente que Tailwind necesita para la PWA, incluyendo todas las pantallas que se abren después del arranque. */
+export function rendererSources(): Set<string> {
+  const sources = new Set<string>()
+  const entries = ['boot.tsx', 'main.tsx'].map((file) => resolve(REMOTE, file))
+  while (entries.length) {
+    const root = entries.pop()!
+    if (sources.has(root)) continue
+    const graph = walk([root])
+    for (const file of graph.files) sources.add(file)
+    for (const file of graph.dynamic) entries.push(file)
+  }
+  return sources
 }

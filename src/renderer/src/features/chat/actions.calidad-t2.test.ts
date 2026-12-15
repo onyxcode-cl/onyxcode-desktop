@@ -14,6 +14,8 @@ const FILE = { id: 'prt_f', type: 'file', mime: 'image/png', filename: 'a.png', 
 async function setup(opts: { promptAsync?: () => Promise<unknown> } = {}) {
   const calls: string[] = []
   const session = {
+    create: vi.fn(async () => ({ data: makeSession('c3', CHAT) })),
+    delete: vi.fn(async () => ({ data: true })),
     revert: vi.fn(
       async (p: { messageID: string }) => (
         calls.push(`revert:${p.messageID}`),
@@ -50,7 +52,7 @@ async function setup(opts: { promptAsync?: () => Promise<unknown> } = {}) {
   })
   useChat.getState().setActive('c1')
   const actions = await import('./actions')
-  return { session, useSessions, calls, ...actions }
+  return { session, useSessions, useChat, useServer, calls, ...actions }
 }
 
 beforeEach(() => {
@@ -73,6 +75,85 @@ describe('retryChat', () => {
     expect(useSessions.getState().messages['c1'].map((e) => e.info.id)).toEqual(['m1', 'm2'])
   })
 
+  it('mantiene la conversación de origen aunque se abra otra mientras se espera revert', async () => {
+    const { session, retryChat, useSessions, useChat } = await setup()
+    const { setDraft, getDraft } = await import('../../stores/drafts')
+    const second = makeSession('c2', CHAT)
+    useSessions.getState().upsertSession(second)
+    setDraft('chat:c2', 'borrador de c2')
+    setDraft('chat-att:c2', [FILE])
+    const gate = Promise.withResolvers<void>()
+    const beforeRevert = session.revert.getMockImplementation()!
+    session.revert.mockImplementationOnce(async (params) => {
+      await gate.promise
+      return beforeRevert(params)
+    })
+    const sending = retryChat('c1')
+    await vi.waitFor(() => expect(session.revert).toHaveBeenCalled())
+    useChat.getState().setActive('c2')
+    gate.resolve()
+
+    expect(await sending).toBe(true)
+    expect(session.promptAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionID: 'c1',
+        directory: CHAT,
+        parts: expect.arrayContaining([expect.objectContaining({ text: 'segundo' }), expect.objectContaining({ filename: FILE.filename })])
+      })
+    )
+    expect(useChat.getState().activeSessionId).toBe('c2')
+    expect(useSessions.getState().sessions.c2).toBe(second)
+    expect(getDraft('chat:c2', '')).toBe('borrador de c2')
+    expect(getDraft('chat-att:c2', [])).toEqual([FILE])
+  })
+
+  it('si se reemplaza la conexión durante revert, deshace el recorte en el cliente original', async () => {
+    const { session, retryChat, useServer } = await setup()
+    const gate = Promise.withResolvers<void>()
+    const beforeRevert = session.revert.getMockImplementation()!
+    session.revert.mockImplementationOnce(async (params) => {
+      await gate.promise
+      return beforeRevert(params)
+    })
+    const sending = retryChat('c1')
+    const rejected = expect(sending).rejects.toThrow()
+    await vi.waitFor(() => expect(session.revert).toHaveBeenCalled())
+    const nextPrompt = vi.fn()
+    useServer.setState({ client: { session: { promptAsync: nextPrompt } } as never })
+    gate.resolve()
+
+    await rejected
+    expect(session.promptAsync).not.toHaveBeenCalled()
+    expect(nextPrompt).not.toHaveBeenCalled()
+    expect(session.unrevert).toHaveBeenCalledWith({ sessionID: 'c1', directory: CHAT })
+    expect(session.messages).toHaveBeenCalledWith({ sessionID: 'c1', directory: CHAT })
+  })
+
+  it('envía un PDF convertido a la conversación elegida antes de empezar la conversión', async () => {
+    const { session, sendChatMessage, useChat } = await setup()
+    const { useProviders } = await import('../../stores/providers')
+    const pdf = await import('../../lib/pdf-pages')
+    useProviders.setState({ providers: [{ id: 'p', models: { m: { capabilities: { input: { text: true } } } } }] as never })
+    const gate = Promise.withResolvers<Awaited<ReturnType<typeof pdf.pdfToText>>>()
+    const convert = vi.spyOn(pdf, 'pdfToText').mockReturnValueOnce(gate.promise)
+    const sending = sendChatMessage('leer', [{ mime: 'application/pdf', filename: 'a.pdf', url: 'data:application/pdf;base64,AAAA' }])
+    await vi.waitFor(() => expect(convert).toHaveBeenCalled())
+    useChat.getState().setActive('c2')
+    gate.resolve({
+      ok: true,
+      parts: [{ mime: 'text/plain', filename: 'a.txt', url: 'data:text/plain;base64,AAAA' }],
+      truncated: false
+    } as never)
+
+    expect(await sending).toBe(true)
+    expect(session.promptAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionID: 'c1',
+        parts: [expect.objectContaining({ text: 'leer' }), expect.objectContaining({ filename: 'a.txt' })]
+      })
+    )
+  })
+
   it('un mensaje solo con adjunto se reenvía sin bloque de texto vacío', async () => {
     const { session, useSessions, retryChat } = await setup()
     useSessions.setState((s) => ({
@@ -80,6 +161,20 @@ describe('retryChat', () => {
     }))
     expect(await retryChat('c1')).toBe(true)
     expect((session.promptAsync.mock.calls[0][0] as { parts: { type: string }[] }).parts.map((p) => p.type)).toEqual(['file'])
+  })
+
+  it('una respuesta perdida al iniciar un chat no borra la conversación en el servidor', async () => {
+    const { session, useSessions, useChat, sendChatMessage } = await setup({
+      promptAsync: async () => {
+        throw new Error('sin red')
+      }
+    })
+    useChat.getState().setActive(null)
+    await expect(sendChatMessage('primer mensaje')).rejects.toThrow('sin red')
+    expect(session.delete).not.toHaveBeenCalled()
+    expect(useSessions.getState().sessions.c3).toBeDefined()
+    expect(useSessions.getState().status.c3).toBe('idle')
+    expect(useChat.getState().activeSessionId).toBeNull()
   })
 
   it('si el motor rechaza el envío deshace el revert y recarga (no deja la conversación recortada)', async () => {

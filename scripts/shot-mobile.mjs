@@ -173,7 +173,7 @@ try {
           done.push(file)
           if (errs.length) console.warn(`  aviso ${sc}: ${errs[0]}`)
         } catch (e) {
-          fail.push(`${sc}-${dev}-${theme}: ${String(e.message).split('\n')[0]}`)
+          fail.push(`${sc}-${dev}-${theme}: ${String(e.message).split('\n').slice(0, 3).join(' ')}`)
           if (process.env.SHOT_DEBUG)
             console.warn(
               '  __unknown:',
@@ -242,7 +242,7 @@ async function drive(page, sc) {
     case 'tareas': {
       // La carpeta se reconecta al entrar al detalle de Tareas (decisiones-pwa #3: Inicio no carga nada por su cuenta): se entra con
       // «Nueva tarea» y se vuelve con «Atrás»; entonces Inicio de Tareas muestra la aprobación y «En curso».
-      await tab('Tareas')
+      await tab('Overdrive')
       await page.getByRole('button', { name: 'Nueva tarea' }).first().click()
       await page.waitForTimeout(1500)
       if (process.env.SHOT_DEBUG) console.warn('  detalle:', (await page.locator('body').innerText()).slice(0, 400).replace(/\n/g, ' / '))
@@ -268,6 +268,7 @@ async function drive(page, sc) {
       break
     case 'rutinas':
       await tab('Rutinas')
+      await page.getByText('Resumen semanal de ventas').first().waitFor()
       await settle()
       break
     default:

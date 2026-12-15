@@ -78,6 +78,8 @@ export interface Settings {
   language: LangPref
   /** Ruta absoluta del binario de OpenCode elegido por el usuario ('' = detección automática). Solo main la escribe. */
   opencodeBin: string
+  /** Elección explícita del motor incluido, independiente de su ruta tras actualizar. Solo main la escribe. */
+  preferBundledEngine?: boolean
   /** Buscar versiones nuevas en GitHub (una petición al día como mucho). */
   checkUpdates: boolean
   /**
@@ -163,6 +165,7 @@ export const DEFAULT_SETTINGS: Settings = {
   routinesTermsAcknowledged: false,
   language: 'system',
   opencodeBin: '',
+  preferBundledEngine: false,
   checkUpdates: true,
   learningEnabled: true,
   engineExperiments: ENGINE_EXPERIMENTS_DEFAULTS,

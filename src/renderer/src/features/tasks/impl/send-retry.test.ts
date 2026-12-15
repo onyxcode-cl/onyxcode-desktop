@@ -142,3 +142,62 @@ it('error terminal del proveedor por evento persiste después de idle', () => {
   status('idle')
   expect(sessions.getState().errors.s1).toEqual(error)
 })
+
+describe('Overdrive: editar y reintentar conserva el destino', () => {
+  async function pauseRevert() {
+    const sdk = state().client!.session
+    const gate = Promise.withResolvers<void>()
+    sdk.revert = vi.fn(async () => {
+      await gate.promise
+      return { data: undefined }
+    }) as never
+    sdk.unrevert = vi.fn(async () => ({ data: undefined })) as never
+    sdk.messages = vi.fn(async () => ({ data: [] })) as never
+    sdk.status = vi.fn(async () => ({ data: {} })) as never
+    sdk.todo = vi.fn(async () => ({ data: [] })) as never
+    tasks.setTaskModel(MODEL)
+    const sending = actions.editAndRetry('s1', 'm1', 'editar tarea uno')
+    await vi.waitFor(() => expect(sdk.revert).toHaveBeenCalledWith(expect.objectContaining({ sessionID: 's1' })))
+    return { sdk, gate, sending }
+  }
+
+  it.each(['aceptación', 'rechazo'])('la %s afecta solo a la tarea editada si cambia la selección', async (outcome) => {
+    if (outcome === 'rechazo') prompt.mockResolvedValueOnce({ error: new Error('sin red') })
+    const { sdk, gate, sending } = await pauseRevert()
+    const result = outcome === 'rechazo' ? expect(sending).rejects.toThrow('sin red') : sending
+    tasks.useTasks.setState({ activeTaskId: 's2', draft: 'borrador de s2', attachments: [ATT as never] })
+    gate.resolve()
+    await result
+
+    expect(prompt).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionID: 's1',
+        directory: '/tmp/p',
+        model: MODEL,
+        parts: [{ type: 'text', text: 'editar tarea uno' }]
+      })
+    )
+    expect(state()).toMatchObject({ activeTaskId: 's2', draft: 'borrador de s2', attachments: [ATT] })
+    if (outcome === 'rechazo') expect(sdk.unrevert).toHaveBeenCalledWith({ sessionID: 's1', directory: '/tmp/p' })
+    else expect(sdk.unrevert).not.toHaveBeenCalled()
+  })
+
+  it('un cambio de carpeta durante revert cancela el envío y recupera la conversación original', async () => {
+    const { sdk, gate, sending } = await pauseRevert()
+    const result = expect(sending).rejects.toThrow()
+    const nextPrompt = vi.fn()
+    tasks.useTasks.setState({
+      folder: '/tmp/otra',
+      client: { session: { promptAsync: nextPrompt } } as never,
+      activeTaskId: 's2',
+      draft: 'borrador de s2'
+    })
+    gate.resolve()
+    await result
+
+    expect(prompt).not.toHaveBeenCalled()
+    expect(nextPrompt).not.toHaveBeenCalled()
+    expect(sdk.unrevert).toHaveBeenCalledWith({ sessionID: 's1', directory: '/tmp/p' })
+    expect(state()).toMatchObject({ folder: '/tmp/otra', activeTaskId: 's2', draft: 'borrador de s2' })
+  })
+})

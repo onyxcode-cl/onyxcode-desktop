@@ -253,6 +253,8 @@ function describeEntries(list: Array<{ permission: string; patterns: string[] }>
 export class SchedulerService extends EventEmitter<SchedulerEvents> {
   private data: Persisted | null = null
   private timer: NodeJS.Timeout | null = null
+  private firstTimer: NodeJS.Timeout | null = null
+  private generation = 0
   private running = new Map<string, AbortController>()
   private readonly bootAt = Date.now()
   private firstTick = true
@@ -294,7 +296,7 @@ export class SchedulerService extends EventEmitter<SchedulerEvents> {
         const raw = JSON.parse(readFileSync(this.file, 'utf8')) as Partial<Persisted>
         data = {
           routines: Array.isArray(raw.routines) ? raw.routines.filter((r) => r && typeof r.id === 'string') : [],
-          history: Array.isArray(raw.history) ? raw.history.filter((h) => h && typeof h.id === 'string') : [],
+          history: Array.isArray(raw.history) ? raw.history.filter((h) => h && typeof h.id === 'string').slice(0, MAX_HISTORY) : [],
           inbox: Array.isArray(raw.inbox) ? raw.inbox.filter((i) => i && typeof i.id === 'string') : []
         }
         // Ejecuciones "running" de una sesión anterior de la app quedaron interrumpidas.
@@ -626,9 +628,13 @@ export class SchedulerService extends EventEmitter<SchedulerEvents> {
     if (this.timer) return
     this.load()
     this.started = true
+    this.generation++
     if (this.deps.tasks.refreshPolicy && this.hasFileRoutines()) void this.syncWatchersFresh()
     else this.syncWatchers()
-    setTimeout(() => void this.tick(), FIRST_TICK_DELAY_MS)
+    this.firstTimer = setTimeout(() => {
+      this.firstTimer = null
+      void this.tick()
+    }, FIRST_TICK_DELAY_MS)
     this.timer = setInterval(() => void this.tick(), TICK_MS)
     const onResume = (): void => void this.tick()
     powerMonitor.on('resume', onResume)
@@ -637,6 +643,9 @@ export class SchedulerService extends EventEmitter<SchedulerEvents> {
 
   stop(): void {
     if (this.timer) clearInterval(this.timer)
+    if (this.firstTimer) clearTimeout(this.firstTimer)
+    this.firstTimer = null
+    this.generation++
     this.timer = null
     this.offResume?.()
     this.offResume = null
@@ -653,10 +662,12 @@ export class SchedulerService extends EventEmitter<SchedulerEvents> {
   // ───────────── ejecución ─────────────
 
   private async tick(): Promise<void> {
+    const generation = this.generation
     const now = Date.now()
     const first = this.firstTick
     this.firstTick = false
     await this.syncWatchersFresh() // reintenta carpetas que estaban desconectadas y respeta el aviso de términos
+    if (generation !== this.generation) return
     // Sin el reconocimiento del aviso sobre los términos de OpenCode no se ejecuta nada por horario.
     // «Ejecutar ahora» (`runNow`) no pasa por aquí y sigue funcionando siempre.
     if (!shouldRunUnattended(this.deps.getSettings?.())) {
@@ -742,7 +753,7 @@ export class SchedulerService extends EventEmitter<SchedulerEvents> {
     const d = this.load()
     const pending = d.inbox.filter((i) => i.status === 'pending')
     const resolved = d.inbox.filter((i) => i.status !== 'pending').sort((a, b) => (b.resolvedAt ?? 0) - (a.resolvedAt ?? 0))
-    d.inbox = [...pending, ...resolved.slice(0, MAX_INBOX_RESOLVED)].slice(0, MAX_INBOX)
+    d.inbox = [...pending, ...resolved.slice(0, Math.min(MAX_INBOX_RESOLVED, Math.max(0, MAX_INBOX - pending.length)))]
   }
 
   /**
@@ -805,11 +816,22 @@ export class SchedulerService extends EventEmitter<SchedulerEvents> {
     }
     const fileCtx = opts ?? null
     const controller = new AbortController()
+    const previousLastRun = r.lastRun
+    const previousLastResult = r.lastResult
     this.running.set(r.id, controller)
     r.lastRun = record.startedAt
     r.lastResult = record
     data.history.unshift(record)
-    this.save()
+    try {
+      this.save()
+    } catch (err) {
+      this.running.delete(r.id)
+      r.lastRun = previousLastRun
+      r.lastResult = previousLastResult
+      data.history.shift()
+      throw err
+    }
+    data.history.splice(MAX_HISTORY)
     this.emit('run', { ...record })
     this.emitChanged()
 

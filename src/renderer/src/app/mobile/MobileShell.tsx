@@ -10,7 +10,8 @@ import { currentFlags, currentPlatform } from '../../lib/platform'
 import { useCode } from '../../features/code/impl/store'
 import { MobileTasksHome } from '../../features/tasks'
 import { useTasks } from '../../features/tasks/impl/store'
-import { BranchPill, newCodeSession } from '../../features/code/impl/CodeWorkspace'
+import { BranchPill } from '../../features/code/impl/BranchPill'
+import { newCodeSession } from '../../features/code/impl/new-code-session'
 import { CodeActionsSheet, CodePanelScreen } from '../../features/code/impl/MobileCode'
 import { abbreviatePath } from '../../features/code/impl/mobile-logic'
 import { SettingsView } from '../../features/settings'
@@ -321,7 +322,7 @@ function CodeBody({ screen, hasDetail }: { screen: string; hasDetail: boolean })
           <CodePanelScreen screen={screen} directory={directory} />
         </div>
       )}
-      <CodeActionsSheet open={screen === CODE_ACTIONS} />
+      {screen === CODE_ACTIONS && <CodeActionsSheet open />}
     </>
   )
 }

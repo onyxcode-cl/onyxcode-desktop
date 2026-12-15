@@ -92,8 +92,8 @@ class SettingsStore {
       // Cada movimiento manda solo su modo: conserva el otro incluso si el renderer aún no se hidrató.
       summaryCardOrder: { ...current.summaryCardOrder, ...patch.summaryCardOrder }
     })
-    this.cache = next
     this.write(next)
+    this.cache = next
     for (const l of this.listeners) l(next)
     return next
   }
@@ -153,6 +153,7 @@ function normalize(s: Settings): Settings {
     routinesTermsAcknowledged,
     language: isLangPref(s.language) ? s.language : 'system',
     opencodeBin,
+    preferBundledEngine: !opencodeBin && s.preferBundledEngine === true,
     checkUpdates: s.checkUpdates !== false,
     learningEnabled: s.learningEnabled !== false,
     engineExperiments: normalizeEngineExperiments(s.engineExperiments),

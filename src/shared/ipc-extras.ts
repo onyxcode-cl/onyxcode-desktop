@@ -531,7 +531,7 @@ export interface IpcExtrasInvokeContract {
 
 export interface IpcExtrasEventContract {
   /** Main → ventana principal: abrir Chat con este prompt. */
-  'extras:quick-prompt': QuickPromptEvent
+  'extras:quick-prompt': QuickPromptEvent | null
   /** Main → ventana principal: nueva conversación (bandeja). */
   'extras:new-conversation': void
   /** Main → ventana principal: abrir ajustes. */

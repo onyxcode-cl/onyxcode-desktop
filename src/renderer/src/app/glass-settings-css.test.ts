@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { selectors } from '../../../test/css-selectors'
 
 /** Las reglas del diseño de Ajustes (lista, rejilla, mosaicos) solo existen sobre el vidrio. */
-const css = readFileSync(join(__dirname, 'globals.css'), 'utf8')
+const css = readFileSync(join(__dirname, 'native.css'), 'utf8')
 const mine = selectors(css).filter((s) => /data-settings-layout|data-settings-tiles|data-theme-grid/.test(s))
 
 describe('Ajustes de vidrio: alcance del CSS', () => {

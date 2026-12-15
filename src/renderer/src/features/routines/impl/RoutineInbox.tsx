@@ -4,7 +4,7 @@
  */
 import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AlertCircle, CalendarX2, Check, CheckCircle2, ChevronDown, ExternalLink, FileText, MoreHorizontal, Play, X } from 'lucide-react'
-import type { RoutineInboxItem } from '@shared/ipc-tasks'
+import { MISSED_RUNS_COUNT_CAP, type RoutineInboxItem } from '@shared/ipc-tasks'
 import { useT } from '../../../lib/i18n'
 import { PortalMenu, PortalMenuItem } from '../../../components/PortalMenu'
 import { Markdown } from '../../../components/Markdown'
@@ -116,7 +116,10 @@ export function InboxCard({ item, onOpen }: { item: RoutineInboxItem; onOpen?: (
   const Icon = missed ? CalendarX2 : failed ? AlertCircle : CheckCircle2
   const tone = missed ? 'text-warning' : failed ? 'text-danger' : 'text-success'
   const body = missed
-    ? t('routines.inbox.missedBody', { when: item.dueAt ? fullDate(item.dueAt) : '', count: item.missedCount ?? 1 })
+    ? t('routines.inbox.missedBody', {
+        when: item.dueAt ? fullDate(item.dueAt) : '',
+        count: (item.missedCount ?? 1) >= MISSED_RUNS_COUNT_CAP ? `${MISSED_RUNS_COUNT_CAP}+` : (item.missedCount ?? 1)
+      })
     : failed
       ? (item.error ?? '')
       : (item.summary ?? '')

@@ -175,16 +175,12 @@ export function ChatView(): React.JSX.Element {
       if (!started) setInsert({ text, key: Date.now(), attachments: files })
       return started
     }
+    const id = useChat.getState().activeSessionId
     try {
-      const ok = await sendChatMessage(text, chatSendFiles(files))
-      if (!ok) setInsert({ text, key: Date.now(), attachments: files })
-      return ok
+      return await sendChatMessage(text, chatSendFiles(files))
     } catch (err) {
-      const id = useChat.getState().activeSessionId
       if (id) useSessions.getState().setError(id, typeof err === 'object' && err ? err : String(err))
-      else setSendError(err)
-      // Al crear la conversación la vista cambia de pantalla y el compositor se remonta: el texto vuelve por `insert`.
-      setInsert({ text, key: Date.now(), attachments: files })
+      else if (!useChat.getState().activeSessionId) setSendError(err)
       return false
     }
   }

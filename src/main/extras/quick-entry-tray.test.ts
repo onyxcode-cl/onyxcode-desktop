@@ -39,7 +39,7 @@ vi.mock('../ipc/guard', () => ({ registerWindowRole: vi.fn() }))
 vi.mock('../e2e-headless', () => ({ presentWindow: vi.fn() }))
 
 const showMainWindow = vi.fn(() => ({
-  win: { isDestroyed: () => false, webContents: { isLoading: () => false, send: vi.fn(), once: vi.fn() } },
+  win: { isDestroyed: (): boolean => false, webContents: { isLoading: (): boolean => false, send: vi.fn(), once: vi.fn() } },
   fresh: false
 }))
 vi.mock('./windows', () => ({
@@ -71,10 +71,48 @@ describe('Quick Entry sin puerta de cuenta', () => {
     qe.destroyQuickEntry()
   })
 
-  it('el prompt se entrega a la ventana principal', async () => {
+  it('encola incluso con ventana lista y la despierta sin enviar el payload por el evento', async () => {
     const qe = await import('./quick-entry')
-    qe.deliverQuickPrompt({ createMainWindow: vi.fn(), getMainWindow: () => null }, { text: 'hola' })
+    const send = vi.fn()
+    showMainWindow.mockReturnValueOnce({
+      win: { isDestroyed: () => false, webContents: { isLoading: () => false, send, once: vi.fn() } },
+      fresh: false
+    })
+    qe.deliverQuickPrompt({ createMainWindow: vi.fn(), getMainWindow: () => null }, { text: ' hola ' })
     expect(showMainWindow).toHaveBeenCalledTimes(1)
+    expect(send).toHaveBeenCalledWith('extras:quick-prompt', null)
+    expect(qe.takePendingPrompt()).toEqual({ text: 'hola' })
+    expect(qe.takePendingPrompt()).toBeNull()
+  })
+
+  it('mantiene la misma cola mientras carga y después de estar lista', async () => {
+    const qe = await import('./quick-entry')
+    const send = vi.fn()
+    const once = vi.fn<(event: string, wake: () => void) => void>()
+    let loading = true
+    const win = { isDestroyed: () => false, webContents: { isLoading: () => loading, send, once } }
+    showMainWindow
+      .mockReturnValueOnce({ win, fresh: true })
+      .mockReturnValueOnce({ win, fresh: false })
+      .mockReturnValueOnce({ win, fresh: false })
+    const deps = { createMainWindow: vi.fn(), getMainWindow: () => null }
+    qe.deliverQuickPrompt(deps, { text: 'uno' })
+    qe.deliverQuickPrompt(deps, { text: 'dos' })
+    expect(once).toHaveBeenCalledTimes(1)
+    expect(send).not.toHaveBeenCalled()
+    loading = false
+    once.mock.calls[0][1]()
+    qe.deliverQuickPrompt(deps, { text: 'tres' })
+    expect(send.mock.calls).toEqual([
+      ['extras:quick-prompt', null],
+      ['extras:quick-prompt', null]
+    ])
+    expect([qe.takePendingPrompt(), qe.takePendingPrompt(), qe.takePendingPrompt(), qe.takePendingPrompt()]).toEqual([
+      { text: 'uno' },
+      { text: 'dos' },
+      { text: 'tres' },
+      null
+    ])
   })
 
   it('un prompt vacío no se entrega', async () => {
