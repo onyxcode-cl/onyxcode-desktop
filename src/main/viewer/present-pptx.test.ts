@@ -1,6 +1,6 @@
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { realpathSync, renameSync, symlinkSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import JSZip from 'jszip'
 import { posixOnly } from '../../test/platform'
@@ -61,7 +61,7 @@ describe('presentación de PPTX importado', () => {
   it('el nombre del adjunto no se usa como ruta y deduplica los bytes', async () => {
     const bytes = await deck()
     const path = await importPptxAttachment(root, '../../escape.pptx', bytes.toString('base64'))
-    expect(path.startsWith(join(root, 'adjuntos') + '/')).toBe(true)
+    expect(dirname(path)).toBe(join(root, 'adjuntos'))
     expect(await readFile(path)).toEqual(bytes)
     expect(await importPptxAttachment(root, 'otro.pptx', bytes.toString('base64'))).toBe(path)
     await expect(importPptxAttachment(root, 'file.ppt', bytes.toString('base64'))).rejects.toThrow()

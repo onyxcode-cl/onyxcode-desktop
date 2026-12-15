@@ -83,7 +83,9 @@ Log ("Firma Authenticode: " + $sig.Status + " (esperado NotSigned: no hay certif
 # 5. Humo de la app empaquetada
 function Start-Packaged([string]$path, [int]$port) {
   Remove-Item -Recurse -Force $ud -ErrorAction SilentlyContinue
-  New-Item -ItemType Directory -Force $ud | Out-Null
+  New-Item -ItemType Directory -Force $ud -ErrorAction Stop | Out-Null
+  # El perfil temporal debe tener ajustes antes de arrancar para evitar migrar datos reales de Lapis u OpenDesk.
+  Set-Content -LiteralPath (Join-Path $ud 'settings.json') -Value '{}' -Encoding ascii -ErrorAction Stop
   return Start-Process -FilePath $path -ArgumentList "--user-data-dir=$ud", "--remote-debugging-port=$port" -PassThru -WindowStyle Hidden
 }
 function Smoke([string]$path, [string]$tag, [int]$port) {

@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { CraftTimeoutError, craftBatch, runCraft } from './craft-run'
 import { renderChatDocx } from './chat-word'
 import { renderChatDeck } from './chat-deck'
@@ -59,7 +61,6 @@ afterEach(() => {
   state.failure = false
   state.timeout = false
   state.maxBuffer = false
-  rmSync('/private/tmp/v23d-fake.docx', { force: true })
 })
 
 describe('contenido grande fuera de argv y del entorno', () => {
@@ -103,8 +104,12 @@ describe('contenido grande fuera de argv y del entorno', () => {
   })
   it('propaga errores de comandos aunque el MCP salga con código cero', async () => {
     state.failure = true
-    await expect(
-      runCraft('/wordcraft', ['mcp'], 1000, craftBatch(['text.insert={"text":"x"}', 'file.saveAs={"path":"/private/tmp/v23d-fake.docx"}']))
-    ).rejects.toThrow('falló')
+    const dir = mkdtempSync(join(tmpdir(), 'lzx-craft-run-'))
+    try {
+      const save = 'file.saveAs=' + JSON.stringify({ path: join(dir, 'fake.docx') })
+      await expect(runCraft('/wordcraft', ['mcp'], 1000, craftBatch(['text.insert={"text":"x"}', save]))).rejects.toThrow('falló')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

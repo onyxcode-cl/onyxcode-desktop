@@ -4,9 +4,10 @@
  * dinámicas y medios; los archivos se fabrican con código) con el Python incluido en la app, en macOS y en Windows.
  * Se salta si ese Python no está (`scripts/fetch-python.mjs`; en la PC de Windows: `STEPS=python,unit`). `LAZUNOX_PYTHON` lo reemplaza.
  */
-import { spawnSync } from 'node:child_process'
+import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { promisify } from 'node:util'
 import { describe, expect, it } from 'vitest'
 
 const ROOT = resolve(__dirname, '../../..')
@@ -19,15 +20,15 @@ const PYTHON = process.env.LAZUNOX_PYTHON || BUNDLED
 const tienePython = existsSync(PYTHON)
 
 describe.skipIf(!tienePython)('banco de documentos difíciles (traducir y editar)', () => {
-  it('todos los archivos del banco se traducen y se editan sin fallar, y el original no se toca', () => {
-    const r = spawnSync(PYTHON, ['-m', 'unittest', 'tests.test_banco', 'tests.test_comparar'], {
+  it('todos los archivos del banco se traducen y se editan sin fallar, y el original no se toca', async () => {
+    // En Windows el banco puede tardar más que el plazo de comunicación de Vitest (60 s).
+    // Mantener libre el bucle de eventos para que el proceso de pruebas pueda responder.
+    const { stdout, stderr } = await promisify(execFile)(PYTHON, ['-m', 'unittest', 'tests.test_banco', 'tests.test_comparar'], {
       cwd: SKILLS,
       env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1', LAZUNOX_PYTHON: PYTHON, PYTHONIOENCODING: 'utf-8' },
       encoding: 'utf8',
       timeout: 8 * 60 * 1000
     })
-    const out = `${r.stdout ?? ''}\n${r.stderr ?? ''}`
-    expect(r.status, out.slice(-3000)).toBe(0)
-    expect(out).toMatch(/\nOK/)
+    expect([stdout, stderr].join('\n')).toMatch(/\nOK/)
   }, 600_000)
 })

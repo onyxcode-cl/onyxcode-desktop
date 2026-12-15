@@ -1,3 +1,4 @@
+import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 const wired = vi.hoisted(() => ({
   deps: null as null | Record<string, unknown>,
@@ -30,7 +31,7 @@ vi.mock('./export-pdf', () => ({ exportDocumentPdf: wired.export }))
 describe('instancia real de documentos', () => {
   it('registra las fotos en userData y exporta usando los binarios de la app', async () => {
     await import('./index')
-    expect(wired.registryPath).toBe('/private/app-data/documentos-fotos')
+    expect(wired.registryPath).toBe(join('/private/app-data', 'documentos-fotos'))
     expect(wired.deps?.photoRegistry).toBeDefined()
     const convert = wired.deps!.exportPdf as (tipo: 'docx', bytes: Buffer) => Promise<Buffer>
     const bytes = Buffer.from('original')

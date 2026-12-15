@@ -72,7 +72,7 @@
 import http from 'node:http'
 import { timingSafeEqual } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { dirname, extname, join, relative, resolve, sep } from 'node:path'
+import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 /** Credenciales de arranque: OPENCODE_AUTH_CONTENT (sustituye) o $XDG_DATA_HOME/opencode/auth.json. */
@@ -177,6 +177,7 @@ export function createFakeServer(options = {}) {
       fileStatus: {},
       commands: null,
       requests: [],
+      trustedFolders: new Set(),
       unknownRoutes: new Map(),
       permissionReplies: [],
       questionReplies: [],
@@ -1226,6 +1227,20 @@ export function createFakeServer(options = {}) {
   }
 
   // --- global ---
+  // Doble del contrato de confianza. Registra la declaración sin cargar la configuración del proyecto.
+  const required = env.LAZUNOX_TRUST_REQUIRED === '1'
+  route('GET', '/lazunox/trust', (c) => json(c.res, { required, directories: [...state.trustedFolders] }))
+  for (const method of ['POST', 'DELETE']) {
+    route(method, '/lazunox/trust', (c) => {
+      const { directory, preload } = c.body ?? {}
+      if (typeof directory !== 'string' || !isAbsolute(directory) || (preload !== undefined && typeof preload !== 'boolean'))
+        return badRequest(c.res, 'Se esperaba una ruta absoluta y una precarga opcional de tipo booleano')
+      const trusted = method === 'POST'
+      const changed = trusted ? !state.trustedFolders.has(directory) : state.trustedFolders.delete(directory)
+      if (trusted) state.trustedFolders.add(directory)
+      json(c.res, { directory, trusted, changed, required })
+    })
+  }
   route('GET', '/global/health', (c) => json(c.res, { healthy: true, version: FAKE_VERSION, fake: true }))
   route('GET', '/global/event', (c) => openSse(c, false))
   route('GET', '/event', (c) => openSse(c, true))

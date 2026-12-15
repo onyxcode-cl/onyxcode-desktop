@@ -1,5 +1,13 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B343 — Rutas de Git y pruebas de escritorio en Windows
+
+Code reconoce los árboles de trabajo directos de la app cuando Git devuelve rutas de Windows con barras inclinadas. Al declarar y revocar la confianza conserva la ruta original. La prueba de regresión cubre separadores mixtos y descarta un directorio anidado con `..`. La búsqueda con ripgrep usa las carpetas de la plataforma solicitada al construir el PATH.
+
+En el diálogo de confianza de Code se oculta el valor de una opción aunque parezca una ruta relativa, por ejemplo si el código de `node -e` contiene una barra. La prueba de Electron comprueba el texto, la cancelación y las declaraciones de confianza recibidas por el motor simulado.
+
+Las pruebas de video, documentos, Git y Tareas usan directorios temporales y distinguen las rutas de Windows de las que recibe el motor en WSL. El banco de documentos espera a Python de manera asíncrona para mantener la comunicación con Vitest durante pruebas largas. La preparación de las imágenes usa la API de archivos de Node en las pruebas. El recorrido de arranque usa el motor de prueba correspondiente a cada sistema y cierra el árbol de procesos que abrió. La prueba del paquete crea ajustes temporales antes de abrir la app para evitar migrar perfiles anteriores.
+
 ## F8-B342 — Envíos, recuperación y arranque en el celular
 
 Chat conserva el destino original cuando se preparan archivos o se reintenta un mensaje. Overdrive vincula la edición a la tarea y la carpeta originales, y conserva los adjuntos y el borrador hasta que se acepta el envío. Entrada rápida entrega los mensajes en orden, incluso si la ventana sigue cargando. Un fallo de guardado conserva la configuración confirmada. El botón del motor incluido guarda esa preferencia y comprueba el origen al reiniciar.

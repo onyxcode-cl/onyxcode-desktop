@@ -1,3 +1,4 @@
+import { join, resolve } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import type { GitWorktreeDetailed } from '@shared/ipc-code'
 import { appWorktreesOf, declareCodeFolder, revokeCodeFolder, type CodeTrustDeps } from './engine-trust-folders'
@@ -49,6 +50,17 @@ describe('árboles de trabajo de la app', () => {
   it('solo los de .<repo>-worktrees junto al repositorio principal (no el principal, ni los prunables, ni los hechos a mano)', () => {
     expect(appWorktreesOf(LIST)).toEqual(['/r/.app-worktrees/feat-x'])
     expect(appWorktreesOf([])).toEqual([])
+  })
+
+  it('acepta los separadores de Git y conserva la ruta original sin ampliar la carpeta de confianza', () => {
+    const root = resolve('/r')
+    const parent = join(root, '.app-worktrees')
+    const gitPath = join(parent, 'uno').replaceAll('\\', '/')
+    const native = join(parent, 'dos')
+    expect(appWorktreesOf([wt(join(root, 'app'), { main: true }), wt(gitPath), wt(native), wt(parent + '/sub/../otro')])).toEqual([
+      gitPath,
+      native
+    ])
   })
 })
 

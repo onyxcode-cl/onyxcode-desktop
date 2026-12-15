@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import { DocumentsMcpServer, type DocumentsBinding } from './mcp-server'
 import { CODE_BINDING_FOLDER } from '@shared/documents-permissions'
 
@@ -69,7 +69,7 @@ describe('exportar_pdf conserva el original en seguimientos', () => {
     expect(new Harness({ render }).tools()).not.toEqual(expect.arrayContaining([expect.objectContaining({ name: 'exportar_pdf' })]))
   })
   it('acepta nueva sesión y ruta traducida WSL', async () => {
-    binding = { folder: root, toAgentPath: (path) => path.replace(root, '/win/c/Tarea') }
+    binding = { folder: root, toAgentPath: (path) => path.replace(root, '/win/c/Tarea').split(sep).join('/') }
     const result = await server.invoke(binding, { ruta: '/win/c/Tarea/Informe.docx' })
     expect(result.isError).toBeUndefined()
     expect(text(result)).toContain('/win/c/Tarea/Informe.pdf')

@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { test } from 'node:test'
@@ -36,7 +36,7 @@ async function scratch(fn) {
   }
 }
 const seed = (from, { rootfs = ROOTFS, oc = OC } = {}) => {
-  execFileSync('mkdir', ['-p', from])
+  mkdirSync(from, { recursive: true })
   writeFileSync(join(from, R), rootfs)
   writeFileSync(join(from, O), oc)
 }
@@ -105,7 +105,7 @@ test('un enlace simbólico como origen se rechaza', async () => {
 test('un destino viejo o corrupto se reemplaza por la copia verificada', async () => {
   await scratch(async ({ from, to }) => {
     seed(from)
-    execFileSync('mkdir', ['-p', to])
+    mkdirSync(to, { recursive: true })
     writeFileSync(join(to, R), 'viejo')
     const r = await stageBundle({ pin: PIN, from, to })
     assert.ok(r.staged.includes(R))
@@ -139,7 +139,8 @@ test('el CLI sale 1 con un origen malo y 0 con uno bueno (sin red)', async () =>
 const REAL_SRC = process.env.LAZUNOX_WSL_STAGING_SRC ?? join(homedir(), 'Documents', 'lazunox-staging')
 const realPin = JSON.parse(readFileSync(join(root, 'resources', 'opencode-bin', 'pin.json'), 'utf8'))
 const realThere =
-  existsSync(join(REAL_SRC, 'opencode-linux-x64.tar.gz')) && existsSync(join(REAL_SRC, `lazunox-rootfs-${realPin['wsl-rootfs'].version}-x64.tar.gz`))
+  existsSync(join(REAL_SRC, 'opencode-linux-x64.tar.gz')) &&
+  existsSync(join(REAL_SRC, `lazunox-rootfs-${realPin['wsl-rootfs'].version}-x64.tar.gz`))
 test('archivos reales de staging coinciden con el pin real', { skip: !realThere }, async () => {
   assert.deepEqual(await checkBundleDir(REAL_SRC, realPin), [])
 })

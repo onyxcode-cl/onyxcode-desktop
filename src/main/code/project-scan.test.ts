@@ -4,7 +4,7 @@
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, sep } from 'node:path'
+import { join, resolve, sep } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { cleanText, isWithin, MAX_ENTRIES, MAX_JSON_BYTES, safeCommand, scanProjectConfig } from './project-scan'
 
@@ -347,11 +347,11 @@ describe('scanProjectConfig', () => {
   })
 
   it('comando seguro: programa, rutas de la carpeta y paquetes; todo lo que parezca clave sale como •••', () => {
-    const d = '/proyecto/demo'
+    const d = resolve('/proyecto/demo')
     const t = (c: unknown) => safeCommand(c, d)
     expect(t(['node', 'servidor.js'])).toBe('node servidor.js')
     expect(t(['node', './dist/index.js'])).toBe('node dist/index.js')
-    expect(t(['node', '/proyecto/demo/src/a.js'])).toBe('node src/a.js')
+    expect(t(['node', join(d, 'src', 'a.js')])).toBe('node src/a.js')
     expect(t(['npx', '@acme/mcp'])).toBe('npx @acme/mcp')
     expect(t(['npx', '-y', '@modelcontextprotocol/server-filesystem', '.'])).toBe('npx -y @modelcontextprotocol/server-filesystem •••')
     expect(t('uvx mcp-server-fetch')).toBe('uvx mcp-server-fetch')
@@ -359,7 +359,7 @@ describe('scanProjectConfig', () => {
   })
 
   it('comando seguro: claves, tokens y URLs NO se muestran', () => {
-    const d = '/proyecto/demo'
+    const d = resolve('/proyecto/demo')
     const t = (c: unknown) => safeCommand(c, d)
     const secretos = [
       'sk-abcdefghijklmnopqrstuvwxyz123456',
@@ -379,6 +379,10 @@ describe('scanProjectConfig', () => {
     }
     expect(t(['node', 'x.js', '--api-key=SECRETO'])).toBe('node x.js --api-key=•••')
     expect(t(['node', 'x.js', '--api-key', 'abc123'])).toBe('node x.js --api-key •••')
+    expect(t(['node', '-e', "console.log('carpeta/dato')"])).toBe('node -e •••')
+    expect(t(['node', '--token', 'carpeta/dato'])).toBe('node --token •••')
+    expect(t(['node', '--token', 'privado.js'])).toBe('node --token •••')
+    expect(t(['node', '--otra', '--token', 'privado.js'])).toBe('node --otra ••• •••')
     expect(t(['node', 'x.js', '-p', 'secreto'])).toBe('node x.js -p •••')
     expect(t(['node', 'x.js', 'TOKEN=abc'])).toBe('node x.js TOKEN=•••')
     expect(t(['node', 'x.js', '--header', 'Authorization: Bearer abc'])).toBe('node x.js --header •••')

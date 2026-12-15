@@ -9,7 +9,7 @@
 //    garantizarlo, ABORTA. XDG_* y HOME de datos de OpenCode en el tmp; OPENCODE_BIN = OpenCode falso (e2e/fake-opencode).
 //  - depuración remota en un puerto libre (`--remote-debugging-port`, pasado tras `--` a Electron). El dev server de
 //    Vite no fija `strictPort`: si 5173 está ocupado toma el siguiente libre (electron-vite exporta ELECTRON_RENDERER_URL).
-//  - proceso lanzado `detached` y cerrado con SIGTERM al grupo (luego SIGKILL); el tmp se borra siempre.
+//  - proceso lanzado `detached` y cerrado con SIGTERM al grupo (luego SIGKILL) en POSIX o taskkill /T en Windows; el tmp se borra siempre.
 //
 // Flujo: espera `#root` con hijos → recorre Chat/Code/Tareas/Rutinas → Ajustes y cada sección → vuelve. En cada paso
 // falla si hay: patrones de error en stdout/stderr, `Runtime.exceptionThrown`, `console.error`/`Log` error fuera de
@@ -21,7 +21,7 @@
 //      `npm run test:smoke` sale con 1 señalando ProjectPicker.tsx (Pre-transform error, al visitar Code); revertido, pasa.
 //  (2) `SMOKE_FAULT=chat npm run test:smoke` activa localStorage['lazunox.e2e']='1', recarga y llama
 //      `window.__lazunoxE2E.throwIn('chat')`: el smoke debe fallar detectando el fallback del ErrorBoundary.
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -29,6 +29,7 @@ import { dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const isWin = process.platform === 'win32'
 const TIMEOUT_MS = 90_000
 const SETTLE_MS = 1500
 const t0 = Date.now()
@@ -63,14 +64,25 @@ function cleanup() {
   if (cleaned) return
   cleaned = true
   if (child?.pid) {
+    if (isWin) {
+      if (child.exitCode === null && child.signalCode === null) {
+        execFileSync('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', timeout: 15_000, windowsHide: true })
+      }
+      return
+    }
     try {
       process.kill(-child.pid, 'SIGTERM')
     } catch {}
   }
 }
 async function finish(code) {
-  cleanup()
-  if (child?.pid) {
+  try {
+    cleanup()
+  } catch (e) {
+    console.error('No se pudo cerrar el árbol de procesos de Electron', e.message)
+    code = 1
+  }
+  if (!isWin && child?.pid) {
     const end = Date.now() + 8000
     while (Date.now() < end && groupAlive(child.pid)) await sleep(150)
     if (groupAlive(child.pid)) {
@@ -122,7 +134,7 @@ async function main() {
   if (!existsSync(join(userData, 'settings.json'))) throw new Error('no se pudo escribir settings.json: aborto')
 
   const debugPort = await freePort()
-  const fakeBin = join(root, 'e2e/fake-opencode/opencode')
+  const fakeBin = join(root, 'e2e/fake-opencode', isWin ? 'server.mjs' : 'opencode')
   const env = {
     ...process.env,
     OPENCODE_BIN: fakeBin,
@@ -139,9 +151,9 @@ async function main() {
   let out = ''
   let scanned = 0
   child = spawn(
-    'npx',
+    process.execPath,
     [
-      'electron-vite',
+      join(root, 'node_modules/electron-vite/bin/electron-vite.js'),
       'dev',
       '--',
       `--remote-debugging-port=${debugPort}`,
@@ -151,10 +163,15 @@ async function main() {
     {
       cwd: root,
       env,
-      detached: true,
+      detached: !isWin,
+      windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe']
     }
   )
+  let launchError
+  child.once('error', (error) => {
+    launchError = error
+  })
   child.stdout.on('data', (d) => (out += d))
   child.stderr.on('data', (d) => (out += d))
   child.on('exit', (code) => log(`electron-vite terminó (code ${code})`))
@@ -173,6 +190,7 @@ async function main() {
   // Conexión CDP
   let target = null
   while (!target) {
+    if (launchError) throw launchError
     if (timeLeft() <= 0) throw new Error('timeout esperando la página de la app en CDP')
     if (child.exitCode !== null) throw new Error('electron-vite salió antes de abrir la ventana')
     const oe = outErrors()
@@ -337,11 +355,15 @@ async function main() {
   const groups = tabs ? await labels(nav + ' [role="group"]') : [null]
   let visited = 0
   for (const group of groups) {
-    if (group !== null && !(await step(
-      `Ajustes > ${group}`,
-      () => clickBy(nav + ' [role="group"]', group),
-      `document.querySelector('${nav} button[aria-current="true"]')?.textContent.trim() === ${JSON.stringify(group)}`
-    ))) return failures
+    if (
+      group !== null &&
+      !(await step(
+        `Ajustes > ${group}`,
+        () => clickBy(nav + ' [role="group"]', group),
+        `document.querySelector('${nav} button[aria-current="true"]')?.textContent.trim() === ${JSON.stringify(group)}`
+      ))
+    )
+      return failures
     const container = tabs ? nav + ' > div:last-child' : nav
     const sections = await labels(container)
     if (!sections.length) fail('Ajustes', `grupo vacío: ${group}`)

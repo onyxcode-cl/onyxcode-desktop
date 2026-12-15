@@ -186,6 +186,12 @@ export function safeCommand(command: unknown, start: string): string {
     shown++
     const wasValue = valueNext
     valueNext = false
+    // Un valor puede contener barras o terminar en .js sin ser una ruta pública (por ejemplo, el código de node -e).
+    if (wasValue) {
+      out.push(MASK)
+      valueNext = typeof raw === 'string' && FLAG_NAME_RE.test(raw) && !BOOL_FLAGS.has(raw)
+      continue
+    }
     if (typeof raw !== 'string' || !raw || DYNAMIC_RE.test(raw) || raw.length > 200) {
       out.push(MASK)
       continue
@@ -220,8 +226,8 @@ export function safeCommand(command: unknown, start: string): string {
       out.push(looksSecret(basename(inside2)) ? MASK : cleanText(inside2, 100))
       continue
     }
-    // Nombre de paquete: solo si no viene como valor de otra bandera y no parece clave.
-    if (!wasValue && PKG_RE.test(arg) && !looksSecret(arg)) out.push(cleanText(arg, 80))
+    // Nombre de paquete sin indicios de clave.
+    if (PKG_RE.test(arg) && !looksSecret(arg)) out.push(cleanText(arg, 80))
     else out.push(MASK)
   }
   return out.join(' ')

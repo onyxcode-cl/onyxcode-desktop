@@ -299,6 +299,8 @@ describe('permisos con botones', () => {
     r.engine.emit({ kind: 'permission-asked', req: permission({ id: 'per_4', metadata: { command: 'ls' } }) })
     await until(() => buttons(lastMsg(r)).length > 0)
     const m = lastMsg(r)!
+    // El bot simulado muestra los botones antes de que el servicio reciba el ID del mensaje.
+    await until(() => readAudit(r.store.auditFile).some((e) => e.kind === 'permission-sent'))
     r.clock.now += 61_000
     r.tg.press({ chatId: OWNER, messageId: m.message_id, data: buttons(m)[0]!.callback_data! })
     await until(() => r.tg.callbackAnswers.length === 1)
@@ -312,6 +314,8 @@ describe('permisos con botones', () => {
     const r = await ready({ limits: { buttonTtlMs: 60_000 } })
     r.engine.emit({ kind: 'permission-asked', req: permission({ id: 'per_5', metadata: { command: 'ls' } }) })
     await until(() => buttons(lastMsg(r)).length > 0)
+    // El bot simulado muestra los botones antes de que el servicio reciba el ID del mensaje.
+    await until(() => readAudit(r.store.auditFile).some((e) => e.kind === 'permission-sent'))
     r.clock.now += 61_000
     await r.svc.tick()
     await until(() => r.tg.edits.length === 1)

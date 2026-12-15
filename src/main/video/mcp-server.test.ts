@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdtemp, mkdir, readFile, writeFile, readdir, rm, symlink, link, realpath } from 'node:fs/promises'
-import { join } from 'node:path'
+import { isAbsolute, join, relative, sep } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createConnection } from 'node:net'
 import { once } from 'node:events'
@@ -80,7 +80,8 @@ describe('video: atadura, copia y resultados', () => {
     const first = JSON.parse(text(await server.invoke(binding, 'cuadros', args)))
     const second = JSON.parse(text(await server.invoke({ folder: root }, 'cuadros', args)))
     expect(first.cuadros).toEqual(second.cuadros)
-    expect(first.cuadros[0]).toMatch(/\/\.lazunox\/trabajo\/video\/[a-f0-9]{16}\/cuadro-1.png$/)
+    expect(isAbsolute(first.cuadros[0])).toBe(true)
+    expect(relative(root, first.cuadros[0]).split(sep).join('/')).toMatch(/^\.lazunox\/trabajo\/video\/[a-f0-9]{16}\/cuadro-1.png$/)
     expect((await readdir(root)).sort()).toEqual(['.lazunox', 'promo'])
   })
   it.skipIf(!posixOnly)('rechaza enlaces en la carpeta de cuadros y no escribe fuera de la raíz concedida', async () => {
@@ -201,11 +202,11 @@ describe('video: atadura, copia y resultados', () => {
     expect((await readdir(root)).filter((f) => /\.(png|mp4)$/.test(f))).toEqual([])
   })
   it('devuelve las rutas de WSL solo en el resultado', async () => {
-    binding.toAgentPath = (p) => '/win/c/project/' + p.slice(root.length + 1)
+    binding.toAgentPath = (p) => '/win/c/project/' + relative(root, p).split(sep).join('/')
     const out = await server.invoke(binding, 'cuadros', args)
     expect(JSON.parse(text(out)).cuadros[0]).toMatch(/^\/win\/c\/project\/\.lazunox\/trabajo\/video\/[a-f0-9]{16}\/cuadro-1.png$/)
     expect(deps.render).toHaveBeenCalledWith(
-      expect.objectContaining({ composition: expect.stringContaining('/private/render-') }),
+      expect.objectContaining({ composition: expect.stringContaining(join(dir, 'private', 'render-')) }),
       expect.any(AbortSignal)
     )
   })
@@ -367,7 +368,8 @@ describe('video: Code, Chat y transporte MCP', () => {
     })
     expect(out.isError).toBeUndefined()
     const video = JSON.parse(text(out))
-    expect(video.ruta).toMatch(new RegExp('/chat-workspace/videos/[a-f0-9]{64}/Promo.mp4$'))
+    expect(isAbsolute(video.ruta)).toBe(true)
+    expect(relative(chat, video.ruta).split(sep).join('/')).toMatch(/^videos\/[a-f0-9]{64}\/Promo\.mp4$/)
     expect(chatFilesInfo([chat], [video.ruta])).toEqual([expect.objectContaining({ path: video.ruta, canView: true, canOpen: true })])
     expect(assertNativeViewable([chat], video.ruta)).toBe(video.ruta)
     expect(chatFilesInfo([chat], [join(dir, 'project/Promo.mp4')])).toEqual([])

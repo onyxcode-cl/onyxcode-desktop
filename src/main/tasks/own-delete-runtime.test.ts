@@ -2,8 +2,18 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync, existsSync
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { toSandboxPath } from '@shared/wsl-paths'
 import { createOwnDeleteRuntimeHandler, OWN_DELETE_TICKET_TTL_MS, type OwnDeleteRuntimeOptions } from './own-delete-runtime'
 
+const enginePath = (path: string): string => {
+  if (process.platform !== 'win32') return path
+  // Mantener traversal y slash final para que el validador los examine.
+  const prefix = path.startsWith(folder) ? folder : path.startsWith(dir) ? dir : ''
+  if (!prefix) return path
+  const mapped = toSandboxPath(prefix)
+  if (!mapped.ok) throw new Error('Ruta de prueba inválida')
+  return mapped.path + path.slice(prefix.length).replace(/\\/g, '/')
+}
 const sid = 'ses_abcdefgh'
 const child = 'ses_child123'
 const callId = 'call_123'
@@ -67,7 +77,7 @@ beforeEach(() => {
   ]
   childRules = []
   baseline = vi.fn(() => ({ version: 1 as const, notBefore: 0, paths: ['viejo'], unknown: [] }))
-  ref = { baseUrl: 'http://127.0.0.1:1234', authorization: 'Basic test', directory: folder }
+  ref = { baseUrl: 'http://127.0.0.1:1234', authorization: 'Basic test', directory: enginePath(folder) }
   fetchImpl = vi.fn(async (url: string) => {
     const path = new URL(url).pathname
     const data =
@@ -86,7 +96,7 @@ beforeEach(() => {
   })
   opts = {
     folder,
-    platform: 'darwin',
+    platform: process.platform,
     excluded: [],
     server: () => ref,
     enabled: () => enabled,
@@ -105,11 +115,13 @@ const issue = async (h: ReturnType<typeof createOwnDeleteRuntimeHandler>) => {
 const deleteBody = (ticket: string, paths = [join(folder, 'nuevo')], changes: Record<string, unknown> = {}) => ({
   action: 'delete',
   ticket,
-  cwd: folder,
-  paths,
+  cwd: enginePath(folder),
+  paths: paths.map(enginePath),
   options: { recursive: false, directory: false, force: false, verbose: false },
   verb: 'rm',
-  ...changes
+  ...changes,
+  ...(typeof changes.cwd === 'string' ? { cwd: enginePath(changes.cwd) } : {}),
+  ...(Array.isArray(changes.paths) ? { paths: changes.paths.map(enginePath) } : {})
 })
 const remove = (h: ReturnType<typeof createOwnDeleteRuntimeHandler>, ticket: string, paths?: string[], changes?: Record<string, unknown>) =>
   h.handle(deleteBody(ticket, paths, changes), undefined, ticket)
@@ -126,9 +138,9 @@ describe('billete efímero por llamada bash', () => {
     expect(result).toEqual({
       deleted: [true, false],
       removed: [
-        { path: join(folder, 'arbol', 'hijo.txt'), isDirectory: false },
-        { path: join(folder, 'arbol', 'vacio'), isDirectory: true },
-        { path: join(folder, 'arbol'), isDirectory: true }
+        { path: enginePath(join(folder, 'arbol', 'hijo.txt')), isDirectory: false },
+        { path: enginePath(join(folder, 'arbol', 'vacio')), isDirectory: true },
+        { path: enginePath(join(folder, 'arbol')), isDirectory: true }
       ]
     })
     expect(readFileSync(join(folder, 'viejo'), 'utf8')).toBe('previo')
