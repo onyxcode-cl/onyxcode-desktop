@@ -1,5 +1,13 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B345 — Archivos mencionados en Code
+
+Code codifica por separado los componentes de las rutas al enviar una mención al motor. Un archivo llamado `prueba#1.ts` conserva el nombre completo al abrirse. También se conservan porcentajes, signos de pregunta, espacios y caracteres Unicode, sin cambiar el texto que escribió la persona ni la selección que se muestra.
+
+Las seis pruebas de `store.attachments.test.ts` recorren el envío de la mención y convierten la URL con la misma función que usa el motor. Cubren rutas POSIX, unidades Windows y recursos UNC. Las reglas de acceso a los archivos siguen vigentes.
+
+El escenario de Electron de Code y Overdrive en la misma carpeta simula una demora antes de iniciar el trabajo. Espera que el motor confirme el estado de la sesión exacta aunque la vista ya la muestre ocupada.
+
 ## F8-B344 — Arranque, reconexión y modelos gratuitos
 
 El primer inicio conserva el orden de las reglas de `chat_fotos` al descubrir los conectores. Así evita reiniciar el motor en plena configuración. Una conexión cerrada vuelve a intentarse con espera progresiva. Al cambiar de motor se cancelan los reintentos anteriores y se descartan eventos y respuestas tardías.

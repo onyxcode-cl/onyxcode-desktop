@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { makeSession, resetEventIds, sessionCreated, statusIdle } from '../../../../../test/fixtures/events'
 import type { FileAttachment } from './types'
@@ -47,6 +48,33 @@ function install() {
 }
 
 describe('partes enviadas por Código', () => {
+  it.each([
+    { dir: '/repo', rel: 'src/prueba#1.ts', windows: false, expected: '/repo/src/prueba#1.ts' },
+    { dir: '/ruta #1/50%', rel: 'a?b/%2F café.png', windows: false, expected: '/ruta #1/50%/a?b/%2F café.png' },
+    { dir: '/', rel: 'nombre\\literal?.ts', windows: false, expected: '/nombre\\literal?.ts' },
+    { dir: 'C:\\Mi código', rel: 'src\\a#1%20.ts', windows: true, expected: 'C:\\Mi código\\src\\a#1%20.ts' },
+    { dir: 'D:/repo#1/', rel: 'src/a%.ts', windows: true, expected: 'D:\\repo#1\\src\\a%.ts' },
+    { dir: '\\\\equipo\\proyecto', rel: 'src/a#1.ts', windows: true, expected: '\\\\equipo\\proyecto\\src\\a#1.ts' }
+  ])('conserva la mención literal y la ruta que leerá el motor en $expected', async ({ dir, rel, windows, expected }) => {
+    const prompt = install()
+    useCode.setState({ directory: dir, sessionProject: { s1: dir } })
+    const text = 'Lee @' + rel
+    expect(await useCode.getState().send('  ' + text + '  ', [rel, rel, 'ausente.ts'])).toBe(true)
+    const parts = prompt.mock.calls[0]![0].parts
+    expect(parts).toHaveLength(2)
+    expect(parts[0]).toEqual({ type: 'text', text })
+    expect(parts[1]).toMatchObject({
+      type: 'file',
+      filename: expected.split(windows ? '\\' : '/').pop(),
+      mime: rel.endsWith('.png') ? 'image/png' : 'text/plain',
+      source: { type: 'file', path: dir.replace(/[/\\]+$/, '') + '/' + rel, text: { value: '@' + rel, start: 4, end: text.length } }
+    })
+    const url = parts[1]!.url!
+    expect(fileURLToPath(url, { windows })).toBe(expected)
+    expect(new URL(url).hash).toBe('')
+    expect(new URL(url).search).toBe('')
+  })
+
   it('mezcla referencias en texto con texto normalizado, imagen y PDF', async () => {
     const prompt = install()
     expect(await useCode.getState().send('revisa estos archivos', [], attachments)).toBe(true)

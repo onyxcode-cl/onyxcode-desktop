@@ -473,7 +473,8 @@ describe.skipIf(MODE === 'prod' || IS_WIN)(`fase 6: Tareas y Code en la misma ca
     await expect.poll(() => accessRadios(a).first().isDisabled(), { timeout: 15_000 }).toBe(false)
 
     // Code, misma carpeta, ejecución larga en el sidecar principal.
-    await a.fake.script({ steps: [{ type: 'text', text: 'trabajando', delayMs: 60_000 }], match: 'ocupa la carpeta' })
+    // El cliente marca busy antes de que el motor empiece. Separa ambos momentos para cubrir esa carrera.
+    await a.fake.script({ startDelayMs: 400, steps: [{ type: 'text', text: 'trabajando', delayMs: 60_000 }], match: 'ocupa la carpeta' })
     await openCodeProject(a, folder.path)
     const box = a.page.getByPlaceholder(/Pide un cambio en el código/)
     await box.fill('ocupa la carpeta')
@@ -481,11 +482,16 @@ describe.skipIf(MODE === 'prod' || IS_WIN)(`fase 6: Tareas y Code en la misma ca
     await expect.poll(() => storeState<string | null>(a.page, 'useCode', 'activeSessionID'), { timeout: 15_000 }).toBeTruthy()
     const codeSid = (await storeState<string>(a.page, 'useCode', 'activeSessionID'))!
     await expect.poll(() => storeState<string>(a.page, 'useCode', `runState.${codeSid}`), { timeout: 15_000 }).toBe('busy')
-    // El sidecar principal también la ve ocupada en esa carpeta.
-    const codeDirs = ((await a.fake.status()).sessions as { id: string; directory: string; status: string }[]).filter(
-      (x) => x.directory === folder.path
-    )
-    expect(codeDirs.map((x) => x.status)).toContain('busy')
+    // Esperar a que el motor principal confirme esa misma sesión, no solo el estado optimista del cliente.
+    await expect
+      .poll(
+        async () => {
+          const sessions = (await a.fake.status()).sessions as { id: string; directory: string; status: string }[]
+          return sessions.find((s) => s.id === codeSid && s.directory === folder.path)?.status
+        },
+        { timeout: 15_000 }
+      )
+      .toBe('busy')
 
     // Con el enrutado por directorio (default) la sesión de Code ni siquiera entra en useSessions.
     await a.page.locator('nav[aria-label="Modo"]').getByRole('button', { name: MODE_LABELS.tasks }).click()

@@ -110,8 +110,7 @@ import {
 import { nextSessionsLimit, SESSIONS_PAGE, sessionsMayHaveMore } from '../../../lib/session-paging'
 import { isRemoteSurface, platformCaps } from '../../../lib/platform'
 import { phoneSafeAttachments } from './mobile-logic'
-import { codeAttachmentPart } from './attachments'
-import { mentionMime } from './mention-mime'
+import { codeAttachmentPart, codeMentionPart } from './attachments'
 import { backgroundBusyRoots, effectiveRun, isChildRequest, liveBackgroundChildIds, type RunStatus } from './child-sessions'
 import { acceptFilesIn, acceptSessionIn, parseReviewed, trimReviewed, withBaseline, type ReviewRecord } from './review-logic'
 import { noteRetryStatus } from '../../../lib/retry-info'
@@ -1167,21 +1166,9 @@ export const useCode = create<CodeState>((set, get) => {
       }
     }
     set((s) => ({ runState: { ...s.runState, [sid]: 'busy' } }))
-    const base = dir.replace(/[/\\]+$/, '')
     const fileParts = [...new Set(files)].flatMap((rel) => {
-      const token = `@${rel}`
-      const start = trimmed.indexOf(token)
-      if (start < 0) return []
-      const abs = `${base}/${rel}`
-      return [
-        {
-          type: 'file' as const,
-          mime: mentionMime(rel),
-          filename: rel.split('/').pop() ?? rel,
-          url: `file://${abs}`,
-          source: { type: 'file' as const, path: abs, text: { value: token, start, end: start + token.length } }
-        }
-      ]
+      const start = trimmed.indexOf(`@${rel}`)
+      return start < 0 ? [] : [codeMentionPart(dir, rel, start)]
     })
     // Desde el celular solo salen adjuntos `data:` (nunca `file://`: el motor los leería del disco del Mac sin pasar por permisos).
     const fileAttachments = attachments.filter((a): a is FileAttachment => a.kind !== 'element')
