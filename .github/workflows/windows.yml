@@ -49,6 +49,8 @@ jobs:
         run: npm run test:release-scripts
       - name: Compilar
         run: npm run build
+      - name: Validar la versión y el motor incluso cuando no hay imágenes de WSL
+        run: npm run verify:release
       # Las imágenes de «Tareas en Windows» (rootfs de WSL y opencode linux-x64) las prepara el dueño a mano (`npm run stage:wsl-bundle`, ver
       # docs/RELEASE.md) y NO viven en el repositorio ni en una release: en este runner nunca existen. Sin ellas el empaquetado exige y falla
       # («paquete de WSL incorrecto»), así que el empaquetado y lo que depende del instalador se saltan con un aviso en vez de fallar siempre.
