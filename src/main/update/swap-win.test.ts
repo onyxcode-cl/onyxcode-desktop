@@ -219,6 +219,15 @@ describe('startSwapWin', () => {
 describe('resources/updater/swap.ps1 (comprobación estática)', () => {
   const ps = readFileSync(resolve(__dirname, '../../../resources/updater/swap.ps1'), 'utf8')
 
+  it('la recuperación solo termina procesos de la copia y no abre terminales por cada proceso', () => {
+    const stop = ps.slice(ps.indexOf('function Stop-ProcsUnder'), ps.indexOf('function Remove-Tree'))
+    expect(stop).toContain('$p.Path.StartsWith(')
+    expect(stop).toContain('$info.UseShellExecute = $false')
+    expect(stop).toContain('$info.CreateNoWindow = $true')
+    expect(stop).toContain('"/T /F /PID $([int]$id)"')
+    expect(stop).toContain('[System.Diagnostics.Process]::Start($info)')
+  })
+
   it('desconecta tanto el arranque nuevo como la restauración antes de abrir Electron', () => {
     const launch = ps.slice(ps.indexOf('function Launch('), ps.indexOf('# 1. Esperar'))
     expect(launch).toContain("$env:ELECTRON_NO_ATTACH_CONSOLE = '1'")

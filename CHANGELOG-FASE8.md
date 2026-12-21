@@ -2,7 +2,7 @@
 
 ## F8-B456 — Reinicio de Windows sin consola al actualizar
 
-El lanzador usa el Python incluido para abrir PowerShell sin consola y confirma la creación del proceso antes de cerrar la app. Electron queda separado de PowerShell al abrir la nueva versión y al restaurar una copia. Los saltos desde el actualizador anterior se reconocen antes del bloqueo de instancia única.
+El lanzador usa el Python incluido para abrir PowerShell sin consola y confirma la creación del proceso antes de cerrar la app. Electron queda separado de PowerShell al abrir la nueva versión y al restaurar una copia. Los saltos desde el actualizador anterior se reconocen antes del bloqueo de instancia única. Al recuperar una copia, los procesos se comprueban de nuevo y se cierran sin abrir una terminal por proceso.
 
 Pruebas en `swap-win.test.ts` y `legacy-console-win.test.ts`.
 

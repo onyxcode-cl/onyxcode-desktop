@@ -30,6 +30,8 @@ describe('firma de commits de las tareas', () => {
       const cfg = join(dir, 'gitconfig')
       execFileSync('sh', ['-c', `printf '[user]\\n\\tname = ${SANDBOX_GIT_NAME}\\n\\temail = ${SANDBOX_GIT_EMAIL}\\n' > "$1"`, 'sh', cfg])
       const out = execFileSync('git', ['var', 'GIT_AUTHOR_IDENT'], {
+        // El repositorio de desarrollo puede tener su propio user.name y user.email.
+        cwd: dir,
         encoding: 'utf8',
         env: {
           PATH: process.env.PATH ?? '',

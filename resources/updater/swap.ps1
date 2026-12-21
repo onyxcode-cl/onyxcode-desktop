@@ -114,7 +114,18 @@ function Get-ProcsUnder([string]$dir) {
 
 function Stop-ProcsUnder([string]$dir) {
   foreach ($id in (Get-ProcsUnder $dir)) {
-    try { & "$env:SystemRoot\System32\taskkill.exe" /T /F /PID $id *> $null } catch { }
+    # Sin consola heredada, invocar taskkill directamente puede abrir una terminal por cada PID.
+    try {
+      $p = Get-Process -Id $id -ErrorAction Stop
+      if (!$p.Path -or !$p.Path.StartsWith($dir.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { continue }
+      $info = New-Object System.Diagnostics.ProcessStartInfo
+      $info.FileName = Join-Path $env:SystemRoot 'System32\taskkill.exe'
+      $info.Arguments = "/T /F /PID $([int]$id)"
+      $info.UseShellExecute = $false
+      $info.CreateNoWindow = $true
+      $child = [System.Diagnostics.Process]::Start($info)
+      try { [void]$child.WaitForExit(5000) } finally { $child.Dispose() }
+    } catch { }
   }
 }
 

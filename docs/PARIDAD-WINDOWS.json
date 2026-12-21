@@ -590,9 +590,12 @@
       "evidencia": [
         "src/shared/platform-caps.ts:124",
         "src/main/update/config.ts:102",
-        "resources/updater/swap.ps1:1"
+        "resources/updater/swap.ps1:1",
+        "src/main/index.ts:117",
+        "src/main/update/legacy-console-win.ts:26",
+        "src/main/update/swap-win.test.ts:123"
       ],
-      "nota": "Windows cambia la carpeta por usuario, solo x64.",
+      "nota": "Windows x64 cambia la carpeta por usuario y relanza sin consola. La primera actualización desde el lanzador anterior se entrega a una instancia separada antes de confirmar el arranque.",
       "comprobacion": {
         "tipo": "cap",
         "clave": "updater",

@@ -135,7 +135,7 @@
     },
     "src/main/index.ts": {
       "darwin": 1,
-      "win32": 8
+      "win32": 9
     },
     "src/main/ipc/app.ts": {
       "win32": 1
