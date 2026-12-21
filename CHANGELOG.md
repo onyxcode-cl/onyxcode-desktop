@@ -4,6 +4,17 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). L
 Cada sección se usa tal cual como notas de la release en GitHub (`scripts/release-notes.mjs`), así que se escribe en lenguaje llano para
 quien usa la app. El detalle técnico de cada cambio está en `CHANGELOG-FASE6.md`, `CHANGELOG-FASE7.md` y `CHANGELOG-FASE8.md`.
 
+## [1.9.2] - 2026-12-21
+
+### Mejoras
+
+- **Control del equipo.** El chat se coloca a un lado y se aparta si tapa el próximo clic. Si tienes otra pantalla libre, Lazunox la usa para mostrar la conversación.
+- **Estado y avisos.** La barra muestra qué está haciendo Lazunox y permite volver al chat o detener el control. Cuando hace falta tu respuesta, la conversación se abre con la pregunta o el permiso pendiente, aunque la hayas minimizado.
+
+### Correcciones
+
+- **Teclado y ventanas.** Lazunox comprueba que el destino de la escritura no sea el propio chat. Al terminar el control, recupera la posición y el tamaño de la ventana.
+
 ## [1.9.1] - 2026-12-21
 
 ### Correcciones
