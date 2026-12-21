@@ -8,6 +8,7 @@ La ventana, la PWA y el proceso principal tienen responsabilidades distintas. Pa
 
 | Cambio | Empezar por | Seguir en | Prueba cercana | Pista |
 | --- | --- | --- | --- | --- |
+| Chat al controlar la pantalla | `src/main/computer/chat-window.ts` · `ControlChatWindow` | `src/main/ipc/tasks-computer-wiring.ts` | `src/main/ipc/tasks-computer-chat.test.ts` | El estado de preguntas viene de `features/tasks/impl/store.ts`. La barra usa `renderer/overlay/pill.ts`. |
 | Permisos de control en macOS | `src/shared/mac-permissions.ts` · `function permissionIssue` | `src/main/computer/request-perms.ts` | `src/main/computer/request-perms.test.ts` | El ayudante comprueba lo que puede hacer. Al recuperar el foco solo se consulta el estado. |
 | Reparar permisos de una firma anterior | `src/main/computer/repair-perms.ts` · `function repairMacPermissions` | `src/renderer/src/features/onboarding/PermsNotices.tsx` | `src/main/computer/repair-perms.test.ts` | Solo para la app instalada y con confirmación nativa. |
 | Firmar y comparar paquetes locales de macOS | `scripts/sign-local-build.mjs` · `function localIdentity` | `scripts/verify-signed.mjs` | `scripts/sign-local-build.test.mjs` | Usa la referencia de la versión anterior para comprobar continuidad de identidad. |

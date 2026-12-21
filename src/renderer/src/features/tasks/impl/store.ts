@@ -1082,10 +1082,11 @@ async function sandboxNeedsSetup(): Promise<boolean> {
 }
 
 // ── Sesión de control del Mac (overlay + píldora del proceso principal) ──
-let computerSessionKey = 'false||'
+let computerSession: { sessionId?: string; label?: string } = {}
 
 /** Activa/desactiva `computer:session` según haya tareas de Control total trabajando. */
 function syncComputerSession(): void {
+  if (!platformCaps().computer) return
   const { conn, folder, questions } = useTasks.getState()
   const { status, sessions, sessionSource } = useSessions.getState()
   let label: string | undefined
@@ -1104,14 +1105,16 @@ function syncComputerSession(): void {
       }
     }
   }
-  const key = `${active}|${sessionId ?? ''}|${label ?? ''}`
-  if (key === computerSessionKey) return
-  computerSessionKey = key
+  const changedTask = computerSession.sessionId !== sessionId
+  if (!changedTask && computerSession.label === label) return
+  computerSession = { sessionId, label }
   cw('computer:session', active ? { active, label, sessionId } : { active }).catch(() => undefined)
+  // Una tarea que toma el relevo puede tener una pregunta anterior a su entrada al control.
+  if (changedTask) queuePromptSync()
 }
 
 useSessions.subscribe((s, prev) => {
-  if (s.status !== prev.status) syncComputerSession()
+  if (s.status !== prev.status || s.sessions !== prev.sessions || s.sessionSource !== prev.sessionSource) syncComputerSession()
 })
 useTasks.subscribe((s, prev) => {
   if (s.conn !== prev.conn || s.folder !== prev.folder || s.questions !== prev.questions) syncComputerSession()
@@ -1811,21 +1814,76 @@ useExtrasPrefs.subscribe((s, prev) => {
   useTasks.setState({ taskModel: null, taskVariant: null })
 })
 
-/**
- * Permisos y preguntas de OpenCode que esperan AL USUARIO ahora mismo (los que el Modo auto está considerando no se le muestran,
- * así que no cuentan). Función pura: la usa la señal de abajo y se prueba aparte.
- */
-export function pendingPromptCount(s: Pick<TasksState, 'permissions' | 'questions' | 'autoPending'>): number {
-  return Object.keys(s.permissions).filter((id) => !s.autoPending[id]).length + Object.keys(s.questions).length
+type PromptState = Pick<TasksState, 'permissions' | 'questions' | 'autoPending'>
+
+/** Solo las tarjetas que esperan a la persona. El Modo auto puede seguir evaluando un permiso. */
+function pendingPrompts(s: PromptState): (PermissionRequest | QuestionRequest)[] {
+  return [...Object.values(s.permissions).filter((p) => !s.autoPending[p.id]), ...Object.values(s.questions)]
 }
 
-// Mientras el control del Mac tiene minimizada la ventana principal, estas tarjetas solo viven ahí: se avisa a main al pasar de «nada
-// pendiente» a «algo pendiente» (y al volver) para que la restaure sin foco y la vuelva a apartar (`computer:promptVisible`).
-let promptWasPending = false
-useTasks.subscribe((s) => {
-  const pending = pendingPromptCount(s) > 0
-  if (pending === promptWasPending) return
-  promptWasPending = pending
-  if (s.conn?.fullAccess !== true) return
-  void cw('computer:promptVisible', { visible: pending }).catch(() => undefined)
+export function pendingPromptCount(s: PromptState): number {
+  return pendingPrompts(s).length
+}
+
+type PromptByTask = Map<string, { conn: TasksConnection; requestId: string; active: boolean }>
+let visiblePrompts: PromptByTask = new Map()
+let promptSyncQueued = false
+
+function promptsByTask(s: TasksState): PromptByTask {
+  const next: PromptByTask = new Map()
+  const { conn, folder } = s
+  if (!conn || !folder || conn.folder !== folder) return next
+  const { sessions, sessionSource } = useSessions.getState()
+  const directory = sdkDirOf(conn, folder)
+  const current = (id: string): boolean => sessionSource[id] === conn.baseUrl && sessions[id]?.directory === directory
+  for (const req of pendingPrompts(s)) {
+    const sessionId = rootTaskId(req.sessionID)
+    if (!current(req.sessionID) || !current(sessionId) || sessions[sessionId]?.parentID) continue
+    // Conserva la tarjeta en curso si hay varias en el mismo chat. Al contestarla se anuncia la siguiente.
+    if (!next.has(sessionId) || visiblePrompts.get(sessionId)?.requestId === req.id)
+      next.set(sessionId, { conn, requestId: req.id, active: sessionId === computerSession.sessionId })
+  }
+  return next
+}
+
+function syncPromptVisibility(): void {
+  promptSyncQueued = false
+  if (!platformCaps().computer) {
+    visiblePrompts.clear()
+    return
+  }
+  // Solo main sabe qué tarea controla la pantalla, también cuando el chat tiene acceso aislado por app.
+  const next = promptsByTask(useTasks.getState())
+  for (const [sessionId, { conn, requestId, active }] of next) {
+    const previous = visiblePrompts.get(sessionId)
+    if (previous?.conn === conn && previous.requestId === requestId && (!active || previous.active)) continue
+    void cw('computer:promptVisible', { visible: true, sessionId }).catch(() => undefined)
+  }
+  for (const sessionId of visiblePrompts.keys()) {
+    if (!next.has(sessionId)) void cw('computer:promptVisible', { visible: false, sessionId }).catch(() => undefined)
+  }
+  visiblePrompts = next
+}
+
+// `permission.asked` guarda el permiso y `maybeAutoConsider` lo marca después, en el mismo turno.
+// Leer el estado definitivo evita abrir y volver a ocultar la ventana durante esa evaluación.
+function queuePromptSync(): void {
+  if (promptSyncQueued) return
+  promptSyncQueued = true
+  queueMicrotask(syncPromptVisibility)
+}
+
+useTasks.subscribe((s, prev) => {
+  if (
+    s.conn !== prev.conn ||
+    s.folder !== prev.folder ||
+    s.permissions !== prev.permissions ||
+    s.questions !== prev.questions ||
+    s.autoPending !== prev.autoPending
+  )
+    queuePromptSync()
+})
+useSessions.subscribe((s, prev) => {
+  // El vínculo de un ayudante con su tarea puede llegar después de la pregunta.
+  if ((s.sessions !== prev.sessions || s.sessionSource !== prev.sessionSource) && pendingPromptCount(useTasks.getState())) queuePromptSync()
 })

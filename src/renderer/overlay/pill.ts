@@ -1,13 +1,13 @@
 /**
- * Píldora flotante "La IA está controlando tu Mac": paso actual + botón Detener (kill-switch
+ * Píldora flotante "La IA controla tu Mac": paso actual + botón Detener (kill-switch
  * `computer:stop`, igual que Cmd+Shift+Escape). Arrastrable (región -webkit-app-region: drag).
  *
  * También es el lugar PRIMARIO donde se responde una tarjeta `request_access` (plan inicial de la
  * tarea, o una app extra a mitad de tarea): mientras está pendiente, la sesión queda en pausa SIN
  * LÍMITE DE TIEMPO (no hay "sin respuesta ⇒ denegado") y la píldora se agranda para mostrar el
  * plan y un selector de nivel por app. Aprobar/Denegar desde aquí NUNCA activa la ventana
- * principal de Lazunox (`showInactive`, ver `computer/overlay.ts`); "Editar en Lazunox" es la única
- * acción que la trae al frente, y solo porque el usuario la pulsó.
+ * principal de Lazunox (`showInactive`, ver `computer/overlay.ts`). Solo la traen al frente los
+ * botones "Ver chat" durante el control y "Editar en Lazunox" en la tarjeta.
  *
  * Nunca escala ni baja permisos en silencio: se preselecciona `defaultAccessDecision` (lo que declara
  * el agente, sin bajar de lo ya concedido); ✕, Esc y "Cancelar" envían `cancel` (no tocan ninguna
@@ -49,6 +49,7 @@ root.innerHTML = `
       <span class="title">${t('ovl.pill.title')}</span>
       <span class="step"></span>
     </span>
+    <button type="button" class="chat">${t('ovl.pill.chat')}</button>
     <kbd class="hint" title="${t('ovl.pill.hint')}">${t('tasksComputer.shortcut')}</kbd>
     <button type="button" class="stop">${t('ovl.pill.stop')}</button>
   </div>
@@ -73,6 +74,7 @@ root.innerHTML = `
 const pill = root.querySelector('.pill') as HTMLDivElement
 const title = root.querySelector('.title') as HTMLSpanElement
 const step = root.querySelector('.step') as HTMLSpanElement
+const chatBtn = root.querySelector('.chat') as HTMLButtonElement
 const stopBtn = root.querySelector('.stop') as HTMLButtonElement
 const request = root.querySelector('.request') as HTMLDivElement
 const reqTitle = root.querySelector('.request-title') as HTMLSpanElement
@@ -296,11 +298,12 @@ reqClose.addEventListener('click', cancelRequest)
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && activeRequest) cancelRequest()
 })
-reqEdit.addEventListener('click', () => {
-  // Trae Lazunox al frente (acción EXPLÍCITA del usuario) para escribir el feedback con más espacio;
-  // la tarjeta sigue pendiente (no se responde desde aquí).
+// Mostrar la conversación no detiene el control ni responde una tarjeta pendiente.
+function showMainWindow(): void {
   void tasks?.invoke('computer:showMainWindow')
-})
+}
+chatBtn.addEventListener('click', showMainWindow)
+reqEdit.addEventListener('click', showMainWindow)
 
 function handle(msg: ComputerOverlayMessage): void {
   switch (msg.type) {

@@ -43,6 +43,33 @@ const last = (): { id: string; decisions: unknown; scope?: string; cancel?: bool
   (invoke.mock.calls.at(-1) as unknown as [string, never])[1]
 const q = (sel: string): HTMLButtonElement => document.querySelector(sel) as HTMLButtonElement
 
+describe('pill.ts (control en curso)', () => {
+  it('Ver chat abre la ventana solo al pulsarlo y mantiene disponible Detener', () => {
+    overlayHandler?.({ type: 'show', label: 'Tarea en curso' })
+    overlayHandler?.({ type: 'action', action: { tool: 'left_click', phase: 'start', at: 0 } })
+    expect(invoke).not.toHaveBeenCalled()
+    expect(q('.chat').textContent).toBe('Ver chat')
+    q('.chat').click()
+    expect(invoke).toHaveBeenCalledExactlyOnceWith('computer:showMainWindow')
+    q('.stop').click()
+    expect(invoke).toHaveBeenLastCalledWith('computer:stop')
+  })
+
+  it('la tarjeta conserva Editar y al cerrarse vuelve a mostrar Ver chat', () => {
+    overlayHandler?.({ type: 'show' })
+    show({})
+    expect(q('.pill').hidden).toBe(true)
+    q('.req-edit').click()
+    expect(invoke).toHaveBeenCalledExactlyOnceWith('computer:showMainWindow')
+    expect(q('.request').hidden).toBe(false)
+    overlayHandler?.({ type: 'waitingCleared' })
+    expect(q('.pill').hidden).toBe(false)
+    q('.chat').click()
+    expect(invoke).toHaveBeenCalledTimes(2)
+    expect(invoke).toHaveBeenLastCalledWith('computer:showMainWindow')
+  })
+})
+
 describe('pill.ts (tarjeta de permiso)', () => {
   it('«Permitir» manda scope session con el nivel elegido', () => {
     show({})

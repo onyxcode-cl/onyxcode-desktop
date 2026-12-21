@@ -1330,7 +1330,7 @@ export interface TasksInvokeContract {
   'computer:state': { req: void; res: ComputerKillState }
   /**
    * Sesión de control activa (p.ej. al empezar una tarea de acceso completo): muestra el overlay
-   * y la píldora "La IA está controlando tu Mac" y no los oculta por inactividad hasta `active: false`.
+   * y la píldora "La IA controla tu Mac" y no los oculta por inactividad hasta `active: false`.
    * `label` = texto opcional para la píldora. `sessionId` = sesión (tarea raíz) de OpenCode ocupada,
    * para relacionar la aprobación del plan con la tarea.
    */
@@ -1387,12 +1387,8 @@ export interface TasksInvokeContract {
    * tarjeta `request_access` con más espacio que la píldora.
    */
   'computer:showMainWindow': { req: void; res: void }
-  /**
-   * El renderer avisa de que hay (o ya no hay) un permiso de OpenCode o una pregunta esperando al usuario. Mientras el control
-   * del Mac tiene la ventana principal minimizada, esas tarjetas solo viven ahí: con `visible: true` main la restaura SIN
-   * quitarle el foco a la app que el agente usa (y la vuelve a minimizar con `visible: false` si el control sigue activo).
-   */
-  'computer:promptVisible': { req: { visible: boolean }; res: void }
+  /** El renderer indica qué tarea raíz espera una respuesta humana durante el control de pantalla. */
+  'computer:promptVisible': { req: { visible: boolean; sessionId?: string }; res: void }
 
   /** Estado actual (ajuste + si el bloqueo está activo). */
   'tasks:keepAwakeState': { req: void; res: KeepAwakeState }

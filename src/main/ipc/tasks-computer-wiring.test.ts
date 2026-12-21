@@ -1,4 +1,6 @@
 /** keepVisibleBundleIds: las apps con permiso «solo esta sesión» no se ocultan mientras el agente las usa. */
+import { APP_ID } from '@shared/brand'
+import { aumidKey, exeKey } from '../computer/policy/app-key'
 import { describe, expect, it, vi } from 'vitest'
 
 const h = vi.hoisted(() => ({ own: false }))
@@ -49,6 +51,7 @@ describe('keepVisibleBundleIds', () => {
   it('también en Windows (consentimiento propio)', () => {
     h.own = true
     const ids = createComputerParts().keepVisibleBundleIds()
-    expect(ids).toEqual(['com.saved', 'com.session'])
+    const own = [aumidKey(APP_ID), exeKey(process.execPath)].flatMap((k) => (k.ok ? [k.key] : []))
+    expect(ids.sort()).toEqual([...own, 'com.saved', 'com.session'].sort())
   })
 })

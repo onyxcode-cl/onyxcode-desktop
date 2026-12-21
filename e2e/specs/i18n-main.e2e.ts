@@ -93,16 +93,22 @@ describe.skipIf(!DEV)('T4c: motivo de carpeta y ventanas propias en inglés', ()
   })
 
   let opened = 0
-  const openPage = async (url: string): Promise<Page> => {
+  const openPage = async (url: string, framelessSize?: { width: number; height: number }): Promise<Page> => {
     const { electronApp } = app()
     // `n` distingue esta ventana de las ya destruidas que Playwright aún tiene en su lista.
     const nonce = `n=${++opened}`
     const [path, hash = ''] = url.split('#')
     const full = `${path}${path.includes('?') ? '&' : '?'}${nonce}${hash ? `#${hash}` : ''}`
-    await electronApp.evaluate(({ BrowserWindow }, u) => {
-      const w = new BrowserWindow({ show: false, width: 460, height: 560, backgroundColor: '#1d1d1f' })
-      void w.loadURL(`${process.env.ELECTRON_RENDERER_URL}/${u}`)
-    }, full)
+    await electronApp.evaluate(
+      ({ BrowserWindow }, { full, framelessSize }) => {
+        const bounds = framelessSize
+          ? { ...framelessSize, frame: false, webPreferences: { backgroundThrottling: false } }
+          : { width: 460, height: 560 }
+        const w = new BrowserWindow({ show: false, ...bounds, backgroundColor: '#1d1d1f' })
+        void w.loadURL(`${process.env.ELECTRON_RENDERER_URL}/${full}`)
+      },
+      { full, framelessSize }
+    )
     await expect.poll(() => electronApp.windows().some((p) => p.url().includes(nonce)), { timeout: 15_000 }).toBe(true)
     const page = electronApp.windows().find((p) => p.url().includes(nonce))!
     await page.waitForLoadState('domcontentloaded')
@@ -134,7 +140,7 @@ describe.skipIf(!DEV)('T4c: motivo de carpeta y ventanas propias en inglés', ()
     }
   })
 
-  it('(3) píldora: toma de control, plan sin apps y estado normal en inglés', async () => {
+  it('(3) píldora: toma de control y plan sin apps en inglés', async () => {
     let p = await openPage('overlay/pill.html?lang=en#demo-takeover')
     try {
       expect(await p.locator('.request-title').innerText()).toBe('Take control of the screen?')
@@ -155,12 +161,58 @@ describe.skipIf(!DEV)('T4c: motivo de carpeta y ventanas propias en inglés', ()
     } finally {
       await closePages('overlay/pill.html')
     }
-    p = await openPage('overlay/pill.html?lang=en#demo')
+  })
+
+  it.each([
+    ['en', IS_WIN ? 'AI is controlling your PC' : 'AI is controlling your Mac', 'View chat', 'Stop'],
+    ['es', IS_WIN ? 'La IA controla tu PC' : 'La IA controla tu Mac', 'Ver chat', 'Detener']
+  ])('(3b) píldora en %s: Ver chat y Detener caben y se pueden pulsar', async (lang, title, chatLabel, stopLabel) => {
+    const p = await openPage(`overlay/pill.html?lang=${lang}#demo`, { width: 500, height: 84 })
     try {
-      expect(await p.locator('.title').innerText()).toBe(IS_WIN ? 'The AI is controlling your PC' : 'The AI is controlling your Mac')
-      expect(await p.locator('.stop').innerText()).toBe('Stop')
-      expect(await p.title()).toBe(IS_WIN ? 'The AI is controlling your PC' : 'The AI is controlling your Mac')
-      await shotPage(p, 'pildora-en')
+      // Esta ventana de demostración no lleva preload. El doble solo registra el canal, sin enviar IPC a la app.
+      await p.addInitScript(() => {
+        const calls: string[] = []
+        const tasks = { on: () => undefined, invoke: async (channel: string) => calls.push(channel) }
+        Object.assign(window, { api: { tasks }, demoCalls: calls })
+      })
+      await p.reload({ waitUntil: 'domcontentloaded' })
+      expect(await p.locator('.title').innerText()).toBe(title)
+      expect(await p.title()).toBe(title)
+      const chat = p.locator('.pill .chat')
+      const stop = p.locator('.pill .stop')
+      await expectVisible(chat)
+      await expectVisible(stop)
+      expect(await chat.innerText()).toBe(chatLabel)
+      expect(await stop.innerText()).toBe(stopLabel)
+      await stop.click({ trial: true, timeout: 5000 })
+      const layout = await p.locator('.pill').evaluate((pill) => {
+        const box = pill.getBoundingClientRect()
+        const title = pill.querySelector('.title')!
+        const buttons = [pill.querySelector('.chat')!, pill.querySelector('.stop')!]
+        const [chat, stop] = buttons.map((button) => button.getBoundingClientRect())
+        return {
+          titleFits: title.scrollWidth <= title.clientWidth,
+          inWindow: box.left >= 0 && box.top >= 0 && box.right <= innerWidth && box.bottom <= innerHeight,
+          aligned: chat.right <= stop.left && chat.top === stop.top,
+          fits: buttons.every((button) => {
+            const b = button.getBoundingClientRect()
+            const style = getComputedStyle(button)
+            return (
+              b.left >= box.left &&
+              b.right <= box.right &&
+              b.top >= box.top &&
+              b.bottom <= box.bottom &&
+              button.scrollWidth <= button.clientWidth &&
+              button.scrollHeight <= button.clientHeight &&
+              (style.getPropertyValue('app-region') || style.getPropertyValue('-webkit-app-region')) === 'no-drag'
+            )
+          })
+        }
+      })
+      expect(layout).toEqual({ titleFits: true, inWindow: true, aligned: true, fits: true })
+      await shotPage(p, `pildora-${lang}`)
+      await chat.click({ timeout: 5000 })
+      expect(await p.evaluate(() => (window as unknown as { demoCalls: string[] }).demoCalls)).toEqual(['computer:showMainWindow'])
     } finally {
       await closePages('overlay/pill.html')
     }

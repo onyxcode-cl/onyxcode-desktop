@@ -15,7 +15,7 @@ import { useApp } from '../lib/harness'
 import { fakeOutsideUserData, makeTasksDir } from '../lib/lotes'
 import { MODE, type E2EApp } from '../lib/launch'
 import { shot as takeShot } from '../lib/shots'
-import { storeState } from '../lib/stores'
+import { storeSet, storeState } from '../lib/stores'
 import { MODE_LABELS, UI_LABELS } from '../../src/shared/labels'
 import { TASKS_TERMS } from '../../src/shared/tasks-glossary'
 import { expectCount, expectVisible } from '../lib/wait'
@@ -151,6 +151,34 @@ describe.skipIf(!DEV)('Control total sin carpeta', () => {
     const reqs = await fake.requests({ limit: 200 })
     expect(reqs.some((r) => r.directory === fakeHome)).toBe(true)
     const id = (await storeState<string | null>(page, 'useTasks', 'activeTaskId'))!
+    // Un permiso entrante debe recuperar una ventana que quedó detrás u oculta, incluso si
+    // el control no la minimizó. La sesión del aviso es la que debe mostrar la tarjeta.
+    const windowHandle = await a.electronApp.browserWindow(page)
+    try {
+      await storeSet(page, 'useTasks', { activeTaskId: null })
+      await windowHandle.evaluate((w) => w.hide())
+      expect(await windowHandle.evaluate((w) => w.isVisible())).toBe(false)
+      const requestID = 'per_ctl_visibilidad'
+      await fake.emit({
+        type: 'permission.asked',
+        directory: fakeHome,
+        properties: {
+          id: requestID,
+          sessionID: id,
+          permission: 'bash',
+          patterns: ['echo prueba'],
+          metadata: { command: 'echo prueba' },
+          always: []
+        }
+      })
+      await expect.poll(() => windowHandle.evaluate((w) => w.isVisible()), { timeout: 10000 }).toBe(true)
+      await expect.poll(() => storeState(page, 'useTasks', 'activeTaskId')).toBe(id)
+      await expectVisible(page.locator('[role="alertdialog"][id^="perm-"]').first(), 10000)
+      await fake.emit({ type: 'permission.replied', directory: fakeHome, properties: { requestID, sessionID: id, reply: 'reject' } })
+      await expectCount(page.locator('[role="alertdialog"][id^="perm-"]'), 0)
+    } finally {
+      await windowHandle.dispose()
+    }
     await expect
       .poll(() => page.evaluate((sid) => ((window as any).__lazunoxE2E.useSessions.getState().status[sid] ?? 'idle') === 'idle', id), {
         timeout: 60_000

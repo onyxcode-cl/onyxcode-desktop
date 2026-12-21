@@ -736,6 +736,7 @@ function currentTarget(): AppRef | null {
 }
 
 interface ActionEvent {
+  displayId?: number
   tool: string
   x?: number
   y?: number
@@ -976,7 +977,8 @@ async function takeScreenshot(auto = false, session?: string): Promise<Shot> {
     // `captureScreen` ya resuelve la app en primer plano (ver F8-B150 ahí) — nada que pedir aparte.
     return await captureScreen(session)
   } finally {
-    emit({ tool: 'screenshot', phase: 'end', auto })
+    // El monitor real permite apartar el chat incluso si la acción carece de coordenadas.
+    emit({ tool: 'screenshot', phase: 'end', auto, displayId: capturedScreen?.displayID })
   }
 }
 

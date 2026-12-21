@@ -1,5 +1,11 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B457 — Chat visible durante el control de pantalla
+
+En Control total, la primera acción de escritorio coloca el chat en un monitor libre si cabe. Al terminar restaura la posición anterior salvo que el usuario la haya cambiado. La barra flotante permite volver a la conversación con **Ver chat**. Los avisos de permiso y las preguntas reabren la tarea correspondiente sin esperar un clic en la notificación. Se conservan las solicitudes simultáneas y se descartan los avisos tardíos tras detener la tarea.
+
+Pruebas en `chat-window.test.ts`, `tasks-computer-chat.test.ts`, `prompt-visibility.test.ts`, `pill.test.ts`, `control-total.e2e.ts` e `i18n-main.e2e.ts`.
+
 ## F8-B456 — Reinicio de Windows sin consola al actualizar
 
 El lanzador usa el Python incluido para abrir PowerShell sin consola y confirma la creación del proceso antes de cerrar la app. Electron queda separado de PowerShell al abrir la nueva versión y al restaurar una copia. Los saltos desde el actualizador anterior se reconocen antes del bloqueo de instancia única. El Python incluido relanza la aplicación sin heredar los identificadores de la consola antigua y, si falla, continúa el arranque original. Al recuperar una copia, los procesos se comprueban de nuevo y se cierran sin abrir una terminal por proceso.

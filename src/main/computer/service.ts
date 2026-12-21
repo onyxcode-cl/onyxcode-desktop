@@ -99,7 +99,7 @@ export function motionDurationMs(dist: number): number {
 }
 
 interface ServiceEvents {
-  action: [ComputerActionEvent]
+  action: [ComputerActionEvent, displayId?: number]
   stopped: [{ at: number }]
   /** Cualquier cambio del kill-switch (parada, reanudación, atajo global no disponible). */
   killState: [ComputerKillState]
@@ -1743,12 +1743,14 @@ export class ComputerService extends EventEmitter<ServiceEvents> {
             res.statusCode = 204
             res.end()
           }
+          let displayId: number | undefined
           let ev: ComputerActionEvent | null = null
           try {
             const o = JSON.parse(body) as Record<string, unknown>
             if (typeof o.tool === 'string') {
               ev = { tool: o.tool.slice(0, 64), at: typeof o.at === 'number' ? o.at : Date.now() }
               const num = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
+              if (ev.tool === 'screenshot' && num(o.displayId) && Number.isSafeInteger(o.displayId)) displayId = o.displayId
               if (num(o.x)) ev.x = o.x
               if (num(o.y)) ev.y = o.y
               if (num(o.fromX)) ev.fromX = o.fromX
@@ -1766,7 +1768,7 @@ export class ComputerService extends EventEmitter<ServiceEvents> {
             const entry = auditInputFromEvent(ev)
             if (entry) this.auditWrite(entry)
           }
-          this.emit('action', ev)
+          this.emit('action', ev, displayId)
           const guard = this.captureGuard
           if (ev.tool === 'screenshot' && ev.phase === 'start' && guard) {
             const timeout = new Promise<void>((r) => setTimeout(r, 500))

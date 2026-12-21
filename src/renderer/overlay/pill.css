@@ -54,7 +54,7 @@ body.on {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 11px;
+  gap: 8px;
   width: 472px;
   height: 52px;
   box-sizing: border-box;
@@ -105,6 +105,8 @@ body.on {
   font-size: 13px;
   font-weight: 650;
   line-height: 1.15;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 .step {
@@ -130,6 +132,7 @@ body.on {
   border: 1px solid var(--pl-border);
 }
 
+.chat,
 .stop {
   -webkit-app-region: no-drag;
   flex: none;
@@ -137,9 +140,7 @@ body.on {
   padding: 0 15px;
   border: 0;
   border-radius: 999px;
-  /* #dc2626 con texto blanco: 4,8:1 (con #ef4444 eran 3,8:1). */
-  background: #dc2626;
-  color: var(--pl-stop-fg);
+  white-space: nowrap;
   font:
     650 12.5px/1 -apple-system,
     BlinkMacSystemFont,
@@ -150,12 +151,27 @@ body.on {
     background 120ms ease,
     transform 120ms ease;
 }
+.chat {
+  padding: 0 10px;
+  background: var(--pl-kbd-bg);
+  color: var(--pl-fg);
+}
+.chat:hover {
+  background: var(--pl-border);
+}
+.stop {
+  /* #dc2626 con texto blanco: 4,8:1 (con #ef4444 eran 3,8:1). */
+  background: #dc2626;
+  color: var(--pl-stop-fg);
+}
 .stop:hover:not(:disabled) {
   background: var(--pl-stop-hover);
 }
+.chat:active,
 .stop:active:not(:disabled) {
   transform: scale(0.96);
 }
+.chat:focus-visible,
 .stop:focus-visible {
   outline: 2px solid #fff;
   outline-offset: 2px;

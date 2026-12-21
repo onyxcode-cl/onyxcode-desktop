@@ -7,7 +7,11 @@
  */
 import { t } from '@shared/i18n'
 import { BrowserWindow, Notification, app, clipboard, dialog, nativeImage, screen, shell } from 'electron'
-import { DISPLAY_NAME } from '@shared/brand'
+import { APP_ID, DISPLAY_NAME } from '@shared/brand'
+import type { AccessRequest } from '@shared/ipc-tasks'
+import { ControlChatWindow } from '../computer/chat-window'
+import { exeKey, aumidKey } from '../computer/policy/app-key'
+import { emitTo } from './event-bus'
 import { guideAppAccess } from '../computer/app-guide'
 import { execFile } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
@@ -127,9 +131,11 @@ export function createComputerParts(): ComputerParts {
    * Bundle ids que NUNCA se ocultan: apps con concesión, las exentas del sistema y Finder. Windows: las claves de las apps con
    * concesión (las exentas por ejecutable las respeta el helper: el shell nunca se minimiza); sin Finder ni bundle ids.
    */
+  // Solo para la lista de ventanas que se conservan visibles. No concede acceso a la app.
+  const ownKeys = [exeKey(process.execPath), aumidKey(APP_ID)].flatMap((r) => (r.ok ? [r.key] : []))
   const keepVisibleBundleIds = (): string[] =>
     computer.ownConsent
-      ? [...computer.grants.snapshot().grants.map((g) => g.bundleId), ...computer.allSessionGrantedApps()]
+      ? [...ownKeys, ...computer.grants.snapshot().grants.map((g) => g.bundleId), ...computer.allSessionGrantedApps()]
       : [
           ...computer.grants.snapshot().grants.map((g) => g.bundleId),
           ...computer.allSessionGrantedApps(),
@@ -158,50 +164,44 @@ export function wireComputer(parts: ComputerParts, deps: ComputerWiringDeps): { 
   // Kill-switch desde main: aborta las sesiones de TODOS los servidores de Control total (y detiene
   // el servidor si no responde), sin depender de la vista que muestre el renderer.
   computer.abortSessions = () => abortFullAccessSessions(tasks.fullAccessConnections(), (srv) => tasks.stop(srv.folder, true))
-  // ── Item 5: Lazunox nunca se bloquea a sí misma y se aparta de en medio mientras el agente actúa ──
-  // Mientras una tarea de Control total está trabajando, la ventana principal se minimiza (la
-  // píldora + el overlay siguen visibles): así nunca queda en primer plano robándole el foco a
-  // Spotlight/la app que el agente está usando, y el usuario ve el escritorio real, no Lazunox. Se
-  // restaura sola al terminar, si hay un error, al pulsar Detener, o si el usuario la necesita
-  // (p.ej. abre la tarjeta "Editar" desde la píldora). Solo restaura si fue ELLA quien minimizó
-  // (no toca una minimización manual del usuario).
-  let minimizedByFullAccess = false
+  const chat = new ControlChatWindow(getWindow, screen, (win, id) => emitTo(win, 'app:openTarget', { mode: 'tasks', id }))
+  const accesses = new Map<string, AccessRequest>()
   let controlEntered = false
   let hiddenThisSession = false
-  const hideMainWindowForTask = (): void => {
-    const win = getWindow()
-    if (!win || win.isDestroyed() || win.isMinimized()) return
-    minimizedByFullAccess = true
-    win.minimize()
+  let sessionWanted: { label?: string; sessionId?: string } | null = null
+  const finishControl = (): void => {
+    sessionWanted = null
+    controlEntered = false
+    hiddenThisSession = false
+    chat.finish()
   }
-  const restoreMainWindowIfHidden = (opts: { focus?: boolean } = {}): void => {
-    if (!minimizedByFullAccess) return
-    minimizedByFullAccess = false
-    const win = getWindow()
-    if (!win || win.isDestroyed()) return
-    if (win.isMinimized()) win.restore()
-    if (opts.focus) win.focus()
-  }
+  screen.on('display-added', chat.displaysChanged)
+  screen.on('display-removed', chat.displaysChanged)
+  screen.on('display-metrics-changed', chat.displaysChanged)
 
   tasks.on('server', (info) => {
     if (info.fullAccess && (info.state === 'stopped' || info.state === 'error')) {
       overlay.serverGone()
-      restoreMainWindowIfHidden()
+      finishControl()
     }
   })
-  computer.on('action', (ev) => {
+  computer.on('action', (ev, displayId) => {
     // Primera acción real sobre la pantalla: recién ahora aparecen el borde, la píldora y se aparta la ventana. Las capturas
     // automáticas (`auto`) no cuentan: las hace la app sola al aprobar el plan, sin que el agente toque nada.
     if (!ev.auto && controlEntered && !hiddenThisSession && sessionWanted) {
       hiddenThisSession = true
       overlay.setSession(true, sessionWanted.label)
-      hideMainWindowForTask()
       // Lote C: "Ocultar las demás apps" solo en modo "Control de la pantalla" (en segundo plano no se oculta ni se
       // minimiza nada; ver B.7 del plan) y, como la ventana, solo cuando el agente actúa de verdad sobre la pantalla:
       // una tarea de documentos o de navegador no deja el escritorio en negro. El takeover (`request_full_control`) las
       // oculta aparte, en el listener de `computer.on('foreground', …)`.
       const prefs = computer.prefs.get()
       if (prefs.mode === 'full' && prefs.hideOtherApps) void appVisibility.hide(keepVisibleBundleIds())
+    }
+    if (controlEntered && sessionWanted && computer.isForeground(sessionWanted.sessionId)) {
+      const pt = ev.x !== undefined && ev.y !== undefined ? { x: Math.round(ev.x), y: Math.round(ev.y) } : undefined
+      const point = pt && computer.ownConsent ? screen.screenToDipPoint(pt) : pt
+      chat.action(point, displayId, ev.auto || ev.phase === 'end', sessionWanted.sessionId)
     }
     send('computer:action', ev)
     overlay.handleAction(ev)
@@ -210,7 +210,7 @@ export function wireComputer(parts: ComputerParts, deps: ComputerWiringDeps): { 
   computer.on('stopped', (ev) => {
     send('computer:stopped', ev)
     overlay.stopped()
-    restoreMainWindowIfHidden()
+    finishControl()
     maybeUnhideApps()
   })
   // Lote C: Teach mode (globo junto al elemento) y "Grabar una skill" (píldora arriba, bajo la de
@@ -249,11 +249,18 @@ export function wireComputer(parts: ComputerParts, deps: ComputerWiringDeps): { 
     w.on('show', sync)
     w.on('hide', sync)
   }
-  computer.on('requestAccess', (req) => {
+  const presentAccess = (req: AccessRequest): void => {
+    const sessionId = req.sessionId ?? sessionWanted?.sessionId
+    chat.prompt('access:' + req.id, sessionId)
+
     send('computer:accessRequest', req)
     followMainFocus()
     // La píldora no pinta iconos: no se le mandan (no infla el evento).
     overlay.showAccessRequest({ ...req, apps: req.apps.map(({ icon: _icon, ...rest }) => (void _icon, rest)) }, !mainIsFront())
+  }
+  computer.on('requestAccess', (req) => {
+    accesses.set(req.id, req)
+    presentAccess(req)
     if (!approvalNotificationsEnabled()) return
     try {
       const n = new Notification({
@@ -262,8 +269,11 @@ export function wireComputer(parts: ComputerParts, deps: ComputerWiringDeps): { 
           (req.apps.length ? req.apps.map((a) => a.name).join(', ') : t('merr.notif.planNoApps')) + (req.reason ? ` — ${req.reason}` : ''),
         actions: process.platform === 'darwin' ? [{ type: 'button', text: t('merr.notif.review') }] : undefined
       })
-      n.on('click', () => restoreMainWindowIfHidden({ focus: true }))
-      n.on('action', () => restoreMainWindowIfHidden({ focus: true }))
+      const review = (): void => {
+        if (accesses.has(req.id)) chat.open(req.sessionId ?? sessionWanted?.sessionId)
+      }
+      n.on('click', review)
+      n.on('action', review)
       n.show()
     } catch (err) {
       console.error('[computer] notificación de request_access:', err)
@@ -272,8 +282,15 @@ export function wireComputer(parts: ComputerParts, deps: ComputerWiringDeps): { 
   // Resuelta (desde la ventana, la píldora o Detener): la píldora la cierra y las ventanas también
   // (si se respondió desde la píldora, la tarjeta de la ventana principal queda obsoleta).
   computer.on('requestAccessResolved', ({ id }) => {
-    overlay.clearAccessRequest()
+    const displayed = Array.from(accesses.keys()).at(-1) === id
+    accesses.delete(id)
+    chat.answered('access:' + id)
     send('computer:accessResolved', { id })
+    if (displayed) {
+      overlay.clearAccessRequest()
+      const next = Array.from(accesses.values()).at(-1)
+      if (next) presentAccess(next)
+    }
   })
   // Aprobación del plan por sesión (aprobado / revocado): el renderer pinta "Plan aprobado · Revocar".
   computer.on('planState', (st) => send('computer:planState', st))
@@ -335,11 +352,7 @@ export function wireComputer(parts: ComputerParts, deps: ComputerWiringDeps): { 
   })
   handle('computer:resume', () => computer.resume())
   handle('computer:state', () => computer.state())
-  // Plan → Aprobar → Ejecutar: una tarea de Control total que empieza a trabajar solo "pide" el
-  // modo control; el borde, la píldora de control y la minimización de Lazunox llegan recién
-  // cuando el usuario aprueba el plan (evento `planApproved`). La aprobación es POR SESIÓN: dura
-  // toda la tarea (seguimientos incluidos) hasta Revocar, Detener o archivar/borrar la tarea.
-  let sessionWanted: { label?: string; sessionId?: string } | null = null
+  // La aprobación se conserva por sesión hasta revocar, detener o archivar la tarea.
   // La ventana principal solo se aparta cuando el agente usa de verdad el ratón/teclado/pantalla (primera acción del
   // Control del Mac), no al aprobar el plan: una tarea que solo navega o trabaja con archivos la deja a la vista, y el
   // navegador del agente se muestra en el panel de al lado en vez de abrirse como ventana aparte.
@@ -355,17 +368,18 @@ export function wireComputer(parts: ComputerParts, deps: ComputerWiringDeps): { 
   handle('computer:session', (req) => {
     const active = req?.active === true
     if (active) {
+      if (sessionWanted && sessionWanted.sessionId !== req.sessionId) {
+        overlay.setSession(false)
+        finishControl()
+      }
       sessionWanted = {
         label: typeof req?.label === 'string' ? req.label : undefined,
         sessionId: typeof req?.sessionId === 'string' ? req.sessionId : undefined
       }
       if (computer.isPlanApproved(sessionWanted.sessionId)) enterControlMode()
     } else {
-      sessionWanted = null
-      controlEntered = false
-      hiddenThisSession = false
       overlay.setSession(false)
-      restoreMainWindowIfHidden()
+      finishControl()
       maybeUnhideApps()
       // Ya NO se revoca la aprobación: un seguimiento en la misma tarea no vuelve a pedir el plan.
       // Solo se apaga el respaldo global (modo legado, si falló la inyección de la sesión).
@@ -398,30 +412,20 @@ export function wireComputer(parts: ComputerParts, deps: ComputerWiringDeps): { 
   handle('computer:respondAccess', ({ id, decisions, feedback, approvePlan, cancel, scope, alsoBlock }) => {
     computer.resolveAccessRequest(id, decisions, { feedback, approvePlan, cancel, scope, alsoBlock })
   })
-  // Permiso o pregunta de OpenCode esperando al usuario mientras el control tiene la ventana principal minimizada: la tarjeta
-  // solo existe ahí, así que sin esto el agente se quedaba esperando sin ninguna señal visible. Se restaura SIN foco (no le
-  // quita el teclado a la app que el agente usa; el agente está bloqueado esperando, no actúa) y se vuelve a minimizar al responder.
-  let restoredForPrompt = false
-  handle('computer:promptVisible', ({ visible }) => {
-    if (visible) {
-      if (!minimizedByFullAccess) return
-      restoredForPrompt = true
-      restoreMainWindowIfHidden()
-      const win = getWindow()
-      if (win && !win.isDestroyed()) win.moveTop()
-    } else if (restoredForPrompt) {
-      restoredForPrompt = false
-      if (sessionWanted) hideMainWindowForTask()
+  // Solo las tareas que controlan la pantalla traen preguntas y permisos al frente.
+  handle('computer:promptVisible', ({ visible, sessionId }) => {
+    const key = 'prompt:' + (sessionId ?? '')
+    if (!visible) {
+      chat.answered(key)
+      return
     }
+    const active = sessionWanted && (!sessionId || sessionId === sessionWanted.sessionId)
+    if (!active && !(sessionId && computer.isForeground(sessionId, true))) return
+    chat.prompt(key, sessionId ?? sessionWanted?.sessionId)
   })
   handle('computer:showMainWindow', () => {
-    restoreMainWindowIfHidden({ focus: true })
-    const win = getWindow()
-    if (win && !win.isDestroyed()) {
-      if (win.isMinimized()) win.restore()
-      win.show()
-      win.focus()
-    }
+    const pending = Array.from(accesses.values()).at(-1)
+    chat.open(pending?.sessionId ?? sessionWanted?.sessionId)
   })
 
   // ── Lote C: preferencias, Teach mode y grabar una skill ──
@@ -452,6 +456,10 @@ export function wireComputer(parts: ComputerParts, deps: ComputerWiringDeps): { 
 
   return {
     dispose: () => {
+      screen.removeListener('display-added', chat.displaysChanged)
+      screen.removeListener('display-removed', chat.displaysChanged)
+      screen.removeListener('display-metrics-changed', chat.displaysChanged)
+      accesses.clear()
       overlay.dispose()
       recorder.dispose()
       assist.dispose()
