@@ -56,6 +56,8 @@ export interface PlatformConfig {
   fakeShot: string
   /** Apps que NUNCA se excluyen de la captura (macOS; ver `NEVER_EXCLUDE` en `mcp-server.ts`). */
   neverExclude: ReadonlySet<string>
+  /** El propio chat no debe tapar la app en una captura del agente. */
+  isControlWindow?: (bundleId: string) => boolean
   /** Origen aislado (puente de apps): subconjunto de `neverExclude` que SÍ se tapa en sus capturas (la propia Lazunox, Spotlight…). */
   isolatedMask?: ReadonlySet<string>
 }

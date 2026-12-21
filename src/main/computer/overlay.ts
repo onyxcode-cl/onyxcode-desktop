@@ -1,5 +1,5 @@
 /**
- * Overlay de control ("la IA está controlando tu Mac"), al estilo de otros clientes de referencia:
+ * Overlay de control del equipo:
  *
  * - **overlay**: ventana transparente, sin marco, que atraviesa los clics, siempre encima (nivel
  *   `screen-saver`), en todos los escritorios y protegida contra capturas (`setContentProtection`),
@@ -71,7 +71,7 @@ export class ComputerOverlay {
   private pill: BrowserWindow | null = null
   private readonly queues = new WeakMap<BrowserWindow, ComputerOverlayMessage[]>()
   private visible = false
-  private controlLogged = false
+  private controlActive = false
   private session = false
   private sessionLabel: string | undefined
   private pending = 0
@@ -83,6 +83,7 @@ export class ComputerOverlay {
   /** Tarjeta `request_access` pendiente (para replegar/desplegar la píldora según el foco de la app). */
   private pendingRequest: AccessRequest | null = null
   private requestFloating = false
+  private promptWaiting = false
   private disposed = false
 
   constructor(private readonly opts: ComputerOverlayOptions = {}) {}
@@ -92,11 +93,11 @@ export class ComputerOverlay {
   /** Evento del canal lateral del MCP (`ComputerService` 'action'). */
   handleAction(ev: ComputerActionEvent): void {
     if (this.disposed) return
+    // Ni el final de una acción ni una captura automática inician o reabren el control.
+    if ((!this.visible || this.hideTimer) && (ev.phase === 'end' || ev.auto)) return
     this.lastEventAt = Date.now()
     if (ev.phase === 'start') this.pending++
     else if (ev.phase === 'end') this.pending = Math.max(0, this.pending - 1)
-    // Las capturas automáticas no bastan para (re)abrir el overlay si ya se ocultó.
-    if (!this.visible && ev.tool === 'screenshot' && ev.auto) return
     this.show(undefined, ev.auto ? 'automatic' : 'action')
 
     const d = screen.getPrimaryDisplay().bounds
@@ -145,6 +146,15 @@ export class ComputerOverlay {
     this.scheduleIdle()
   }
 
+  /** Una pregunta del chat actualiza la barra si ya está abierta. Nunca crea ventanas. */
+  setPromptWaiting(waiting: boolean): void {
+    if (this.disposed || this.promptWaiting === waiting) return
+    this.promptWaiting = waiting
+    if (!this.visible || this.hideTimer) return
+    this.post(this.pill, { type: 'promptWaiting', waiting })
+    this.scheduleIdle()
+  }
+
   /**
    * Tarjeta `request_access` pendiente (herramienta MCP): la sesión se PAUSA sin límite de tiempo
    * (borde ámbar "Esperando tu permiso" en el overlay). La píldora solo se agranda para mostrar el
@@ -158,10 +168,6 @@ export class ComputerOverlay {
     // Con la ventana principal al frente su tarjeta es la única: no se levanta el borde ni la píldora de «control remoto»
     // (una tarea de archivos, documentos o navegador solo necesita aprobar el plan en el chat). Si la app pierde el foco,
     // `setRequestFloating(true)` los muestra.
-    if (floating) {
-      this.show(this.sessionLabel)
-      this.post(this.overlay, { type: 'waiting', request: req })
-    }
     this.setRequestFloating(floating)
     if (this.idleTimer) clearTimeout(this.idleTimer) // no ocultar por inactividad mientras se espera
   }
@@ -170,20 +176,19 @@ export class ComputerOverlay {
   setRequestFloating(floating: boolean): void {
     if (this.disposed) return
     this.requestFloating = floating
+    if (this.pendingRequest && (floating || this.visible)) this.show()
+  }
+
+  /** También se llama si el control comienza con una solicitud ya abierta en el chat. */
+  private displayRequest(): void {
     const req = this.pendingRequest
     if (!req) return
-    if (floating) {
-      if (!this.visible) {
-        this.show(this.sessionLabel)
-        this.post(this.overlay, { type: 'waiting', request: req })
-      }
-      this.resizePillForRequest(true)
-      this.post(this.pill, { type: 'waiting', request: req })
+    this.post(this.overlay, { type: 'waiting', request: req })
+    this.resizePillForRequest(this.requestFloating)
+    this.post(this.pill, { type: 'waiting', request: req, collapsed: !this.requestFloating })
+    if (this.requestFloating) {
       // Ajusta el alto de la ventana al de la tarjeta cuando ya se pintó (evita una zona transparente vacía).
       for (const ms of [120, 500]) setTimeout(() => void this.fitPillToRequest(), ms)
-    } else {
-      this.post(this.pill, { type: 'waitingCleared' })
-      this.resizePillForRequest(false)
     }
   }
 
@@ -195,21 +200,31 @@ export class ComputerOverlay {
     this.resizePillForRequest(false)
     this.post(this.overlay, { type: 'waitingCleared' })
     this.post(this.pill, { type: 'waitingCleared' })
+    // Un plan puede ser solo de archivos. Al resolverlo, no anuncies control hasta la primera acción real.
+    if (this.hideTimer) return
+    if (!this.controlActive) {
+      this.post(this.overlay, { type: 'hide' })
+      this.post(this.pill, { type: 'hide' })
+      this.hideWindows()
+      return
+    }
     this.scheduleIdle()
   }
 
   /** Ajusta el alto de la ventana de la píldora al de la tarjeta "Plan y permisos" (con sitio para la sombra). */
   private async fitPillToRequest(): Promise<void> {
     const pill = this.pill
-    if (!pill || pill.isDestroyed() || !this.pendingRequest || !this.requestFloating) return
+    const req = this.pendingRequest
+    if (!pill || pill.isDestroyed() || !req || !this.requestFloating) return
     try {
       const natural: unknown = await pill.webContents.executeJavaScript(
-        "(() => { const r = document.querySelector('.request'); return r && !r.hidden ? r.scrollHeight + 2 : 0 })()"
+        "(() => { const r = document.querySelector('.request'); return r && !r.hidden ? r.offsetTop + r.scrollHeight + 2 : 0 })()"
       )
+      if (this.pendingRequest !== req || !this.requestFloating || pill.isDestroyed()) return
       if (typeof natural !== 'number' || natural <= 0) return
       const b = pill.getBounds()
       const wa = screen.getDisplayMatching(b).workArea
-      const h = Math.min(Math.ceil(natural) + 10 + 24, wa.height - 24) // 10 px de margen superior + 24 de sombra
+      const h = Math.min(Math.ceil(natural) + 24, wa.height - 24) // offsetTop incluye la barra y el margen superior, quedan 24 de sombra
       if (Math.abs(b.height - h) > 2) pill.setBounds({ x: b.x, y: b.y, width: REQUEST_W, height: h })
     } catch {
       // ventana destruida mientras se medía
@@ -278,6 +293,7 @@ export class ComputerOverlay {
   // ───────────────────────────── visibilidad ─────────────────────────────
 
   private show(label?: string, trigger: 'action' | 'session' | 'permission' | 'automatic' = 'permission'): void {
+    const resuming = !!this.hideTimer
     if (this.hideTimer) {
       clearTimeout(this.hideTimer)
       this.hideTimer = null
@@ -286,7 +302,7 @@ export class ComputerOverlay {
     const pill = this.ensurePill()
     const display = screen.getPrimaryDisplay()
     const wasVisible = this.visible
-    if (!this.visible) {
+    if (!wasVisible || resuming) {
       overlay.setBounds(display.bounds)
       if (!this.pillMoved) this.placePill(pill)
       this.visible = true
@@ -297,14 +313,15 @@ export class ComputerOverlay {
       overlay.showInactive()
       pill.showInactive()
       this.post(overlay, { type: 'show', label: label ?? this.sessionLabel })
-      this.post(pill, { type: 'show', label: label ?? this.sessionLabel })
-      this.logVisibility(overlay, `show:${trigger}`)
-    } else if (label !== undefined) {
-      this.post(pill, { type: 'show', label })
+      if (!wasVisible) this.logVisibility(overlay, `show:${trigger}`)
     }
+    if (!wasVisible || resuming || label !== undefined) {
+      this.post(pill, { type: 'show', label: label ?? this.sessionLabel, promptWaiting: this.promptWaiting })
+    }
+    if (!wasVisible || resuming || trigger === 'permission') this.displayRequest()
     // Un permiso flotante pudo abrirlo antes: registrar también la primera entrada real al control.
-    if (!this.controlLogged && (trigger === 'action' || trigger === 'session')) {
-      this.controlLogged = true
+    if (!this.controlActive && (trigger === 'action' || trigger === 'session')) {
+      this.controlActive = true
       if (wasVisible) this.logVisibility(overlay, `control:${trigger}`)
     }
   }
@@ -337,7 +354,7 @@ export class ComputerOverlay {
   }
 
   private hide(delayMs: number): void {
-    this.controlLogged = false
+    this.controlActive = false
     if (this.hideTimer) clearTimeout(this.hideTimer)
     if (this.idleTimer) {
       clearTimeout(this.idleTimer)
@@ -350,14 +367,19 @@ export class ComputerOverlay {
       this.post(this.pill, { type: 'hide' })
       this.hideTimer = setTimeout(() => {
         this.hideTimer = null
-        this.visible = false
-        for (const w of [this.overlay, this.pill]) if (w && !w.isDestroyed()) w.hide()
+        this.hideWindows()
       }, FADE_MS)
     }, delayMs)
   }
 
+  private hideWindows(): void {
+    this.visible = false
+    for (const w of [this.overlay, this.pill]) if (w && !w.isDestroyed()) w.hide()
+  }
+
   private scheduleIdle(): void {
     if (this.idleTimer) clearTimeout(this.idleTimer)
+    if (this.pendingRequest || this.promptWaiting) return
     const limit = this.session ? SESSION_SAFETY_MS : IDLE_MS
     this.idleTimer = setTimeout(() => {
       this.idleTimer = null

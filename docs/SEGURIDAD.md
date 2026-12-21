@@ -3511,3 +3511,9 @@ V36 (F8-B332): la preparación automática de WSL también se inicia después de
 ### Verificación de permisos en macOS al abrir la aplicación
 
 La comprobación distingue los permisos del proceso principal y los del ayudante que ejecuta cada acción. Solo se considera disponible el acceso efectivo del ayudante. Una lectura fallida no autoriza el control ni dispara un restablecimiento. La reparación de permisos sigue requiriendo confirmación local. Si se abre la aplicación desde una imagen de disco o una ubicación temporal, se indica que se use la copia instalada antes de solicitar permisos.
+
+### F8-B458 · Ventana lateral durante el control del equipo
+
+La sesión y la carpeta comunicadas al escritorio sirven para ubicar el chat. El servicio sigue comprobando las concesiones antes de actuar. El canal local `computer:chatStatus` se deniega al cliente remoto. Una notificación solo permite revisar una petición vigente. Detener o revocar descarta las peticiones en preparación, incluso si la sesión se reanuda antes de que terminen de cargar.
+
+El controlador aparta la ventana antes de comprobar el punto y la aplicación bajo el cursor. En Control total, si la aplicación detectada como destino o en primer plano es Lazunox, se rechaza la entrada. Para evitar que el modelo vea su propio chat sobre la aplicación, macOS incluye a Lazunox en las exclusiones de ScreenCaptureKit y Windows solicita protección temporal para el panel acoplado durante la captura. La exclusión depende del sistema de captura y no sustituye las comprobaciones de permisos.

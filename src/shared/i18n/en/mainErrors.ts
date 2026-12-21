@@ -280,8 +280,9 @@ export const mainErrors = {
     'Lazunox is running as administrator: PC control is not available. Open it again without administrator rights.',
   'merr.computer.noCuHelper': 'A part of the app needed to control the PC is missing. Reinstall Lazunox.',
   // Own windows (Quick Entry, overlay, pill and guide): the page reads the language from `?lang=`
-  'ovl.pill.title': 'AI is controlling your Mac',
-  'ovl.pill.title.win': 'AI is controlling your PC',
+  'ovl.pill.title': '{app} is controlling your computer',
+  'ovl.pill.waiting': '{app} needs your response',
+  'ovl.pill.paused': 'Paused',
   'ovl.overlay.title': 'Mac control',
   'ovl.overlay.title.win': 'PC control',
   'ovl.pill.hint': 'Global shortcut to stop',

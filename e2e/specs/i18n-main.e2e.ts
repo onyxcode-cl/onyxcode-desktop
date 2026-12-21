@@ -164,8 +164,8 @@ describe.skipIf(!DEV)('T4c: motivo de carpeta y ventanas propias en inglés', ()
   })
 
   it.each([
-    ['en', IS_WIN ? 'AI is controlling your PC' : 'AI is controlling your Mac', 'View chat', 'Stop'],
-    ['es', IS_WIN ? 'La IA controla tu PC' : 'La IA controla tu Mac', 'Ver chat', 'Detener']
+    ['en', 'Lazunox is controlling your computer', 'View chat', 'Stop'],
+    ['es', 'Lazunox está controlando tu equipo', 'Ver chat', 'Detener']
   ])('(3b) píldora en %s: Ver chat y Detener caben y se pueden pulsar', async (lang, title, chatLabel, stopLabel) => {
     const p = await openPage(`overlay/pill.html?lang=${lang}#demo`, { width: 500, height: 84 })
     try {

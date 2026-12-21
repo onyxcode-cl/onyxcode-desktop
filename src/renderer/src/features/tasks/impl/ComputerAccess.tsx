@@ -540,6 +540,9 @@ export function ControlBanner(): React.JSX.Element | null {
   const conn = useTasks((s) => s.conn)
   const folder = useTasks((s) => s.folder)
   const lastAction = useTasks((s) => s.lastAction)
+  const chatStatus = useTasks((s) => s.chatStatus)
+  const waiting = chatStatus?.state === 'waiting'
+  const controlling = chatStatus?.state === 'active'
   const stoppedAt = useTasks((s) => s.controlStoppedAt)
   const shortcutUnavailable = useTasks((s) => s.shortcutUnavailable)
   const accessRequest = useTasks((s) => s.accessRequest)
@@ -567,7 +570,7 @@ export function ControlBanner(): React.JSX.Element | null {
   }, [anyBusy])
 
   const isolatedStopped = unified && !conn?.fullAccess && !!stoppedAt
-  if (!conn?.fullAccess && !isolatedStopped) return null
+  if (!conn?.fullAccess && !isolatedStopped && !controlling && !waiting) return null
 
   const shortcutWarning = shortcutUnavailable ? (
     <div className="flex shrink-0 items-center gap-2 border-b border-warning/40 bg-warning/10 px-4 py-1.5 text-xs text-warning">
@@ -634,28 +637,34 @@ export function ControlBanner(): React.JSX.Element | null {
   // no error. Fila COMPACTA de estado (una línea, en el flujo normal bajo la cabecera, sin tapar
   // nada): el detalle (plan, apps, selector de nivel) vive en la tarjeta `PlanAccessCard`, fija
   // sobre el compositor. El botón Detener sigue disponible por si el usuario prefiere cancelar.
-  if (accessRequest) {
+  if (accessRequest || waiting) {
     const stop = (): void => {
       setStopping(true)
       void stopComputerControl().finally(() => setStopping(false))
     }
     // Plan sin apps (nada de ratón ni teclado): la barra es serena, con el acento, no una alerta ámbar.
-    const calmWait = !!accessRequest.plan && accessRequest.apps.length === 0
+    const calmWait = !!accessRequest?.plan && accessRequest.apps.length === 0
     const dot = calmWait ? 'bg-accent' : 'bg-amber-500'
     return (
       <>
         <div
-          className={`flex shrink-0 items-center gap-2.5 border-b px-4 py-1.5 ${calmWait ? 'border-accent/30 bg-accent-soft/40 text-fg' : 'border-amber-600/40 bg-amber-500/10 text-amber-800 [[data-theme=dark]_&]:text-amber-300'}`}
+          data-testid="control-banner-waiting"
+          className={`flex shrink-0 items-center gap-2.5 border-b px-4 py-2 ${calmWait ? 'border-accent/30 bg-accent-soft/40 text-fg' : 'border-amber-600/40 bg-amber-500/10 text-amber-800 [[data-theme=dark]_&]:text-amber-300'}`}
         >
           <span className="relative flex h-2 w-2 shrink-0">
             <span className={`absolute inline-flex h-full w-full animate-ping rounded-full opacity-60 ${dot}`} />
             <span className={`relative inline-flex h-2 w-2 rounded-full ${dot}`} />
           </span>
-          <span className="min-w-0 flex-1 truncate text-xs font-medium">
-            {t('tasksComputer.banner.waiting', {
-              card: accessRequest.plan ? t('tasksComputer.banner.cardPlan') : t('tasksComputer.banner.cardPerms')
-            })}
-          </span>
+          <div role="status" className="min-w-0 flex-1 text-sm font-semibold">
+            {t('ovl.pill.waiting', { app: DISPLAY_NAME })}
+            {accessRequest && (
+              <p className="text-xs font-normal">
+                {t('tasksComputer.banner.waiting', {
+                  card: accessRequest.plan ? t('tasksComputer.banner.cardPlan') : t('tasksComputer.banner.cardPerms')
+                })}
+              </p>
+            )}
+          </div>
           <button
             type="button"
             onClick={stop}
@@ -670,7 +679,7 @@ export function ControlBanner(): React.JSX.Element | null {
     )
   }
   // Sin ninguna acción real sobre la pantalla (tarea de archivos, documentos o navegador) no hay «modo control»: nada de banner rojo.
-  if (!anyBusy || !lastAction)
+  if (!controlling)
     return (
       <>
         {revokeRow}
@@ -687,23 +696,23 @@ export function ControlBanner(): React.JSX.Element | null {
   return (
     <>
       <div
-        className="flex shrink-0 items-center gap-3 border-b border-red-700/50 bg-gradient-to-r from-red-600 to-amber-600 px-4 py-2 text-white shadow-sm"
+        className="flex shrink-0 items-center gap-3 border-b border-accent/30 bg-accent-soft px-4 py-2 text-fg"
         data-testid="control-banner-busy"
       >
         <span className="relative flex h-2.5 w-2.5 shrink-0">
-          <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-white opacity-75" />
-          <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-white" />
+          <span className="absolute inline-flex h-full w-full motion-safe:animate-ping rounded-full bg-accent opacity-60" />
+          <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-accent" />
         </span>
         <div className="min-w-0 flex-1">
-          <div className="text-sm font-semibold">
-            {t('tasksComputer.banner.controlling')}{' '}
-            <span className="text-xs font-normal text-white/80">· {t('tasksComputer.workspace.unconfined')}</span>
+          <div role="status" className="text-sm font-semibold">
+            {t('tasksComputer.banner.controlling', { app: DISPLAY_NAME })}
           </div>
-          <div className="truncate text-xs text-white/85">
+          <div className="line-clamp-2 text-xs break-words text-muted">
+            {conn?.fullAccess && <span className="hidden lg:inline">{t('tasksComputer.workspace.unconfined')} · </span>}
             {lastAction ? (
               <>
                 {describeAction(lastAction)}
-                {ago !== null && ago > 1 && <span className="text-white/60">{t('tasksComputer.banner.ago', { ago })}</span>}
+                {ago !== null && ago > 1 && <span className="text-muted">{t('tasksComputer.banner.ago', { ago })}</span>}
               </>
             ) : (
               t('tasksComputer.banner.firstAction')
@@ -712,13 +721,13 @@ export function ControlBanner(): React.JSX.Element | null {
         </div>
         {shortcutUnavailable ? (
           <span
-            className="hidden items-center gap-1 text-[11px] desk:text-meta text-white/85 md:flex"
+            className="hidden items-center gap-1 text-[11px] desk:text-meta text-muted md:flex"
             title={t('tasksComputer.banner.shortcutOff')}
           >
             <ShieldAlert size={12} /> {t('tasksComputer.banner.shortcutNA')}
           </span>
         ) : (
-          <span className="hidden items-center gap-1 text-[11px] desk:text-meta text-white/75 md:flex">
+          <span className="hidden items-center gap-1 text-[11px] desk:text-meta text-muted md:flex">
             <Keyboard size={12} /> {t('tasksComputer.shortcut')}
           </span>
         )}
@@ -726,7 +735,7 @@ export function ControlBanner(): React.JSX.Element | null {
           type="button"
           onClick={stop}
           disabled={stopping}
-          className="no-drag flex shrink-0 items-center gap-1.5 rounded-lg bg-white px-4 py-1.5 text-sm font-bold text-red-700 shadow hover:bg-red-50 disabled:opacity-70"
+          className="no-drag flex shrink-0 items-center gap-1.5 rounded-lg border border-danger/35 bg-elevated px-3 py-1.5 text-xs font-semibold text-danger hover:bg-danger/10 disabled:opacity-70"
         >
           {stopping ? <Loader2 size={15} className="animate-spin" /> : <Square size={14} fill="currentColor" />} {t('tasksComputer.stop')}
         </button>

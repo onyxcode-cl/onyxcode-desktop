@@ -461,6 +461,14 @@ async function requireTier(
     if (at.bundleId && at.bundleId !== apps[0]?.bundleId) apps.push(at)
     else if (!at.bundleId && (backend.failClosedOnUnknownApp || isolatedCall)) apps.push(at) // Windows: lo no identificado no se deja pasar
   }
+  // Al pulsar «Ver chat» el teclado queda en nuestra ventana. No escribir ni pulsar en el propio chat.
+  if (!isolatedCall && apps.some((app) => app.bundleId && isOwnLazunoxApp(app.bundleId))) {
+    throw reject(
+      'own-app-front',
+      'El chat de Lazunox tiene el foco o cubre el destino. Vuelve a enfocar la aplicación de trabajo con open_application y comprueba la ventana antes de continuar.',
+      session
+    )
+  }
   const known = apps.filter((a) => a.bundleId)
   // Origen aislado: guiones y ajustes del sistema (incluido el diálogo `osascript` de una aprobación) nunca, aunque no tengan id.
   if (isolatedCall && apps.some((a) => isIsolatedScriptingApp(a.bundleId, a.name))) {
@@ -748,9 +756,19 @@ interface ActionEvent {
   auto?: boolean
 }
 
-function post(ev: ActionEvent, timeoutMs: number): Promise<void> {
+// Mover el chat antes de comprobar la aplicación bajo el punto y de observar el efecto.
+// En un arrastre nunca recolocar entre la validación del origen y la del destino.
+function preparePoint(p: { x: number; y: number }, from?: { x: number; y: number }): Promise<void> {
+  return post({ preparePoint: true, x: p.x, y: p.y, fromX: from?.x, fromY: from?.y }, 300)
+}
+
+function post(
+  ev: ActionEvent | { preparePoint: true; x: number; y: number; fromX?: number; fromY?: number },
+  timeoutMs: number
+): Promise<void> {
   if (!EVENTS_URL) return Promise.resolve()
-  const body = JSON.stringify({ ...ev, at: Date.now() })
+  // callTool serializa las herramientas y asocia targetSession tras validar el origen.
+  const body = JSON.stringify({ ...ev, sessionId: targetSession, at: Date.now() })
   return fetch(EVENTS_URL, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -972,17 +990,18 @@ async function takeScreenshot(auto = false, session?: string): Promise<Shot> {
   if (isolatedCall) throw new Error(ISOLATED_SCREEN_REJECT_MSG)
   invalidateScreen()
   // Espera (≤600 ms) a que la app prepare el overlay para la captura; luego el destello.
-  await post({ tool: 'screenshot', phase: 'start', auto }, 600)
+  // El chat debe apartarse del monitor correcto ANTES de capturar, incluso en la primera lectura.
+  const target = backend.id === 'darwin' ? await screenForCapture() : undefined
+  await post({ tool: 'screenshot', phase: 'start', auto, displayId: target?.screen.displayID }, 600)
   try {
-    // `captureScreen` ya resuelve la app en primer plano (ver F8-B150 ahí) — nada que pedir aparte.
-    return await captureScreen(session)
+    return await captureScreen(session, target)
   } finally {
     // El monitor real permite apartar el chat incluso si la acción carece de coordenadas.
     emit({ tool: 'screenshot', phase: 'end', auto, displayId: capturedScreen?.displayID })
   }
 }
 
-/** Apps de sistema/la propia Lazunox: nunca se excluyen de la captura aunque no tengan concesión. */
+/** Apps exentas de concesión. Al capturar, el chat del propio controlador se excluye aparte. */
 const NEVER_EXCLUDE = new Set([
   // Literal = APP_ID de src/shared/brand.ts. NO importarlo: este bundle (`computer-mcp`) debe quedar
   // autónomo y importar brand crea un chunk compartido (`out/main/chunks/`) que el utilityProcess no
@@ -1211,6 +1230,7 @@ const platformHost: PlatformHost = {
     shotDir: SHOT_DIR,
     fakeShot: FAKE_SHOT,
     neverExclude: NEVER_EXCLUDE,
+    isControlWindow: isOwnLazunoxApp,
     isolatedMask: ISOLATED_MASK
   },
   log,
@@ -1229,7 +1249,7 @@ const backend: PlatformBackend =
 /** Herramientas que mueven el ratón o el teclado REALES (Windows las rechaza si la ventana de destino es de administrador). */
 const REAL_INPUT_TOOLS = new Set(['left_click', 'right_click', 'double_click', 'mouse_move', 'drag', 'scroll', 'type_text', 'key'])
 
-async function captureScreen(session?: string): Promise<Shot> {
+async function captureScreen(session: string | undefined, target: Awaited<ReturnType<typeof screenForCapture>> | undefined): Promise<Shot> {
   mkdirSync(SHOT_DIR, { recursive: true })
   const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
   const raw = join(SHOT_DIR, `raw-${stamp}.png`)
@@ -1244,7 +1264,7 @@ async function captureScreen(session?: string): Promise<Shot> {
       // decide ANTES de capturar, para poder pedirle esa pantalla al backend — y de paso ya devuelve
       // la app en primer plano, así no hay que pedirla aparte (antes se pedía en paralelo a la
       // captura: dos llamadas, y encima una carrera real entre ambas).
-      ;({ screen, front } = await screenForCapture())
+      ;({ screen, front } = target ?? (await screenForCapture()))
       ;({ width, height } = await backend.captureScreen({ raw, out, session, screen, ...(isolatedCall ? { isolated: true } : {}) }))
     } else {
       // Windows: mismo orden de siempre (varias pruebas lo fijan exacto) — antes `frontmost` corría
@@ -1844,6 +1864,7 @@ async function clickTool(
 ): Promise<string> {
   await requireForeground(session)
   const { p, label, ctx, target } = await pointFromArgs(args, session)
+  await preparePoint(p)
   // Primero se comprueba que bajo el punto esté la app capturada: si no, el mensaje explica que la ventana está tapada o en otro sitio
   // (y no se confunde al modelo con un «sin acceso» a la app equivocada).
   if (ctx) await assertCapturedAppAt(ctx, p, session)
@@ -4024,6 +4045,7 @@ const TOOLS: ToolDef[] = [
     run: async (a, session) => {
       await requireForeground(session)
       const { p, label, ctx, target } = await pointFromArgs(a, session)
+      await preparePoint(p)
       if (ctx) await assertCapturedAppAt(ctx, p, session)
       await requireTier('click', p, session, { target })
       if (ctx) await recheckWindow(ctx, session)
@@ -4196,6 +4218,7 @@ const TOOLS: ToolDef[] = [
       const we = isolatedCall ? await toWindowPoints(session, a.end_x, a.end_y) : undefined
       const s = ws ? ws.p : await toPoints(a.start_x, a.start_y, session)
       const e = we ? we.p : await toPoints(a.end_x, a.end_y, session)
+      await preparePoint(e, s)
       // Arrastrar necesita "Control total": mueve/reordena contenido, no es un simple clic.
       if (ws && we) {
         await assertCapturedAppAt(ws.ctx, s, session)
@@ -4233,6 +4256,7 @@ const TOOLS: ToolDef[] = [
       const dx = dir === 'right' ? n : dir === 'left' ? -n : 0
       const dy = dir === 'down' ? n : dir === 'up' ? -n : 0
       if (!dx && !dy) throw new Error('direction debe ser up, down, left o right')
+      await preparePoint(p)
       if (w) await assertCapturedAppAt(w.ctx, p, session)
       await requireTier('click', p, session)
       if (w) await recheckWindow(w.ctx, session)

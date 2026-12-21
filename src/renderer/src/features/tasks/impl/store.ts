@@ -16,6 +16,7 @@ import {
   type BlockedAppKind,
   type AutoModeState,
   type ComputerActionEvent,
+  type TasksEventContract,
   type ComputerKillState,
   type ComputerStatus,
   type TasksActivitySnapshot,
@@ -108,6 +109,7 @@ interface TasksState {
   computerChecking: boolean
   /** Última acción del agente sobre el Mac (evento `computer:action`). */
   lastAction: ComputerActionEvent | null
+  chatStatus: TasksEventContract['computer:chatStatus']
   /**
    * Momento en que se detuvo el control (Detener / Cmd+Shift+Esc). Refleja el kill-switch del
    * proceso principal (`computer:state` / `computer:killState`): solo se limpia con "Reanudar control".
@@ -287,6 +289,7 @@ export const useTasks = create<TasksState>((set) => ({
   computerStatus: null,
   computerChecking: false,
   lastAction: null,
+  chatStatus: { state: 'idle' },
   controlStoppedAt: null,
   shortcutUnavailable: false,
   draft: '',
@@ -1082,33 +1085,34 @@ async function sandboxNeedsSetup(): Promise<boolean> {
 }
 
 // ── Sesión de control del Mac (overlay + píldora del proceso principal) ──
-let computerSession: { sessionId?: string; label?: string } = {}
+let computerSession: { sessionId?: string; sessionIds?: string[]; label?: string; key?: string } = {}
 
-/** Activa/desactiva `computer:session` según haya tareas de Control total trabajando. */
+/** Comunica las raíces activas del servidor local. Solo main puede decidir qué tarea tiene el control. */
 function syncComputerSession(): void {
   if (!platformCaps().computer) return
   const { conn, folder, questions } = useTasks.getState()
   const { status, sessions, sessionSource } = useSessions.getState()
-  let label: string | undefined
-  let sessionId: string | undefined
-  let active = false
-  if (conn?.fullAccess && folder) {
-    for (const id of Object.keys(status)) {
-      const sess = sessions[id]
-      if (status[id] !== 'idle' && sess?.directory === sdkDirOf(conn, folder) && !sess.parentID && sessionSource[id] === conn.baseUrl) {
-        active = true
-        sessionId = id
-        // Si la tarea espera una respuesta tuya (`question`), la píldora lo dice en vez del título.
-        const asking = Object.values(questions).some((q) => rootTaskId(q.sessionID) === id)
-        label = asking ? t('tasks.pill.asking', { app: DISPLAY_NAME }) : sess.title || undefined
-        break
-      }
-    }
-  }
-  const changedTask = computerSession.sessionId !== sessionId
-  if (!changedTask && computerSession.label === label) return
-  computerSession = { sessionId, label }
-  cw('computer:session', active ? { active, label, sessionId } : { active }).catch(() => undefined)
+  const sessionIds =
+    conn && folder
+      ? Object.keys(status)
+          .filter((id) => {
+            const sess = sessions[id]
+            return (
+              status[id] !== 'idle' && sess?.directory === sdkDirOf(conn, folder) && !sess.parentID && sessionSource[id] === conn.baseUrl
+            )
+          })
+          .slice(0, 128)
+      : []
+  const sessionId = sessionIds.at(0)
+  const asking = sessionId && Object.values(questions).some((q) => rootTaskId(q.sessionID) === sessionId)
+  const label = asking ? t('tasks.pill.asking', { app: DISPLAY_NAME }) : sessionId ? sessions[sessionId]?.title || undefined : undefined
+  const key = sessionId ? JSON.stringify([conn?.baseUrl, folder, conn?.fullAccess, sessionIds]) : undefined
+  const changedTask = computerSession.key !== key
+  if (computerSession.key === key && computerSession.label === label) return
+  computerSession = { sessionId, label, key, sessionIds }
+  const req =
+    sessionId && conn && folder ? { active: true, label, sessionId, folder, isolated: !conn.fullAccess, sessionIds } : { active: false }
+  cw('computer:session', req).catch(() => undefined)
   // Una tarea que toma el relevo puede tener una pregunta anterior a su entrada al control.
   if (changedTask) queuePromptSync()
 }
@@ -1451,6 +1455,7 @@ export function syncAccessRequests(): void {
   // Ids con evento `planState` recibido durante la carga inicial: mandan sobre la lista cargada.
   const touched = new Set<string>()
   let loaded = false
+  onTasks('computer:chatStatus', (chatStatus) => useTasks.setState({ chatStatus }))
   onTasks('computer:accessRequest', (req) => useTasks.setState({ accessRequest: req }))
   onTasks('computer:accessResolved', ({ id }) => {
     if (useTasks.getState().accessRequest?.id === id) useTasks.setState({ accessRequest: null })
@@ -1841,7 +1846,7 @@ function promptsByTask(s: TasksState): PromptByTask {
     if (!current(req.sessionID) || !current(sessionId) || sessions[sessionId]?.parentID) continue
     // Conserva la tarjeta en curso si hay varias en el mismo chat. Al contestarla se anuncia la siguiente.
     if (!next.has(sessionId) || visiblePrompts.get(sessionId)?.requestId === req.id)
-      next.set(sessionId, { conn, requestId: req.id, active: sessionId === computerSession.sessionId })
+      next.set(sessionId, { conn, requestId: req.id, active: computerSession.sessionIds?.includes(sessionId) ?? false })
   }
   return next
 }

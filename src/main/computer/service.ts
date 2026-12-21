@@ -99,7 +99,8 @@ export function motionDurationMs(dist: number): number {
 }
 
 interface ServiceEvents {
-  action: [ComputerActionEvent, displayId?: number]
+  action: [ComputerActionEvent, displayId?: number, sessionId?: string]
+  preparePoint: [point: { x: number; y: number }, sessionId?: string, from?: { x: number; y: number }]
   stopped: [{ at: number }]
   /** Cualquier cambio del kill-switch (parada, reanudación, atajo global no disponible). */
   killState: [ComputerKillState]
@@ -229,6 +230,8 @@ export class ComputerService extends EventEmitter<ServiceEvents> {
   /** Kill-switch: fuente de verdad (en memoria del proceso principal). */
   private stopped = false
   private stoppedAt: number | null = null
+  // Un permiso todavía cargando iconos no debe sobrevivir a Detener, ni tras reanudar.
+  private readonly preparingAccess = new Map<symbol, string | undefined>()
   /**
    * Aborta toda sesión en curso de los servidores de acceso total (inyectado por tasks-handlers;
    * el gestor de Tareas conoce los servidores y sus credenciales).
@@ -530,6 +533,7 @@ export class ComputerService extends EventEmitter<ServiceEvents> {
     unresolved?: string[],
     kind: 'access' | 'takeover' = 'access'
   ): Promise<AccessResponse> {
+    if (this.stopped) return { decisions: {}, cancelled: true }
     // Apps BLOQUEADAS (fija de seguridad, «Bloqueadas por ti» guardada, o «No» de ESTA sesión): no abren tarjeta ni se conceden.
     // Se avisa al renderer (aviso en el hilo con el motivo y los pasos) y al agente (texto firme en el MCP).
     const blockedApps: BlockedApp[] = []
@@ -547,60 +551,68 @@ export class ComputerService extends EventEmitter<ServiceEvents> {
       const r = await this.requestAccess(rest, reason, plan, sessionId, unresolved, kind)
       return { ...r, decisions: { ...r.decisions, ...denyMap }, blocked: [...blockedApps, ...(r.blocked ?? [])] }
     }
-    // Main rellena el estado actual de cada app: la tarjeta preselecciona sin bajar lo ya concedido.
-    const enriched = await Promise.all(
-      apps.map(async (a, i) => {
-        // Tope de apps con icono por tarjeta (las demás caen al nombre en texto); en paralelo y se esperan todas.
-        const icon = i < MAX_ICON_APPS_PER_CARD ? await this.iconFor(a.bundleId) : undefined
-        return {
-          ...a,
-          // Sesión de un servidor aislado: lo guardado desde Control total no cuenta (no se preselecciona ni se hereda).
-          current: this.isBridgeSession(sessionId)
-            ? this.sessionTier(sessionId, a.bundleId)
-            : maxTier(this.grants.tierFor(a.bundleId), this.sessionTier(sessionId, a.bundleId)),
-          denied: this.grants.isDenied(a.bundleId) || this.grants.isBlocked(a.bundleId),
-          ...(icon ? { icon } : {})
+    const token = Symbol()
+    this.preparingAccess.set(token, sessionId)
+    try {
+      // Main rellena el estado actual de cada app: la tarjeta preselecciona sin bajar lo ya concedido.
+      const enriched = await Promise.all(
+        apps.map(async (a, i) => {
+          // Tope de apps con icono por tarjeta (las demás caen al nombre en texto); en paralelo y se esperan todas.
+          const icon = i < MAX_ICON_APPS_PER_CARD ? await this.iconFor(a.bundleId) : undefined
+          return {
+            ...a,
+            // Sesión de un servidor aislado: lo guardado desde Control total no cuenta (no se preselecciona ni se hereda).
+            current: this.isBridgeSession(sessionId)
+              ? this.sessionTier(sessionId, a.bundleId)
+              : maxTier(this.grants.tierFor(a.bundleId), this.sessionTier(sessionId, a.bundleId)),
+            denied: this.grants.isDenied(a.bundleId) || this.grants.isBlocked(a.bundleId),
+            ...(icon ? { icon } : {})
+          }
+        })
+      )
+      // Dos apps distintas con EXACTAMENTE el mismo icono ⇒ es el genérico del sistema, no un logo: sin icono (la tarjeta cae al nombre).
+      const iconCount = new Map<string, number>()
+      for (const a of enriched) if (a.icon) iconCount.set(a.icon, (iconCount.get(a.icon) ?? 0) + 1)
+      for (const a of enriched) if (a.icon && (iconCount.get(a.icon) ?? 0) > 1) delete a.icon
+      // Modo auto (Lote C, C3): antes de mostrar la tarjeta, se le da la oportunidad de conceder
+      // "Solo ver" efímero sin preguntar (allowlist estricta; nunca para takeover ni planes). Se
+      // espera como mucho 1,5 s: si tarda o deniega, sigue el flujo normal (tarjeta al usuario).
+      if (!this.preparingAccess.has(token)) return { decisions: {}, cancelled: true }
+      const verdict = await this.tryAutoAccess({ sessionId, apps: enriched, plan, kind, reason })
+      if (!this.preparingAccess.has(token)) return { decisions: {}, cancelled: true }
+      if (verdict) {
+        const decisions: Record<string, AccessDecision> = {}
+        for (const a of enriched) decisions[a.bundleId] = 'view'
+        if (sessionId) {
+          const bundleIds = enriched.map((a) => a.bundleId)
+          this.grantAutoView(sessionId, bundleIds)
+          // Servidor aislado: el «Solo ver» del Modo auto (solo lista permitida, pasó por request_access) vale como concesión de SESIÓN.
+          if (this.isBridgeSession(sessionId)) for (const b of bundleIds) this.grantForSession(sessionId, b, 'view')
+          this.markTaskApps(sessionId, bundleIds)
         }
+        return { decisions, auto: true }
+      }
+      // La llamada MCP del agente no puede quedarse esperando más de unos minutos (el cliente la corta): el MCP vuelve a los ~4 min con «sigo
+      // esperando» y el agente repite la MISMA petición. Si ya hay una tarjeta abierta con la misma huella se reengancha a ella, sin crear
+      // otra ni perder lo que el usuario estaba mirando.
+      const fingerprint = JSON.stringify([sessionId ?? '', kind, plan ?? [], enriched.map((a) => `${a.bundleId}:${a.requested}`).sort()])
+      for (const entry of this.pendingAccess.values()) {
+        if (entry.fingerprint === fingerprint && entry.waiters) {
+          return new Promise((resolve) => entry.waiters!.push(resolve))
+        }
+      }
+      const id = randomBytes(8).toString('hex')
+      return new Promise((resolve) => {
+        const waiters: Array<(r: AccessResponse) => void> = [resolve]
+        const resolveAll = (r: AccessResponse): void => {
+          for (const w of waiters.splice(0)) w(r)
+        }
+        this.pendingAccess.set(id, { resolve: resolveAll, plan, apps: enriched, sessionId, kind, fingerprint, waiters })
+        this.emit('requestAccess', { id, apps: enriched, reason, plan, sessionId, unresolved, kind })
       })
-    )
-    // Dos apps distintas con EXACTAMENTE el mismo icono ⇒ es el genérico del sistema, no un logo: sin icono (la tarjeta cae al nombre).
-    const iconCount = new Map<string, number>()
-    for (const a of enriched) if (a.icon) iconCount.set(a.icon, (iconCount.get(a.icon) ?? 0) + 1)
-    for (const a of enriched) if (a.icon && (iconCount.get(a.icon) ?? 0) > 1) delete a.icon
-    // Modo auto (Lote C, C3): antes de mostrar la tarjeta, se le da la oportunidad de conceder
-    // "Solo ver" efímero sin preguntar (allowlist estricta; nunca para takeover ni planes). Se
-    // espera como mucho 1,5 s: si tarda o deniega, sigue el flujo normal (tarjeta al usuario).
-    const verdict = await this.tryAutoAccess({ sessionId, apps: enriched, plan, kind, reason })
-    if (verdict) {
-      const decisions: Record<string, AccessDecision> = {}
-      for (const a of enriched) decisions[a.bundleId] = 'view'
-      if (sessionId) {
-        const bundleIds = enriched.map((a) => a.bundleId)
-        this.grantAutoView(sessionId, bundleIds)
-        // Servidor aislado: el «Solo ver» del Modo auto (solo lista permitida, pasó por request_access) vale como concesión de SESIÓN.
-        if (this.isBridgeSession(sessionId)) for (const b of bundleIds) this.grantForSession(sessionId, b, 'view')
-        this.markTaskApps(sessionId, bundleIds)
-      }
-      return { decisions, auto: true }
+    } finally {
+      this.preparingAccess.delete(token)
     }
-    // La llamada MCP del agente no puede quedarse esperando más de unos minutos (el cliente la corta): el MCP vuelve a los ~4 min con «sigo
-    // esperando» y el agente repite la MISMA petición. Si ya hay una tarjeta abierta con la misma huella se reengancha a ella, sin crear
-    // otra ni perder lo que el usuario estaba mirando.
-    const fingerprint = JSON.stringify([sessionId ?? '', kind, plan ?? [], enriched.map((a) => `${a.bundleId}:${a.requested}`).sort()])
-    for (const entry of this.pendingAccess.values()) {
-      if (entry.fingerprint === fingerprint && entry.waiters) {
-        return new Promise((resolve) => entry.waiters!.push(resolve))
-      }
-    }
-    const id = randomBytes(8).toString('hex')
-    return new Promise((resolve) => {
-      const waiters: Array<(r: AccessResponse) => void> = [resolve]
-      const resolveAll = (r: AccessResponse): void => {
-        for (const w of waiters.splice(0)) w(r)
-      }
-      this.pendingAccess.set(id, { resolve: resolveAll, plan, apps: enriched, sessionId, kind, fingerprint, waiters })
-      this.emit('requestAccess', { id, apps: enriched, reason, plan, sessionId, unresolved, kind })
-    })
   }
 
   /** Icono de la app con tope de 1,5 s; cualquier fallo o demora ⇒ sin icono (nunca retrasa ni rompe la tarjeta). */
@@ -937,6 +949,14 @@ export class ComputerService extends EventEmitter<ServiceEvents> {
     this.sessionOwner.delete(sessionId)
     const hadSessionDenied = this.sessionDenied.delete(sessionId)
     this.taskApps.delete(sessionId)
+    this.cancelPendingAccess(sessionId)
+    // También sin plan: si había «No» de esta sesión, el renderer debe retirar sus avisos de bloqueo.
+    if (hadPlan || hadSessionDenied) this.emit('planState', { sessionId, approved: false })
+  }
+
+  /** Un servidor cerrado no debe dejar permisos sin tarjeta a los que se reenganche la tarea al reiniciar. */
+  cancelPendingAccess(sessionId: string): void {
+    for (const [token, owner] of this.preparingAccess) if (owner === sessionId) this.preparingAccess.delete(token)
     // Tarjetas aún abiertas de esa sesión: se cancelan, para que aprobarlas después no vuelva a crear permisos de sesión.
     for (const [id, pending] of [...this.pendingAccess]) {
       if (pending.sessionId !== sessionId) continue
@@ -944,8 +964,6 @@ export class ComputerService extends EventEmitter<ServiceEvents> {
       pending.resolve({ decisions: {}, cancelled: true })
       this.emit('requestAccessResolved', { id })
     }
-    // También sin plan: si había «No» de esta sesión, el renderer debe retirar sus avisos de bloqueo.
-    if (hadPlan || hadSessionDenied) this.emit('planState', { sessionId, approved: false })
   }
 
   /** Ids de las sesiones con el plan aprobado ahora mismo. */
@@ -1149,6 +1167,7 @@ export class ComputerService extends EventEmitter<ServiceEvents> {
     const at = Date.now()
     if (this.platform.auditLog) this.auditWrite({ at, tool: 'stop', outcome: 'stopped', reason })
     this.stopped = true
+    this.preparingAccess.clear()
     this.stoppedAt ??= at
     try {
       mkdirSync(dirname(this.stopFile), { recursive: true, mode: 0o700 })
@@ -1744,12 +1763,20 @@ export class ComputerService extends EventEmitter<ServiceEvents> {
             res.end()
           }
           let displayId: number | undefined
+          let sessionId: string | undefined
           let ev: ComputerActionEvent | null = null
           try {
             const o = JSON.parse(body) as Record<string, unknown>
+            if (typeof o.sessionId === 'string' && SESSION_RE.test(o.sessionId)) sessionId = o.sessionId
+            // Preparar el lateral antes de comprobar la ventana bajo el punto. No es una acción.
+            const num = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
+            if (o.preparePoint === true) {
+              const from = num(o.fromX) && num(o.fromY) ? { x: o.fromX, y: o.fromY } : undefined
+              if (!this.stopped && num(o.x) && num(o.y)) this.emit('preparePoint', { x: o.x, y: o.y }, sessionId, from)
+              return done()
+            }
             if (typeof o.tool === 'string') {
               ev = { tool: o.tool.slice(0, 64), at: typeof o.at === 'number' ? o.at : Date.now() }
-              const num = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
               if (ev.tool === 'screenshot' && num(o.displayId) && Number.isSafeInteger(o.displayId)) displayId = o.displayId
               if (num(o.x)) ev.x = o.x
               if (num(o.y)) ev.y = o.y
@@ -1768,7 +1795,7 @@ export class ComputerService extends EventEmitter<ServiceEvents> {
             const entry = auditInputFromEvent(ev)
             if (entry) this.auditWrite(entry)
           }
-          this.emit('action', ev, displayId)
+          this.emit('action', ev, displayId, sessionId)
           const guard = this.captureGuard
           if (ev.tool === 'screenshot' && ev.phase === 'start' && guard) {
             const timeout = new Promise<void>((r) => setTimeout(r, 500))

@@ -11,6 +11,7 @@ import {
   textOf,
   tmpWork,
   type McpProc,
+  type SideChannel,
   type SideChannelOptions
 } from '../../test/cu-mcp-kit'
 import { posixOnly } from '../../test/platform'
@@ -93,7 +94,7 @@ for (const platform of ['win32', 'darwin'] as const) {
   }
 
   async function run(
-    check: (mcp: McpProc) => Promise<void>,
+    check: (mcp: McpProc, side: SideChannel) => Promise<void>,
     options: {
       visual?: boolean
       find?: unknown
@@ -136,7 +137,7 @@ for (const platform of ['win32', 'darwin'] as const) {
           }
         }
       })
-      await check(mcp)
+      await check(mcp, side)
     } finally {
       await mcp?.stop()
       await side.close()
@@ -158,6 +159,87 @@ for (const platform of ['win32', 'darwin'] as const) {
 
   // El backend de macOS usa los scripts POSIX de captura del kit. El de Windows se ejecuta vía Node en los tres sistemas.
   describe.skipIf(!win && !posixOnly)(`elementos de pantalla completa en ${platform}`, () => {
+    if (!win) {
+      it('avisa al chat del monitor antes de la primera captura y actualiza la sesión y el monitor en la siguiente', async () => {
+        const main = { ...screen, displayID: 11 }
+        const left = { ...screen, x: -1600, main: false, displayID: 22 }
+        const next = 'ses_fedcba9876543210'
+        await run(
+          async (mcp, side) => {
+            const beforeCapture: string[][] = []
+            const commands = () =>
+              mcp
+                .calls()
+                .map((c) => c.cmd)
+                .filter((cmd) => cmd === 'windows-of' || cmd === 'running-apps')
+            side.beforeEventReply = (ev) => {
+              if (ev.tool === 'screenshot' && ev.phase === 'start') beforeCapture.push(commands())
+            }
+            expect(await capture(mcp, { elements: false })).toContain('no la principal')
+            expect(await capture(mcp, { elements: false, lazunox_session: next })).toContain('pantalla principal')
+            // windows-of elige el monitor. running-apps es el primer paso de la captura del backend.
+            expect(beforeCapture).toEqual([['windows-of'], ['windows-of', 'running-apps', 'windows-of']])
+            expect(commands()).toEqual(['windows-of', 'running-apps', 'windows-of', 'running-apps'])
+            await vi.waitFor(() =>
+              expect(side.actions()).toEqual([
+                { tool: 'screenshot', phase: 'start', auto: false, displayId: 22, sessionId: session.lazunox_session },
+                { tool: 'screenshot', phase: 'end', auto: false, displayId: 22, sessionId: session.lazunox_session },
+                { tool: 'screenshot', phase: 'start', auto: false, displayId: 11, sessionId: next },
+                { tool: 'screenshot', phase: 'end', auto: false, displayId: 11, sessionId: next }
+              ])
+            )
+          },
+          { screens: { out: [main, left] }, windows: [{ out: [left] }, { out: [main] }] }
+        )
+      })
+    }
+
+    it('espera a que se aparte el chat antes de identificar al dueño del punto de un elemento', async () => {
+      await run(async (mcp, side) => {
+        await capture(mcp)
+        const point = { x: origin + 400, y: 280, sessionId: session.lazunox_session }
+        let checkedBeforeReply: boolean | undefined
+        side.beforeEventReply = async (ev) => {
+          if (ev.preparePoint !== true) return
+          // El movimiento del panel puede tardar. Mientras main no responde, el MCP debe esperar.
+          await new Promise((resolve) => setTimeout(resolve, 80))
+          checkedBeforeReply = mcp.calls().some((c) => c.cmd === 'app-at')
+        }
+        const r = await mcp.call('left_click', { ...session, element: 1 })
+        expect(r.isError, textOf(r)).toBeFalsy()
+        expect(checkedBeforeReply).toBe(false)
+        expect(mcp.calls().find((c) => c.cmd === 'app-at')?.args).toEqual([String(point.x), String(point.y)])
+        await vi.waitFor(() =>
+          expect(side.actions().filter((ev) => ev.tool !== 'screenshot')).toEqual([
+            { preparePoint: true, ...point },
+            { tool: 'left_click', phase: 'start', ...point },
+            { tool: 'left_click', phase: 'end', ok: true, ...point }
+          ])
+        )
+      })
+    })
+
+    it('si Lazunox sigue cubriendo el punto rechaza el clic aunque otra app tenga el foco', async () => {
+      const chat = {
+        name: 'Lazunox',
+        bundleId: win ? 'exe:c:\\program files\\lazunox\\lazunox.exe|pub:lazunox' : 'cl.bentec.lazunox',
+        pid: 300
+      }
+      await run(
+        async (mcp, side) => {
+          await capture(mcp, { elements: false })
+          const r = await mcp.call('left_click', { ...session, x: 200, y: 140 })
+          expect(r.isError, textOf(r)).toBe(true)
+          expect(textOf(r)).toMatch(/Lazunox.*open_application/)
+          expect(side.actions().filter((ev) => ev.tool !== 'screenshot')).toEqual([
+            { preparePoint: true, x: origin + 400, y: 280, sessionId: session.lazunox_session }
+          ])
+          expect(mcp.calls().some((c) => c.cmd === 'click')).toBe(false)
+        },
+        { at: chat }
+      )
+    })
+
     it('distingue el texto exacto de sus alternativas y conserva el índice real de captura', async () => {
       const otherLabels = ['No guardar', 'Guardar como', 'Guardar copia', 'Guardar todo', 'Guardar en línea']
       const options = [...otherLabels.map((label, i) => button(label, 120 + i * 150, 140)), button('Guardar', 600, 560)]

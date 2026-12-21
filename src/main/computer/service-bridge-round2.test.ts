@@ -346,13 +346,13 @@ describe.skipIf(!posixOnly)('F3: capturas en origen aislado', () => {
     }
   })
 
-  it('CONTROL: sin origen aislado Finder y Lazunox siguen visibles (no cambia nada)', async () => {
+  it('Control total conserva Finder y aparta el chat de la captura de la tarea', async () => {
     svc.approvePlanFor(SES2)
     const m = await mcpFor({ running: RUNNING })
     const r = await m.call('screenshot', { elements: false, lazunox_session: SES2 })
     expect(r.isError, textOf(r)).not.toBe(true)
     expect(excluded(m)).not.toContain('com.apple.finder')
-    expect(excluded(m)).not.toContain(APP_ID)
+    expect(excluded(m)).toContain(APP_ID)
   })
 
   it('si running-apps falla en origen aislado ⇒ error, SIN captura (nunca la pantalla completa)', async () => {

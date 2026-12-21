@@ -216,6 +216,28 @@ for (const platform of ['darwin', 'win32'] as const) {
     const field = (value: string, ref = 'w0.4', secure = false) => ({
       nodes: [{ role: platform === 'darwin' ? 'AXTextArea' : 'Document', ref, focused: true, enabled: true, value, secure }]
     })
+    it('con el chat de Lazunox al frente rechaza escribir y pulsar Intro aunque la app tenga Control total', async () => {
+      const chat = {
+        name: 'Lazunox',
+        bundleId: platform === 'darwin' ? 'cl.bentec.lazunox' : key('C:\\Program Files\\Lazunox\\Lazunox.exe', '')
+      }
+      const { mcp, done } = await boot(platform, chat, { ...chat, found: true })
+      try {
+        for (const [tool, args] of [
+          ['type_text', { text: 'hola' }],
+          ['key', { keys: 'return', expect_app: chat.name }]
+        ] as const) {
+          const r = await mcp.call(tool, { ...session, ...args })
+          expect(r.isError, textOf(r)).toBe(true)
+          expect(textOf(r)).toMatch(/Lazunox.*open_application/)
+        }
+        expect(typed(mcp)).toBe(false)
+        expect(mcp.calls().some((c) => c.cmd === 'key')).toBe(false)
+      } finally {
+        await done()
+      }
+    })
+
     it('app_press conserva el título en su posición aunque falte el rol', async () => {
       const { mcp, done } = await boot(platform, initial, { ...initial, found: true })
       try {

@@ -97,6 +97,8 @@ export interface SideChannelOptions {
 export interface SideChannel {
   url: string
   requests: SideRequest[]
+  /** Permite observar qué comandos del helper ya se han ejecutado antes de responder al MCP. */
+  beforeEventReply?: (event: Record<string, unknown>) => void | Promise<void>
   /** Eventos de acción (`POST /`) sin la marca de tiempo. */
   actions: () => Array<Record<string, unknown>>
   close: () => Promise<void>
@@ -126,6 +128,7 @@ export async function startSideChannel(opts: SideChannelOptions = {}): Promise<S
         res.end(JSON.stringify(v))
       }
       if (opts.down) return json(500, { error: 'down' })
+      if (u.pathname === '/' && req.method === 'POST') await side.beforeEventReply?.(body as Record<string, unknown>)
       switch (u.pathname) {
         case '/state':
           return json(200, { stopped: opts.stopped?.() ?? false })
@@ -166,7 +169,7 @@ export async function startSideChannel(opts: SideChannelOptions = {}): Promise<S
   })
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
   const port = (server.address() as AddressInfo).port
-  return {
+  const side: SideChannel = {
     url: `http://127.0.0.1:${port}`,
     requests,
     actions: () =>
@@ -179,6 +182,7 @@ export async function startSideChannel(opts: SideChannelOptions = {}): Promise<S
         }),
     close: () => new Promise<void>((r) => server.close(() => r()))
   }
+  return side
 }
 
 // ───────────────────────────── el MCP como proceso ─────────────────────────────

@@ -8,7 +8,7 @@
 import { t } from '@shared/i18n'
 import { BrowserWindow, Notification, app, clipboard, dialog, nativeImage, screen, shell } from 'electron'
 import { APP_ID, DISPLAY_NAME } from '@shared/brand'
-import type { AccessRequest } from '@shared/ipc-tasks'
+import type { AccessRequest, TasksEventContract, TasksRequest } from '@shared/ipc-tasks'
 import { ControlChatWindow } from '../computer/chat-window'
 import { exeKey, aumidKey } from '../computer/policy/app-key'
 import { emitTo } from './event-bus'
@@ -165,54 +165,74 @@ export function wireComputer(parts: ComputerParts, deps: ComputerWiringDeps): { 
   // el servidor si no responde), sin depender de la vista que muestre el renderer.
   computer.abortSessions = () => abortFullAccessSessions(tasks.fullAccessConnections(), (srv) => tasks.stop(srv.folder, true))
   const chat = new ControlChatWindow(getWindow, screen, (win, id) => emitTo(win, 'app:openTarget', { mode: 'tasks', id }))
-  const accesses = new Map<string, AccessRequest>()
-  let controlEntered = false
-  let hiddenThisSession = false
-  let sessionWanted: { label?: string; sessionId?: string } | null = null
-  const finishControl = (): void => {
-    sessionWanted = null
-    controlEntered = false
-    hiddenThisSession = false
-    chat.finish()
+  type Session = TasksRequest<'computer:session'>
+  type Waiting = { sessionId?: string; access?: AccessRequest }
+  let sessionWanted: Session | null = null
+  let acting: { sessionId?: string } | null = null
+  const accesses = new Map<string, Waiting>()
+  const prompts = new Map<string, Waiting>()
+  let displayed: Waiting | undefined
+  let status: TasksEventContract['computer:chatStatus'] | undefined
+
+  const syncStatus = (): void => {
+    const state = displayed ? 'waiting' : acting ? 'active' : 'idle'
+    const sessionId = displayed ? displayed.sessionId : acting?.sessionId
+    if (status?.state === state && status.sessionId === sessionId) return
+    status = sessionId ? { state, sessionId } : { state }
+    send('computer:chatStatus', status)
+  }
+
+  const includesSession = (turn: Session, id?: string): boolean => turn.sessionId === id || (!!id && !!turn.sessionIds?.includes(id))
+  // Una acción sin id solo se puede atribuir si no hay varias tareas en curso. La preferencia
+  // global de Control total no sustituye a la concesión individual de un chat aislado.
+  const controlFor = (id?: string): { sessionId?: string } | null => {
+    const turn = sessionWanted
+    if (!turn || (!id && (turn.sessionIds?.length ?? 0) > 1)) return null
+    const sessionId = id ?? turn.sessionId
+    if (!includesSession(turn, sessionId) || (!turn.isolated && !computer.isPlanApproved(sessionId))) return null
+    return computer.isForeground(sessionId, turn.isolated) ? { sessionId } : null
+  }
+  const toDip = (point: Electron.Point): Electron.Point => {
+    const pt = { x: Math.round(point.x), y: Math.round(point.y) }
+    return computer.ownConsent ? screen.screenToDipPoint(pt) : pt
   }
   screen.on('display-added', chat.displaysChanged)
   screen.on('display-removed', chat.displaysChanged)
   screen.on('display-metrics-changed', chat.displaysChanged)
 
-  tasks.on('server', (info) => {
-    if (info.fullAccess && (info.state === 'stopped' || info.state === 'error')) {
-      overlay.serverGone()
-      finishControl()
-    }
+  computer.on('preparePoint', (point, sessionId, from) => {
+    const owner = controlFor(sessionId)
+    if (owner) chat.action(toDip(point), undefined, false, owner.sessionId, from && toDip(from))
   })
-  computer.on('action', (ev, displayId) => {
+  computer.on('action', (ev, displayId, sessionId) => {
+    // Un helper que se está cerrando aún puede notificar acciones después de Detener.
+    if (computer.isStopped()) return
+    const owner = controlFor(sessionId)
+    const passive = ev.auto === true || ev.phase === 'end'
     // Primera acción real sobre la pantalla: recién ahora aparecen el borde, la píldora y se aparta la ventana. Las capturas
     // automáticas (`auto`) no cuentan: las hace la app sola al aprobar el plan, sin que el agente toque nada.
-    if (!ev.auto && controlEntered && !hiddenThisSession && sessionWanted) {
-      hiddenThisSession = true
-      overlay.setSession(true, sessionWanted.label)
+    if (owner && !passive && (!acting || acting.sessionId !== owner.sessionId)) {
+      const first = !acting
+      acting = owner
+      overlay.setSession(true, sessionWanted?.sessionId === owner.sessionId ? sessionWanted?.label : undefined)
+      syncStatus()
       // Lote C: "Ocultar las demás apps" solo en modo "Control de la pantalla" (en segundo plano no se oculta ni se
       // minimiza nada; ver B.7 del plan) y, como la ventana, solo cuando el agente actúa de verdad sobre la pantalla:
       // una tarea de documentos o de navegador no deja el escritorio en negro. El takeover (`request_full_control`) las
       // oculta aparte, en el listener de `computer.on('foreground', …)`.
       const prefs = computer.prefs.get()
-      if (prefs.mode === 'full' && prefs.hideOtherApps) void appVisibility.hide(keepVisibleBundleIds())
+      if (first && !sessionWanted?.isolated && prefs.mode === 'full' && prefs.hideOtherApps) void appVisibility.hide(keepVisibleBundleIds())
     }
-    if (controlEntered && sessionWanted && computer.isForeground(sessionWanted.sessionId)) {
-      const pt = ev.x !== undefined && ev.y !== undefined ? { x: Math.round(ev.x), y: Math.round(ev.y) } : undefined
-      const point = pt && computer.ownConsent ? screen.screenToDipPoint(pt) : pt
-      chat.action(point, displayId, ev.auto || ev.phase === 'end', sessionWanted.sessionId)
+    if (owner && acting && owner.sessionId === acting.sessionId) {
+      const point = ev.x !== undefined && ev.y !== undefined ? toDip({ x: ev.x, y: ev.y }) : undefined
+      const from = !passive && ev.fromX !== undefined && ev.fromY !== undefined ? toDip({ x: ev.fromX, y: ev.fromY }) : undefined
+      chat.action(point, displayId, passive, owner.sessionId, from)
     }
+    if (process.platform === 'win32' && ev.tool === 'screenshot') chat.capture(ev.phase === 'start')
     send('computer:action', ev)
     overlay.handleAction(ev)
   })
   computer.on('killState', (st) => send('computer:killState', st))
-  computer.on('stopped', (ev) => {
-    send('computer:stopped', ev)
-    overlay.stopped()
-    finishControl()
-    maybeUnhideApps()
-  })
   // Lote C: Teach mode (globo junto al elemento) y "Grabar una skill" (píldora arriba, bajo la de
   // control): la ventana `assist` los muestra; `computer:recordDone` además se difunde para que la
   // ventana principal pinte la tarjeta de revisión (`RecordSkill.tsx`, C5).
@@ -220,12 +240,6 @@ export function wireComputer(parts: ComputerParts, deps: ComputerWiringDeps): { 
   computer.on('teachClear', () => assist.clearTeach())
   recorder.on('state', (st) => assist.showRecording(st))
   recorder.on('done', (rec) => send('computer:recordDone', rec))
-  // Un takeover aprobado (`request_full_control`) pone a esa sesión al mando del ratón y el
-  // teclado en segundo plano: si "Ocultar las demás apps" está activo, se ocultan igual que en
-  // Control total (B.7 del plan).
-  computer.on('foreground', () => {
-    if (computer.prefs.get().hideOtherApps) void appVisibility.hide(keepVisibleBundleIds())
-  })
   // Tarjeta "¿Permitir que el agente use X?" (herramienta MCP request_access): se difunde a todas
   // las ventanas y a la píldora (que la muestra solo si la app no está al frente, ver overlay.ts);
   // `computer:respondAccess` la resuelve. Además, notificación nativa con acción "Revisar" (si el
@@ -249,18 +263,41 @@ export function wireComputer(parts: ComputerParts, deps: ComputerWiringDeps): { 
     w.on('show', sync)
     w.on('hide', sync)
   }
-  const presentAccess = (req: AccessRequest): void => {
-    const sessionId = req.sessionId ?? sessionWanted?.sessionId
-    chat.prompt('access:' + req.id, sessionId)
-
-    send('computer:accessRequest', req)
-    followMainFocus()
-    // La píldora no pinta iconos: no se le mandan (no infla el evento).
-    overlay.showAccessRequest({ ...req, apps: req.apps.map(({ icon: _icon, ...rest }) => (void _icon, rest)) }, !mainIsFront())
+  // La tarjeta de acceso es única en el renderer y en la píldora. Una pregunta de otra
+  // tarea queda en espera hasta que se cierre esa tarjeta. Las tres superficies siguen
+  // siempre la misma selección, también al pulsar una notificación anterior.
+  const showPending = ({ reset = false, focus = false } = {}): void => {
+    const access = Array.from(accesses.values()).at(-1)
+    const next =
+      access ?? Array.from(prompts.values()).findLast((p) => !sessionWanted?.isolated || computer.isForeground(p.sessionId, true))
+    if (displayed === next && !reset) return
+    if (!access) {
+      // Al cerrar una tarjeta puede quedar una pregunta en el chat. Mantener la pausa sin interrupción.
+      overlay.setPromptWaiting(!!next)
+      if (displayed?.access) overlay.clearAccessRequest()
+    }
+    displayed = next
+    if (next) chat.prompt('waiting', next.sessionId, focus)
+    else chat.answered('waiting')
+    syncStatus()
+    const req = access?.access
+    if (req) {
+      send('computer:accessRequest', req)
+      followMainFocus()
+      // La píldora no pinta iconos: no se le mandan (no infla el evento).
+      overlay.showAccessRequest({ ...req, apps: req.apps.map(({ icon: _icon, ...rest }) => (void _icon, rest)) }, !mainIsFront())
+      overlay.setPromptWaiting(false)
+    }
   }
+  computer.on('foreground', () => {
+    if (computer.prefs.get().hideOtherApps) void appVisibility.hide(keepVisibleBundleIds())
+    // Una pregunta pudo llegar antes de que la persona concediera el control de una app.
+    showPending()
+  })
   computer.on('requestAccess', (req) => {
-    accesses.set(req.id, req)
-    presentAccess(req)
+    const item = { sessionId: req.sessionId, access: req }
+    accesses.set(req.id, item)
+    showPending()
     if (!approvalNotificationsEnabled()) return
     try {
       const n = new Notification({
@@ -270,7 +307,12 @@ export function wireComputer(parts: ComputerParts, deps: ComputerWiringDeps): { 
         actions: process.platform === 'darwin' ? [{ type: 'button', text: t('merr.notif.review') }] : undefined
       })
       const review = (): void => {
-        if (accesses.has(req.id)) chat.open(req.sessionId ?? sessionWanted?.sessionId)
+        if (accesses.get(req.id) !== item) return
+        if (displayed !== item) {
+          accesses.delete(req.id)
+          accesses.set(req.id, item)
+          showPending({ focus: true })
+        } else chat.open(item.sessionId)
       }
       n.on('click', review)
       n.on('action', review)
@@ -282,15 +324,10 @@ export function wireComputer(parts: ComputerParts, deps: ComputerWiringDeps): { 
   // Resuelta (desde la ventana, la píldora o Detener): la píldora la cierra y las ventanas también
   // (si se respondió desde la píldora, la tarjeta de la ventana principal queda obsoleta).
   computer.on('requestAccessResolved', ({ id }) => {
-    const displayed = Array.from(accesses.keys()).at(-1) === id
-    accesses.delete(id)
-    chat.answered('access:' + id)
+    if (!accesses.delete(id)) return
     send('computer:accessResolved', { id })
-    if (displayed) {
-      overlay.clearAccessRequest()
-      const next = Array.from(accesses.values()).at(-1)
-      if (next) presentAccess(next)
-    }
+    // Detener resuelve todas juntas. No volver a abrir la anterior mientras se cancelan.
+    if (!computer.isStopped()) showPending()
   })
   // Aprobación del plan por sesión (aprobado / revocado): el renderer pinta "Plan aprobado · Revocar".
   computer.on('planState', (st) => send('computer:planState', st))
@@ -352,39 +389,55 @@ export function wireComputer(parts: ComputerParts, deps: ComputerWiringDeps): { 
   })
   handle('computer:resume', () => computer.resume())
   handle('computer:state', () => computer.state())
-  // La aprobación se conserva por sesión hasta revocar, detener o archivar la tarea.
-  // La ventana principal solo se aparta cuando el agente usa de verdad el ratón/teclado/pantalla (primera acción del
-  // Control del Mac), no al aprobar el plan: una tarea que solo navega o trabaja con archivos la deja a la vista, y el
-  // navegador del agente se muestra en el panel de al lado en vez de abrirse como ventana aparte.
-  const enterControlMode = (): void => {
-    if (!sessionWanted) return
-    controlEntered = true
+  // El renderer sigue una conexión. El monitor puede apagar cualquier otro servidor
+  // por inactividad, incluso el de otro modo de la misma carpeta.
+  const updateSession = (next: Session | null, reason: 'turn' | 'server' | 'stop' = 'turn'): void => {
+    const old = sessionWanted
+    sessionWanted = next
+    const changed = !!old && !!next && (old.folder !== next.folder || !!old.isolated !== !!next.isolated)
+    for (const [key, p] of prompts) {
+      if (!next || changed || !includesSession(next, p.sessionId)) prompts.delete(key)
+    }
+    if (reason !== 'turn') {
+      for (const [id, req] of accesses) {
+        if (reason === 'server' && (!old || !includesSession(old, req.sessionId))) continue
+        accesses.delete(id)
+        send('computer:accessResolved', { id })
+      }
+      // También pueden quedar tarjetas preparando sus iconos que todavía no vimos.
+      // Al detener el control, el propio servicio ya ha cancelado todas las esperas.
+      if (reason === 'server' && old) {
+        const ids = new Set(old.sessionIds)
+        if (old.sessionId) ids.add(old.sessionId)
+        for (const id of ids) computer.cancelPendingAccess(id)
+      }
+    }
+    const reset = !next || changed || (!!old && !includesSession(next, acting?.sessionId ?? old.sessionId))
+    if (reset) {
+      if (reason === 'turn') overlay.setSession(false)
+      acting = null
+      chat.finish()
+      maybeUnhideApps()
+    }
+    showPending({ reset })
   }
-  computer.on('planApproved', (ev) => {
-    // Entra en modo control si la aprobación es de la tarea ocupada (o no se puede saber de cuál es).
-    if (!sessionWanted) return
-    if (!ev.sessionId || !sessionWanted.sessionId || ev.sessionId === sessionWanted.sessionId) enterControlMode()
+  tasks.on('server', (info) => {
+    if (info.state !== 'stopped' && info.state !== 'error') return
+    if (!sessionWanted || info.folder !== sessionWanted.folder) return
+    const isolated = !info.fullAccess
+    if (isolated !== !!sessionWanted.isolated) return
+    overlay.serverGone()
+    updateSession(null, 'server')
+  })
+  computer.on('stopped', (ev) => {
+    send('computer:stopped', ev)
+    overlay.stopped()
+    updateSession(null, 'stop')
   })
   handle('computer:session', (req) => {
-    const active = req?.active === true
-    if (active) {
-      if (sessionWanted && sessionWanted.sessionId !== req.sessionId) {
-        overlay.setSession(false)
-        finishControl()
-      }
-      sessionWanted = {
-        label: typeof req?.label === 'string' ? req.label : undefined,
-        sessionId: typeof req?.sessionId === 'string' ? req.sessionId : undefined
-      }
-      if (computer.isPlanApproved(sessionWanted.sessionId)) enterControlMode()
-    } else {
-      overlay.setSession(false)
-      finishControl()
-      maybeUnhideApps()
-      // Ya NO se revoca la aprobación: un seguimiento en la misma tarea no vuelve a pedir el plan.
-      // Solo se apaga el respaldo global (modo legado, si falló la inyección de la sesión).
-      computer.endLegacyPlan()
-    }
+    updateSession(req.active ? req : null)
+    // La aprobación del plan dura toda la tarea. Solo se apaga el respaldo global.
+    if (!req.active) computer.endLegacyPlan()
   })
   handle('computer:revokePlan', ({ sessionId }) => {
     computer.revokePlan(sessionId)
@@ -412,20 +465,23 @@ export function wireComputer(parts: ComputerParts, deps: ComputerWiringDeps): { 
   handle('computer:respondAccess', ({ id, decisions, feedback, approvePlan, cancel, scope, alsoBlock }) => {
     computer.resolveAccessRequest(id, decisions, { feedback, approvePlan, cancel, scope, alsoBlock })
   })
-  // Solo las tareas que controlan la pantalla traen preguntas y permisos al frente.
+  // La raíz debe seguir ocupada en la conexión actual. Una petición aislada espera
+  // además su propia concesión de pantalla antes de abrir la conversación.
   handle('computer:promptVisible', ({ visible, sessionId }) => {
-    const key = 'prompt:' + (sessionId ?? '')
-    if (!visible) {
-      chat.answered(key)
-      return
+    const key = sessionId ?? ''
+    if (visible) {
+      if (!sessionWanted || (!sessionId && (sessionWanted.sessionIds?.length ?? 0) > 1)) return
+      const owner = sessionId ?? sessionWanted.sessionId
+      if (!includesSession(sessionWanted, owner)) return
+      prompts.delete(key)
+      prompts.set(key, { sessionId: owner })
+    } else {
+      prompts.delete(key)
     }
-    const active = sessionWanted && (!sessionId || sessionId === sessionWanted.sessionId)
-    if (!active && !(sessionId && computer.isForeground(sessionId, true))) return
-    chat.prompt(key, sessionId ?? sessionWanted?.sessionId)
+    showPending()
   })
   handle('computer:showMainWindow', () => {
-    const pending = Array.from(accesses.values()).at(-1)
-    chat.open(pending?.sessionId ?? sessionWanted?.sessionId)
+    chat.open(displayed ? displayed.sessionId : (acting?.sessionId ?? sessionWanted?.sessionId))
   })
 
   // ── Lote C: preferencias, Teach mode y grabar una skill ──
@@ -460,6 +516,7 @@ export function wireComputer(parts: ComputerParts, deps: ComputerWiringDeps): { 
       screen.removeListener('display-removed', chat.displaysChanged)
       screen.removeListener('display-metrics-changed', chat.displaysChanged)
       accesses.clear()
+      prompts.clear()
       overlay.dispose()
       recorder.dispose()
       assist.dispose()

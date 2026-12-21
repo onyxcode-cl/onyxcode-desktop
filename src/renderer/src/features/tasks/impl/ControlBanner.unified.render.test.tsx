@@ -25,6 +25,18 @@ const html = (): string => renderToStaticMarkup(<ControlBanner />)
 const isolated = { conn: { fullAccess: false }, folder: '/x/Chats/a', controlStoppedAt: 123 }
 
 describe('ControlBanner en el chat aislado', () => {
+  it('el chat acoplado avisa del control, de la pregunta y del fin incluso si llega una acción antigua', () => {
+    const base = { ...isolated, controlStoppedAt: null, lastAction: { at: Date.now(), tool: 'screenshot' } }
+    o.patch = { ...base, chatStatus: { state: 'active' } }
+    expect(html()).toContain('Lazunox está controlando tu equipo')
+    expect(html()).toContain('Captura de pantalla')
+    o.patch = { ...base, chatStatus: { state: 'waiting' } }
+    expect(html()).toContain('Lazunox necesita tu respuesta')
+    expect(html()).toContain('Detener')
+    o.patch = { ...base, conn: { fullAccess: true }, chatStatus: { state: 'idle' } }
+    expect(html()).not.toContain('está controlando')
+  })
+
   it('con la bandera y control detenido: «Reanudar control» y el texto de parada', () => {
     o.unified = true
     o.patch = isolated

@@ -60,3 +60,49 @@
 :root[data-shell='desktop'][data-platform='win32'] .chat-home > .drag {
   min-height: var(--controls-band, 0px);
 }
+
+/* La ventana principal admite este ancho mientras acompaña al control de pantalla.
+   No desmontar el hilo, su borrador ni la consulta lateral durante el cambio de tamaño. */
+:root[data-shell='desktop'] [data-task-approvals] {
+  display: contents;
+}
+
+@media (max-width: 720px) {
+  :root[data-shell='desktop'] [data-app-root]:has([data-control-chat]) [data-sidebar],
+  :root[data-shell='desktop'] [data-control-chat] > aside,
+  :root[data-shell='desktop'] [data-control-chat] [data-task-title] > :not([data-conversation-title]) {
+    display: none;
+  }
+
+  :root[data-shell='desktop'] [data-control-chat] [data-task-title] {
+    -webkit-app-region: drag;
+    min-height: max(var(--controls-band, 0px), var(--mac-controls-height, 0px), 44px);
+    padding-inline: calc(var(--mac-controls-width, 0px) + 16px) calc(var(--controls-inset, 0px) + 16px);
+  }
+
+  :root[data-shell='desktop'] [data-control-chat] [id^='perm-title-'] {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  :root[data-shell='desktop'] [data-control-chat] [data-task-approvals]:not(:empty) {
+    display: block;
+    flex: 0 1 auto;
+    max-height: 44vh;
+    overflow: auto;
+    overscroll-behavior: contain;
+    padding-block: 4px;
+  }
+
+  :root[data-shell='desktop'] [data-control-chat] [data-task-approvals] > div,
+  :root[data-shell='desktop'] [data-control-chat] [data-effort-scope] {
+    padding-inline: 12px;
+  }
+
+  :root[data-shell='desktop'] [data-control-chat] [data-task-approvals] button {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    height: auto;
+    min-height: 30px;
+  }
+}

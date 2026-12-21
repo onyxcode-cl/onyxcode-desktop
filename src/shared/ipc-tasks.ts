@@ -413,11 +413,13 @@ export type ComputerOverlayMessage =
       /** true si x/y son la posición del cursor (acciones sin coordenadas: teclear, teclas…). */
       atCursor?: boolean
     }
-  | { type: 'show'; label?: string }
+  | { type: 'show'; label?: string; promptWaiting?: boolean }
   | { type: 'hide' }
   | { type: 'stopped' }
-  /** Sesión pausada: esperando que el usuario responda una tarjeta `request_access` (sin límite de tiempo). */
-  | { type: 'waiting'; request: AccessRequest }
+  /** Pregunta o permiso del motor que se responde en el chat, sin tarjeta de acceso. */
+  | { type: 'promptWaiting'; waiting: boolean }
+  /** Pausa por `request_access`. Con `collapsed`, la tarjeta se responde en el chat y la barra sigue indicando la espera. */
+  | { type: 'waiting'; request: AccessRequest; collapsed?: boolean }
   /** Se resolvió (o se canceló) la tarjeta pendiente: la píldora vuelve al estado normal. */
   | { type: 'waitingCleared' }
 
@@ -1334,7 +1336,10 @@ export interface TasksInvokeContract {
    * `label` = texto opcional para la píldora. `sessionId` = sesión (tarea raíz) de OpenCode ocupada,
    * para relacionar la aprobación del plan con la tarea.
    */
-  'computer:session': { req: { active: boolean; label?: string; sessionId?: string }; res: void }
+  'computer:session': {
+    req: { active: boolean; label?: string; sessionId?: string; folder?: string; isolated?: boolean; sessionIds?: string[] }
+    res: void
+  }
   /** Lista de apps concedidas (con nivel) y denegadas, para la pantalla de permisos. */
   'computer:grants': { req: void; res: GrantsSnapshot }
   /** Concede (o cambia el nivel de) una app manualmente desde Ajustes. */
@@ -1566,6 +1571,8 @@ export interface TasksEventContract {
   'routines:run': RoutineRunRecord
   'routines:inbox': RoutineInboxItem[]
   'computer:action': ComputerActionEvent
+  /** Estado del acompañamiento local. No concede permisos ni llega al teléfono. */
+  'computer:chatStatus': { state: 'active' | 'waiting' | 'idle'; sessionId?: string }
   /** Tarjeta de aprobación de un comando de `equipo` (fuera del aislamiento), pedida por main. */
   'tasks:hostExec:approval': HostExecApprovalRequest
   /** La tarjeta de `equipo` con ese id ya se resolvió (respuesta, tiempo agotado o tarea terminada). */
@@ -1796,6 +1803,7 @@ export const TASKS_EVENT_CHANNELS = [
   'routines:run',
   'routines:inbox',
   'computer:action',
+  'computer:chatStatus',
   'computer:stopped',
   'computer:killState',
   'computer:overlay',

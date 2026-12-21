@@ -16,6 +16,13 @@ describe('TaskConversation (render estático)', () => {
   it('conversación completa', () => {
     expect(stripDesk(renderToStaticMarkup(<TaskConversation entries={allEntries} busy={false} permissions={[]} />))).toMatchSnapshot()
   })
+  it('mientras espera una respuesta mantiene la pregunta y no muestra «Pensando»', () => {
+    const html = renderToStaticMarkup(
+      <TaskConversation entries={[userWithFile]} busy waitingForReply permissions={[]} footer={<p>Pregunta pendiente</p>} />
+    )
+    expect(html).toContain('Pregunta pendiente')
+    expect(html).not.toContain('working-card')
+  })
   it('ocupado con error y footer', () => {
     const html = renderToStaticMarkup(
       <TaskConversation entries={[userWithFile, assistantFull]} busy error="Fallo" permissions={[]} footer={<p>pie</p>} taskId="t1" />

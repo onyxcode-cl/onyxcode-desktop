@@ -700,6 +700,40 @@ describe.skipIf(!posixOnly)('aviso de ventana tapada en app_screenshot', () => {
 })
 
 describe.skipIf(!posixOnly)('elementos numerados atados a una captura (macOS)', () => {
+  it.each(['left_click', 'mouse_move', 'scroll', 'drag'])(
+    '%s en modo de apps prepara el chat una sola vez antes de comprobar la ventana bajo el punto',
+    async (tool) => {
+      const { mcp, side, done } = await bootMac({ elements: [EL], env: { COMPUTER_MAX_LONG_SIDE: '800' } })
+      try {
+        const { id } = await shot(mcp)
+        const before = mcp.calls().length
+        const checks = () =>
+          mcp
+            .calls()
+            .slice(before)
+            .filter((c) => c.cmd === 'app-at')
+        const checkedAtPreparation: number[] = []
+        side.beforeEventReply = (ev) => {
+          if (ev.preparePoint === true) checkedAtPreparation.push(checks().length)
+        }
+        const args =
+          tool === 'drag'
+            ? { start_x: 200, start_y: 60, end_x: 400, end_y: 300 }
+            : tool === 'scroll'
+              ? { x: 400, y: 300, direction: 'down' }
+              : { element: 1, capture: id }
+        const r = await mcp.call(tool, { ...args, lazunox_session: SES }, HDRS)
+        expect(r.isError, textOf(r)).toBeFalsy()
+        expect(checkedAtPreparation).toEqual([0])
+        expect(checks()[0]?.args).toEqual(tool === 'drag' ? ['-1400', '130'] : ['-1300', '250'])
+        const from = tool === 'drag' ? { fromX: -1400, fromY: 130 } : {}
+        expect(side.actions().filter((ev) => ev.preparePoint)).toEqual([{ preparePoint: true, sessionId: SES, x: -1300, y: 250, ...from }])
+      } finally {
+        await done()
+      }
+    }
+  )
+
   it('la captura trae «Captura #N» y fichas con el punto en px de la imagen; lo que cae fuera del marco no sale', async () => {
     const { mcp, done } = await bootMac({ elements: [EL2, EL, EL_OUT], env: { COMPUTER_MAX_LONG_SIDE: '800' } })
     try {

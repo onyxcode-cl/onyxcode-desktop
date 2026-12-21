@@ -7,12 +7,19 @@ import type { TasksHandler } from './tasks-handle'
 import { ControlChatWindow } from '../computer/chat-window'
 import { wireComputer, type ComputerParts, type ComputerWiringDeps } from './tasks-computer-wiring'
 
+const notices = vi.hoisted(() => [] as EventEmitter[])
+
 vi.mock('electron', async () => {
   const { EventEmitter } = await import('node:events')
   const area = { x: 0, y: 0, width: 1920, height: 1080 }
   const display = { id: 12, bounds: area, workArea: area }
   return {
     BrowserWindow: class {},
+    Notification: class extends EventEmitter {
+      show(): void {
+        notices.push(this)
+      }
+    },
     screen: Object.assign(new EventEmitter(), {
       getAllDisplays: () => [display],
       getDisplayNearestPoint: () => display,
@@ -27,7 +34,7 @@ vi.mock('../computer/overlay', () => ({ ComputerOverlay: class {} }))
 vi.mock('../computer/assist-window', () => ({ AssistWindow: class {} }))
 vi.mock('../computer/recorder', () => ({ SkillRecorder: class {} }))
 vi.mock('../tasks/auto-approver', () => ({ getAutoApprover: () => null }))
-vi.mock('../extras/prefs', () => ({ extrasPrefs: { get: () => ({ notificationsEnabled: false }) } }))
+vi.mock('../extras/prefs', () => ({ extrasPrefs: { get: () => ({ notificationsEnabled: true }) } }))
 
 function setup() {
   const tasks = new EventEmitter()
@@ -35,14 +42,17 @@ function setup() {
   const computer = Object.assign(new EventEmitter(), {
     init: vi.fn(),
     dispose: vi.fn(),
+    isStopped: vi.fn(() => false),
+    cancelPendingAccess: vi.fn(),
     ownConsent: false,
     prefs: { get: () => ({ mode: 'full', hideOtherApps: false }) },
-    isPlanApproved: vi.fn(() => false),
+    isPlanApproved: vi.fn((_sessionId?: string) => false),
     isForeground: vi.fn((id?: string, isolated = false) => !isolated || (!!id && scoped.has(id))),
     endLegacyPlan: vi.fn()
   })
   const overlay = {
     setSession: vi.fn(),
+    setPromptWaiting: vi.fn(),
     handleAction: vi.fn(),
     showAccessRequest: vi.fn(),
     clearAccessRequest: vi.fn(),
@@ -50,21 +60,35 @@ function setup() {
     serverGone: vi.fn(),
     dispose: vi.fn()
   }
-  let minimized = false
+  const original = { x: 100, y: 100, width: 1000, height: 700 }
+  let bounds = original
+  let minimum = [700, 450]
+  let onTop = false
   const win = Object.assign(new EventEmitter(), {
     webContents: { send: vi.fn() },
     isDestroyed: () => false,
     isVisible: () => true,
     isFocused: () => false,
-    isMinimized: () => minimized,
-    getBounds: () => ({ x: 100, y: 100, width: 1000, height: 700 }),
-    getMinimumSize: () => [700, 450],
-    minimize: () => {
-      minimized = true
+    isMinimized: () => false,
+    isMaximized: () => false,
+    isFullScreen: () => false,
+    isAlwaysOnTop: () => onTop,
+    isContentProtected: () => false,
+    setContentProtection: vi.fn(),
+    getBounds: () => bounds,
+    getNormalBounds: () => bounds,
+    getMinimumSize: () => minimum,
+    setBounds: (next: Electron.Rectangle) => {
+      bounds = next
     },
-    restore: () => {
-      minimized = false
+    setMinimumSize: (w: number, h: number) => {
+      minimum = [w, h]
     },
+    setAlwaysOnTop: (value: boolean) => {
+      onTop = value
+    },
+    minimize: vi.fn(),
+    restore: vi.fn(),
     showInactive: vi.fn(),
     moveTop: vi.fn(),
     show: vi.fn(),
@@ -87,11 +111,29 @@ function setup() {
   })
   const invoke = <C extends TasksInvokeChannel>(ch: C, payload: TasksRequest<C>) =>
     (handlers.get(ch) as TasksHandler<C>)(payload, {} as IpcMainInvokeEvent)
-  const start = (sessionId = 'raiz') => invoke('computer:session', { active: true, label: 'Informe', sessionId })
+  const start = (sessionId = 'raiz', sessionIds = [sessionId], isolated = false) =>
+    invoke('computer:session', { active: true, label: 'Informe', folder: '/actual', sessionId, sessionIds, isolated })
   const prompt = (sessionId?: string, visible = true) => invoke('computer:promptVisible', { visible, sessionId })
-  const click = () => computer.emit('action', { tool: 'click', x: 40.2, y: 80.1, phase: 'start', at: 42 })
+  const click = (sessionId?: string) =>
+    computer.emit('action', { tool: 'click', x: 40.2, y: 80.1, phase: 'start', at: 42 }, undefined, sessionId)
   const targets = () => win.webContents.send.mock.calls.filter(([ch]) => ch === 'app:openTarget').map(([, payload]) => payload)
-  return { tasks, computer, overlay, win, scoped, send, invoke, start, prompt, click, targets, dispose: binding.dispose }
+  const statuses = () => send.mock.calls.filter(([ch]) => ch === 'computer:chatStatus').map(([, payload]) => payload)
+  return {
+    tasks,
+    computer,
+    overlay,
+    win,
+    original,
+    scoped,
+    send,
+    invoke,
+    start,
+    prompt,
+    click,
+    targets,
+    statuses,
+    dispose: binding.dispose
+  }
 }
 
 const access = (id: string, sessionId: string): AccessRequest => ({
@@ -103,6 +145,7 @@ const access = (id: string, sessionId: string): AccessRequest => ({
 describe('wireComputer y el chat de la tarea', () => {
   let ctx: ReturnType<typeof setup>
   beforeEach(() => {
+    notices.length = 0
     ctx = setup()
   })
   afterEach(() => {
@@ -127,33 +170,43 @@ describe('wireComputer y el chat de la tarea', () => {
   })
 
   it('la preferencia global de Control total no basta para abrir el chat de una sesión aislada', () => {
-    const { prompt, scoped, targets } = ctx
+    const { prompt, scoped, targets, start, computer, click, statuses } = ctx
+    start('aislada', ['aislada'], true)
     prompt('aislada')
+    click('aislada')
+    expect(targets()).toEqual([])
     scoped.add('aislada')
     prompt('otra')
-    prompt('aislada')
+    computer.emit('foreground', { sessionId: 'aislada' })
     expect(targets()).toEqual([{ mode: 'tasks', id: 'aislada' }])
+    expect(statuses()).toEqual([{ state: 'waiting', sessionId: 'aislada' }])
+    prompt('aislada', false)
+    click('aislada')
+    expect(statuses().at(-1)).toEqual({ state: 'active', sessionId: 'aislada' })
   })
 
   it('ignora el plan de otra tarea y las capturas automáticas y no hereda el control al cambiar de sesión', () => {
     const { start, computer, click, win, overlay, prompt, targets } = ctx
     start()
-    computer.emit('planApproved', { sessionId: 'otra' })
+    computer.isPlanApproved.mockImplementation((id) => id === 'otra')
     click()
-    expect(win.isMinimized()).toBe(false)
-    computer.emit('planApproved', { sessionId: 'raiz' })
+    expect(win.isAlwaysOnTop()).toBe(false)
+    computer.isPlanApproved.mockImplementation((id) => id === 'raiz')
     computer.emit('action', { tool: 'screenshot', auto: true, at: 1 }, 12)
     expect(overlay.setSession).not.toHaveBeenCalled()
-    expect(win.isMinimized()).toBe(false)
+    expect(win.isAlwaysOnTop()).toBe(false)
     click()
     expect(overlay.setSession).toHaveBeenCalledWith(true, 'Informe')
-    expect(win.isMinimized()).toBe(true)
+    expect(win.isAlwaysOnTop()).toBe(true)
     start('siguiente')
     click()
-    expect(win.isMinimized()).toBe(false)
+    expect(win.isAlwaysOnTop()).toBe(false)
     prompt('raiz')
     prompt()
-    expect(targets()).toEqual([{ mode: 'tasks', id: 'siguiente' }])
+    expect(targets()).toEqual([
+      { mode: 'tasks', id: 'raiz' },
+      { mode: 'tasks', id: 'siguiente' }
+    ])
   })
 
   it('deja el chat visible si la tarea solo está trabajando en segundo plano', () => {
@@ -162,10 +215,30 @@ describe('wireComputer y el chat de la tarea', () => {
     computer.isForeground.mockReturnValue(false)
     start()
     click()
-    expect(win.isMinimized()).toBe(false)
+    expect(win.isAlwaysOnTop()).toBe(false)
     computer.isForeground.mockReturnValue(true)
     click()
-    expect(win.isMinimized()).toBe(true)
+    expect(win.isAlwaysOnTop()).toBe(true)
+  })
+
+  it.each(['win32', 'darwin'])('protege la ventana solo durante la lectura del escritorio en Windows (%s)', (platform) => {
+    const { start, click, computer, win } = ctx
+    const original = process.platform
+    try {
+      Object.defineProperty(process, 'platform', { value: platform })
+      computer.ownConsent = platform === 'win32'
+      computer.isPlanApproved.mockReturnValue(true)
+      start()
+      click('raiz')
+      expect(win.isAlwaysOnTop()).toBe(true)
+      expect(win.setContentProtection).not.toHaveBeenCalled()
+      computer.emit('action', { tool: 'screenshot', phase: 'start', at: 7 }, 12, 'raiz')
+      expect(win.setContentProtection.mock.calls).toEqual(platform === 'win32' ? [[true]] : [])
+      computer.emit('action', { tool: 'screenshot', phase: 'end', at: 8 }, 12, 'raiz')
+      expect(win.setContentProtection.mock.calls).toEqual(platform === 'win32' ? [[true], [false]] : [])
+    } finally {
+      Object.defineProperty(process, 'platform', { value: original })
+    }
   })
 
   it('envía al chat el monitor de captura y convierte los puntos de Windows sin alterar los eventos públicos', () => {
@@ -175,11 +248,54 @@ describe('wireComputer y el chat de la tarea', () => {
     computer.isPlanApproved.mockReturnValue(true)
     start()
     click()
-    expect(action).toHaveBeenCalledWith({ x: 20, y: 40 }, undefined, false, 'raiz')
+    expect(action).toHaveBeenCalledWith({ x: 20, y: 40 }, undefined, false, 'raiz', undefined)
+    computer.emit('preparePoint', { x: 100, y: 200 }, 'raiz', { x: 40, y: 80 })
+    expect(action).toHaveBeenLastCalledWith({ x: 50, y: 100 }, undefined, false, 'raiz', { x: 20, y: 40 })
     const shot = { tool: 'screenshot', phase: 'end', at: 7 }
     computer.emit('action', shot, 12)
-    expect(action).toHaveBeenLastCalledWith(undefined, 12, true, 'raiz')
+    expect(action).toHaveBeenLastCalledWith(undefined, 12, true, 'raiz', undefined)
     expect(send).toHaveBeenLastCalledWith('computer:action', shot)
+  })
+
+  it('prepara el punto en DIP antes del clic, sin simular una acción ni activar la píldora', () => {
+    const { computer, start, win, overlay, send, statuses, targets, invoke, original } = ctx
+    computer.ownConsent = true
+    computer.isPlanApproved.mockReturnValue(true)
+    start()
+    computer.emit('preparePoint', { x: 3600, y: 300 }, 'otra')
+    expect(win.getBounds()).toEqual(original)
+    computer.emit('preparePoint', { x: 3600, y: 300 }, 'raiz')
+    expect(win.getBounds().x).toBe(0)
+    expect(targets()).toEqual([{ mode: 'tasks', id: 'raiz' }])
+    expect(overlay.handleAction).not.toHaveBeenCalled()
+    expect(overlay.setSession).not.toHaveBeenCalled()
+    expect(statuses()).toEqual([])
+    expect(send).not.toHaveBeenCalled()
+    invoke('computer:session', { active: false })
+    expect(win.getBounds()).toEqual(original)
+  })
+
+  it('sigue al autor real entre dos tareas ocupadas y omite acciones ambiguas o tardías', () => {
+    const { start, click, computer, invoke, overlay, targets, statuses } = ctx
+    computer.isPlanApproved.mockReturnValue(true)
+    start('primera', ['primera', 'segunda'])
+    click()
+    click('ajena')
+    expect(targets()).toEqual([])
+    click('segunda')
+    expect(overlay.setSession).toHaveBeenLastCalledWith(true, undefined)
+    expect(statuses()).toEqual([{ state: 'active', sessionId: 'segunda' }])
+    invoke('computer:showMainWindow', undefined)
+    expect(targets().at(-1)).toEqual({ mode: 'tasks', id: 'segunda' })
+    click('primera')
+    computer.emit('action', { tool: 'screenshot', phase: 'end', at: 12 }, 12, 'segunda')
+    expect(targets().at(-1)).toEqual({ mode: 'tasks', id: 'primera' })
+    expect(statuses().at(-1)).toEqual({ state: 'active', sessionId: 'primera' })
+    start('segunda')
+    click('primera')
+    expect(statuses().at(-1)).toEqual({ state: 'idle' })
+    click('segunda')
+    expect(statuses().at(-1)).toEqual({ state: 'active', sessionId: 'segunda' })
   })
 
   it('con dos permisos, Ver chat sigue al visible y al responder vuelve al pendiente con su propio hilo', () => {
@@ -201,22 +317,82 @@ describe('wireComputer y el chat de la tarea', () => {
     expect(targets().at(-1)).toEqual({ mode: 'tasks', id: 'raiz' })
   })
 
-  it('Ver chat restaura la ventana de la tarea en curso y la mantiene visible al reanudar las acciones', () => {
-    const { start, computer, click, win, invoke, targets } = ctx
+  it.each(['click', 'action'])('revisar la notificación anterior (%s) recupera su tarjeta y la siguiente sigue pendiente', (event) => {
+    const { start, computer, send, overlay, invoke, targets, statuses } = ctx
+    start('primera', ['primera', 'segunda'])
+    const first = access('1', 'primera')
+    const second = access('2', 'segunda')
+    computer.emit('requestAccess', first)
+    computer.emit('requestAccess', second)
+    notices[0]!.emit(event)
+    expect(targets().at(-1)).toEqual({ mode: 'tasks', id: 'primera' })
+    expect(send).toHaveBeenLastCalledWith('computer:accessRequest', first)
+    expect(statuses().at(-1)).toEqual({ state: 'waiting', sessionId: 'primera' })
+    expect(overlay.showAccessRequest).toHaveBeenLastCalledWith(expect.objectContaining({ id: '1' }), true)
+    invoke('computer:showMainWindow', undefined)
+    expect(targets().at(-1)).toEqual({ mode: 'tasks', id: 'primera' })
+    computer.emit('requestAccessResolved', { id: '1' })
+    expect(send).toHaveBeenLastCalledWith('computer:accessRequest', second)
+    expect(targets().at(-1)).toEqual({ mode: 'tasks', id: 'segunda' })
+    const count = targets().length
+    notices[0]!.emit(event)
+    expect(targets()).toHaveLength(count)
+  })
+
+  it('Ver chat enfoca la tarea en curso y el panel acoplado se aparta del siguiente clic', () => {
+    const { start, computer, click, win, invoke, targets, statuses, original } = ctx
     computer.isPlanApproved.mockReturnValue(true)
     start()
     click()
-    expect(win.isMinimized()).toBe(true)
+    expect(win.minimize).not.toHaveBeenCalled()
+    expect(win.getBounds()).toEqual({ x: 1500, y: 0, width: 420, height: 1080 })
     invoke('computer:showMainWindow', undefined)
-    expect(win.isMinimized()).toBe(false)
     expect(win.focus).toHaveBeenCalledOnce()
-    expect(targets()).toEqual([{ mode: 'tasks', id: 'raiz' }])
+    expect(targets().at(-1)).toEqual({ mode: 'tasks', id: 'raiz' })
+    computer.emit('action', { tool: 'click', x: 1700, y: 500, phase: 'start', at: 43 })
+    expect(win.getBounds().x).toBe(0)
+    expect(statuses()).toEqual([{ state: 'active', sessionId: 'raiz' }])
+    invoke('computer:session', { active: false })
+    expect(win.getBounds()).toEqual(original)
+    expect(win.getMinimumSize()).toEqual([700, 450])
+    expect(win.isAlwaysOnTop()).toBe(false)
+    expect(statuses().at(-1)).toEqual({ state: 'idle' })
+  })
+
+  it('la barra sigue la espera del chat incluso al intercalar una tarjeta de acceso', () => {
+    const { start, computer, click, prompt, overlay } = ctx
+    computer.isPlanApproved.mockReturnValue(true)
+    start()
     click()
-    expect(win.isMinimized()).toBe(false)
+    prompt('raiz')
+    expect(overlay.setPromptWaiting).toHaveBeenLastCalledWith(true)
+    computer.emit('requestAccess', access('1', 'raiz'))
+    expect(overlay.setPromptWaiting).toHaveBeenLastCalledWith(false)
+    computer.emit('requestAccessResolved', { id: '1' })
+    expect(overlay.setPromptWaiting).toHaveBeenLastCalledWith(true)
+    prompt('raiz', false)
+    expect(overlay.setPromptWaiting).toHaveBeenLastCalledWith(false)
+    expect(overlay.setSession).toHaveBeenCalledOnce()
+  })
+
+  it('tras Detener ignora acciones tardías y acepta acciones de una nueva sesión al reanudar', () => {
+    const { start, computer, click, overlay } = ctx
+    computer.isPlanApproved.mockReturnValue(true)
+    start()
+    click()
+    computer.isStopped.mockReturnValue(true)
+    computer.emit('stopped', { at: 43 })
+    click()
+    computer.emit('action', { tool: 'click', phase: 'end', at: 44 })
+    expect(overlay.handleAction).toHaveBeenCalledOnce()
+    computer.isStopped.mockReturnValue(false)
+    start('siguiente')
+    click('siguiente')
+    expect(overlay.handleAction).toHaveBeenCalledTimes(2)
   })
 
   it('resolver la tarjeta anterior no cierra la vigente ni oculta una pregunta aún sin responder', () => {
-    const { start, computer, overlay, prompt, click, win } = ctx
+    const { start, computer, overlay, prompt, click, statuses } = ctx
     computer.isPlanApproved.mockReturnValue(true)
     start()
     prompt('raiz')
@@ -227,23 +403,113 @@ describe('wireComputer y el chat de la tarea', () => {
     computer.emit('requestAccessResolved', { id: '2' })
     expect(overlay.clearAccessRequest).toHaveBeenCalledOnce()
     click()
-    expect(win.isMinimized()).toBe(false)
+    expect(statuses()).toEqual([{ state: 'waiting', sessionId: 'raiz' }])
     prompt('raiz', false)
     click()
-    expect(win.isMinimized()).toBe(true)
+    expect(statuses().at(-1)).toEqual({ state: 'active', sessionId: 'raiz' })
   })
 
-  it.each(['detener', 'error', 'stopped'])('restaura el chat y descarta acciones y avisos tardíos tras %s', (reason) => {
-    const { start, computer, tasks, click, win, prompt, targets } = ctx
+  it('no mezcla una pregunta con los permisos de otra tarea y recupera cada conversación en orden', () => {
+    const { start, computer, click, prompt, targets, statuses, invoke } = ctx
+    computer.isPlanApproved.mockReturnValue(true)
+    start('primera', ['primera', 'segunda'])
+    click('primera')
+    computer.emit('requestAccess', access('1', 'segunda'))
+    prompt('primera')
+    invoke('computer:showMainWindow', undefined)
+    expect(targets().at(-1)).toEqual({ mode: 'tasks', id: 'segunda' })
+    computer.emit('requestAccessResolved', { id: '1' })
+    expect(targets().at(-1)).toEqual({ mode: 'tasks', id: 'primera' })
+    prompt('primera', false)
+    expect(statuses()).toEqual([
+      { state: 'active', sessionId: 'primera' },
+      { state: 'waiting', sessionId: 'segunda' },
+      { state: 'waiting', sessionId: 'primera' },
+      { state: 'active', sessionId: 'primera' }
+    ])
+  })
+
+  it.each(['error', 'stopped'])('ignora %s de otra carpeta o del otro modo de la misma carpeta', (reason) => {
+    const { start, computer, click, tasks, overlay, win, prompt, statuses } = ctx
     computer.isPlanApproved.mockReturnValue(true)
     start()
     click()
-    expect(win.isMinimized()).toBe(true)
+    tasks.emit('server', { folder: '/otra', fullAccess: true, state: reason })
+    tasks.emit('server', { folder: '/actual', fullAccess: false, state: reason })
+    expect(overlay.serverGone).not.toHaveBeenCalled()
+    expect(win.isAlwaysOnTop()).toBe(true)
+    prompt('raiz')
+    expect(statuses().at(-1)).toEqual({ state: 'waiting', sessionId: 'raiz' })
+  })
+
+  it('el cierre del servidor aislado solo retira sus tarjetas y evita reengancharse a ellas al reiniciar', () => {
+    const { start, computer, tasks, send, targets, statuses } = ctx
+    start('aislada', ['aislada'], true)
+    const other = access('1', 'otra')
+    computer.emit('requestAccess', other)
+    computer.emit('requestAccess', access('2', 'aislada'))
+    computer.emit('requestAccess', access('3', 'aislada'))
+    tasks.emit('server', { folder: '/actual', fullAccess: true, state: 'error' })
+    expect(computer.cancelPendingAccess).not.toHaveBeenCalled()
+    tasks.emit('server', { folder: '/actual', fullAccess: false, state: 'error' })
+    expect(computer.cancelPendingAccess).toHaveBeenCalledExactlyOnceWith('aislada')
+    expect(send).toHaveBeenLastCalledWith('computer:accessRequest', other)
+    expect(targets().at(-1)).toEqual({ mode: 'tasks', id: 'otra' })
+    expect(statuses().at(-1)).toEqual({ state: 'waiting', sessionId: 'otra' })
+    const count = targets().length
+    notices[1]!.emit('click')
+    notices[2]!.emit('click')
+    expect(targets()).toHaveLength(count)
+  })
+
+  it('al cerrar el servidor cancela también los permisos de sus tareas que todavía preparan los iconos', () => {
+    const { start, computer, tasks } = ctx
+    start('primera', ['primera', 'segunda'])
+    tasks.emit('server', { folder: '/actual', fullAccess: true, state: 'stopped' })
+    expect(computer.cancelPendingAccess.mock.calls).toEqual([['primera'], ['segunda']])
+  })
+
+  it('Detener no vuelve a abrir tarjetas al cancelar varias en un orden distinto al de la revisión', () => {
+    const { start, computer, targets, statuses } = ctx
+    start('primera', ['primera', 'segunda'])
+    computer.emit('requestAccess', access('1', 'primera'))
+    computer.emit('requestAccess', access('2', 'segunda'))
+    notices[0]!.emit('click')
+    const count = targets().length
+    computer.isStopped.mockReturnValue(true)
+    computer.emit('requestAccessResolved', { id: '1' })
+    computer.emit('requestAccessResolved', { id: '2' })
+    computer.emit('stopped', { at: 43 })
+    expect(targets()).toHaveLength(count)
+    expect(statuses().at(-1)).toEqual({ state: 'idle' })
+  })
+
+  it('una tarjeta sin identificador de tarea no se atribuye al primer chat ocupado', () => {
+    const { start, computer, targets, invoke, statuses } = ctx
+    start('primera', ['primera', 'segunda'])
+    computer.emit('requestAccess', { id: 'sin-origen', apps: [] })
+    invoke('computer:showMainWindow', undefined)
+    notices[0]!.emit('click')
+    expect(targets()).toEqual([])
+    expect(statuses()).toEqual([{ state: 'waiting' }])
+  })
+
+  it.each(['detener', 'error', 'stopped'])('restaura el chat y descarta acciones y avisos tardíos tras %s', (reason) => {
+    const { start, computer, tasks, click, win, prompt, targets, statuses, original } = ctx
+    computer.isPlanApproved.mockReturnValue(true)
+    start()
+    click()
+    expect(win.isAlwaysOnTop()).toBe(true)
+    computer.emit('requestAccess', access('1', 'raiz'))
+    const count = targets().length
     if (reason === 'detener') computer.emit('stopped', { at: 43 })
-    else tasks.emit('server', { fullAccess: true, state: reason })
+    else tasks.emit('server', { folder: '/actual', fullAccess: true, state: reason })
     click()
     prompt('raiz')
-    expect(win.isMinimized()).toBe(false)
-    expect(targets()).toEqual([])
+    notices[0]!.emit('click')
+    expect(win.getBounds()).toEqual(original)
+    expect(win.isAlwaysOnTop()).toBe(false)
+    expect(targets()).toHaveLength(count)
+    expect(statuses().at(-1)).toEqual({ state: 'idle' })
   })
 })

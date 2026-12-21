@@ -870,6 +870,7 @@
         "{\"cmd\":\"click\",\"args\":[\"105.42\",\"52.75\",\"left\",\"1\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}"
       ],
       "actions": [
+        "{\"preparePoint\":true,\"x\":105.42,\"y\":52.75}",
         "{\"tool\":\"left_click\",\"x\":105.42,\"y\":52.75,\"phase\":\"start\"}",
         "{\"tool\":\"left_click\",\"x\":105.42,\"y\":52.75,\"phase\":\"end\",\"ok\":true}"
       ],
@@ -895,6 +896,7 @@
         "{\"cmd\":\"click\",\"args\":[\"211.36\",\"316.53\",\"right\",\"1\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}"
       ],
       "actions": [
+        "{\"preparePoint\":true,\"x\":211.36,\"y\":316.53}",
         "{\"tool\":\"right_click\",\"x\":211.36,\"y\":316.53,\"phase\":\"start\"}",
         "{\"tool\":\"right_click\",\"x\":211.36,\"y\":316.53,\"phase\":\"end\",\"ok\":true}"
       ],
@@ -921,6 +923,7 @@
         "{\"cmd\":\"click\",\"args\":[\"10.54\",\"10.55\",\"left\",\"2\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}"
       ],
       "actions": [
+        "{\"preparePoint\":true,\"x\":10.54,\"y\":10.55}",
         "{\"tool\":\"double_click\",\"x\":10.54,\"y\":10.55,\"phase\":\"start\"}",
         "{\"tool\":\"double_click\",\"x\":10.54,\"y\":10.55,\"phase\":\"end\",\"ok\":true}"
       ],
@@ -946,6 +949,7 @@
         "{\"cmd\":\"move\",\"args\":[\"674.67\",\"422.04\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}"
       ],
       "actions": [
+        "{\"preparePoint\":true,\"x\":674.67,\"y\":422.04}",
         "{\"tool\":\"mouse_move\",\"x\":674.67,\"y\":422.04,\"phase\":\"start\"}",
         "{\"tool\":\"mouse_move\",\"x\":674.67,\"y\":422.04,\"phase\":\"end\",\"ok\":true}"
       ],
@@ -975,6 +979,7 @@
         "{\"cmd\":\"drag\",\"args\":[\"10.54\",\"21.1\",\"316.25\",\"422.04\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}"
       ],
       "actions": [
+        "{\"preparePoint\":true,\"x\":316.25,\"y\":422.04,\"fromX\":10.54,\"fromY\":21.1}",
         "{\"tool\":\"drag\",\"x\":316.25,\"y\":422.04,\"fromX\":10.54,\"fromY\":21.1,\"phase\":\"start\"}",
         "{\"tool\":\"drag\",\"x\":316.25,\"y\":422.04,\"fromX\":10.54,\"fromY\":21.1,\"phase\":\"end\",\"ok\":true}"
       ],
@@ -1007,6 +1012,7 @@
         "{\"cmd\":\"scroll\",\"args\":[\"527.09\",\"527.55\",\"0\",\"3\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}"
       ],
       "actions": [
+        "{\"preparePoint\":true,\"x\":527.09,\"y\":527.55}",
         "{\"tool\":\"scroll\",\"x\":527.09,\"y\":527.55,\"text\":\"down 3\",\"phase\":\"start\"}",
         "{\"tool\":\"scroll\",\"x\":527.09,\"y\":527.55,\"text\":\"down 3\",\"phase\":\"end\",\"ok\":true}"
       ],
@@ -1033,6 +1039,7 @@
         "{\"cmd\":\"scroll\",\"args\":[\"527.09\",\"527.55\",\"0\",\"-5\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}"
       ],
       "actions": [
+        "{\"preparePoint\":true,\"x\":527.09,\"y\":527.55}",
         "{\"tool\":\"scroll\",\"x\":527.09,\"y\":527.55,\"text\":\"up 5\",\"phase\":\"start\"}",
         "{\"tool\":\"scroll\",\"x\":527.09,\"y\":527.55,\"text\":\"up 5\",\"phase\":\"end\",\"ok\":true}"
       ],
@@ -1254,6 +1261,7 @@
         "{\"cmd\":\"find-elements\",\"args\":[\"--app\",\"com.apple.Notes\",\"--role\",\"button,textfield,textarea,checkbox,radiobutton,popupbutton,menubutton,combobox,link,menuitem\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}"
       ],
       "actions": [
+        "{\"preparePoint\":true,\"x\":105.42,\"y\":52.71}",
         "{\"tool\":\"left_click\",\"x\":105.42,\"y\":52.71,\"phase\":\"start\"}",
         "{\"tool\":\"left_click\",\"x\":105.42,\"y\":52.71,\"phase\":\"end\",\"ok\":true}",
         "{\"tool\":\"screenshot\",\"phase\":\"start\",\"auto\":true}",
@@ -1287,6 +1295,7 @@
         "{\"cmd\":\"click\",\"args\":[\"105.42\",\"52.75\",\"left\",\"1\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}"
       ],
       "actions": [
+        "{\"preparePoint\":true,\"x\":105.42,\"y\":52.75}",
         "{\"tool\":\"left_click\",\"x\":105.42,\"y\":52.75,\"phase\":\"start\"}",
         "{\"tool\":\"left_click\",\"x\":105.42,\"y\":52.75,\"phase\":\"end\",\"ok\":true}"
       ],
@@ -1536,6 +1545,7 @@
         "{\"cmd\":\"click\",\"args\":[\"200\",\"131\",\"left\",\"1\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}"
       ],
       "actions": [
+        "{\"preparePoint\":true,\"x\":200,\"y\":131}",
         "{\"tool\":\"left_click\",\"x\":200,\"y\":131,\"phase\":\"start\"}",
         "{\"tool\":\"left_click\",\"x\":200,\"y\":131,\"phase\":\"end\",\"ok\":true}"
       ],
@@ -1616,6 +1626,7 @@
         "{\"cmd\":\"key\",\"args\":[\"return\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}"
       ],
       "actions": [
+        "{\"preparePoint\":true,\"x\":40,\"y\":30}",
         "{\"tool\":\"left_click\",\"x\":40,\"y\":30,\"phase\":\"start\"}",
         "{\"tool\":\"left_click\",\"x\":40,\"y\":30,\"phase\":\"end\",\"ok\":true}",
         "{\"tool\":\"type_text\",\"text\":\"hola\",\"phase\":\"start\"}",
@@ -2085,7 +2096,7 @@
         "{\"cmd\":\"frontmost\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
         "{\"cmd\":\"app-at\",\"args\":[\"105.42\",\"52.71\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}"
       ],
-      "actions": [],
+      "actions": ["{\"preparePoint\":true,\"x\":105.42,\"y\":52.71}"],
       "side": ["GET /control-mode?", "GET /plan-status?", "GET /tier?bundleId=com.apple.Notes&name=Notes"]
     },
     {
@@ -2510,10 +2521,7 @@
         "parts": ["text"]
       },
       "helper": [],
-      "actions": [
-        "{\"tool\":\"screenshot\",\"phase\":\"start\",\"auto\":false}",
-        "{\"tool\":\"screenshot\",\"phase\":\"end\",\"auto\":false}"
-      ],
+      "actions": [],
       "side": ["GET /plan-status?"]
     }
   ],

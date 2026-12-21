@@ -12,6 +12,7 @@ vi.mock('electron', () => ({
   }),
   screen: {
     getPrimaryDisplay: () => ({ bounds, workArea: bounds, scaleFactor: 1.5 }),
+    getDisplayMatching: () => ({ workArea: bounds }),
     getCursorScreenPoint: () => ({ x: 10, y: 10 })
   }
 }))
@@ -35,6 +36,7 @@ class FakeWindow extends EventEmitter {
   loading = true
   webContents = Object.assign(new EventEmitter(), {
     send: vi.fn(),
+    executeJavaScript: vi.fn(async () => 300),
     setWindowOpenHandler: vi.fn(),
     isLoading: () => this.loading
   })
@@ -137,6 +139,104 @@ describe.each(['win32', 'darwin'] as const)('diagnóstico del borde: %s', (platf
     overlay.setSession(true, 'etiqueta privada')
     expect(recordProblem).toHaveBeenCalledWith(expect.objectContaining({ message: '[computer:overlay] show:session' }))
     expect(JSON.stringify(vi.mocked(recordProblem).mock.calls)).not.toContain('etiqueta privada')
+  })
+
+  it('el permiso en el chat no inicia el control y al cerrarlo no anuncia control sin actividad', () => {
+    const request = { id: 'req', apps: [], plan: ['Crear un archivo'] }
+    overlay.showAccessRequest(request, false)
+    expect(windows).toHaveLength(0)
+    overlay.setRequestFloating(true)
+    const [frame, pill] = windows
+    expect(pill.isVisible()).toBe(true)
+    pill.webContents.emit('did-finish-load')
+    expect(pill.webContents.send).toHaveBeenLastCalledWith('computer:overlay', { type: 'waiting', request, collapsed: false })
+    overlay.clearAccessRequest()
+    expect(frame.isVisible()).toBe(false)
+    expect(pill.isVisible()).toBe(false)
+    pill.webContents.send.mockClear()
+    overlay.handleAction({ tool: 'mouse_move', phase: 'start', at: 0 })
+    expect(pill.isVisible()).toBe(true)
+    expect(pill.webContents.send).toHaveBeenCalledWith('computer:overlay', expect.objectContaining({ type: 'show' }))
+  })
+
+  it('una pregunta no abre ventanas y mantiene en pausa la barra hasta recibir respuesta', () => {
+    overlay.setPromptWaiting(true)
+    expect(windows).toHaveLength(0)
+    overlay.setSession(true, 'Informe')
+    const [frame, pill] = windows
+    frame.webContents.emit('did-finish-load')
+    pill.webContents.emit('did-finish-load')
+    expect(pill.webContents.send).toHaveBeenLastCalledWith('computer:overlay', { type: 'show', label: 'Informe', promptWaiting: true })
+    overlay.setPromptWaiting(false)
+    expect(pill.webContents.send).toHaveBeenLastCalledWith('computer:overlay', { type: 'promptWaiting', waiting: false })
+    overlay.setPromptWaiting(true)
+    expect(pill.webContents.send).toHaveBeenLastCalledWith('computer:overlay', { type: 'promptWaiting', waiting: true })
+    vi.advanceTimersByTime(11 * 60_000)
+    expect(pill.isVisible()).toBe(true)
+    expect(frame.webContents.send).toHaveBeenCalledOnce()
+    overlay.setPromptWaiting(false)
+    vi.advanceTimersByTime(11 * 60_000)
+    expect(pill.isVisible()).toBe(false)
+  })
+
+  it('un final tardío no reabre la barra durante ni después del cierre', () => {
+    overlay.setSession(true)
+    const [frame, pill] = windows
+    pill.webContents.emit('did-finish-load')
+    overlay.stopped()
+    overlay.handleAction({ tool: 'mouse_move', phase: 'end', at: 10 })
+    expect(pill.webContents.send).toHaveBeenLastCalledWith('computer:overlay', { type: 'stopped' })
+    vi.advanceTimersByTime(2100)
+    overlay.handleAction({ tool: 'mouse_move', phase: 'end', at: 2200 })
+    expect(pill.isVisible()).toBe(false)
+    expect(frame.isVisible()).toBe(false)
+  })
+
+  it('una solicitud que llega mientras se desvanece el control permanece visible', () => {
+    overlay.setSession(true)
+    const [frame, pill] = windows
+    frame.webContents.emit('did-finish-load')
+    pill.webContents.emit('did-finish-load')
+    overlay.setSession(false)
+    vi.advanceTimersByTime(950)
+    expect(frame.webContents.send).toHaveBeenLastCalledWith('computer:overlay', { type: 'hide' })
+    frame.webContents.send.mockClear()
+    overlay.handleAction({ tool: 'screenshot', auto: true, phase: 'end', at: 950 })
+    expect(frame.webContents.send).not.toHaveBeenCalled()
+    const request = { id: 'otra', apps: [] }
+    overlay.showAccessRequest(request)
+    vi.advanceTimersByTime(1000)
+    expect(frame.webContents.send).toHaveBeenCalledWith('computer:overlay', expect.objectContaining({ type: 'show' }))
+    expect(pill.webContents.send).toHaveBeenLastCalledWith('computer:overlay', { type: 'waiting', request, collapsed: false })
+    expect(pill.isVisible()).toBe(true)
+  })
+
+  it('plegar un permiso mantiene la señal de espera hasta la resolución y respeta la altura compacta', async () => {
+    const request = { id: 'req', apps: [] }
+    overlay.setSession(true)
+    const [frame, pill] = windows
+    frame.webContents.emit('did-finish-load')
+    pill.webContents.emit('did-finish-load')
+    const compact = pill.getBounds()
+    overlay.showAccessRequest(request, false)
+    expect(frame.webContents.send).toHaveBeenLastCalledWith('computer:overlay', { type: 'waiting', request })
+    expect(pill.webContents.send).toHaveBeenLastCalledWith('computer:overlay', { type: 'waiting', request, collapsed: true })
+    expect(pill.getBounds()).toEqual(compact)
+    overlay.setRequestFloating(true)
+    await vi.advanceTimersByTimeAsync(120)
+    expect(pill.getBounds()).toEqual({ ...compact, height: 324 })
+    // La segunda medición puede volver cuando la tarjeta ya esté plegada.
+    vi.advanceTimersByTime(380)
+    overlay.setRequestFloating(false)
+    await Promise.resolve()
+    expect(pill.getBounds()).toEqual(compact)
+    expect(pill.webContents.send).toHaveBeenLastCalledWith('computer:overlay', { type: 'waiting', request, collapsed: true })
+    overlay.handleAction({ tool: 'screenshot', auto: true, phase: 'end', at: 1000 })
+    vi.advanceTimersByTime(11 * 60_000)
+    expect(pill.isVisible()).toBe(true)
+    overlay.clearAccessRequest()
+    expect(pill.webContents.send).toHaveBeenLastCalledWith('computer:overlay', { type: 'waitingCleared' })
+    expect(pill.isVisible()).toBe(true)
   })
 
   it.each(['action', 'session'] as const)('registra el primer %s tras un permiso flotante, sin repetir por cada movimiento', (trigger) => {

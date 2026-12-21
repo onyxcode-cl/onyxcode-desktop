@@ -345,7 +345,7 @@
       "funcion": "Botones de acción en las notificaciones del plan de Control del PC",
       "estado": "FALTA TRABAJO",
       "evidencia": [
-        "src/main/ipc/tasks-computer-wiring.ts:258"
+        "src/main/ipc/tasks-computer-wiring.ts:307"
       ],
       "nota": "Solo darwin lleva botón.",
       "comprobacion": null
@@ -1317,6 +1317,21 @@
         "src/main/computer/batch-progress.test.ts:1"
       ],
       "nota": "Mac usa Vision y Windows usa el OCR de Windows para leer una imagen local. Se rechazan las coincidencias ambiguas y las ventanas que no se pueden validar. Las simulaciones de ambos sistemas cubren esperas en dos ventanas, identificación de campos y recuperación de cursor. Las pruebas nativas no cubren todas las configuraciones de escala y monitores.",
+      "comprobacion": null
+    },
+    {
+      "id": "N35",
+      "funcion": "Chat lateral y avisos durante el control de pantalla",
+      "estado": "DIFERENTE A PROPÓSITO",
+      "evidencia": [
+        "src/main/computer/chat-window.ts:223",
+        "src/main/computer/chat-window.test.ts:150",
+        "src/main/ipc/tasks-computer-wiring.ts:231",
+        "src/main/ipc/tasks-computer-chat.test.ts:224",
+        "src/main/computer/mcp-platform-darwin.ts:450",
+        "src/main/computer/service-bridge-hardening.test.ts:393"
+      ],
+      "nota": "El chat se aparta del objetivo y vuelve al pedir una respuesta. En Mac se excluye la propia aplicación de la captura del agente. Windows protege temporalmente la ventana durante esa lectura. Se probó el acoplamiento en ambos sistemas. En Windows con un monitor, dos ensayos con ventanas de colores confirmaron que BitBlt lee el fondo durante la captura y el panel antes y después.",
       "comprobacion": null
     }
   ]

@@ -39,7 +39,7 @@
       "win32": 6
     },
     "src/main/computer/mcp-platform-darwin.ts": {
-      "darwin": 3,
+      "darwin": 2,
       "usrBin": 9
     },
     "src/main/computer/mcp-platform-win32.ts": {
@@ -51,7 +51,7 @@
     },
     "src/main/computer/mcp-server.ts": {
       "darwin": 11,
-      "win32": 9
+      "win32": 8
     },
     "src/main/computer/overlay.ts": {
       "darwin": 2,
@@ -71,7 +71,7 @@
       "usrBin": 2
     },
     "src/main/computer/service.ts": {
-      "darwin": 8,
+      "darwin": 6,
       "win32": 3
     },
     "src/main/computer/stop-shortcut.ts": {
@@ -155,7 +155,8 @@
       "usrBin": 1
     },
     "src/main/ipc/tasks-computer-wiring.ts": {
-      "darwin": 3
+      "darwin": 3,
+      "win32": 1
     },
     "src/main/ipc/tasks-files-handlers.ts": {
       "darwin": 1,

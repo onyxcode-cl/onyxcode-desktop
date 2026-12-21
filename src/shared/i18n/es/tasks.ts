@@ -328,6 +328,7 @@ export const tasks = {
   'tasks.ws.hidePanel': 'Ocultar panel',
   'tasks.ws.showPanel': 'Mostrar plan y archivos creados',
   'tasks.ws.hidePanelAria': 'Ocultar panel de progreso',
+  'tasks.ws.phWaiting': 'Responde en la tarjeta de arriba',
   'tasks.ws.phWorking': 'El agente está trabajando…',
   'tasks.ws.phReply': 'Responde o pide un cambio…',
   'tasks.ws.progress': 'Progreso',

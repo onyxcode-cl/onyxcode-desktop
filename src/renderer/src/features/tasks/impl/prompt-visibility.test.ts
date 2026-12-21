@@ -124,15 +124,18 @@ describe('computer:promptVisible', () => {
     expect(prompts()).toEqual([show, hide, show, hide])
   })
 
-  it('vuelve a anunciar la pregunta pendiente cuando esa tarea toma el control de otra', async () => {
+  it('avisa al incorporarse una segunda tarea y conserva su pregunta al quedar como única activa', async () => {
     const sessions = useSessions.getState()
     sessions.upsertSession(makeSession('otra', folder), conn.baseUrl)
     sessions.setStatus('raiz', 'busy')
-    sessions.setStatus('otra', 'busy')
     ask('q', 'otra')
     await Promise.resolve()
     const show = { visible: true, sessionId: 'otra' }
     expect(prompts()).toEqual([show])
+    sessions.setStatus('otra', 'busy')
+    await Promise.resolve()
+    expect(prompts()).toEqual([show, show])
+    expect(cw).toHaveBeenCalledWith('computer:session', expect.objectContaining({ folder, isolated: false, sessionIds: ['raiz', 'otra'] }))
     sessions.setStatus('raiz', 'idle')
     await Promise.resolve()
     expect(prompts()).toEqual([show, show])

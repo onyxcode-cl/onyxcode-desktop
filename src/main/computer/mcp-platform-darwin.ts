@@ -394,8 +394,11 @@ export function createDarwinBackend(host: PlatformHost, overrides: Partial<Darwi
       const taskApps = await currentTaskApps(session)
       const results = await Promise.all(
         apps
-          .filter((a) => a.bundleId && (!cfg.neverExclude.has(a.bundleId) || (isolated && cfg.isolatedMask?.has(a.bundleId!) === true)))
+          .filter((a) => !!a.bundleId)
           .map(async (a) => {
+            // ScreenCaptureKit deja ver lo que hay debajo del chat sin ocultárselo a la persona.
+            if (cfg.isControlWindow?.(a.bundleId!)) return a.bundleId!
+            if (cfg.neverExclude.has(a.bundleId!) && !(isolated && cfg.isolatedMask?.has(a.bundleId!))) return null
             if (taskApps) return taskApps.has(a.bundleId!) ? null : a.bundleId!
             const tier = await host.tierOf({ bundleId: a.bundleId!, name: a.name || a.bundleId! }, session).catch(() => null)
             return tier === null ? a.bundleId! : null

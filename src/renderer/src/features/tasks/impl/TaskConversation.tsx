@@ -268,6 +268,7 @@ const StepsBlock = memo(
 interface Props {
   entries: MessageEntry[]
   busy: boolean
+  waitingForReply?: boolean
   error?: ConvError | null
   permissions: PermissionRequest[]
   /** Contenido extra al final (p.ej. seguimientos). */
@@ -462,7 +463,7 @@ const UserMessage = memo(
     sameList(a.block.elements, b.block.elements)
 )
 
-export function TaskConversation({ entries, busy, error, permissions, footer, taskId }: Props): React.JSX.Element {
+export function TaskConversation({ entries, busy, waitingForReply, error, permissions, footer, taskId }: Props): React.JSX.Element {
   const t = useT()
   const { scrollRef, stickRef, atBottom, onScroll, scrollToBottom } = useStickToBottom(entries[0]?.info.id)
   const retrySid = taskId ?? entries[0]?.info.sessionID
@@ -620,6 +621,7 @@ export function TaskConversation({ entries, busy, error, permissions, footer, ta
             <PermissionCard key={p.id} request={p} />
           ))}
           {busy &&
+            !waitingForReply &&
             !compacting &&
             permissions.length === 0 &&
             (retrying ? <RetryNotice sessionId={retrySid!} /> : <WorkingCard entries={entries} />)}

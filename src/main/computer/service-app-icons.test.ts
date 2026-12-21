@@ -52,6 +52,40 @@ async function card(s: ComputerService, list: Array<{ bundleId: string; name: st
 }
 
 describe('iconos de la tarjeta (requestAccess)', () => {
+  it.each(['stop', 'revoke'] as const)('descarta la tarjeta en preparación al cancelar con %s', async (reason) => {
+    const s = make()
+    const listener = vi.fn()
+    s.on('requestAccess', listener)
+    let release!: () => void
+    s.appIcon = () =>
+      new Promise((resolve) => {
+        release = () => resolve(undefined)
+      })
+    const pending = s.requestAccess(apps(1), undefined, undefined, 'ses_1')
+    if (reason === 'stop') {
+      await s.stop()
+      s.resume()
+    } else s.revokePlan('ses_1')
+    release()
+    await expect(pending).resolves.toEqual({ decisions: {}, cancelled: true })
+    expect(listener).not.toHaveBeenCalled()
+  })
+
+  it('el cierre de una sesión solo retira sus propias tarjetas y permite reintentar la petición', async () => {
+    const s = make()
+    const listener = vi.fn()
+    s.on('requestAccess', listener)
+    const first = s.requestAccess(apps(1), undefined, undefined, 'a')
+    const other = s.requestAccess(apps(1), undefined, undefined, 'b')
+    await vi.waitFor(() => expect(listener).toHaveBeenCalledTimes(2))
+    s.cancelPendingAccess('a')
+    await expect(first).resolves.toMatchObject({ cancelled: true })
+    const retry = s.requestAccess(apps(1), undefined, undefined, 'a')
+    await vi.waitFor(() => expect(listener).toHaveBeenCalledTimes(3))
+    s.cancelPendingAccess('a')
+    s.cancelPendingAccess('b')
+    await Promise.all([retry, other])
+  })
   it('solo las primeras 8 apps piden icono; las demás caen al nombre', async () => {
     const s = make()
     const asked: string[] = []

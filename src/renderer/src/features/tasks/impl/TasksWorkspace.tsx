@@ -374,6 +374,9 @@ function TasksWorkspaceContent(): React.JSX.Element {
   const error = useTasks((s) => s.error)
   const pending = useTasks((s) => s.pendingApproval)
   const activeId = useTasks((s) => s.activeTaskId)
+  const chatStatus = useTasks((s) => s.chatStatus)
+  const waitingForReply = chatStatus?.state === 'waiting' && (!chatStatus.sessionId || chatStatus.sessionId === activeId)
+  const controlChat = !!activeId && (chatStatus?.state === 'active' || chatStatus?.state === 'waiting')
   const compaction = useFaseCompactacion(activeId)
   const compacting = !!compaction
   const folderDrop = useFolderDrop(bridge && (!compaction || compaction === 'pausada'))
@@ -509,7 +512,8 @@ function TasksWorkspaceContent(): React.JSX.Element {
     syncAutoMode()
     const offAction = onTasks('computer:action', (ev) => {
       // Las capturas automáticas (`auto`) las hace la app sola al aprobar el plan: no son «el agente usando el Mac».
-      if (!ev.auto && useTasks.getState().conn?.fullAccess) useTasks.setState({ lastAction: ev })
+      const state = useTasks.getState()
+      if (!ev.auto && (state.conn?.fullAccess || state.chatStatus.state === 'active')) useTasks.setState({ lastAction: ev })
     })
     const offStopped = onTasks('computer:stopped', (ev) => {
       if (!useTasks.getState().conn?.fullAccess) return
@@ -705,6 +709,15 @@ function TasksWorkspaceContent(): React.JSX.Element {
     }
   }
 
+  // Si estaba leyendo mensajes antiguos, la pregunta puede quedar fuera de la vista. Mostrarla
+  // una vez, sin enfocar el editor ni interrumpir la lectura al llegar nuevos mensajes.
+  const questionId = waitingForReply ? pendingQuestionsForTask[0]?.id : undefined
+  useEffect(() => {
+    if (!questionId) return
+    const frame = requestAnimationFrame(() => document.getElementById('question-' + questionId)?.scrollIntoView({ block: 'nearest' }))
+    return () => cancelAnimationFrame(frame)
+  }, [questionId])
+
   if (!bridge) {
     return (
       <div className="flex h-full items-center justify-center p-8 text-sm text-danger">
@@ -749,7 +762,7 @@ function TasksWorkspaceContent(): React.JSX.Element {
   const showPanel = !!activeId && panelOpen && !sideOpen
 
   return (
-    <div className="relative flex h-full min-h-0" {...folderDrop.handlers}>
+    <div data-control-chat={controlChat ? '' : undefined} className="relative flex h-full min-h-0" {...folderDrop.handlers}>
       {folderDrop.dragging && (
         <div
           aria-hidden
@@ -762,6 +775,7 @@ function TasksWorkspaceContent(): React.JSX.Element {
       <div className="flex min-w-0 flex-1 flex-col">
         {activeId && (
           <header
+            data-task-title=""
             className={`flex h-12 min-w-0 shrink-0 items-center gap-2.5 border-b border-border px-4 desk:@container desk:pl-[calc(var(--header-inset,0px)+16px)] ${sideOpen ? '' : showPanel ? ' desk:pr-[calc(var(--controls-inset,0px)+16px)] desk:lg:pr-4' : ' desk:pr-[calc(var(--controls-inset,0px)+16px)]'}`}
           >
             {(phase === 'ready' || phase === 'error') && (
@@ -774,6 +788,7 @@ function TasksWorkspaceContent(): React.JSX.Element {
             )}
             <span
               className="min-w-0 shrink truncate text-sm font-medium"
+              data-conversation-title=""
               title={unifiedHeader ? session?.title || t('tasks.ws.untitled') : session?.title}
             >
               {session?.title || t('tasks.ws.untitled')}
@@ -865,6 +880,7 @@ function TasksWorkspaceContent(): React.JSX.Element {
               entries={entries}
               busy={busy}
               error={taskError}
+              waitingForReply={waitingForReply || pendingQuestionsForTask.length > 0}
               permissions={pendingForTask}
               footer={
                 <>
@@ -895,8 +911,10 @@ function TasksWorkspaceContent(): React.JSX.Element {
                 </>
               }
             />
-            <PlanAccessCard />
-            <ApprovalBar requests={pendingForTask} />
+            <div data-task-approvals="">
+              <PlanAccessCard />
+              <ApprovalBar requests={pendingForTask} />
+            </div>
             {sendError != null && (
               <div className="mx-auto mb-2 w-full max-w-3xl px-6">
                 <ErrorNotice error={sendError} />
@@ -916,7 +934,7 @@ function TasksWorkspaceContent(): React.JSX.Element {
               disabled={phase !== 'ready'}
               hideModelNotice={status === 'done'}
               autoFocusKey={activeId}
-              placeholder={busy ? t('tasks.ws.phWorking') : t('tasks.ws.phReply')}
+              placeholder={waitingForReply ? t('tasks.ws.phWaiting') : busy ? t('tasks.ws.phWorking') : t('tasks.ws.phReply')}
             />
           </>
         ) : (

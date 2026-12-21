@@ -367,7 +367,7 @@ describe.skipIf(!posixOnly)('H5: app de destino no identificada ⇒ falla cerrad
   })
 })
 
-describe.skipIf(!posixOnly)('H6: la captura completa se rechaza en origen aislado y sigue igual sin él', () => {
+describe.skipIf(!posixOnly)('H6: la captura completa se rechaza en origen aislado y excluye el chat en Control total', () => {
   const RUNNING = [
     { name: 'Lazunox', bundleId: APP_ID },
     { name: 'Spotlight', bundleId: 'com.apple.Spotlight' },
@@ -390,13 +390,13 @@ describe.skipIf(!posixOnly)('H6: la captura completa se rechaza en origen aislad
     expect(m.calls().filter((c) => c.cmd === 'screenshot-sck')).toEqual([])
   })
 
-  it('CONTROL: sin origen aislado esas apps siguen visibles (como hoy)', async () => {
+  it('Control total excluye Lazunox y conserva Spotlight', async () => {
     svc.approvePlanFor(SES2)
     const m = await mcpFor(undefined, undefined, RUNNING)
     const r = await m.call('screenshot', { lazunox_session: SES2 })
     expect(r.isError).not.toBe(true)
     const ex = excluded(m)
-    expect(ex).not.toContain(APP_ID)
+    expect(ex).toContain(APP_ID)
     expect(ex).not.toContain('com.apple.Spotlight')
   })
 })

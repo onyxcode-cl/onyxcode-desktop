@@ -1,5 +1,11 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B458 — Chat lateral y respuesta durante el control del equipo
+
+En un monitor compartido, la conversación se acopla al borde derecho y se aparta antes de comprobar el destino del ratón. En varias pantallas se prefiere un monitor libre a la derecha. Al terminar se recuperan los límites de la ventana. La barra y la conversación distinguen entre actividad y espera de respuesta. Al revisar una notificación se selecciona su tarjeta y su conversación, incluso entre sesiones simultáneas. La entrada de teclado comprueba que el destino no sea el propio chat. Detener cancela también las peticiones que todavía están cargando sus iconos.
+
+Pruebas en `chat-window.test.ts`, `tasks-computer-chat.test.ts`, `tasks-runtime.test.ts`, `prompt-visibility.test.ts`, `ControlBanner.unified.render.test.tsx`, `pill.test.ts`, `overlay.test.ts`, `service-app-icons.test.ts`, `mcp-expect-app.test.ts`, `mcp-screen-elements.test.ts`, `mcp-platform-darwin.test.ts`, `mcp-bridge-window.test.ts`, `control-total.e2e.ts` e `i18n-main.e2e.ts`.
+
 ## F8-B457 — Chat visible durante el control de pantalla
 
 En Control total, la primera acción de escritorio coloca el chat en un monitor libre si cabe. Al terminar restaura la posición anterior salvo que el usuario la haya cambiado. La barra flotante permite volver a la conversación con **Ver chat**. Los avisos de permiso y las preguntas reabren la tarea correspondiente sin esperar un clic en la notificación. Se conservan las solicitudes simultáneas y se descartan los avisos tardíos tras detener la tarea.

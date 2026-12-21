@@ -167,6 +167,25 @@ describe('macOS: capturas (comandos exactos)', () => {
     expect(calls[1]).toEqual({ cmd: '/h/cu-helper', args: ['screenshot-sck', '/s/r.png', 'com.b.Sin'] })
   })
 
+  it('excluye el chat del agente aunque la aplicación sea exenta y figure en la tarea', async () => {
+    const reply = (cmd: string, args: string[]): Reply =>
+      cmd === '/usr/bin/sips'
+        ? { stdout: DIMS }
+        : args.includes('running-apps')
+          ? { stdout: JSON.stringify([{ bundleId: 'app.control' }, { bundleId: 'app.editor' }]) }
+          : {}
+    const side: PlatformHost['sideGet'] = async () => ({ apps: ['app.control', 'app.editor'] })
+    const { backend, calls } = rig(
+      reply,
+      { neverExclude: new Set(['app.control']), isControlWindow: (id) => id === 'app.control' },
+      {},
+      undefined,
+      side
+    )
+    await backend.captureScreen({ raw: '/s/r.png', out: '/s/o.jpg', session: 'ses_x' })
+    expect(calls[1]).toEqual({ cmd: '/h/cu-helper', args: ['screenshot-sck', '/s/r.png', 'app.control'] })
+  })
+
   it('H6: origen aislado ⇒ además se tapan las apps exentas de `isolatedMask` (Lazunox, Spotlight…); sin `isolated` no cambia nada', async () => {
     const running = JSON.stringify([
       { bundleId: 'cl.bentec.lazunox', name: 'Lazunox' },

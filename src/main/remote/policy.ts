@@ -809,6 +809,7 @@ export const CELULAR_EVENTS: Record<string, EventPolicy> = {
   'routines:changed': 'allow',
   'routines:run': 'allow',
   'routines:inbox': 'allow',
+  'computer:chatStatus': 'deny',
   'computer:action': 'deny', // capturas de pantalla
   'computer:stopped': 'allow',
   'computer:killState': 'allow',

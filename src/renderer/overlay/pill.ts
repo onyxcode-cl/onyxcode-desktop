@@ -1,5 +1,5 @@
 /**
- * Píldora flotante "La IA controla tu Mac": paso actual + botón Detener (kill-switch
+ * Píldora flotante de control del equipo: paso actual, Ver chat y Detener (kill-switch
  * `computer:stop`, igual que Cmd+Shift+Escape). Arrastrable (región -webkit-app-region: drag).
  *
  * También es el lugar PRIMARIO donde se responde una tarjeta `request_access` (plan inicial de la
@@ -27,7 +27,8 @@ import {
 import { tasks, describeStep } from './shared'
 import './pill.css'
 
-const defaultStep = (): string => t('ovl.pill.working')
+const controlTitle = t('ovl.pill.title', { app: DISPLAY_NAME })
+const waitingTitle = t('ovl.pill.waiting', { app: DISPLAY_NAME })
 const TIERS: Array<{ v: AccessDecision; label: MsgKey }> = [
   { v: 'view', label: 'ovl.tier.view' },
   { v: 'click', label: 'ovl.tier.click' },
@@ -39,19 +40,21 @@ const TIER_LABELS: Record<'view' | 'click' | 'full', MsgKey> = {
   click: 'ovl.tierLabel.click',
   full: 'ovl.tierLabel.full'
 }
-document.title = t('ovl.pill.title')
+document.title = controlTitle
 
 const root = document.getElementById('root') as HTMLDivElement
 root.innerHTML = `
-  <div class="pill" role="status" aria-live="polite">
+  <div class="pill">
     <span class="logo" aria-hidden="true"><span class="logo-core"></span></span>
-    <span class="texts">
-      <span class="title">${t('ovl.pill.title')}</span>
-      <span class="step"></span>
+    <span class="texts" role="status" aria-live="polite">
+      <span class="title">${controlTitle}</span>
+      <span class="details">
+        <span class="step"></span>
+        <kbd class="hint" id="stop-hint" title="${t('ovl.pill.hint')}">${t('tasksComputer.shortcut')}</kbd>
+      </span>
     </span>
     <button type="button" class="chat">${t('ovl.pill.chat')}</button>
-    <kbd class="hint" title="${t('ovl.pill.hint')}">${t('tasksComputer.shortcut')}</kbd>
-    <button type="button" class="stop">${t('ovl.pill.stop')}</button>
+    <button type="button" class="stop" aria-describedby="stop-hint">${t('ovl.pill.stop')}</button>
   </div>
   <div class="request" hidden role="region" aria-labelledby="req-title">
     <div class="request-head">
@@ -89,16 +92,26 @@ const reqEdit = root.querySelector('.req-edit') as HTMLButtonElement
 const reqClose = root.querySelector('.req-close') as HTMLButtonElement
 const reqError = root.querySelector('.request-error') as HTMLParagraphElement
 
-let baseStep = defaultStep()
-step.textContent = baseStep
+let currentStep = t('ovl.pill.working')
+let activeRequest: AccessRequest | null = null
+let promptWaiting = false
+step.textContent = currentStep
+
+function renderStatus(): void {
+  const stopped = pill.classList.contains('stopped')
+  const waiting = promptWaiting || !!activeRequest
+  pill.classList.toggle('waiting', waiting)
+  document.title = stopped ? t('ovl.pill.stoppedTitle') : waiting ? waitingTitle : controlTitle
+  title.textContent = document.title
+  step.textContent = stopped ? t('ovl.pill.stoppedStep') : waiting ? t('ovl.pill.paused') : currentStep
+}
 
 function reset(label?: string): void {
   pill.classList.remove('stopped', 'stopping')
-  title.textContent = t('ovl.pill.title')
   stopBtn.disabled = false
   stopBtn.textContent = t('ovl.pill.stop')
-  baseStep = label?.trim() || defaultStep()
-  step.textContent = baseStep
+  currentStep = label?.trim() || t('ovl.pill.working')
+  renderStatus()
 }
 
 stopBtn.addEventListener('click', () => {
@@ -118,7 +131,6 @@ stopBtn.addEventListener('click', () => {
 
 // ───────────────────────────── tarjeta "Plan y permisos" / request_access ─────────────────────────────
 
-let activeRequest: AccessRequest | null = null
 let choices: Record<string, AccessDecision> = {}
 let busy = false
 
@@ -157,8 +169,15 @@ function renderTierButtons(app: AccessRequestApp, meta: HTMLElement): HTMLDivEle
   return wrap
 }
 
-function renderRequest(req: AccessRequest): void {
+function renderRequest(req: AccessRequest, collapsed = false): void {
+  request.hidden = collapsed
+  // Un cambio de foco solo pliega la tarjeta. Conserva los niveles elegidos y cualquier respuesta en curso.
+  if (activeRequest?.id === req.id) return
   activeRequest = req
+  renderStatus()
+  reqError.textContent = ''
+  setBusy(false)
+  request.scrollTop = 0
   choices = Object.fromEntries(req.apps.map((a) => [a.bundleId, defaultAccessDecision(a)]))
   request.classList.toggle('takeover', req.kind === 'takeover')
   // Tarjeta "¿Tomar el control de la pantalla?" (request_full_control): sin plan, sin selector de
@@ -177,10 +196,6 @@ function renderRequest(req: AccessRequest): void {
     reqDeny.textContent = t('ovl.takeover.deny')
     reqDeny.hidden = false
     reqApprove.textContent = t('ovl.takeover.approve')
-    reqError.textContent = ''
-    setBusy(false)
-    request.hidden = false
-    pill.hidden = true
     return
   }
   const hasApps = req.apps.length > 0
@@ -227,16 +242,12 @@ function renderRequest(req: AccessRequest): void {
   reqDeny.textContent = req.plan ? t('ovl.req.cancel') : t('ovl.req.denyAll')
   reqDeny.hidden = false
   reqApprove.textContent = req.plan ? t('ovl.req.approveStart') : t('ovl.req.approve')
-  reqError.textContent = ''
-  setBusy(false)
-  request.hidden = false
-  pill.hidden = true
 }
 
 function hideRequest(): void {
   activeRequest = null
   request.hidden = true
-  pill.hidden = false
+  renderStatus()
 }
 
 function setBusy(v: boolean): void {
@@ -254,6 +265,8 @@ async function respond(
   if (!req || busy) return
   setBusy(true)
   const r = await tasks?.invoke('computer:respondAccess', { id: req.id, decisions, ...extra })
+  // Main puede haber presentado ya la siguiente tarjeta antes de resolver esta invocación.
+  if (activeRequest !== req) return
   if (r && !r.ok) {
     reqError.textContent = t('ovl.req.respondFailed', { error: r.error })
     setBusy(false)
@@ -296,7 +309,7 @@ reqDeny.addEventListener('click', () => {
 })
 reqClose.addEventListener('click', cancelRequest)
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && activeRequest) cancelRequest()
+  if (e.key === 'Escape' && !request.hidden) cancelRequest()
 })
 // Mostrar la conversación no detiene el control ni responde una tarjeta pendiente.
 function showMainWindow(): void {
@@ -308,6 +321,7 @@ reqEdit.addEventListener('click', showMainWindow)
 function handle(msg: ComputerOverlayMessage): void {
   switch (msg.type) {
     case 'show':
+      promptWaiting = !!msg.promptWaiting
       reset(msg.label)
       document.body.classList.add('on')
       return
@@ -315,17 +329,21 @@ function handle(msg: ComputerOverlayMessage): void {
       document.body.classList.remove('on')
       return
     case 'stopped':
+      promptWaiting = false
       pill.classList.remove('stopping')
       pill.classList.add('stopped')
-      title.textContent = t('ovl.pill.stoppedTitle')
-      step.textContent = t('ovl.pill.stoppedStep')
       stopBtn.disabled = true
       stopBtn.textContent = t('ovl.pill.stopped')
       hideRequest()
       return
+    case 'promptWaiting':
+      promptWaiting = msg.waiting
+      renderStatus()
+      return
     case 'waiting':
       document.body.classList.add('on')
-      renderRequest(msg.request)
+      if (pill.classList.contains('stopped')) reset()
+      renderRequest(msg.request, msg.collapsed)
       return
     case 'waitingCleared':
       hideRequest()
@@ -336,10 +354,9 @@ function handle(msg: ComputerOverlayMessage): void {
       // Las capturas automáticas tras cada acción no cambian el texto del paso.
       if (ev.tool === 'screenshot' && ev.auto) return
       if (ev.phase === 'end' && ev.ok === false) {
-        step.textContent = t('ovl.pill.stepFailed', { step: describeStep(ev) })
-        return
-      }
-      if (ev.phase !== 'end') step.textContent = describeStep(ev)
+        currentStep = t('ovl.pill.stepFailed', { step: describeStep(ev) })
+      } else if (ev.phase !== 'end') currentStep = describeStep(ev)
+      if (!activeRequest && !promptWaiting) step.textContent = currentStep
       return
     }
   }

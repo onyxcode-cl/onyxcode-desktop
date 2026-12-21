@@ -22,6 +22,23 @@ import { expectCount, expectVisible } from '../lib/wait'
 
 const DEV = MODE === 'dev'
 const SHOTS = process.env.CTL_SHOTS_DIR
+const CONTROL_SHOTS = process.env.CTL_CHAT_SHOTS_DIR
+
+async function checkSideChat(page: Page, state: 'busy' | 'waiting'): Promise<void> {
+  const banner = page.getByTestId('control-banner-' + state)
+  await expectVisible(banner)
+  expect(await banner.innerText()).toContain(state === 'busy' ? 'Lazunox está controlando tu equipo' : 'Lazunox necesita tu respuesta')
+  const stop = banner.getByRole('button', { name: 'Detener' })
+  await expectVisible(stop)
+  const bounds = await stop.boundingBox()
+  expect(bounds && bounds.x >= 0 && bounds.x + bounds.width <= 420).toBe(true)
+  expect(await page.locator('[data-sidebar]').isVisible()).toBe(false)
+  expect(await page.locator('[data-app-root]').evaluate((root) => root.scrollWidth <= root.clientWidth)).toBe(true)
+  if (CONTROL_SHOTS) {
+    mkdirSync(CONTROL_SHOTS, { recursive: true })
+    await page.screenshot({ path: join(CONTROL_SHOTS, state + '.png'), animations: 'disabled' })
+  }
+}
 const fakeBin = fakeOutsideUserData()
 const work = makeTasksDir()
 // HOME falso: la app lo toma como «carpeta personal» (os.homedir) sin tocar la del usuario real.
@@ -39,7 +56,10 @@ const shot = (app: E2EApp, name: string, widths?: number[]): Promise<void> => ta
 const invoke = <T>(page: Page, channel: string, req?: unknown): Promise<T> =>
   page.evaluate(
     async ([c, r]) => {
-      const res = await (window as any).api.tasks.invoke(c, r)
+      type Bridge = {
+        api: { tasks: { invoke: (channel: string, req: unknown) => Promise<{ ok: true; data: unknown } | { ok: false; error: string }> } }
+      }
+      const res = await (window as unknown as Bridge).api.tasks.invoke(c, r)
       if (!res.ok) throw new Error(res.error)
       return res.data
     },
@@ -129,18 +149,36 @@ describe.skipIf(!DEV)('Control total sin carpeta', () => {
     const { page } = a
     const c = (await conn(page))!
     const fake = new FakeClient(c)
+    const questionID = 'que_ctl_seguimiento'
     await fake.script({
-      match: 'TAREA CTL',
+      match: 'Revisa los cambios',
       title: 'Tarea sin carpeta',
       steps: [
-        { type: 'text', text: 'Trabajando en tu equipo.' },
+        { type: 'text', text: 'Voy a revisar qué archivos cambiaron antes de preparar el resumen.' },
         { type: 'delay', ms: 6_000 },
+        {
+          type: 'question',
+          requestID: questionID,
+          questions: [
+            {
+              header: 'Resumen',
+              question: '¿Qué quieres incluir en el resumen?',
+              options: [
+                { label: 'Todo el proyecto', description: 'Incluye todos los archivos modificados.' },
+                { label: 'Solo el escritorio', description: 'Limita el resumen a la aplicación.' }
+              ]
+            }
+          ]
+        },
         { type: 'text', text: ' Listo.' }
       ]
     })
-    await page.getByPlaceholder('Describe qué debe hacer en tu Mac…').fill('TAREA CTL haz algo')
+    await page.getByPlaceholder('Describe qué debe hacer en tu Mac…').fill('Revisa los cambios del proyecto')
     await page.getByRole('button', { name: 'Enviar' }).click()
-    await expectVisible(page.getByText('Trabajando en tu equipo.', { exact: false }).first(), 30_000)
+    await expectVisible(
+      page.getByText('Voy a revisar qué archivos cambiaron antes de preparar el resumen.', { exact: false }).first(),
+      30_000
+    )
     // Mientras corre sin usar el ratón ni la pantalla NO hay banner de «Controlando tu Mac» (solo cuando el agente actúa de verdad);
     // el aviso de que no está confinado vive en el indicador de acceso de la cabecera de la tarea.
     await expectCount(page.getByTestId('control-banner-busy'), 0)
@@ -154,7 +192,15 @@ describe.skipIf(!DEV)('Control total sin carpeta', () => {
     // Un permiso entrante debe recuperar una ventana que quedó detrás u oculta, incluso si
     // el control no la minimizó. La sesión del aviso es la que debe mostrar la tarjeta.
     const windowHandle = await a.electronApp.browserWindow(page)
+    const viewport = page.viewportSize() ?? { width: 1280, height: 800 }
     try {
+      // El motor simulado no actúa sobre el equipo. Reproducir su evento de actividad
+      // en la ventana real y probar el ancho del monitor compartido.
+      await page.setViewportSize({ width: 420, height: 800 })
+      await windowHandle.evaluate((w, sessionId) => w.webContents.send('computer:chatStatus', { state: 'active', sessionId }), id)
+      await windowHandle.evaluate((w) => w.webContents.send('computer:action', { tool: 'screenshot', at: Date.now(), phase: 'start' }))
+      await expectVisible(page.getByTestId('control-banner-busy').getByText('Captura de pantalla', { exact: false }))
+      await checkSideChat(page, 'busy')
       await storeSet(page, 'useTasks', { activeTaskId: null })
       await windowHandle.evaluate((w) => w.hide())
       expect(await windowHandle.evaluate((w) => w.isVisible())).toBe(false)
@@ -166,21 +212,48 @@ describe.skipIf(!DEV)('Control total sin carpeta', () => {
           id: requestID,
           sessionID: id,
           permission: 'bash',
-          patterns: ['echo prueba'],
-          metadata: { command: 'echo prueba' },
+          patterns: ['git status --short'],
+          metadata: { command: 'git status --short' },
           always: []
         }
       })
       await expect.poll(() => windowHandle.evaluate((w) => w.isVisible()), { timeout: 10000 }).toBe(true)
       await expect.poll(() => storeState(page, 'useTasks', 'activeTaskId')).toBe(id)
       await expectVisible(page.locator('[role="alertdialog"][id^="perm-"]').first(), 10000)
+      await checkSideChat(page, 'waiting')
+      // Dos solicitudes seguidas. Al resolver el permiso todavía queda una pregunta.
+      await expectVisible(page.locator('#question-' + questionID), 20_000)
       await fake.emit({ type: 'permission.replied', directory: fakeHome, properties: { requestID, sessionID: id, reply: 'reject' } })
       await expectCount(page.locator('[role="alertdialog"][id^="perm-"]'), 0)
+      await expectVisible(page.getByTestId('control-banner-waiting'))
+      await expectCount(page.getByTestId('working-card'), 0)
+      await expectVisible(page.getByPlaceholder('Responde en la tarjeta de arriba'))
+      const question = page.locator('#question-' + questionID)
+      await expect
+        .poll(() =>
+          question.evaluate((el) => {
+            const b = el.getBoundingClientRect()
+            return b.y >= 0 && b.bottom <= window.innerHeight
+          })
+        )
+        .toBe(true)
+      if (CONTROL_SHOTS) await page.screenshot({ path: join(CONTROL_SHOTS, 'question.png'), animations: 'disabled' })
+      await question.getByRole('radio', { name: /Solo el escritorio/ }).click()
+      await question.getByRole('button', { name: 'Responder', exact: true }).click()
+      await expectCount(question, 0)
+      const replies = (await fake.requests({ limit: 200 })).filter(
+        (r) => r.path.endsWith('/question/' + questionID + '/reply') && r.method === 'POST'
+      )
+      expect(replies.map((r) => r.body)).toEqual([{ answers: [['Solo el escritorio']] }])
+      await expect.poll(() => storeState(page, 'useTasks', 'chatStatus.state')).toBe('idle')
+      // El ancho por sí solo (por ejemplo con zoom) no debe quitar la navegación a una tarea normal.
+      await expectVisible(page.locator('[data-sidebar]'))
     } finally {
+      await page.setViewportSize(viewport)
       await windowHandle.dispose()
     }
     await expect
-      .poll(() => page.evaluate((sid) => ((window as any).__lazunoxE2E.useSessions.getState().status[sid] ?? 'idle') === 'idle', id), {
+      .poll(async () => ((await storeState<Record<string, string>>(page, 'useSessions', 'status'))[id] ?? 'idle') === 'idle', {
         timeout: 60_000
       })
       .toBe(true)
