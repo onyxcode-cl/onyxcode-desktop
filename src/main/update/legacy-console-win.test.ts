@@ -10,7 +10,7 @@ const ctx = () => ({
   env: { SystemRoot: 'C:\\Windows', PATH: 'C:\\Windows\\System32;C:\\Windows' } as NodeJS.ProcessEnv,
   exists: () => false,
   list: (dir: string) => (dir === data + '\\update\\run' ? ['swap-1.9.1-abcdef123456.ps1'] : ['.Lazunox.bak-1.9.0']),
-  launch: vi.fn((): { pid?: number } => ({ pid: 4321 }))
+  launch: vi.fn((): { status: number | null } => ({ status: 0 }))
 })
 
 describe('entrega del arranque desde el actualizador antiguo de Windows', () => {
@@ -19,7 +19,19 @@ describe('entrega del arranque desde el actualizador antiguo de Windows', () => 
     c.args = ['--user-data-dir=' + data]
     expect(handoffLegacyUpdate(data, version, c)).toBe(true)
     const env = { ...c.env, ELECTRON_NO_ATTACH_CONSOLE: '1' }
-    expect(c.launch).toHaveBeenCalledWith(exe, c.args, { cwd: 'C:\\Programs\\Lazunox', detached: true, stdio: 'ignore', env })
+    expect(c.launch).toHaveBeenCalledWith(
+      'C:\\Programs\\Lazunox\\resources\\python-bin\\win-x64\\python\\pythonw.exe',
+      [
+        '-I',
+        '-S',
+        '-B',
+        '-c',
+        expect.stringContaining('close_fds=True,creationflags=s.DETACHED_PROCESS|s.CREATE_NEW_PROCESS_GROUP'),
+        exe,
+        ...c.args
+      ],
+      { cwd: 'C:\\Programs\\Lazunox', windowsHide: true, timeout: 5000, stdio: 'ignore', env }
+    )
     expect(handoffLegacyUpdate(data, version, { ...c, env })).toBe(false)
     expect(c.launch).toHaveBeenCalledTimes(1)
   })
@@ -46,9 +58,13 @@ describe('entrega del arranque desde el actualizador antiguo de Windows', () => 
   })
   it('mantiene el arranque si no pudo crear otra instancia', () => {
     const c = ctx()
-    c.launch.mockReturnValueOnce({}).mockImplementationOnce(() => {
-      throw new Error('EIO')
-    })
+    c.launch
+      .mockReturnValueOnce({ status: null })
+      .mockReturnValueOnce({ status: 1 })
+      .mockImplementationOnce(() => {
+        throw new Error('EIO')
+      })
+    expect(handoffLegacyUpdate(data, version, c)).toBe(false)
     expect(handoffLegacyUpdate(data, version, c)).toBe(false)
     expect(handoffLegacyUpdate(data, version, c)).toBe(false)
   })
