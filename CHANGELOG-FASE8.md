@@ -1,5 +1,9 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B460 — Verificación de escritura si Windows reordena los controles
+
+La lectura posterior a la edición de un campo con AutomationId comprueba que sigue siendo único en la misma ventana y el mismo contenedor. Si cambia su índice, usa la identidad verificada para comprobar el resultado y conservar la marca de avance. No repite la acción. Se rechazan las coincidencias ambiguas, los campos seguros y los árboles truncados. Pruebas en `field-identity.test.ts` y `mcp-bridge-effect.test.ts`.
+
 ## F8-B459 — Indicadores de control en el monitor de destino
 
 El borde y el punto de acción siguen al monitor de la captura o del clic. Se conserva la posición manual de la barra cuando sigue visible. Las pruebas de `overlay.test.ts` y `tasks-computer-chat.test.ts` cubren pantallas con distinto origen y escala, cambios de monitor y eventos tardíos.

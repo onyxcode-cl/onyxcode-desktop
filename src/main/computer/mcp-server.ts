@@ -75,6 +75,7 @@ import {
 import { BatchJournal, type BatchProgress } from './batch-progress'
 import { locateText } from './screen-text'
 import { fieldId, fieldProof, type FieldProof } from './field-proof'
+import { identifyEdit, findWrittenEdit, type EditIdentity } from './field-identity'
 import { assertActionArguments, isArguments } from './action-input'
 import { rankControls, type FoundElement } from './control-search'
 import { ScreenReadRecovery } from './screen-read-recovery'
@@ -1899,6 +1900,7 @@ async function clickTool(
 /** Nodo del árbol de accesibilidad (forma exacta de `helper.swift`, ver B.1 del plan). */
 interface AxNode {
   ref: string
+  automationId?: string
   role: string
   subrole?: string
   title?: string
@@ -2974,6 +2976,7 @@ interface VerdictPre {
     written: string
     role?: string
     field: FieldState
+    identity?: EditIdentity | null
     snap: ElementSnap | 'missing' | null
     /** `app_press`: acciones que el elemento anunciaba antes de pulsar (`undefined` = no se sabe). */
     actions?: string[]
@@ -3052,15 +3055,17 @@ async function countTail(bundleId: string, tail: string): Promise<number | null>
 async function readAxNode(
   bundleId: string,
   ref: string,
-  maxMs = 4_000
-): Promise<{ role?: string; field: FieldState; snap: ElementSnap | 'missing' | null; actions?: string[] }> {
+  maxMs = 4_000,
+  identity?: EditIdentity | null
+): Promise<{ role?: string; field: FieldState; snap: ElementSnap | 'missing' | null; actions?: string[]; identity?: EditIdentity | null }> {
   const tree = await withTimeout(
     axTree(bundleId, 30, 4000).catch(() => null),
     maxMs,
     null
   )
   if (!tree) return { field: { status: 'failed' }, snap: null }
-  const n = tree.nodes.find((x) => x.ref === ref)
+  const n = identity ? findWrittenEdit(tree, identity) : tree.nodes.find((x) => x.ref === ref)
+  if (identity === null || (identity && !n)) return { field: { status: 'failed' }, snap: null }
   // Árbol cortado y la ref no sale: no se sabe si desapareció.
   if (!n) return tree.truncated ? { field: { status: 'failed' }, snap: null } : { field: { status: 'missing' }, snap: 'missing' }
   const secure = n.secure === true || n.role === 'AXSecureTextField' || n.subrole === 'AXSecureTextField'
@@ -3069,6 +3074,7 @@ async function readAxNode(
   return {
     field: { status: 'ok', value: typeof n.value === 'string' ? n.value : '' },
     role: n.role,
+    identity: identity ?? identifyEdit(tree, n),
     snap: { value: n.value, title: n.title, description: n.description, enabled: n.enabled },
     actions: Array.isArray(n.actions) ? n.actions : undefined
   }
@@ -3133,7 +3139,15 @@ async function beginAxVerdict(name: string, args: Record<string, unknown>, sessi
     pre.windowIndex = ctx && ctx.app.bundleId === app.bundleId ? ctx.windowIndex : 0
     const written = name === 'app_set_value' ? String(args.value ?? '') : name === 'app_insert_text' ? String(args.text ?? '') : ''
     const node = await readAxNode(app.bundleId, ref)
-    pre.ax = { ref, written, role: node.role, field: node.field, snap: node.snap, ...(node.actions ? { actions: node.actions } : {}) }
+    pre.ax = {
+      ref,
+      written,
+      role: node.role,
+      field: node.field,
+      identity: node.identity,
+      snap: node.snap,
+      ...(node.actions ? { actions: node.actions } : {})
+    }
     if (!writes) await observeBefore(pre, app)
   } catch (err) {
     log('veredicto ax (antes):', err instanceof Error ? err.message : err)
@@ -3246,13 +3260,13 @@ async function finishVerdictInner(
       const repeat = pre.target ? log_.history(pre.target, Date.now()) : undefined
       const t0 = Date.now()
       const left = (): number => VERDICT_READ_BUDGET_MS - (Date.now() - t0)
-      let after = await readAxNode(app.bundleId, ax.ref, Math.min(4_000, left()))
+      let after = await readAxNode(app.bundleId, ax.ref, Math.min(4_000, left()), ax.identity)
       let v = computeValueVerdict({ kind, written: ax.written, before: ax.field, after: after.field, repeat })
       // Una segunda lectura solo si la primera SÍ leyó el campo (si se agotó o falló, otra tampoco llegará) y cabe en el presupuesto.
       if (v.effect !== 'confirmed' && after.field.status === 'ok' && left() > 350 + VERDICT_READ_MIN_MS) {
         // Algunas apps tardan unas décimas en reflejar el valor: una segunda lectura antes de decir que no se ve.
         await sleep(350)
-        after = await readAxNode(app.bundleId, ax.ref, Math.min(4_000, left()))
+        after = await readAxNode(app.bundleId, ax.ref, Math.min(4_000, left()), ax.identity)
         v = computeValueVerdict({ kind, written: ax.written, before: ax.field, after: after.field, repeat })
       }
       // La confirmación parcial de un documento largo sirve de orientación, pero no acredita un hito.
@@ -5413,7 +5427,7 @@ async function callToolInner(name: string, rawArgs: Record<string, unknown>, bri
       if (verdict) {
         if (verdict.fieldConfirmed && !verdict.warning) {
           const ref = verdictPre.ax?.ref ?? verdictPre.fieldBefore?.ref
-          proof = fieldProof(fieldId(session, isolatedCall, verdictPre.app?.bundleId, ref))
+          proof = fieldProof(fieldId(session, isolatedCall, verdictPre.app?.bundleId, ref, verdictPre.ax?.identity?.automationId))
         }
         text = `${formatVerdict(verdict)}\n${text}`
         // Algo cambió (o no se sabe): la lista de elementos de la captura vigente ya no se da por buena; sin cambio, sigue valiendo.

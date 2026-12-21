@@ -2275,6 +2275,61 @@ describe.skipIf(!posixOnly)('veredicto de accesibilidad (Windows, helper falso)'
     }
   })
 
+  // UIA puede reconstruir el árbol después de editar y reutilizar la ref antigua para el campo de al lado.
+  const value = 'Informe del viernes'
+  const windowNode = { ref: 'w1', role: 'Window', controlType: 50032, title: 'Sin título', frame: FRAME, enabled: true, actions: [] }
+  const subject = { ...edit(), ref: 'w1.0', controlType: 50004, automationId: 'subject', title: 'Asunto', frame: rect(112, 120, 250, 35) }
+  const recipient = {
+    ...edit('Destino original'),
+    ref: 'w1.1',
+    controlType: 50004,
+    automationId: 'recipient',
+    title: 'Para',
+    focused: false,
+    frame: rect(112, 175, 250, 35)
+  }
+
+  it('app_set_value: confirma por automationId tras intercambiarse las referencias de dos campos de la misma ventana', async () => {
+    const before = tree(windowNode, subject, recipient)
+    const after = tree(windowNode, { ...recipient, ref: subject.ref }, { ...subject, ref: recipient.ref, value })
+    const { mcp, done } = await bootWin([before, after])
+    try {
+      const r = await call(mcp, 'app_set_value', { app: 'notepad', ref: subject.ref, value })
+      expect(r.isError, textOf(r)).not.toBe(true)
+      expect(firstLine(r)).toMatch(/^efecto: confirmed/)
+      expect(r).toHaveProperty('metadata', { lazunoxControl: { version: 2, campo: true, id: expect.stringMatching(/^[0-9a-f]{32}$/) } })
+      expect(
+        mcp
+          .calls()
+          .filter((c) => c.cmd === 'ax-set-value')
+          .map((c) => c.args)
+      ).toEqual([[NOTEPAD, subject.ref, value]])
+      expect(textOf(r)).not.toMatch(/Informe del viernes|Destino original/)
+    } finally {
+      await done()
+    }
+  })
+
+  it.each(['automationId duplicado', 'otra ventana'])('app_set_value: no confirma con %s aunque el valor coincida', async (cause) => {
+    const before = tree(windowNode, subject, recipient)
+    const after = tree(
+      cause === 'otra ventana' ? { ...windowNode, title: 'Otro documento' } : windowNode,
+      cause === 'automationId duplicado' ? { ...subject, value, focused: false } : { ...recipient, ref: subject.ref },
+      { ...subject, ref: recipient.ref, value }
+    )
+    const { mcp, done } = await bootWin([before, after])
+    try {
+      const r = await call(mcp, 'app_set_value', { app: 'notepad', ref: subject.ref, value })
+      expect(r.isError, textOf(r)).not.toBe(true)
+      expect(firstLine(r)).not.toContain('confirmed')
+      expect(r).not.toHaveProperty('metadata')
+      expect(mcp.calls().filter((c) => c.cmd === 'ax-set-value')).toHaveLength(1)
+      expect(textOf(r)).not.toMatch(/Informe del viernes|Destino original/)
+    } finally {
+      await done()
+    }
+  })
+
   it('app_insert_text no existe en Windows: el error de siempre, sin veredicto', async () => {
     const { mcp, done } = await bootWin(tree(edit('x')))
     try {

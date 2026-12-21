@@ -14,6 +14,7 @@ quien usa la app. El detalle técnico de cada cambio está en `CHANGELOG-FASE6.m
 ### Correcciones
 
 - **Teclado y ventanas.** Lazunox comprueba que el destino de la escritura no sea el propio chat. Al terminar el control, recupera la posición y el tamaño de la ventana.
+- **Formularios de Windows.** Lazunox reconoce el campo que acaba de editar aunque la aplicación cambie el orden de sus controles. Si hay dudas sobre el destino, deja la escritura sin confirmar.
 
 ## [1.9.1] - 2026-12-21
 

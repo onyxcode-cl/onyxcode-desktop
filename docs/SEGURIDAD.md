@@ -1,5 +1,7 @@
 # Seguridad de Lazunox — modelo actual
 
+En Windows, al verificar una escritura por accesibilidad, solo se acepta el cambio de posición de un campo si su identificador es único en la misma ventana y contenedor y coinciden su rol, nombre y descripción. La comprobación es de solo lectura, no concede permisos y no vuelve a escribir. La marca de avance es opaca y no incluye el texto introducido.
+
 > **Estado 2026-11 (2026-11-06).** Tareas en Windows (Overdrive en la interfaz) va encendida en la compilación (`TASKS_WIN_BUILD = true`) y funciona sin administrador con WSL listo; el control remoto en Windows también está encendido (`REMOTE_WIN_BUILD = true`, desde 2026-10-07). Las frases sobre «apagado» o «DESACTIVADA» en Windows que aparecen más abajo son historia de cada fecha: manda la decisión más reciente de cada sección (la del 2026-10-07 y la nota de `docs/WINDOWS-TAREAS.md`).
 
 Resumen de las defensas del proceso principal, las ventanas y los procesos hijos. Detalle de los
