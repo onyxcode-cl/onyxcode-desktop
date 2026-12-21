@@ -515,7 +515,15 @@ export function registrarContinuidad({ bin, checkRun: registrar, runEngine }) {
     const est = { reg: [], uso: () => 0 }
     // El proveedor informa el tamaño real aproximado; la compactación se dispara por tamaño, como con un modelo real.
     est.uso = (body) => tokensAprox(body) + 6000
-    const plan = (k, paso) => (paso === 0 ? { name: 'bash', args: { command: `seq -f 'linea %g de la salida ${k}' 1 700; echo FIN_${k}`, description: 'salida grande' } } : responde(`ok ${k}`))
+    const plan = (k, _paso, body) => {
+      // Tras compactar, la indicación de continuar también lleva rol user. El proveedor de prueba
+      // debe buscar la salida de la herramienta desde el último pedido real, incluso antes del aviso.
+      const mensajes = body.messages ?? []
+      const inicio = mensajes.findLastIndex((m) => m.role === 'user' && str(m.content)?.includes(pedido(k, 'sigue')))
+      exige(inicio >= 0, 'la petición perdió la marca del pedido', k)
+      if (mensajes.slice(inicio + 1).some((m) => m.role === 'tool')) return responde(`ok ${k}`)
+      return { name: 'bash', args: { command: `seq -f 'linea %g de la salida ${k}' 1 700; echo FIN_${k}`, description: 'salida grande' } }
+    }
     const memoria = []
     const r = await motor({
       git: true,
