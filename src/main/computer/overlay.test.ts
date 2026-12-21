@@ -11,7 +11,8 @@ vi.mock('electron', () => ({
     return win
   }),
   screen: {
-    getPrimaryDisplay: () => ({ bounds, workArea: bounds, scaleFactor: 1.5 }),
+    getPrimaryDisplay: () => primary,
+    getAllDisplays: () => [primary, portrait],
     getDisplayMatching: () => ({ workArea: bounds }),
     getCursorScreenPoint: () => ({ x: 10, y: 10 })
   }
@@ -27,6 +28,9 @@ vi.mock('./service', () => ({ motionDurationMs: () => 0 }))
 vi.mock('../diagnostics/problem-log', () => ({ recordProblem: vi.fn() }))
 
 const bounds = { x: 0, y: 0, width: 1280, height: 720 }
+const primary = { id: 12, bounds, workArea: bounds, scaleFactor: 1.5 }
+const vertical = { x: -1080, y: -160, width: 1080, height: 1920 }
+const portrait = { id: 23, bounds: vertical, workArea: { ...vertical, y: -130, height: 1890 }, scaleFactor: 2 }
 const windows: FakeWindow[] = []
 class FakeWindow extends EventEmitter {
   destroyed = false
@@ -130,6 +134,46 @@ describe.each(['win32', 'darwin'] as const)('diagnóstico del borde: %s', (platf
     )
     overlay.handleAction({ tool: 'mouse_move', phase: 'end', at: 1 })
     expect(recordProblem).toHaveBeenCalledTimes(2)
+  })
+
+  it('sigue el monitor vertical desde la primera captura y calcula la onda con su origen en DIP', () => {
+    const windowsDpi = platform === 'win32'
+    if (windowsDpi) overlay = new ComputerOverlay({ physicalToDip: ({ x, y }) => ({ x: x / 2, y: y / 2 }) })
+    overlay.setSession(true, undefined, portrait.id)
+    const [frame, pill] = windows
+    expect(frame.getBounds()).toEqual(vertical)
+    expect(pill.getBounds()).toMatchObject({ x: -790, y: -126 })
+    frame.webContents.emit('did-finish-load')
+    const k = windowsDpi ? 2 : 1
+    overlay.handleAction({ tool: 'left_click', phase: 'start', at: 1, x: -1050 * k, y: 40 * k }, portrait.id)
+    expect(frame.webContents.send).toHaveBeenLastCalledWith(
+      'computer:overlay',
+      expect.objectContaining({
+        action: expect.objectContaining({ x: 30, y: 200 }),
+        cursor: { x: 1090, y: 170 }
+      })
+    )
+    overlay.handleAction({ tool: 'key', phase: 'start', at: 2 })
+    expect(frame.getBounds()).toEqual(vertical)
+    overlay.handleAction({ tool: 'screenshot', phase: 'start', at: 3 }, primary.id)
+    expect(frame.getBounds()).toEqual(bounds)
+    expect(pill.getBounds()).toMatchObject({ x: 390, y: 4 })
+    overlay.handleAction({ tool: 'screenshot', phase: 'end', at: 4 }, portrait.id)
+    expect(frame.getBounds()).toEqual(bounds)
+  })
+
+  it('respeta la barra arrastrada manualmente y vuelve al principal si el monitor no existe', () => {
+    overlay.setSession(true)
+    const [frame, pill] = windows
+    const moved = { ...pill.getBounds(), x: 220, y: 270 }
+    pill.emit('will-move')
+    pill.setBounds(moved)
+    overlay.handleAction({ tool: 'screenshot', phase: 'start', at: 1 }, portrait.id)
+    expect(frame.getBounds()).toEqual(vertical)
+    expect(pill.getBounds()).toEqual(moved)
+    overlay.handleAction({ tool: 'screenshot', phase: 'start', at: 2 }, 999)
+    expect(frame.getBounds()).toEqual(bounds)
+    expect(pill.getBounds()).toEqual(moved)
   })
 
   it('anota la sesión sin su etiqueta y no levanta el borde por una captura automática', () => {

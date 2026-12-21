@@ -209,12 +209,14 @@ export function wireComputer(parts: ComputerParts, deps: ComputerWiringDeps): { 
     if (computer.isStopped()) return
     const owner = controlFor(sessionId)
     const passive = ev.auto === true || ev.phase === 'end'
+    const point = ev.x !== undefined && ev.y !== undefined ? toDip({ x: ev.x, y: ev.y }) : undefined
+    const monitor = point ? screen.getDisplayNearestPoint(point).id : displayId
     // Primera acción real sobre la pantalla: recién ahora aparecen el borde, la píldora y se aparta la ventana. Las capturas
     // automáticas (`auto`) no cuentan: las hace la app sola al aprobar el plan, sin que el agente toque nada.
     if (owner && !passive && (!acting || acting.sessionId !== owner.sessionId)) {
       const first = !acting
       acting = owner
-      overlay.setSession(true, sessionWanted?.sessionId === owner.sessionId ? sessionWanted?.label : undefined)
+      overlay.setSession(true, sessionWanted?.sessionId === owner.sessionId ? sessionWanted?.label : undefined, monitor)
       syncStatus()
       // Lote C: "Ocultar las demás apps" solo en modo "Control de la pantalla" (en segundo plano no se oculta ni se
       // minimiza nada; ver B.7 del plan) y, como la ventana, solo cuando el agente actúa de verdad sobre la pantalla:
@@ -224,13 +226,12 @@ export function wireComputer(parts: ComputerParts, deps: ComputerWiringDeps): { 
       if (first && !sessionWanted?.isolated && prefs.mode === 'full' && prefs.hideOtherApps) void appVisibility.hide(keepVisibleBundleIds())
     }
     if (owner && acting && owner.sessionId === acting.sessionId) {
-      const point = ev.x !== undefined && ev.y !== undefined ? toDip({ x: ev.x, y: ev.y }) : undefined
       const from = !passive && ev.fromX !== undefined && ev.fromY !== undefined ? toDip({ x: ev.fromX, y: ev.fromY }) : undefined
       chat.action(point, displayId, passive, owner.sessionId, from)
     }
     if (process.platform === 'win32' && ev.tool === 'screenshot') chat.capture(ev.phase === 'start')
     send('computer:action', ev)
-    overlay.handleAction(ev)
+    overlay.handleAction(ev, monitor)
   })
   computer.on('killState', (st) => send('computer:killState', st))
   // Lote C: Teach mode (globo junto al elemento) y "Grabar una skill" (píldora arriba, bajo la de

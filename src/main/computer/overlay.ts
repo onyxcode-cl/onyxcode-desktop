@@ -3,7 +3,7 @@
  *
  * - **overlay**: ventana transparente, sin marco, que atraviesa los clics, siempre encima (nivel
  *   `screen-saver`), en todos los escritorios y protegida contra capturas (`setContentProtection`),
- *   que cubre la PANTALLA PRINCIPAL (la misma que controla el agente). Dibuja el borde luminoso, la
+ *   que cubre el monitor de la acción o la captura. Dibuja el borde luminoso, la
  *   marca de destino, la onda de cada clic, la etiqueta de la acción y el destello de las capturas
  *   (`src/renderer/overlay/index.html`).
  * - **píldora**: ventanita flotante arriba al centro con el estado, el paso actual y el botón
@@ -16,7 +16,7 @@
  *
  * Coordenadas: las acciones llegan en puntos de pantalla (origen arriba-izquierda de la pantalla
  * principal), que es el mismo sistema que los DIP de Electron: basta restar el origen del display
- * principal (0,0) y el escalado Retina lo resuelve Chromium (1 px CSS = 1 punto).
+ * de destino tras convertir los píxeles físicos de Windows a DIP, incluso con orígenes negativos.
  */
 import { BrowserWindow, screen, type Rectangle } from 'electron'
 import type { AccessRequest, ComputerActionEvent, ComputerOverlayMessage } from '@shared/ipc-tasks'
@@ -70,6 +70,7 @@ export class ComputerOverlay {
   private overlay: BrowserWindow | null = null
   private pill: BrowserWindow | null = null
   private readonly queues = new WeakMap<BrowserWindow, ComputerOverlayMessage[]>()
+  private display?: Electron.Display
   private visible = false
   private controlActive = false
   private session = false
@@ -91,16 +92,16 @@ export class ComputerOverlay {
   // ───────────────────────────── API pública ─────────────────────────────
 
   /** Evento del canal lateral del MCP (`ComputerService` 'action'). */
-  handleAction(ev: ComputerActionEvent): void {
+  handleAction(ev: ComputerActionEvent, displayId?: number): void {
     if (this.disposed) return
     // Ni el final de una acción ni una captura automática inician o reabren el control.
     if ((!this.visible || this.hideTimer) && (ev.phase === 'end' || ev.auto)) return
     this.lastEventAt = Date.now()
     if (ev.phase === 'start') this.pending++
     else if (ev.phase === 'end') this.pending = Math.max(0, this.pending - 1)
-    this.show(undefined, ev.auto ? 'automatic' : 'action')
-
-    const d = screen.getPrimaryDisplay().bounds
+    // Un final tardío de otra tarea no debe trasladar el borde de la acción en curso.
+    const display = this.show(undefined, ev.auto ? 'automatic' : 'action', ev.phase === 'end' ? undefined : displayId)
+    const d = display.bounds
     const c = screen.getCursorScreenPoint()
     const cursor = { x: c.x - d.x, y: c.y - d.y }
     const action: ComputerActionEvent = { ...ev }
@@ -242,12 +243,12 @@ export class ComputerOverlay {
   }
 
   /** `computer:session` desde el renderer. */
-  setSession(active: boolean, label?: string): void {
+  setSession(active: boolean, label?: string, displayId?: number): void {
     if (this.disposed) return
     this.session = active
     if (active) {
       this.sessionLabel = label?.slice(0, 160)
-      this.show(this.sessionLabel, 'session')
+      this.show(this.sessionLabel, 'session', displayId)
       this.scheduleIdle()
     } else {
       this.sessionLabel = undefined
@@ -292,19 +293,39 @@ export class ComputerOverlay {
 
   // ───────────────────────────── visibilidad ─────────────────────────────
 
-  private show(label?: string, trigger: 'action' | 'session' | 'permission' | 'automatic' = 'permission'): void {
+  private show(
+    label?: string,
+    trigger: 'action' | 'session' | 'permission' | 'automatic' = 'permission',
+    displayId = this.display?.id
+  ): Electron.Display {
     const resuming = !!this.hideTimer
     if (this.hideTimer) {
       clearTimeout(this.hideTimer)
       this.hideTimer = null
     }
-    const overlay = this.ensureOverlay()
+    const displays = screen.getAllDisplays()
+    const display = displays.find((d) => d.id === displayId) ?? screen.getPrimaryDisplay()
+    const previous = this.display
+    this.display = display
+    const overlay = this.ensureOverlay(display.bounds)
     const pill = this.ensurePill()
-    const display = screen.getPrimaryDisplay()
     const wasVisible = this.visible
-    if (!wasVisible || resuming) {
+    const changed =
+      previous?.id !== display.id ||
+      previous.bounds.x !== display.bounds.x ||
+      previous.bounds.y !== display.bounds.y ||
+      previous.bounds.width !== display.bounds.width ||
+      previous.bounds.height !== display.bounds.height
+    if (!wasVisible || resuming || changed) {
       overlay.setBounds(display.bounds)
-      if (!this.pillMoved) this.placePill(pill)
+      // No deshacer un arrastre manual salvo si la barra ha quedado en un monitor desconectado.
+      if (this.pillMoved) {
+        const b = pill.getBounds()
+        this.pillMoved = displays.some(({ workArea }) => inside(workArea, b.x + b.width / 2, b.y + PILL_H / 2, 0))
+      }
+      if (!this.pillMoved) this.placePill(pill, display.workArea)
+    }
+    if (!wasVisible || resuming) {
       this.visible = true
       overlay.setOpacity(1)
       pill.setOpacity(1)
@@ -324,13 +345,14 @@ export class ComputerOverlay {
       this.controlActive = true
       if (wasVisible) this.logVisibility(overlay, `control:${trigger}`)
     }
+    return display
   }
 
   /** Diagnóstico sin capturas ni contenido de la tarea; `isVisible` no garantiza que el compositor pinte el borde. */
   private logVisibility(win: BrowserWindow, stage: string): void {
     try {
       if (win.isDestroyed()) return
-      const display = screen.getPrimaryDisplay()
+      const display = this.display ?? screen.getPrimaryDisplay()
       recordProblem({
         source: 'main',
         level: 'warn',
@@ -355,6 +377,7 @@ export class ComputerOverlay {
 
   private hide(delayMs: number): void {
     this.controlActive = false
+    this.display = undefined
     if (this.hideTimer) clearTimeout(this.hideTimer)
     if (this.idleTimer) {
       clearTimeout(this.idleTimer)
@@ -374,6 +397,7 @@ export class ComputerOverlay {
 
   private hideWindows(): void {
     this.visible = false
+    this.display = undefined
     for (const w of [this.overlay, this.pill]) if (w && !w.isDestroyed()) w.hide()
   }
 
@@ -439,13 +463,12 @@ export class ComputerOverlay {
     }, ms)
   }
 
-  private placePill(pill: BrowserWindow): void {
-    const wa = screen.getPrimaryDisplay().workArea
+  private placePill(pill: BrowserWindow, wa: Rectangle): void {
     pill.setBounds({
       x: Math.round(wa.x + (wa.width - PILL_W) / 2),
       y: Math.round(wa.y + 4),
       width: PILL_W,
-      height: PILL_H
+      height: this.pendingRequest && this.requestFloating ? pill.getBounds().height : PILL_H
     })
   }
 
@@ -500,11 +523,11 @@ export class ComputerOverlay {
     return false
   }
 
-  private ensureOverlay(): BrowserWindow {
+  private ensureOverlay(bounds: Rectangle): BrowserWindow {
     if (this.reusable(this.overlay)) return this.overlay!
     const isMac = process.platform === 'darwin'
     const win = new BrowserWindow({
-      ...screen.getPrimaryDisplay().bounds,
+      ...bounds,
       show: false,
       frame: false,
       transparent: true,

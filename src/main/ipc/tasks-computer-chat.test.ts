@@ -196,7 +196,7 @@ describe('wireComputer y el chat de la tarea', () => {
     expect(overlay.setSession).not.toHaveBeenCalled()
     expect(win.isAlwaysOnTop()).toBe(false)
     click()
-    expect(overlay.setSession).toHaveBeenCalledWith(true, 'Informe')
+    expect(overlay.setSession).toHaveBeenCalledWith(true, 'Informe', 12)
     expect(win.isAlwaysOnTop()).toBe(true)
     start('siguiente')
     click()
@@ -243,18 +243,22 @@ describe('wireComputer y el chat de la tarea', () => {
 
   it('envía al chat el monitor de captura y convierte los puntos de Windows sin alterar los eventos públicos', () => {
     const action = vi.spyOn(ControlChatWindow.prototype, 'action')
-    const { start, computer, click, send } = ctx
+    const { start, computer, click, send, overlay } = ctx
     computer.ownConsent = true
     computer.isPlanApproved.mockReturnValue(true)
     start()
     click()
     expect(action).toHaveBeenCalledWith({ x: 20, y: 40 }, undefined, false, 'raiz', undefined)
+    expect(overlay.handleAction).toHaveBeenCalledWith(expect.objectContaining({ tool: 'click' }), 12)
     computer.emit('preparePoint', { x: 100, y: 200 }, 'raiz', { x: 40, y: 80 })
     expect(action).toHaveBeenLastCalledWith({ x: 50, y: 100 }, undefined, false, 'raiz', { x: 20, y: 40 })
     const shot = { tool: 'screenshot', phase: 'end', at: 7 }
     computer.emit('action', shot, 12)
     expect(action).toHaveBeenLastCalledWith(undefined, 12, true, 'raiz', undefined)
     expect(send).toHaveBeenLastCalledWith('computer:action', shot)
+    const capture = { tool: 'screenshot', phase: 'start', at: 8 }
+    computer.emit('action', capture, 23)
+    expect(overlay.handleAction).toHaveBeenLastCalledWith(capture, 23)
   })
 
   it('prepara el punto en DIP antes del clic, sin simular una acción ni activar la píldora', () => {
@@ -283,7 +287,7 @@ describe('wireComputer y el chat de la tarea', () => {
     click('ajena')
     expect(targets()).toEqual([])
     click('segunda')
-    expect(overlay.setSession).toHaveBeenLastCalledWith(true, undefined)
+    expect(overlay.setSession).toHaveBeenLastCalledWith(true, undefined, 12)
     expect(statuses()).toEqual([{ state: 'active', sessionId: 'segunda' }])
     invoke('computer:showMainWindow', undefined)
     expect(targets().at(-1)).toEqual({ mode: 'tasks', id: 'segunda' })

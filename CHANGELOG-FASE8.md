@@ -1,5 +1,9 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B459 — Indicadores de control en el monitor de destino
+
+El borde y el punto de acción siguen al monitor de la captura o del clic. Se conserva la posición manual de la barra cuando sigue visible. Las pruebas de `overlay.test.ts` y `tasks-computer-chat.test.ts` cubren pantallas con distinto origen y escala, cambios de monitor y eventos tardíos.
+
 ## F8-B458 — Chat lateral y respuesta durante el control del equipo
 
 En un monitor compartido, la conversación se acopla al borde derecho y se aparta antes de comprobar el destino del ratón. En varias pantallas se prefiere un monitor libre a la derecha. Al terminar se recuperan los límites de la ventana. La barra y la conversación distinguen entre actividad y espera de respuesta. Al revisar una notificación se selecciona su tarjeta y su conversación, incluso entre sesiones simultáneas. La entrada de teclado comprueba que el destino no sea el propio chat. Detener cancela también las peticiones que todavía están cargando sus iconos.

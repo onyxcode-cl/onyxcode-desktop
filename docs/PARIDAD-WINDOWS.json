@@ -345,7 +345,7 @@
       "funcion": "Botones de acción en las notificaciones del plan de Control del PC",
       "estado": "FALTA TRABAJO",
       "evidencia": [
-        "src/main/ipc/tasks-computer-wiring.ts:307"
+        "src/main/ipc/tasks-computer-wiring.ts:308"
       ],
       "nota": "Solo darwin lleva botón.",
       "comprobacion": null
@@ -1326,7 +1326,7 @@
       "evidencia": [
         "src/main/computer/chat-window.ts:223",
         "src/main/computer/chat-window.test.ts:150",
-        "src/main/ipc/tasks-computer-wiring.ts:231",
+        "src/main/ipc/tasks-computer-wiring.ts:232",
         "src/main/ipc/tasks-computer-chat.test.ts:224",
         "src/main/computer/mcp-platform-darwin.ts:450",
         "src/main/computer/service-bridge-hardening.test.ts:393"
