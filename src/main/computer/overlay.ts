@@ -81,6 +81,7 @@ export class ComputerOverlay {
   private hideTimer: NodeJS.Timeout | null = null
   private pillRestoreTimer: NodeJS.Timeout | null = null
   private pillMoved = false
+  private noteDisplay?: number
   /** Tarjeta `request_access` pendiente (para replegar/desplegar la píldora según el foco de la app). */
   private pendingRequest: AccessRequest | null = null
   private requestFloating = false
@@ -145,6 +146,24 @@ export class ComputerOverlay {
     if (ev.phase === 'end') this.schedulePillRestore(350)
     if (ev.tool === 'screenshot' && ev.phase === 'end') this.setCaptureOpacity(1)
     this.scheduleIdle()
+  }
+
+  /** No repetir la barra junto a una nota visible en el mismo monitor. El borde y la parada global siguen activos. */
+  setNoteDisplay(id?: number): void {
+    if (this.noteDisplay === id || this.disposed) return
+    const wasHidden = this.hidePillForNote()
+    this.noteDisplay = id
+    if (!this.visible || this.hideTimer || !this.pill || this.pill.isDestroyed()) return
+    if (this.hidePillForNote()) this.pill.hide()
+    else if (wasHidden || !this.pill.isVisible()) {
+      this.pill.setIgnoreMouseEvents(false)
+      this.pill.setOpacity(1)
+      this.pill.showInactive()
+    }
+  }
+
+  private hidePillForNote(): boolean {
+    return this.noteDisplay !== undefined && this.noteDisplay === this.display?.id && !this.pendingRequest && !this.promptWaiting
   }
 
   /** Una pregunta del chat actualiza la barra si ya está abierta. Nunca crea ventanas. */
@@ -332,9 +351,12 @@ export class ComputerOverlay {
       pill.setIgnoreMouseEvents(false)
       // showInactive: jamás robar el foco a la app que el agente está usando.
       overlay.showInactive()
-      pill.showInactive()
       this.post(overlay, { type: 'show', label: label ?? this.sessionLabel })
       if (!wasVisible) this.logVisibility(overlay, `show:${trigger}`)
+    }
+    if (!wasVisible || resuming || changed) {
+      if (this.hidePillForNote()) pill.hide()
+      else pill.showInactive()
     }
     if (!wasVisible || resuming || label !== undefined) {
       this.post(pill, { type: 'show', label: label ?? this.sessionLabel, promptWaiting: this.promptWaiting })
@@ -431,7 +453,7 @@ export class ComputerOverlay {
    */
   private avoidPill(ev: ComputerActionEvent): void {
     const pill = this.pill
-    if (!pill || pill.isDestroyed()) return
+    if (!pill || pill.isDestroyed() || this.hidePillForNote()) return
     const b = pill.getBounds()
     // Windows: los puntos del evento son físicos; los límites de la píldora, DIP globales.
     const toDip = this.opts.physicalToDip

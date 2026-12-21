@@ -173,11 +173,25 @@ export function wireComputer(parts: ComputerParts, deps: ComputerWiringDeps): { 
   const prompts = new Map<string, Waiting>()
   let displayed: Waiting | undefined
   let status: TasksEventContract['computer:chatStatus'] | undefined
+  // Ocultar el duplicado únicamente después de que el renderer haya medido la nota real.
+  let noteOwner: string | undefined
+  const syncNote = (): void => {
+    if (!noteOwner) return
+    const win = getWindow()
+    const visible = win && !win.isDestroyed() && win.isVisible() && chat.isNote && !displayed && acting?.sessionId === noteOwner
+    overlay.setNoteDisplay(visible ? screen.getDisplayMatching(win.getBounds()).id : undefined)
+  }
+  const clearNote = (): void => {
+    if (!noteOwner) return
+    noteOwner = undefined
+    overlay.setNoteDisplay(undefined)
+  }
 
   const syncStatus = (): void => {
     const state = displayed ? 'waiting' : acting ? 'active' : 'idle'
     const sessionId = displayed ? displayed.sessionId : acting?.sessionId
     if (status?.state === state && status.sessionId === sessionId) return
+    clearNote()
     status = sessionId ? { state, sessionId } : { state }
     send('computer:chatStatus', status)
   }
@@ -196,9 +210,13 @@ export function wireComputer(parts: ComputerParts, deps: ComputerWiringDeps): { 
     const pt = { x: Math.round(point.x), y: Math.round(point.y) }
     return computer.ownConsent ? screen.screenToDipPoint(pt) : pt
   }
-  screen.on('display-added', chat.displaysChanged)
-  screen.on('display-removed', chat.displaysChanged)
-  screen.on('display-metrics-changed', chat.displaysChanged)
+  const displaysChanged = (): void => {
+    chat.displaysChanged()
+    syncNote()
+  }
+  screen.on('display-added', displaysChanged)
+  screen.on('display-removed', displaysChanged)
+  screen.on('display-metrics-changed', displaysChanged)
 
   computer.on('preparePoint', (point, sessionId, from) => {
     const owner = controlFor(sessionId)
@@ -228,6 +246,7 @@ export function wireComputer(parts: ComputerParts, deps: ComputerWiringDeps): { 
     if (owner && acting && owner.sessionId === acting.sessionId) {
       const from = !passive && ev.fromX !== undefined && ev.fromY !== undefined ? toDip({ x: ev.fromX, y: ev.fromY }) : undefined
       chat.action(point, displayId, passive, owner.sessionId, from)
+      syncNote()
     }
     if (process.platform === 'win32' && ev.tool === 'screenshot') chat.capture(ev.phase === 'start')
     send('computer:action', ev)
@@ -256,13 +275,20 @@ export function wireComputer(parts: ComputerParts, deps: ComputerWiringDeps): { 
     const w = getWindow()
     if (!w || w.isDestroyed() || boundWindows.has(w)) return
     boundWindows.add(w)
-    const sync = (): void => overlay.setRequestFloating(!mainIsFront())
+    const sync = (): void => {
+      if (displayed?.access) overlay.setRequestFloating(!mainIsFront())
+      syncNote()
+    }
     w.on('focus', sync)
     w.on('blur', sync)
     w.on('minimize', sync)
     w.on('restore', sync)
     w.on('show', sync)
     w.on('hide', sync)
+    w.on('closed', clearNote)
+    w.on('unresponsive', clearNote)
+    w.webContents.on?.('render-process-gone', clearNote)
+    w.webContents.on?.('did-start-loading', clearNote)
   }
   // La tarjeta de acceso es única en el renderer y en la píldora. Una pregunta de otra
   // tarea queda en espera hasta que se cierre esa tarjeta. Las tres superficies siguen
@@ -331,7 +357,15 @@ export function wireComputer(parts: ComputerParts, deps: ComputerWiringDeps): { 
     if (!computer.isStopped()) showPending()
   })
   // Aprobación del plan por sesión (aprobado / revocado): el renderer pinta "Plan aprobado · Revocar".
-  computer.on('planState', (st) => send('computer:planState', st))
+  computer.on('planState', (st) => {
+    send('computer:planState', st)
+    if (st.approved || sessionWanted?.isolated || !acting || acting.sessionId !== st.sessionId) return
+    acting = null
+    overlay.setSession(false)
+    chat.finish()
+    maybeUnhideApps()
+    showPending({ reset: true })
+  })
   // App bloqueada pedida por el agente (sin tarjeta): el hilo muestra por qué y qué hacer.
   computer.on('blockedApps', (ev) => send('computer:blockedApps', ev))
   // Tras los listeners: si el atajo global no se registra, `killState` llega a la UI (que además
@@ -482,7 +516,26 @@ export function wireComputer(parts: ComputerParts, deps: ComputerWiringDeps): { 
     showPending()
   })
   handle('computer:showMainWindow', () => {
+    if (acting?.sessionId && !displayed && (chat.isNote || noteOwner === acting.sessionId)) {
+      clearNote()
+      chat.setLayout('chat')
+      send('computer:chatStatus', { state: 'active', sessionId: acting.sessionId, expand: true })
+    }
     chat.open(displayed ? displayed.sessionId : (acting?.sessionId ?? sessionWanted?.sessionId))
+  })
+  handle('computer:chatLayout', ({ sessionId, layout, height }) => {
+    if (acting?.sessionId !== sessionId || displayed || computer.isStopped()) return false
+    // Siempre permitir salir de la nota si se revocó la concesión durante este turno.
+    if (layout !== 'chat' && !controlFor(sessionId)) return false
+    if (layout === 'check') return true
+    if (layout === 'chat') clearNote()
+    const applied = chat.setLayout(layout, height)
+    if (layout === 'note' && applied && height !== undefined) {
+      noteOwner = sessionId
+      followMainFocus()
+    }
+    syncNote()
+    return applied
   })
 
   // ── Lote C: preferencias, Teach mode y grabar una skill ──
@@ -513,9 +566,10 @@ export function wireComputer(parts: ComputerParts, deps: ComputerWiringDeps): { 
 
   return {
     dispose: () => {
-      screen.removeListener('display-added', chat.displaysChanged)
-      screen.removeListener('display-removed', chat.displaysChanged)
-      screen.removeListener('display-metrics-changed', chat.displaysChanged)
+      screen.removeListener('display-added', displaysChanged)
+      screen.removeListener('display-removed', displaysChanged)
+      screen.removeListener('display-metrics-changed', displaysChanged)
+      clearNote()
       accesses.clear()
       prompts.clear()
       overlay.dispose()

@@ -101,6 +101,20 @@ describe.each(['win32', 'darwin'] as const)('diagnóstico del borde: %s', (platf
     vi.restoreAllMocks()
   })
 
+  it('mantiene el borde y solo evita duplicar la barra en la pantalla de la nota', () => {
+    overlay.handleAction({ tool: 'click', phase: 'start', at: 1 }, primary.id)
+    const [frame, pill] = windows
+    overlay.setNoteDisplay(primary.id)
+    expect(frame.visible).toBe(true)
+    expect(pill.visible).toBe(false)
+    overlay.handleAction({ tool: 'click', phase: 'start', at: 2 }, portrait.id)
+    expect(pill.visible).toBe(true)
+    overlay.setNoteDisplay(portrait.id)
+    expect(pill.visible).toBe(false)
+    overlay.setNoteDisplay()
+    expect(pill.visible).toBe(true)
+  })
+
   it('la acción abre el borde, registra geometría real y conserva protección y clics transparentes', () => {
     overlay.handleAction({ tool: 'mouse_move', phase: 'start', at: 0, x: 20, y: 30 })
     const win = windows[0]

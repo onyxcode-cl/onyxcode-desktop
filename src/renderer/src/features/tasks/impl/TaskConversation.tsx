@@ -266,6 +266,7 @@ const StepsBlock = memo(
 )
 
 interface Props {
+  compact?: boolean
   entries: MessageEntry[]
   busy: boolean
   waitingForReply?: boolean
@@ -463,7 +464,16 @@ const UserMessage = memo(
     sameList(a.block.elements, b.block.elements)
 )
 
-export function TaskConversation({ entries, busy, waitingForReply, error, permissions, footer, taskId }: Props): React.JSX.Element {
+export function TaskConversation({
+  entries,
+  busy,
+  waitingForReply,
+  error,
+  permissions,
+  footer,
+  taskId,
+  compact
+}: Props): React.JSX.Element {
   const t = useT()
   const { scrollRef, stickRef, atBottom, onScroll, scrollToBottom } = useStickToBottom(entries[0]?.info.id)
   const retrySid = taskId ?? entries[0]?.info.sessionID
@@ -537,7 +547,7 @@ export function TaskConversation({ entries, busy, waitingForReply, error, permis
   const onCompact = useMemo(() => (taskId ? () => compactTask(taskId) : undefined), [taskId])
 
   return (
-    <div className="relative min-h-0 flex-1">
+    <div hidden={compact} className="relative min-h-0 flex-1">
       <ConversationAnnouncer busy={busy} error={error} entries={entries} />
       <div ref={scrollRef} onScroll={onScroll} className="h-full overflow-y-auto">
         <div className="mx-auto flex max-w-3xl flex-col gap-4 px-6 py-8 desk:max-w-[calc(var(--measure-prose)+48px)] desk:gap-8">

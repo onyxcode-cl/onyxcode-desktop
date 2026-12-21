@@ -1,0 +1,226 @@
+/* Una sola ventana y un solo editor. La conversación conserva su árbol y su posición de lectura. */
+[data-app-root]:has([data-control-note]) [data-sidebar],
+[data-control-note] > aside,
+[data-control-note] [data-task-title] {
+  display: none;
+}
+
+html [data-app-root] [data-app-main]:has([data-control-note]) {
+  margin: 0;
+  border-radius: 0;
+  background: var(--bg);
+  box-shadow: none;
+}
+
+@media (forced-colors: none) and (prefers-reduced-transparency: no-preference) {
+  html[data-glass] [data-app-root] [data-app-main]:has([data-control-note]) {
+    background: color-mix(in srgb, var(--bg) 80%, transparent);
+  }
+  html[data-glass='soft'] [data-app-root] [data-app-main]:has([data-control-note]) {
+    background: color-mix(in srgb, var(--bg) 94%, transparent);
+  }
+}
+
+[data-control-note] {
+  align-items: flex-start;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: linear-gradient(145deg, color-mix(in srgb, var(--accent) 14%, transparent), transparent 75%);
+}
+
+[data-control-note] [data-control-body] {
+  padding: 0 12px 8px;
+}
+
+[data-control-note] .control-note-header {
+  margin: 0 6px;
+  padding-bottom: 14px;
+}
+
+.control-note-title,
+.control-note-status,
+.control-note-action,
+.control-note-open,
+.control-note-receipt {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.control-note-title {
+  min-height: max(54px, var(--mac-controls-height, 0px));
+  margin: 0 -5px;
+  padding: 6px 0 0 var(--mac-controls-width, 0px);
+  gap: 4px;
+}
+html[data-platform='win32'] .control-note-title {
+  padding-top: max(6px, var(--controls-band, 0px));
+}
+
+.control-note-title strong {
+  margin-right: auto;
+  font-size: 17px;
+  letter-spacing: -0.035em;
+  font-weight: 630;
+}
+.control-note-title button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 30px;
+  min-height: 30px;
+  border-radius: 99px;
+  color: var(--fg-muted);
+}
+.control-note-title button.control-note-stop {
+  padding: 0 11px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--danger) 20%, transparent);
+}
+.control-note-title button:hover,
+.control-note-open:hover {
+  background: var(--bg-hover);
+}
+.control-note-title .control-note-stop:hover {
+  background: color-mix(in srgb, var(--danger) 20%, transparent);
+}
+.control-note-status {
+  padding: 4px 2px 13px;
+  font-size: 12.5px;
+  color: var(--fg-muted);
+  border-bottom: 1px solid color-mix(in srgb, var(--fg) 12%, transparent);
+}
+.control-note-status i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--success);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--success) 13%, transparent);
+}
+.control-note-status span {
+  margin-left: auto;
+}
+.control-note-action {
+  padding: 13px 0 9px;
+  font-size: 13px;
+  font-weight: 540;
+  gap: 11px;
+}
+.control-note-action span:first-of-type {
+  flex: 1;
+}
+.control-note-header progress {
+  display: block;
+  appearance: none;
+  margin-left: 27px;
+  width: calc(100% - 27px);
+  height: 4px;
+  border-radius: 8px;
+  overflow: hidden;
+}
+.control-note-header progress::-webkit-progress-bar {
+  background: color-mix(in srgb, var(--fg) 13%, transparent);
+}
+.control-note-header progress::-webkit-progress-value {
+  background: var(--brand-gradient, var(--accent));
+  border-radius: inherit;
+}
+.control-note-header progress:indeterminate::-webkit-progress-bar {
+  background:
+    linear-gradient(90deg, transparent, var(--accent), transparent) center / 60% 100% no-repeat,
+    color-mix(in srgb, var(--fg) 12%, transparent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .control-note-header progress:indeterminate::-webkit-progress-bar {
+    animation: note-progress 2.4s ease-in-out infinite alternate;
+  }
+}
+@keyframes note-progress {
+  from {
+    background-position: -30% center;
+  }
+  to {
+    background-position: 130% center;
+  }
+}
+
+.control-note-receipt {
+  font-size: 13px;
+  align-self: flex-end;
+  max-width: 94%;
+  margin: 0 5px 11px 0;
+  padding: 8px 11px;
+  border-radius: 14px 14px 4px 14px;
+  background: color-mix(in srgb, var(--accent) 15%, transparent);
+}
+
+:root[data-shell='desktop'] [data-control-chat][data-control-note] [data-effort-scope] {
+  padding: 0;
+}
+[data-control-note] [data-note-editor] {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: end;
+  gap: 3px;
+  padding: 6px;
+  border: 1px solid color-mix(in srgb, var(--fg) 16%, transparent);
+  border-radius: 17px;
+  background: color-mix(in srgb, var(--bg-elevated) 70%, transparent);
+  box-shadow: var(--shadow-xs);
+}
+[data-control-note] [data-note-editor]:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent);
+}
+[data-note-editor] > * {
+  grid-column: 1 / -1;
+}
+[data-note-editor] [data-composer-tools],
+[data-note-editor] [data-composer-tools] > div {
+  display: contents;
+}
+[data-note-editor] [data-composer-tools] button {
+  min-width: 30px;
+  min-height: 32px;
+  border-radius: 50%;
+}
+[data-note-editor] [data-composer-attach] {
+  order: 1;
+  grid-column: 1;
+}
+[data-control-note] [data-note-editor] textarea {
+  grid-column: 2;
+  order: 2;
+  min-width: 0;
+  min-height: 32px;
+  padding: 6px 3px;
+  font-size: 14px;
+  line-height: 20px;
+  align-self: center;
+}
+[data-note-editor] [data-composer-tools] > button {
+  order: 4;
+  grid-column: 4;
+}
+[data-note-editor] [data-composer-tools] > div > button:not([data-composer-attach]) {
+  order: 3;
+  grid-column: 3;
+}
+.control-note-open {
+  color: var(--accent);
+  padding: 9px 10px 7px;
+  margin-top: 5px;
+  border-radius: 12px;
+  font-size: 12.5px;
+  font-weight: 550;
+}
+@media (max-width: 327px) {
+  .control-note-title {
+    padding-inline-start: 0;
+    padding-top: max(6px, var(--mac-controls-height, 0px));
+  }
+}

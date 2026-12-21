@@ -1,5 +1,11 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B461 — Nota con escritura durante el control del equipo
+
+La ventana acompaña la tarea con una nota flotante. Muestra la acción y, si el agente ha publicado un plan, sus pasos completados. Permite cambiar de lado, detener el control, dictar, adjuntar y enviar una instrucción al mismo turno. Al abrir el chat o recibir una pregunta se conserva el borrador. Al terminar se recupera la ventana original.
+
+El envío verifica sesión, carpeta, origen, agente, modelo, tarifa y estado del motor. Una pregunta, parada, compactación o cambio de sesión impide añadir instrucciones al turno. Las pruebas están en `chat-window.test.ts`, `overlay.test.ts`, `tasks-computer-chat.test.ts`, `schemas.test.ts`, `send-control-instruction.test.ts` y `control-note.e2e.ts`.
+
 ## F8-B460 — Verificación de escritura si Windows reordena los controles
 
 La lectura posterior a la edición de un campo con AutomationId comprueba que sigue siendo único en la misma ventana y el mismo contenedor. Si cambia su índice, usa la identidad verificada para comprobar el resultado y conservar la marca de avance. No repite la acción. Se rechazan las coincidencias ambiguas, los campos seguros y los árboles truncados. Pruebas en `field-identity.test.ts` y `mcp-bridge-effect.test.ts`.

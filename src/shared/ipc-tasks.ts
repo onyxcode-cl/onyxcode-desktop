@@ -1392,6 +1392,8 @@ export interface TasksInvokeContract {
    * tarjeta `request_access` con más espacio que la píldora.
    */
   'computer:showMainWindow': { req: void; res: void }
+  /** Solo en la ventana principal. «check» confirma que el turno todavía controla el equipo sin mover la ventana. */
+  'computer:chatLayout': { req: { sessionId: string; layout: 'note' | 'chat' | 'flip' | 'check'; height?: number }; res: boolean }
   /** El renderer indica qué tarea raíz espera una respuesta humana durante el control de pantalla. */
   'computer:promptVisible': { req: { visible: boolean; sessionId?: string }; res: void }
 
@@ -1572,7 +1574,7 @@ export interface TasksEventContract {
   'routines:inbox': RoutineInboxItem[]
   'computer:action': ComputerActionEvent
   /** Estado del acompañamiento local. No concede permisos ni llega al teléfono. */
-  'computer:chatStatus': { state: 'active' | 'waiting' | 'idle'; sessionId?: string }
+  'computer:chatStatus': { state: 'active' | 'waiting' | 'idle'; sessionId?: string; expand?: true }
   /** Tarjeta de aprobación de un comando de `equipo` (fuera del aislamiento), pedida por main. */
   'tasks:hostExec:approval': HostExecApprovalRequest
   /** La tarjeta de `equipo` con ese id ya se resolvió (respuesta, tiempo agotado o tarea terminada). */
@@ -1718,6 +1720,7 @@ export const TASKS_INVOKE_CHANNELS = [
   'computer:revokePlan',
   'computer:approvedPlans',
   'computer:showMainWindow',
+  'computer:chatLayout',
   'computer:promptVisible',
   'tasks:keepAwakeState',
   'tasks:keepAwakeSetting',

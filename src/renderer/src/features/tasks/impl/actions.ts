@@ -712,6 +712,55 @@ export async function sendToTask(rawText: string, model?: ModelRef, opts?: { var
   }
 }
 
+/** Una instrucción de la nota se incorpora al turno en curso. No crea ni reanuda una tarea. */
+export async function sendControlInstruction(sessionId: string, rawText: string): Promise<boolean> {
+  const composer = useTasks.getState()
+  const { conn, folder } = composer
+  const text = rawText.trim()
+  if (!sessionId || !text || text !== composer.draft.trim() || composer.sending || isRemoteSurface()) return false
+  if (!composer.client || !conn || !folder || conn.folder !== folder) return false
+  const target = taskDestination()
+  const lastUser = () => useSessions.getState().messages[sessionId]?.findLast((m) => m.info.role === 'user')?.info
+  const turn = lastUser()
+  const selection = taskModelOf(sessionId)
+  if (!turn || turn.agent !== currentAgent() || !selection) return false
+
+  const current = (): boolean => {
+    const now = useTasks.getState()
+    const { sessions, status, sessionSource } = useSessions.getState()
+    const task = sessions[sessionId]
+    return (
+      sameTaskConnection(target) &&
+      now.activeTaskId === sessionId &&
+      now.phase === 'ready' &&
+      now.chatStatus.state === 'active' &&
+      now.chatStatus.sessionId === sessionId &&
+      now.controlStoppedAt === null &&
+      !now.interrupted[sessionId] &&
+      !now.restoreSaving &&
+      !now.accessRequest &&
+      ![...Object.values(now.permissions), ...Object.values(now.questions)].some((req) => rootTaskId(req.sessionID) === sessionId) &&
+      task?.directory === target.directory &&
+      !task.parentID &&
+      sessionSource[sessionId] === conn.baseUrl &&
+      status[sessionId] === 'busy' &&
+      !faseCompactacion(sessionId) &&
+      !needsTaskFallbackRefresh(conn) &&
+      lastUser()?.id === turn.id
+    )
+  }
+  if (!current()) return false
+  useTasks.setState({ sending: true })
+  try {
+    return await sendToTaskNow(text, target, sessionId, selection.model, selection.variant ?? undefined, current, {
+      composer,
+      instruction: true
+    })
+  } finally {
+    useTasks.setState({ sending: false })
+  }
+}
+
 /**
  * Recordatorio automático de video (`video-reminder-tasks.ts`) por el MISMO camino que un mensaje de la persona
  * (`sendToTaskNow`): proveedores del entorno aislado, parada del control, memoria al día, punto de restauración, tarifa
@@ -777,8 +826,20 @@ function assertTaskFallbackCurrent(connection: TasksConnection | null): void {
 }
 
 type TaskComposerSnapshot = Pick<ReturnType<typeof useTasks.getState>, 'attachments' | 'elements' | 'draft'>
+
+function clearSentComposer(composer: TaskComposerSnapshot, folder: string, created?: string | null): void {
+  useTasks.setState((now) => ({
+    ...(created ? { activeTaskId: created } : {}),
+    ...(now.draft === composer.draft ? { draft: '' } : {}),
+    attachments: now.attachments.filter((item) => !composer.attachments.includes(item)),
+    elements: now.elements.filter((item) => !composer.elements.includes(item))
+  }))
+  stopPicking({ kind: 'tasks', folder })
+}
+
 type TaskSendOptions = {
   composer?: TaskComposerSnapshot
+  instruction?: boolean
   /** Recordatorio automático de video: misma ruta y controles, sin tocar el compositor ni cambiar agente o modelo. */
   reminder?: TaskReminderSend
 }
@@ -797,8 +858,9 @@ async function sendToTaskNow(
   wanted: ModelRef,
   requestedVariant: string | undefined,
   current: () => boolean,
-  { composer, reminder }: TaskSendOptions = {}
+  { composer, reminder, instruction }: TaskSendOptions = {}
 ): Promise<boolean> {
+  if (instruction && !current()) return false
   if (needsTaskFallbackRefresh(target.connection) && (!(await refreshTaskDestination(target)) || !current())) return false
   const { client, folder, connection, directory } = target
   const aiGate = currentAiGate(wanted)
@@ -809,9 +871,9 @@ async function sendToTaskNow(
   const variant = sameModel(useModel, wanted) ? requestedVariant : undefined
   const fullAccess = connection?.fullAccess === true
   const agent = fullAccess ? COMPUTER_AGENT_ID : TASKS_AGENT_ID
-  // Un recordatorio nunca cambia de agente, de modelo ni de tarifa: si algo de eso ya no coincide, no sale.
-  if (reminder && (!sessionID || reminder.agent !== agent || !sameModel(useModel, wanted) || !useModel.freeOnly !== !wanted.freeOnly))
-    return false
+  // Tanto la nota como el recordatorio conservan el modelo y la tarifa del turno.
+  if ((instruction || reminder) && (!sameModel(useModel, wanted) || !useModel.freeOnly !== !wanted.freeOnly)) return false
+  if (reminder && (!sessionID || reminder.agent !== agent)) return false
   if (connection?.sandboxed && !fullAccess) {
     const providers = await client.config.providers({ directory }).catch(() => null)
     if (!current()) return false
@@ -832,6 +894,30 @@ async function sendToTaskNow(
   if (!current()) return false
   const text = withAttachments(rawText, composer?.attachments ?? [])
   const elementParts = elementPartsOf(composer?.elements ?? [])
+  const submit = (id: string) =>
+    client.session.promptAsync({
+      sessionID: id,
+      directory,
+      agent,
+      model: { providerID: useModel.providerID, modelID: useModel.modelID },
+      ...(variant ? { variant } : {}),
+      system: withVideoPrompt(buildSystemPrompt(), reminder?.request ?? rawText, fullAccess || isRemoteSurface() ? undefined : 'tasks'),
+      parts: freeRequestParts(useModel, [{ type: 'text', text, ...(reminder ? { metadata: reminder.metadata } : {}) }, ...elementParts])
+    })
+  if (instruction) {
+    if (!sessionID || !composer) return false
+    if (useModel.freeOnly) await verifyFreeRequest(client, directory, useModel)
+    // En retry el motor cancelaría la espera. Confirmar el estado aunque aún no haya llegado el evento.
+    const run = await client.session.status({ directory })
+    if (run.error || run.data?.[sessionID]?.type !== 'busy' || !current()) return false
+    if (!(await cw('computer:chatLayout', { sessionId: sessionID, layout: 'check' })) || !current()) return false
+    // El turno original conserva su punto de restauración y su estado, incluso si falla esta petición.
+    const { error } = await submit(sessionID)
+    if (error) throw new Error(errorMessage(error))
+    // Puede haber llegado idle antes del acuse de recibo. Solo importa si sigue siendo el mismo compositor.
+    if (sameTaskConnection(target) && useTasks.getState().activeTaskId === sessionID) clearSentComposer(composer, folder)
+    return true
+  }
   const sessions = useSessions.getState()
   let created: string | null = null
   let accepted = false
@@ -870,16 +956,7 @@ async function sendToTaskNow(
     sessions.setStatus(sessionID, 'busy')
     markedBusy = true
     useRejectionNotices.getState().clearConversation({ mode: 'tasks', directory: folder, sessionID })
-    const system = withVideoPrompt(buildSystemPrompt(), reminder?.request ?? rawText, fullAccess || isRemoteSurface() ? undefined : 'tasks')
-    const { error } = await client.session.promptAsync({
-      sessionID,
-      directory,
-      agent,
-      model: { providerID: useModel.providerID, modelID: useModel.modelID },
-      ...(variant ? { variant } : {}),
-      system,
-      parts: freeRequestParts(useModel, [{ type: 'text', text, ...(reminder ? { metadata: reminder.metadata } : {}) }, ...elementParts])
-    })
+    const { error } = await submit(sessionID)
     if (error) {
       if (reminder) {
         // El motor lo rechazó: la tarea vuelve a reposo sin aviso de error (no lo pidió la persona).
@@ -892,15 +969,7 @@ async function sendToTaskNow(
       return false
     }
     accepted = true
-    if (current() && composer) {
-      useTasks.setState((now) => ({
-        ...(created ? { activeTaskId: created } : {}),
-        ...(now.draft === composer.draft ? { draft: '' } : {}),
-        attachments: now.attachments.filter((item) => !composer.attachments.includes(item)),
-        elements: now.elements.filter((item) => !composer.elements.includes(item))
-      }))
-      stopPicking({ kind: 'tasks', folder })
-    }
+    if (current() && composer) clearSentComposer(composer, folder, created)
     if (text.trim() && !reminder) {
       markFirstStepDone('message')
       markFirstStepDone('model')

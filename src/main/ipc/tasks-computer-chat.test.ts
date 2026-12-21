@@ -51,6 +51,7 @@ function setup() {
     endLegacyPlan: vi.fn()
   })
   const overlay = {
+    setNoteDisplay: vi.fn(),
     setSession: vi.fn(),
     setPromptWaiting: vi.fn(),
     handleAction: vi.fn(),
@@ -67,7 +68,7 @@ function setup() {
   const win = Object.assign(new EventEmitter(), {
     webContents: { send: vi.fn() },
     isDestroyed: () => false,
-    isVisible: () => true,
+    isVisible: (): boolean => true,
     isFocused: () => false,
     isMinimized: () => false,
     isMaximized: () => false,
@@ -151,6 +152,62 @@ describe('wireComputer y el chat de la tarea', () => {
   afterEach(() => {
     ctx?.dispose()
     vi.restoreAllMocks()
+  })
+
+  it('vincula la nota al turno que actúa y recupera la barra y el chat antes de pedir una respuesta', () => {
+    const { start, click, computer, overlay, win, invoke, prompt } = ctx
+    const layout = (layout: 'note' | 'chat' | 'check', sessionId = 'raiz') =>
+      invoke('computer:chatLayout', { sessionId, layout, height: 285 })
+    start('raiz', ['raiz', 'otra'])
+    computer.isPlanApproved.mockReturnValue(true)
+    expect(layout('note')).toBe(false)
+    click('raiz')
+    expect(layout('check', 'otra')).toBe(false)
+    expect(layout('note', 'otra')).toBe(false)
+    expect(layout('note')).toBe(true)
+    expect(win.getBounds()).toMatchObject({ width: 352, height: 285 })
+    expect(overlay.setNoteDisplay).toHaveBeenLastCalledWith(12)
+    expect(layout('check')).toBe(true)
+    prompt('raiz')
+    expect(overlay.setNoteDisplay).toHaveBeenLastCalledWith(undefined)
+    expect(win.getBounds().height).toBe(1080)
+    expect(layout('note')).toBe(false)
+    expect(layout('check')).toBe(false)
+    prompt('raiz', false)
+    expect(layout('note')).toBe(true)
+    computer.isStopped.mockReturnValue(true)
+    expect(layout('check')).toBe(false)
+    expect(layout('note')).toBe(false)
+  })
+
+  it('recupera la barra si se oculta la nota y abre el chat desde la barra', () => {
+    const { start, click, computer, win, invoke, overlay, statuses } = ctx
+    start()
+    computer.isPlanApproved.mockReturnValue(true)
+    click('raiz')
+    expect(invoke('computer:chatLayout', { layout: 'note', sessionId: 'raiz', height: 314 })).toBe(true)
+    vi.spyOn(win, 'isVisible').mockReturnValueOnce(false)
+    win.emit('hide')
+    expect(overlay.setNoteDisplay).toHaveBeenLastCalledWith(undefined)
+    win.emit('show')
+    expect(overlay.setNoteDisplay).toHaveBeenLastCalledWith(12)
+    invoke('computer:showMainWindow', undefined)
+    expect(statuses().at(-1)).toEqual({ state: 'active', sessionId: 'raiz', expand: true })
+    expect(win.getBounds().height).toBe(1080)
+  })
+
+  it('retira la nota al revocar el plan del turno que está actuando', () => {
+    const { start, click, computer, win, invoke, original, statuses } = ctx
+    start()
+    computer.isPlanApproved.mockReturnValue(true)
+    click('raiz')
+    expect(invoke('computer:chatLayout', { layout: 'note', sessionId: 'raiz', height: 314 })).toBe(true)
+    computer.emit('planState', { sessionId: 'otra', approved: false })
+    expect(win.getBounds().height).toBe(314)
+    computer.emit('planState', { sessionId: 'raiz', approved: false })
+    expect(win.getBounds()).toEqual(original)
+    expect(statuses().at(-1)).toEqual({ state: 'idle' })
+    expect(invoke('computer:chatLayout', { layout: 'check', sessionId: 'raiz' })).toBe(false)
   })
 
   it('filtra avisos ajenos y dirige la pregunta al chat en control sin quitar el foco', () => {

@@ -4,6 +4,15 @@ import { CODE_INVOKE_CHANNELS } from '@shared/ipc-code'
 import { CHANNEL_ROLES, IPC_SCHEMAS, missingSchemas } from './schemas'
 
 describe('contrato IPC', () => {
+  it('la nota limita el alto, exige sesión y no admite inyectar posiciones ni usar el rol de píldora', () => {
+    const parse = IPC_SCHEMAS['computer:chatLayout']
+    const req = { sessionId: 'ses_123', layout: 'note', height: 302 }
+    expect(parse(req)).toEqual(req)
+    for (const bad of [{ height: 244 }, { height: 441 }, { height: 260.5 }, { sessionId: '' }, { layout: 'other' }, { x: 0 }]) {
+      expect(() => parse({ ...req, ...bad })).toThrow()
+    }
+    expect(CHANNEL_ROLES.pill.has('computer:chatLayout')).toBe(false)
+  })
   it('todos los canales de invoke tienen esquema', () => {
     expect(missingSchemas()).toEqual([])
   })

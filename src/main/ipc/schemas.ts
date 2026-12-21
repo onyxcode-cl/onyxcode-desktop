@@ -1139,6 +1139,11 @@ const TASKS_SCHEMAS: { [C in TasksInvokeChannel]: Validator<TasksRequest<C>> } =
   'computer:revokePlan': obj({ sessionId }),
   'computer:approvedPlans': none,
   'computer:showMainWindow': none,
+  'computer:chatLayout': obj({
+    sessionId,
+    layout: literal('note', 'chat', 'flip', 'check'),
+    height: optional(num({ int: true, min: 245, max: 440 }))
+  }),
   'computer:promptVisible': obj({ visible: bool, sessionId: optional(sessionId) }),
   'tasks:keepAwakeState': none,
   'tasks:keepAwakeSetting': obj({ enabled: bool }),

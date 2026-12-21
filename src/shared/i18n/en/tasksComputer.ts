@@ -2,6 +2,13 @@ import type { Messages } from '../index'
 import type { tasksComputer as es } from '../es/tasksComputer'
 
 export const tasksComputer = {
+  'tasksComputer.note.status': 'Controlling your computer',
+  'tasksComputer.note.move': 'Switch sides',
+  'tasksComputer.note.reduce': 'Collapse to note',
+  'tasksComputer.note.write': 'Message {app}…',
+  'tasksComputer.note.received': 'Instruction sent',
+  'tasksComputer.note.unavailable': 'The instruction was not sent. Check the task status before sending it again.',
+  'tasksComputer.note.steps': '{done} of {total}',
   'tasksComputer.access.aria': 'Access mode',
   'tasksComputer.access.sandboxShort': 'Your folder',
   'tasksComputer.access.fullShort': 'Whole Mac',

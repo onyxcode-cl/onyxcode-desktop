@@ -15,6 +15,7 @@ const right = {
 }
 const home = { x: 50, y: 50, width: 1280, height: 800 }
 const sidebar = { x: 1500, y: 26, width: 420, height: 990 }
+const note = { x: 1556, y: 38, width: 352, height: 300 }
 
 function fixture(dual = true) {
   const screens = dual ? [main, left] : [main]
@@ -87,6 +88,224 @@ function fixture(dual = true) {
 }
 
 describe('Ventana de chat durante el control del equipo', () => {
+  it('solo acepta cambios durante el control de una tarea y limita la nota al contenido sin tomar el teclado', () => {
+    const { control, state, win } = fixture(false)
+    expect(control.isNote).toBe(false)
+    expect(control.setLayout('note')).toBe(false)
+    expect(state.bounds).toEqual(home)
+    control.action()
+    expect(control.setLayout('note')).toBe(false)
+    control.action(undefined, main.id, false, 'tarea')
+    expect(state.bounds).toEqual(sidebar)
+    expect(control.setLayout('note')).toBe(true)
+    expect(control.isNote).toBe(true)
+    expect(state.bounds).toEqual(note)
+    expect(state.min).toEqual([352, 245])
+    expect(state.onTop).toBe(true)
+    control.setLayout('note', 12)
+    expect(state.bounds.height).toBe(245)
+    control.setLayout('note', 335.3)
+    expect(state.bounds.height).toBe(336)
+    control.setLayout('note', 900)
+    expect(state.bounds.height).toBe(440)
+    win.setBounds.mockClear()
+    control.setLayout('note', 440)
+    expect(win.setBounds).not.toHaveBeenCalled()
+    expect(win.focus).not.toHaveBeenCalled()
+    expect(win.show).not.toHaveBeenCalled()
+    control.finish()
+    expect(control.setLayout('note')).toBe(false)
+    expect(control.isNote).toBe(false)
+    expect(state.bounds).toEqual(home)
+    expect(state.min).toEqual([820, 560])
+    expect(state.onTop).toBe(false)
+  })
+
+  it('cambia de lado, conserva el lado al expandir y vuelve a la nota solo cuando se pide', () => {
+    const { control, state, win } = fixture(false)
+    control.action(undefined, main.id, false, 'tarea')
+    control.setLayout('note')
+    expect(control.setLayout('flip')).toBe(true)
+    expect(state.bounds).toEqual({ ...note, x: 12 })
+    control.setLayout('note', 360)
+    expect(state.bounds).toEqual({ ...note, x: 12, height: 360 })
+    expect(control.setLayout('chat')).toBe(true)
+    expect(state.bounds).toEqual({ ...sidebar, x: 0 })
+    expect(state.min).toEqual([400, 560])
+    expect(control.isNote).toBe(false)
+    expect(control.setLayout('flip')).toBe(true)
+    expect(state.bounds).toEqual(sidebar)
+    control.setLayout('note')
+    control.open('tarea')
+    expect(control.isNote).toBe(false)
+    expect(state.bounds).toEqual(sidebar)
+    expect(win.focus).toHaveBeenCalledOnce()
+    control.action(undefined, main.id, false, 'tarea')
+    expect(state.bounds).toEqual(sidebar)
+    control.setLayout('note')
+    expect(state.bounds).toEqual(note)
+  })
+
+  it('reserva el lateral para todas las confirmaciones y acepta la nota al reanudar la tarea', () => {
+    const { control, state, win, openTask } = fixture(false)
+    control.action(undefined, main.id, false, 'activa')
+    control.setLayout('note')
+    control.prompt('acceso', 'otra')
+    control.prompt('pregunta', 'otra')
+    expect(control.isNote).toBe(false)
+    expect(state.bounds).toEqual(sidebar)
+    control.answered('acceso')
+    expect(control.setLayout('note', 338)).toBe(false)
+    expect(state.bounds).toEqual(sidebar)
+    control.answered('pregunta')
+    expect(control.setLayout('note', 338)).toBe(true)
+    control.action(undefined, main.id, true, 'activa')
+    expect(openTask).toHaveBeenLastCalledWith(win, 'otra')
+    control.action(undefined, main.id, false, 'activa')
+    expect(openTask).toHaveBeenLastCalledWith(win, 'activa')
+    expect(state.bounds).toEqual({ ...note, height: 338 })
+    expect(win.focus).not.toHaveBeenCalled()
+    control.action(undefined, main.id, false, 'nueva')
+    expect(control.isNote).toBe(false)
+    expect(state.bounds).toEqual(sidebar)
+  })
+
+  it('al crecer evita el punto preparado, deja libres ambos extremos del arrastre y mantiene la protección de captura', () => {
+    const { control, state, win } = fixture(false)
+    control.action(undefined, main.id, false, 'tarea')
+    control.setLayout('note')
+    control.action({ x: 1620, y: 380 }, undefined, false, 'tarea')
+    expect(state.bounds).toEqual(note)
+    control.setLayout('note', 400)
+    expect(state.bounds).toEqual({ ...note, x: 12, height: 400 })
+    control.action({ x: 980, y: 240 }, undefined, false, 'tarea', { x: 44, y: 220 })
+    expect(state.bounds.x).toBe(note.x)
+    control.action({ x: 1620, y: 90 }, undefined, false, 'tarea', { x: 44, y: 220 })
+    expect(state.minimized).toBe(true)
+    expect(control.isNote).toBe(false)
+    expect(control.setLayout('note', 310)).toBe(false)
+    expect(state.minimized).toBe(true)
+    control.action({ x: 1620, y: 90 }, undefined, true, 'tarea')
+    expect(state.minimized).toBe(false)
+    expect(state.bounds).toEqual({ ...note, x: 12, height: 310 })
+    control.capture(true)
+    expect(win.setContentProtection).toHaveBeenLastCalledWith(true)
+    control.finish()
+    expect(win.setContentProtection).toHaveBeenLastCalledWith(false)
+    expect(state.bounds).toEqual(home)
+  })
+
+  it('prefiere el monitor libre para la nota y recupera el tamaño normal al abrir el chat allí', () => {
+    const { control, screens, state } = fixture()
+    control.action(undefined, main.id, false, 'tarea')
+    const free = state.bounds
+    const floating = { x: -364, y: -268, width: 352, height: 402 }
+    expect(control.setLayout('flip')).toBe(false)
+    expect(control.setLayout('note', 402)).toBe(true)
+    expect(state.bounds).toEqual(floating)
+    expect(state.onTop).toBe(true)
+    expect(control.setLayout('flip')).toBe(true)
+    expect(state.bounds).toEqual({ ...floating, x: -1068 })
+    screens.pop()
+    control.displaysChanged()
+    expect(control.isNote).toBe(true)
+    expect(state.bounds).toEqual({ ...note, height: 402 })
+    screens.push(left)
+    control.displaysChanged()
+    expect(state.bounds).toEqual(floating)
+    control.setLayout('chat')
+    expect(control.isNote).toBe(false)
+    expect(state.bounds).toEqual(free)
+    expect(state.min).toEqual([820, 560])
+    expect(state.onTop).toBe(false)
+    control.setLayout('note')
+    control.prompt('acceso', 'tarea')
+    expect(state.bounds).toEqual(free)
+    expect(control.isNote).toBe(false)
+    control.finish()
+    expect(state.bounds).toEqual(home)
+  })
+
+  it('deja libre la pantalla de origen mientras dura un arrastre entre monitores', () => {
+    const { control, state } = fixture()
+    control.action(undefined, left.id, false, 'tarea')
+    expect(state.bounds).toEqual(home)
+    control.setLayout('note')
+    expect(state.bounds).toEqual(note)
+    control.action({ x: -720, y: 320 }, undefined, false, 'tarea', { x: 1700, y: 190 })
+    expect(state.bounds).toEqual({ ...note, x: -364, y: -268 })
+    control.action({ x: -720, y: 320 }, undefined, true, 'tarea')
+    expect(state.bounds).toEqual(note)
+    control.finish()
+    expect(state.bounds).toEqual(home)
+  })
+
+  it('Ver chat expande incluso si el último intento de abrir el lateral tuvo que apartarlo', () => {
+    const { control, state, screens } = fixture(false)
+    screens[0] = { ...main, workArea: { ...main.workArea, width: 720 } }
+    control.action(undefined, main.id, false, 'tarea')
+    control.setLayout('note')
+    control.action({ x: 370, y: 510 }, undefined, false, 'tarea')
+    expect(control.setLayout('chat')).toBe(false)
+    expect(state.minimized).toBe(true)
+    control.open('tarea')
+    expect(control.isNote).toBe(false)
+    expect(state.minimized).toBe(false)
+    expect(state.bounds.width).toBe(400)
+  })
+
+  it('respeta el área útil, el mínimo de la nota y la petición explícita de ver el chat aunque no quepa el panel', () => {
+    const { control, screens, state } = fixture(false)
+    screens[0] = { ...main, workArea: { x: 60, y: 15, width: 815, height: 330 } }
+    state.bounds = screens[0]!.workArea
+    state.min = [815, 330]
+    control.action(undefined, main.id, false, 'tarea')
+    expect(control.setLayout('note', 440)).toBe(true)
+    expect(state.bounds).toEqual({ x: 511, y: 27, width: 352, height: 306 })
+    screens[0] = { ...main, workArea: { x: 60, y: 15, width: 815, height: 240 } }
+    control.displaysChanged()
+    expect(control.isNote).toBe(false)
+    control.prompt('permiso', 'otra')
+    expect(state.minimized).toBe(false)
+    expect(state.bounds).toEqual({ x: 468, y: 15, width: 407, height: 240 })
+  })
+
+  it('respeta la pantalla completa y el minimizado manual al recibir medidas de la nota', () => {
+    const { control, state, win } = fixture(false)
+    control.action(undefined, main.id, false, 'tarea')
+    control.setLayout('note')
+    state.full = true
+    expect(control.setLayout('note', 427)).toBe(false)
+    expect(control.isNote).toBe(false)
+    control.action(undefined, main.id, false, 'tarea')
+    expect(state.minimized).toBe(true)
+    state.full = false
+    control.action(undefined, main.id, true, 'tarea')
+    expect(state.minimized).toBe(false)
+    expect(state.bounds).toEqual(note)
+    state.minimized = true
+    expect(control.setLayout('chat')).toBe(false)
+    control.finish()
+    expect(win.restore).toHaveBeenCalledOnce()
+    expect(state.min).toEqual([820, 560])
+    expect(state.onTop).toBe(false)
+  })
+
+  it('recupera el tamaño de la ventana maximizada incluso si se arrastró la nota', () => {
+    const { control, state } = fixture(false)
+    state.maximized = true
+    control.action(undefined, main.id, false, 'tarea')
+    control.setLayout('note')
+    state.bounds = { ...note, x: 800, y: 300 }
+    control.setLayout('note', 400)
+    expect(state.bounds).toEqual({ ...note, x: 800, y: 300, height: 400 })
+    state.bounds = { ...state.bounds, y: 200 }
+    control.finish()
+    expect(state.bounds).toEqual(home)
+    expect(state.maximized).toBe(true)
+    expect(state.min).toEqual([820, 560])
+  })
+
   it('mantiene visible el chat en la pantalla vertical libre y al terminar vuelve a su sitio', () => {
     const { control, win, state, openTask } = fixture()
     control.action({ x: 452, y: 211 }, undefined, false, 'tarea')

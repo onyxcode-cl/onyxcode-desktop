@@ -17,6 +17,7 @@ import {
   MonitorCog,
   MousePointerClick,
   OctagonX,
+  PanelTopClose,
   Play,
   RefreshCw,
   Shield,
@@ -68,6 +69,7 @@ import {
 import { TierBadge, tierInfo } from './AppAccessCard'
 import { ComputerConsentWin } from './ComputerConsentWin'
 import { describeAction } from './computer-tools'
+import { ControlNoteHeader } from './ControlNote'
 import { sdkDir } from './conn-paths'
 import { UnifiedScopeChip, useScope } from './ScopePicker'
 import { loadGrants, setTaskModel, useTasks } from './store'
@@ -535,7 +537,13 @@ export function VisionModelHint(): React.JSX.Element | null {
 // ───────────────────────────── Banner "Controlando tu Mac" ─────────────────────────────
 
 /** Barra visible mientras una tarea con Control total está trabajando, con botón Detener. */
-export function ControlBanner(): React.JSX.Element | null {
+export function ControlBanner({
+  note,
+  collapse
+}: {
+  note?: Omit<React.ComponentProps<typeof ControlNoteHeader>, 'stop' | 'stopping'>
+  collapse?: () => void
+} = {}): React.JSX.Element | null {
   const t = useT()
   const conn = useTasks((s) => s.conn)
   const folder = useTasks((s) => s.folder)
@@ -692,6 +700,14 @@ export function ControlBanner(): React.JSX.Element | null {
     setStopping(true)
     void stopComputerControl().finally(() => setStopping(false))
   }
+  if (note)
+    return (
+      <>
+        <ControlNoteHeader {...note} stop={stop} stopping={stopping} />
+        {shortcutWarning}
+        {revokeRow}
+      </>
+    )
 
   return (
     <>
@@ -719,6 +735,18 @@ export function ControlBanner(): React.JSX.Element | null {
             )}
           </div>
         </div>
+        {collapse && (
+          <button
+            type="button"
+            data-testid="control-collapse-chat"
+            title={t('tasksComputer.note.reduce')}
+            aria-label={t('tasksComputer.note.reduce')}
+            onClick={collapse}
+            className="no-drag flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-hover hover:text-fg"
+          >
+            <PanelTopClose size={16} />
+          </button>
+        )}
         {shortcutUnavailable ? (
           <span
             className="hidden items-center gap-1 text-[11px] desk:text-meta text-muted md:flex"

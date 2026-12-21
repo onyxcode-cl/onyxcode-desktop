@@ -1,4 +1,11 @@
 export const tasksComputer = {
+  'tasksComputer.note.status': 'Controlando tu equipo',
+  'tasksComputer.note.move': 'Cambiar de lado',
+  'tasksComputer.note.reduce': 'Reducir a nota',
+  'tasksComputer.note.write': 'Escribe a {app}…',
+  'tasksComputer.note.received': 'Instrucción enviada',
+  'tasksComputer.note.unavailable': 'La instrucción no se envió. Revisa el estado de la tarea antes de volver a enviarla.',
+  'tasksComputer.note.steps': '{done} de {total}',
   'tasksComputer.access.aria': 'Modo de acceso',
   'tasksComputer.access.sandboxShort': 'En tu carpeta',
   'tasksComputer.access.fullShort': 'Todo el Mac',

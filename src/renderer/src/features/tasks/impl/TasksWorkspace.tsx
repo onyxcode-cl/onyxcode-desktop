@@ -9,6 +9,10 @@ import { RejectionNotices } from '../../../components/conversation/RejectionNoti
  */
 import { IconButton } from '../../../components/IconButton'
 import { useUnified, useUnifiedApps } from './unified'
+import { DISPLAY_NAME } from '@shared/brand'
+import { useControlNote } from './useControlNote'
+import { ControlNoteReceipt, OpenControlChat } from './ControlNote'
+import { workProgress } from './work-progress'
 import { FolderAccessCard } from '../../code/impl/ProjectPicker'
 import '../../../app/mobile/switch.css'
 import { ErrorNotice } from '../../../components/conversation/ErrorNotice'
@@ -69,6 +73,7 @@ import {
   reveal,
   scheduleActiveTask,
   selectFolder,
+  sendControlInstruction,
   sendToTask,
   addPickedElement,
   stopComputerControl
@@ -595,6 +600,25 @@ function TasksWorkspaceContent(): React.JSX.Element {
     [questions, activeId, sessions]
   )
 
+  const controlBlocked = useTasks((s) => !!s.accessRequest || s.controlStoppedAt != null)
+  const canInstruct =
+    !!activeId &&
+    chatStatus?.state === 'active' &&
+    chatStatus.sessionId === activeId &&
+    run === 'busy' &&
+    phase === 'ready' &&
+    !compacting &&
+    !controlBlocked &&
+    !interrupted &&
+    !pendingForTask.length &&
+    !pendingQuestionsForTask.length
+  const control = useControlNote(activeId, canInstruct && !taskError)
+  const progress = useMemo(() => (control.compact ? workProgress(entries) : null), [control.compact, entries])
+  const [receipt, setReceipt] = useState<{ id: string; text: string } | null>(null)
+  useEffect(() => {
+    if (!controlChat || receipt?.id !== activeId) setReceipt(null)
+  }, [activeId, controlChat, receipt])
+
   const status = activeId
     ? taskStatus({
         run: helpersWorking && (!run || run === 'idle') ? 'busy' : run,
@@ -699,6 +723,13 @@ function TasksWorkspaceContent(): React.JSX.Element {
       return now.activeTaskId === destination.activeTaskId && now.folder === destination.folder && now.conn === destination.conn
     }
     try {
+      if (canInstruct && activeId) {
+        const accepted = await sendControlInstruction(activeId, text)
+        if (!sameComposer()) return
+        if (!accepted) setSendError(new Error(t('tasksComputer.note.unavailable')))
+        else setReceipt({ id: activeId, text })
+        return
+      }
       if (!(await ensureFolderForSend())) return
       if (origin.folder ? !sameComposer() : useTasks.getState().folder !== useUnified.getState().chatFolder) return
       destination = useTasks.getState()
@@ -762,7 +793,12 @@ function TasksWorkspaceContent(): React.JSX.Element {
   const showPanel = !!activeId && panelOpen && !sideOpen
 
   return (
-    <div data-control-chat={controlChat ? '' : undefined} className="relative flex h-full min-h-0" {...folderDrop.handlers}>
+    <div
+      data-control-chat={controlChat ? '' : undefined}
+      data-control-note={control.compact ? '' : undefined}
+      className="relative flex h-full min-h-0"
+      {...folderDrop.handlers}
+    >
       {folderDrop.dragging && (
         <div
           aria-hidden
@@ -772,7 +808,7 @@ function TasksWorkspaceContent(): React.JSX.Element {
         </div>
       )}
       {/* Centro */}
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div ref={control.body} data-control-body="" className="flex min-w-0 flex-1 flex-col">
         {activeId && (
           <header
             data-task-title=""
@@ -867,15 +903,28 @@ function TasksWorkspaceContent(): React.JSX.Element {
           </header>
         )}
 
-        <ControlBanner />
+        <ControlBanner
+          collapse={control.collapse}
+          note={
+            progress
+              ? {
+                  flip: control.flip,
+                  elapsed: <Elapsed entries={entries} live={busy} />,
+                  completed: progress.done,
+                  total: progress.total
+                }
+              : undefined
+          }
+        />
         {phaseBanners}
         {fichaOpen && <TasksFichaDialog busy={folderBusy} onClose={() => setFichaOpen(false)} />}
 
         {activeId ? (
           <>
-            <ComputerPermissionsCard />
+            {!control.compact && <ComputerPermissionsCard />}
             <TranscriptLoader sessionId={activeId} />
             <TaskConversation
+              compact={control.compact}
               taskId={activeId}
               entries={entries}
               busy={busy}
@@ -925,17 +974,29 @@ function TasksWorkspaceContent(): React.JSX.Element {
                 {note}
               </p>
             )}
-            <VisionModelHint />
+            {!control.compact && <VisionModelHint />}
+            {control.compact && receipt?.id === activeId && <ControlNoteReceipt text={receipt.text} />}
             <TasksComposer
               ref={composerRef}
               onSend={send}
+              compact={control.compact}
+              allowInstruction={canInstruct}
               onAbort={() => void (fullAccess ? stopComputerControl() : unifiedHeader ? stopIsolatedTask() : abortTask())}
               busy={busy}
               disabled={phase !== 'ready'}
               hideModelNotice={status === 'done'}
               autoFocusKey={activeId}
-              placeholder={waitingForReply ? t('tasks.ws.phWaiting') : busy ? t('tasks.ws.phWorking') : t('tasks.ws.phReply')}
+              placeholder={
+                canInstruct
+                  ? t('tasksComputer.note.write', { app: DISPLAY_NAME })
+                  : waitingForReply
+                    ? t('tasks.ws.phWaiting')
+                    : busy
+                      ? t('tasks.ws.phWorking')
+                      : t('tasks.ws.phReply')
+              }
             />
+            {control.compact && <OpenControlChat expand={control.expand} />}
           </>
         ) : (
           <Home onSend={send} sendError={sendError} folderBusy={folderBusy} />

@@ -471,6 +471,7 @@ export const CELULAR_POLICY: Record<string, IpcSpec> = {
   'tasks:connector:respond': (p) => (p.decision === 'deny' ? 'M' : 'D'),
   'tasks:connector:pending': 'X',
   'computer:showMainWindow': 'X',
+  'computer:chatLayout': 'X',
   'computer:promptVisible': 'X',
   'tasks:keepAwakeState': 'R',
   'tasks:keepAwakeSetting': 'M',

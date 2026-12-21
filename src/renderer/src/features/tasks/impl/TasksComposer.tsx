@@ -45,6 +45,9 @@ interface Props {
   onSend: (text: string) => void | Promise<void>
   onAbort?: () => void
   busy: boolean
+  /** El mismo editor, borrador y adjuntos para la nota y la conversación. */
+  compact?: boolean
+  allowInstruction?: boolean
   disabled?: boolean
   placeholder?: string
   autoFocusKey?: string | null
@@ -62,7 +65,7 @@ export interface TasksComposerHandle {
 }
 
 export const TasksComposer = forwardRef<TasksComposerHandle, Props>(function TasksComposer(
-  { onSend, onAbort, busy: working, disabled, placeholder, autoFocusKey, hero, extra, hideModelNotice },
+  { onSend, onAbort, busy: working, compact, allowInstruction, disabled, placeholder, autoFocusKey, hero, extra, hideModelNotice },
   forwardedRef
 ) {
   const t = useT()
@@ -117,13 +120,15 @@ export const TasksComposer = forwardRef<TasksComposerHandle, Props>(function Tas
     ref.current?.focus()
   }, [autoFocusKey])
 
-  useAutosizeTextarea(ref, text, { max: hero ? 320 : 240, deps: [locked] })
+  useAutosizeTextarea(ref, text, { max: compact ? 76 : hero ? 320 : 240, deps: [locked, compact] })
 
   const blocked = aiGate.gate.blocked
-  const canSend = !locked && !disabled && !blocked && (!busy || retrying) && !saving && !sending && text.trim().length > 0
+  const canSend =
+    !locked && !disabled && !blocked && (!busy || retrying || allowInstruction) && !saving && !sending && text.trim().length > 0
 
   const submit = (): void => {
     if (!canSend) return
+    if (allowInstruction) ref.current?.focus({ preventScroll: true })
     void onSend(text.trim())
   }
 
@@ -157,6 +162,7 @@ export const TasksComposer = forwardRef<TasksComposerHandle, Props>(function Tas
         }}
       />
       <div
+        data-note-editor={compact ? '' : undefined}
         className={`rounded-2xl border border-border bg-elevated shadow-sm transition focus-within:border-border-strong desk:border-transparent desk:shadow-[var(--elev-edge),var(--shadow-md)] desk:focus-within:border-accent/40${
           hero ? ' desk:rounded-[20px]' : ''
         }`}
@@ -229,9 +235,11 @@ export const TasksComposer = forwardRef<TasksComposerHandle, Props>(function Tas
         <textarea
           ref={ref}
           data-kb-composer=""
+          aria-label={compact ? placeholder : undefined}
           value={text}
           rows={hero ? 3 : 1}
-          disabled={disabled || blocked || sending}
+          disabled={disabled || blocked || (sending && !allowInstruction)}
+          readOnly={sending && allowInstruction}
           placeholder={
             blocked
               ? t(aiGate.unavailable ? 'chat.placeholder.modelUnavailable' : 'tasks.comp.phNoAi')
@@ -272,12 +280,16 @@ export const TasksComposer = forwardRef<TasksComposerHandle, Props>(function Tas
             hero ? 'min-h-[84px] text-base desk:min-h-[66px]' : 'text-[15px]'
           }`}
         />
-        <div className="flex items-center gap-1.5 px-2.5 pb-2.5 desk:@container desk:@max-[26rem]:[&_[data-usage-meter]]:hidden">
+        <div
+          data-composer-tools={compact ? '' : undefined}
+          className="flex items-center gap-1.5 px-2.5 pb-2.5 desk:@container desk:@max-[26rem]:[&_[data-usage-meter]]:hidden"
+        >
           <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-1.5">
             {platformCaps().nativeDialogs && (
               <button
                 type="button"
                 onClick={attach}
+                data-composer-attach={compact ? '' : undefined}
                 disabled={!folder || attaching}
                 title={folder ? t('tasks.comp.attach') : t('tasks.comp.pickFolder')}
                 className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-muted transition hover:bg-hover hover:text-fg disabled:opacity-40"
@@ -287,24 +299,26 @@ export const TasksComposer = forwardRef<TasksComposerHandle, Props>(function Tas
             )}
             <VoiceDictationButton onText={insertDictated} size={15} className="h-7 w-7 shrink-0 rounded-lg" />
             {/* En el inicio (hero) carpeta, alcance y Manual/Automático van juntos en el ScopePicker de Home. */}
-            {hero ? null : (
+            {hero || compact ? null : (
               <>
                 <AccessChip disabled={sending} />
                 <AutoModeChip />
               </>
             )}
             {extra}
-            <ModelPicker value={model} onChange={setTaskModel} effort={{ variant, onChange: setTaskVariant }} />
+            {!compact && <ModelPicker value={model} onChange={setTaskModel} effort={{ variant, onChange: setTaskVariant }} />}
             {/* Con la fila angosta (panel derecho abierto, ventana pequeña) el esfuerzo queda en su ícono: así el botón de enviar nunca lo pisa. */}
-            <EffortPicker
-              model={model}
-              variant={variant}
-              onChange={setTaskVariant}
-              collapseClass="inline desk:@max-[40rem]:sr-only"
-              chevronClass="block desk:@max-[40rem]:hidden"
-            />
+            {!compact && (
+              <EffortPicker
+                model={model}
+                variant={variant}
+                onChange={setTaskVariant}
+                collapseClass="inline desk:@max-[40rem]:sr-only"
+                chevronClass="block desk:@max-[40rem]:hidden"
+              />
+            )}
           </div>
-          <UsageMeter messages={entries} model={model} />
+          {!compact && <UsageMeter messages={entries} model={model} />}
           {sending ? (
             <button
               type="button"
@@ -316,7 +330,7 @@ export const TasksComposer = forwardRef<TasksComposerHandle, Props>(function Tas
             >
               <Loader2 size={17} className="animate-spin" />
             </button>
-          ) : busy && !retrying ? (
+          ) : busy && !retrying && !allowInstruction ? (
             <button
               type="button"
               onClick={onAbort}
@@ -340,7 +354,7 @@ export const TasksComposer = forwardRef<TasksComposerHandle, Props>(function Tas
           )}
         </div>
       </div>
-      {sending && !saving && (
+      {sending && !saving && !allowInstruction && (
         <p role="status" data-testid="composer-sending-note" className="mt-1.5 flex items-center gap-1.5 text-xs text-muted">
           <Loader2 size={12} className="animate-spin" /> {requestedFull ? t('tasks.comp.sendingFull') : t('tasks.comp.sendingSandbox')}
         </p>
@@ -350,7 +364,7 @@ export const TasksComposer = forwardRef<TasksComposerHandle, Props>(function Tas
           <Loader2 size={12} className="animate-spin" /> {t('tasks.comp.saving')}
         </p>
       )}
-      {providerNotice && !hideModelNotice && (
+      {providerNotice && !hideModelNotice && !compact && (
         <div
           role="status"
           data-testid="sandbox-provider-notice"
