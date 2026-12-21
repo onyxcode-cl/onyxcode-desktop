@@ -1,12 +1,15 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
-import { engineNote } from '@shared/engine-notes'
+import { DISPLAY_NAME } from '@shared/brand'
+import { degradedSummaryNote, engineNote } from '@shared/engine-notes'
 import type { AssistantMessage, Part, ToolPart } from '@opencode-ai/sdk/v2/client'
-import { FileText, Pencil, RotateCcw, RotateCw } from 'lucide-react'
+import { FileText, Info, Pencil, RotateCcw, RotateCw } from 'lucide-react'
 import { friendlyError } from '@shared/ai-errors'
 import { useT } from '../../lib/i18n'
+import { useFaseCompactacion } from '../../lib/compactacion'
 import type { ConvError } from '../../lib/session-reducer'
 import type { MessageEntry } from '../../stores/sessions'
 import { CopyButton } from '../../components/Markdown'
+import { LogoMark } from '../../components/Logo'
 import { DeferredMarkdown } from '../../components/conversation/DeferredMarkdown'
 import { ThinkingIndicator } from '../../components/conversation/ThinkingIndicator'
 import { ActionIconButton, CopyActionButton, MessageActionsSheet } from '../../components/mobile/MessageActionsSheet'
@@ -26,8 +29,11 @@ import { isOldRow, withCv } from '../../lib/conversation/cv'
 import { lastAssistantFailed } from '../../lib/conversation/errors'
 import { ConversationAnnouncer } from '../../components/conversation/ConversationAnnouncer'
 import { ShellBgWakeNote } from '../../components/conversation/ShellBgWakeNote'
+import { VideoReminderNote } from '../../components/conversation/VideoReminderNote'
 import { shellBgWakeOf } from '@shared/shell-bg-wake-marker'
+import { videoReminderOf } from '@shared/video-intent'
 import { ChatToolCall } from './ChatToolCall'
+import { RecoveredErrorsContext } from '../code/impl/ToolCard'
 import { ChatFiles } from './ChatFiles'
 import { SentOfficeAction } from './SentOfficeAction'
 import { ElicitationCard, ElicitationNoticeRow } from '../code/impl/ElicitationCard'
@@ -41,6 +47,7 @@ import { StepGroup } from '../code/impl/ToolCard'
 import type { ReadingMode } from '../../lib/reading-mode'
 import { expandStepGroups, showReasoning, showStepGroup, useWorkView } from '../../lib/reading-mode'
 import { WorkFold } from '../code/impl/WorkFold'
+import { recoveredToolErrorIds, withoutRecovered } from '../../lib/conversation/recovered'
 import { attentionSteps, isOngoing, segmentWork, type Segment, type WorkRole } from '../../lib/conversation/work'
 import { ElementReadonlyChip } from '../browser/ElementChip'
 import { elementTextsOf, isElementContextText, parseElementContext } from '../browser/element-context'
@@ -93,6 +100,17 @@ const PartView = memo(function PartView({
           </div>
         )
       if (part.synthetic || part.ignored || !part.text) return null
+      // Resumen de emergencia: el texto se muestra tal cual y, debajo, una nota tranquila (si el motor no pone la marca, no hay nota).
+      const summaryNote = degradedSummaryNote(part)
+      if (summaryNote)
+        return (
+          <>
+            <DeferredMarkdown text={hideMemoryBlock(part.text)} streaming={streaming} />
+            <div data-testid="summary-note" className="flex items-center gap-1.5 text-xs text-muted">
+              <Info size={12} aria-hidden /> {summaryNote}
+            </div>
+          </>
+        )
       return <DeferredMarkdown text={hideMemoryBlock(part.text)} streaming={streaming} />
     }
     case 'reasoning':
@@ -120,10 +138,11 @@ const PartView = memo(function PartView({
 
 export { ThinkingIndicator }
 
-function textOfParts(parts: Part[]): string {
+function textOfParts(parts: Part[], hideMemory = false): string {
   return parts
     .filter((p): p is Extract<Part, { type: 'text' }> => p.type === 'text' && !p.synthetic && !p.ignored && !isElementContextText(p.text))
-    .map((p) => p.text)
+    .map((p) => (hideMemory ? hideMemoryBlock(p.text) : p.text))
+    .filter((text) => !hideMemory || !!text)
     .join('\n\n')
 }
 
@@ -177,7 +196,7 @@ const ChatUserRow = memo(function ChatUserRow({
       setPending(false)
     }
   }
-  if (editing) {
+  if (editing && onEdit) {
     return (
       <div className="flex w-full flex-col items-end gap-1.5">
         <textarea
@@ -317,10 +336,20 @@ function partRole(p: Part): WorkRole {
 /** Chat no tiene permisos ligados a llamadas (los errores sí se ven siempre). */
 const NO_PENDING: ReadonlySet<string> = new Set()
 
+const ReplyAuthor = memo(function ReplyAuthor(): React.JSX.Element {
+  return (
+    <span className="reply-author">
+      <LogoMark size={28} />
+      {DISPLAY_NAME}
+    </span>
+  )
+})
+
 const ChatAssistantRow = memo(function ChatAssistantRow({
   entry,
   live,
   isLast,
+  animate,
   onRetry,
   onCompact,
   old,
@@ -329,6 +358,7 @@ const ChatAssistantRow = memo(function ChatAssistantRow({
   entry: { info: AssistantMessage; parts: Part[] }
   live: boolean
   isLast: boolean
+  animate: boolean
   /** Solo se entregan a la última fila (las demás reciben `undefined`, para no romper la memoización). */
   onRetry?: ErrorActions['onRetry']
   onCompact?: ErrorActions['onCompact']
@@ -340,13 +370,15 @@ const ChatAssistantRow = memo(function ChatAssistantRow({
   const t = useT()
   const lastTextIdx = live ? entry.parts.map((p) => p.type).lastIndexOf('text') : -1
   const lastTextID = lastTextIdx >= 0 ? entry.parts[lastTextIdx].id : undefined
-  const text = textOfParts(entry.parts)
-  const showActions = !live && !!text
   const mobile = isRemoteSurface()
+  const text = textOfParts(entry.parts, !mobile && !live)
+  const showActions = !live && !!text
   const [sheet, setSheet] = useState(false)
   const longPress = useLongPress(() => setSheet(true))
   // Las herramientas seguidas se agrupan como en Code (se pliegan con 3 o más), también en el celular (chip de resumen).
   const blocks = useMemo(() => groupBlocks(entry.parts), [entry.parts])
+  // Pasos que fallaron y la IA corrigió con otra llamada a la misma herramienta: tono bajo, sin franja roja de atención.
+  const recoveredIds = useMemo(() => recoveredToolErrorIds(entry.parts as never[]), [entry.parts])
   // Modo de lectura: solo escritorio (el celular conserva siempre el comportamiento de siempre).
   const readingStored = useWorkView('chat')
   const reading = mobile ? 'normal' : readingStored
@@ -354,113 +386,129 @@ const ChatAssistantRow = memo(function ChatAssistantRow({
   // Escritorio: el trabajo de la respuesta (herramientas, razonamiento y la narración entre medias) va en una línea plegable.
   const segments: Segment<Part>[] | null = useMemo(() => (mobile ? null : segmentWork(entry.parts, partRole)), [mobile, entry.parts])
   const singleWork = segments?.filter((s) => s.kind === 'work').length === 1
+  // Una firma por respuesta, solo en la ventana principal. Si empieza con herramientas,
+  // la misma línea aloja el control de pasos en su posición original.
+  const first = segments?.find((s) => s.kind === 'work' || s.items.some((part) => partRole(part) !== 'skip'))
+  const author =
+    !mobile && globalThis.document?.documentElement?.dataset?.shell === 'desktop' && (text || first?.kind === 'work') ? (
+      <ReplyAuthor key="author" />
+    ) : undefined
   return (
-    <div
-      data-message-id={entry.info.id}
-      className={withCv('group flex flex-col gap-1.5 desk:gap-4', old, true)}
-      {...(longPress && text ? { ...longPress, 'data-long-press': '' } : {})}
-    >
-      {segments
-        ? segments.map((seg, si) => {
-            if (seg.kind === 'plain')
-              return seg.items.map((part) => <PartView key={part.id} part={part} live={live} streaming={live && part.id === lastTextID} />)
-            const tools = seg.items.filter((p): p is ToolPart => p.type === 'tool')
-            return (
-              <WorkFold
-                key={`work-${seg.items[0].id}`}
-                parts={seg.items as Parameters<typeof WorkFold>[0]['parts']}
-                timingParts={
-                  singleWork
-                    ? [
-                        ...entry.parts.filter((p) => p.type === 'tool' || p.type === 'text' || p.type === 'reasoning'),
-                        { type: 'message', time: { start: entry.info.time.created, end: entry.info.time.completed } }
-                      ]
-                    : undefined
-                }
-                timingLive={singleWork ? live : undefined}
-                tools={tools}
-                live={live && isOngoing(segments, si, partRole)}
-                view={reading}
-                root={null}
-                attention={attentionSteps(tools, NO_PENDING)}
-                renderStep={(p) => <ChatToolCall part={p} />}
-                renderList={() =>
-                  seg.items.map((part) => <PartView key={part.id} part={part} live={live} streaming={live && part.id === lastTextID} />)
-                }
-              />
-            )
-          })
-        : visibleBlocks.map((b, bi) =>
-            b.kind === 'tools' ? (
-              <StepGroup
-                key={b.parts[0].id}
-                parts={b.parts}
-                root={null}
-                live={live && bi === visibleBlocks.length - 1}
-                hasPending={false}
-                forceOpen={expandStepGroups(reading)}
-              />
-            ) : (
-              <PartView key={b.part.id} part={b.part} live={live} streaming={live && b.idx === lastTextIdx} />
-            )
-          )}
-      {!mobile && <ChatFiles parts={entry.parts} done={!live} />}
-      {!mobile && source && <SentOfficeAction source={source} busy={live} />}
-      <AssistantError
-        info={entry.info}
-        abortedLabel={t('chat.msg.stopped')}
-        parts={entry.parts}
-        variant="chat"
-        onRetry={live ? undefined : onRetry}
-        onCompact={live ? undefined : onCompact}
-      />
-      {mobile && text && (
-        <MessageActionsSheet
-          open={sheet}
-          onClose={() => setSheet(false)}
-          text={text}
-          actions={
-            isLast && onRetry
-              ? [
-                  {
-                    label: t('chat.msg.retry'),
-                    icon: <RotateCcw size={20} />,
-                    onSelect: () => void Promise.resolve(onRetry()).catch(() => undefined)
+    <RecoveredErrorsContext.Provider value={recoveredIds}>
+      <div
+        data-message-id={entry.info.id}
+        data-reply-start={animate && author ? '' : undefined}
+        className={withCv('group flex flex-col gap-1.5 desk:gap-4', old, true)}
+        {...(longPress && text ? { ...longPress, 'data-long-press': '' } : {})}
+      >
+        {segments
+          ? segments.map((seg, si) => {
+              if (seg.kind === 'plain') {
+                const items = seg.items.map((part) => (
+                  <PartView key={part.id} part={part} live={live} streaming={live && part.id === lastTextID} />
+                ))
+                if (seg === first && author) items.unshift(author)
+                return items
+              }
+              const tools = seg.items.filter((p): p is ToolPart => p.type === 'tool')
+              return (
+                <WorkFold
+                  key={`work-${seg.items[0].id}`}
+                  author={first === seg ? author : undefined}
+                  parts={seg.items as Parameters<typeof WorkFold>[0]['parts']}
+                  timingParts={
+                    singleWork
+                      ? [
+                          ...entry.parts.filter((p) => p.type === 'tool' || p.type === 'text' || p.type === 'reasoning'),
+                          { type: 'message', time: { start: entry.info.time.created, end: entry.info.time.completed } }
+                        ]
+                      : undefined
                   }
-                ]
-              : []
-          }
+                  timingLive={singleWork ? live : undefined}
+                  tools={tools}
+                  live={live && isOngoing(segments, si, partRole)}
+                  view={reading}
+                  root={null}
+                  attention={withoutRecovered(attentionSteps(tools, NO_PENDING), recoveredIds)}
+                  renderStep={(p) => <ChatToolCall part={p} />}
+                  renderList={() =>
+                    seg.items.map((part) => <PartView key={part.id} part={part} live={live} streaming={live && part.id === lastTextID} />)
+                  }
+                />
+              )
+            })
+          : visibleBlocks.map((b, bi) =>
+              b.kind === 'tools' ? (
+                <StepGroup
+                  key={b.parts[0].id}
+                  parts={b.parts}
+                  root={null}
+                  live={live && bi === visibleBlocks.length - 1}
+                  hasPending={false}
+                  forceOpen={expandStepGroups(reading)}
+                />
+              ) : (
+                <PartView key={b.part.id} part={b.part} live={live} streaming={live && b.idx === lastTextIdx} />
+              )
+            )}
+        {!mobile && <ChatFiles parts={entry.parts} done={!live} />}
+        {!mobile && source && <SentOfficeAction source={source} busy={live} />}
+        <AssistantError
+          info={entry.info}
+          abortedLabel={t('chat.msg.stopped')}
+          parts={entry.parts}
+          variant="chat"
+          onRetry={live ? undefined : onRetry}
+          onCompact={live ? undefined : onCompact}
         />
-      )}
-      {mobile && showActions && isLast && (
-        <div className="-ml-1.5 flex items-center gap-0.5">
-          <CopyActionButton text={text} label={t('chat.msg.copyReply')} />
-          {onRetry && (
-            <ActionIconButton label={t('chat.msg.retry')} onClick={() => void Promise.resolve(onRetry()).catch(() => undefined)}>
-              <RotateCcw size={18} />
-            </ActionIconButton>
-          )}
-        </div>
-      )}
-      {!mobile && showActions && (
-        <div
-          className={`-ml-1.5 flex items-center gap-0.5 transition-opacity ${isLast ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus-within:opacity-100'} desk:[&>button]:h-7 desk:[&>button]:w-7 desk:[&>button]:justify-center`}
-        >
-          <CopyButton text={text} label={t('chat.msg.copyReply')} />
-          {isLast && onRetry && (
-            <button
-              type="button"
-              onClick={() => void Promise.resolve(onRetry()).catch(() => undefined)}
-              title={t('chat.msg.retry')}
-              aria-label={t('chat.msg.retry')}
-              className="no-drag inline-flex items-center rounded-md px-1.5 py-1 text-muted transition-colors hover:bg-hover hover:text-fg"
-            >
-              <RotateCcw size={13} />
-            </button>
-          )}
-        </div>
-      )}
-    </div>
+        {mobile && text && (
+          <MessageActionsSheet
+            open={sheet}
+            onClose={() => setSheet(false)}
+            text={text}
+            actions={
+              isLast && onRetry
+                ? [
+                    {
+                      label: t('chat.msg.retry'),
+                      icon: <RotateCcw size={20} />,
+                      onSelect: () => void Promise.resolve(onRetry()).catch(() => undefined)
+                    }
+                  ]
+                : []
+            }
+          />
+        )}
+        {mobile && showActions && isLast && (
+          <div className="-ml-1.5 flex items-center gap-0.5">
+            <CopyActionButton text={text} label={t('chat.msg.copyReply')} />
+            {onRetry && (
+              <ActionIconButton label={t('chat.msg.retry')} onClick={() => void Promise.resolve(onRetry()).catch(() => undefined)}>
+                <RotateCcw size={18} />
+              </ActionIconButton>
+            )}
+          </div>
+        )}
+        {!mobile && showActions && (
+          <div
+            className={`-ml-1.5 flex items-center gap-0.5 transition-opacity ${isLast ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus-within:opacity-100'} desk:[&>button]:h-7 desk:[&>button]:w-7 desk:[&>button]:justify-center`}
+          >
+            <CopyButton text={text} label={t('chat.msg.copyReply')} />
+            {isLast && onRetry && (
+              <button
+                type="button"
+                onClick={() => void Promise.resolve(onRetry()).catch(() => undefined)}
+                title={t('chat.msg.retry')}
+                aria-label={t('chat.msg.retry')}
+                className="no-drag inline-flex items-center rounded-md px-1.5 py-1 text-muted transition-colors hover:bg-hover hover:text-fg"
+              >
+                <RotateCcw size={13} />
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    </RecoveredErrorsContext.Provider>
   )
 })
 
@@ -532,17 +580,17 @@ export function ChatMessageList({
   const t = useT()
   const { scrollRef, atBottom, onScroll, scrollToBottom } = useStickToBottom(entries[0]?.info.id)
   const mobile = isRemoteSurface()
-  // Celular: el historial que se carga de golpe no anima; solo las filas que llegan después de abrir la conversación.
-  const firstRows = useRef<{ key: string | undefined; count: number }>({ key: entries[0]?.info.id, count: entries.length })
-  if (firstRows.current.key !== entries[0]?.info.id) firstRows.current = { key: entries[0]?.info.id, count: entries.length }
-
   // Escritorio: las respuestas seguidas del asistente (el motor abre un mensaje por vuelta del modelo) se pintan como UNA sola.
   const rows = useMemo(() => (mobile ? entries : mergeAssistantRuns(entries)), [mobile, entries])
+  // Sin animar el historial: contamos las filas ya agrupadas. Los fragmentos que siguen llegando conservan su misma fila.
+  const firstRows = useRef<{ key: string | undefined; count: number }>({ key: rows[0]?.info.id, count: rows.length })
+  if (firstRows.current.key !== rows[0]?.info.id) firstRows.current = { key: rows[0]?.info.id, count: rows.length }
 
+  const compacting = !!useFaseCompactacion(entries[0]?.info.sessionID)
   const last = entries[entries.length - 1]
   const lastHasOutput = last?.info.role === 'assistant' && last.parts.some((p) => (p.type === 'text' && p.text) || p.type === 'tool')
   // Mientras espera una respuesta tuya el agente sigue «ocupado», pero no está pensando: no se muestra el indicador.
-  const showThinking = busy && !lastHasOutput && questions.length === 0 && elicitations.length === 0
+  const showThinking = busy && !compacting && !lastHasOutput && questions.length === 0 && elicitations.length === 0
 
   // Sin ningún mensaje de usuario no hay nada que reenviar: no se ofrece «Reintentar».
   const canRetry = entries.some((e) => e.info.role === 'user')
@@ -564,23 +612,38 @@ export function ChatMessageList({
             if (entry.info.role === 'user') {
               const wake = shellBgWakeOf(entry.parts)
               if (wake) return <ShellBgWakeNote key={entry.info.id} info={wake} />
+              const reminder = videoReminderOf(entry.parts)
+              if (reminder) return <VideoReminderNote key={entry.info.id} text={reminder} />
               // Compactación: una tarjeta (qué se resumió y cuánto contexto se liberó) delante del resumen, que sigue como respuesta.
               const compaction = entry.parts.find((p) => p.type === 'compaction')
               if (compaction) {
                 const next = rows[i + 1]
-                const running = busy && (!next || next.info.role !== 'assistant' || !next.parts.some((p) => p.type === 'text' && !!p.text))
+                const latest = isLast || (i === rows.length - 2 && next.info.role === 'assistant')
+                // El compositor presenta la fase activa. Un fragmento del resumen no confirma su cierre.
+                if (compacting && latest) return null
+                const running = busy && latest && (!next || (next.info.role === 'assistant' && !next.info.time.completed))
                 return <CompactionCard key={entry.info.id} meta={parseCompaction(compaction)} running={running} />
               }
-              return <ChatUserRow key={entry.info.id} entry={entry} old={old} animate={i >= firstRows.current.count} onEdit={onEdit} />
+              return (
+                <ChatUserRow
+                  key={entry.info.id}
+                  entry={entry}
+                  old={old}
+                  animate={i >= firstRows.current.count}
+                  onEdit={compacting ? undefined : onEdit}
+                />
+              )
             }
+            if (compacting && isLast && entry.info.summary) return null
             return (
               <ChatAssistantRow
                 key={entry.info.id}
                 entry={entry as { info: AssistantMessage; parts: Part[] }}
                 live={busy && isLast}
                 isLast={isLast}
-                onRetry={isLast && canRetry ? onRetry : undefined}
-                onCompact={isLast ? onCompact : undefined}
+                animate={i >= firstRows.current.count}
+                onRetry={!compacting && isLast && canRetry ? onRetry : undefined}
+                onCompact={!compacting && isLast ? onCompact : undefined}
                 old={old}
                 source={rows[i - 1]?.info.role === 'user' ? rows[i - 1] : undefined}
               />

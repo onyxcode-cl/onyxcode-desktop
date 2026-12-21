@@ -2,7 +2,7 @@
 import { create } from 'zustand'
 import type { TasksSandboxStatus } from '@shared/ipc-tasks'
 import { platformCaps } from '../../../lib/platform'
-import { cw, hasTasksBridge, onTasks } from './bridge'
+import { cw, hasTasksBridge, onTasks } from '../bridge'
 
 interface SandboxStore {
   status: TasksSandboxStatus | null

@@ -5,7 +5,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const h = vi.hoisted(() => ({ handlers: {} as Record<string, (p: never) => void> }))
-vi.mock('./bridge', () => ({
+vi.mock('../bridge', () => ({
   cw: vi.fn(() => Promise.resolve([])),
   onTasks: (ev: string, fn: (p: never) => void) => {
     h.handlers[ev] = fn

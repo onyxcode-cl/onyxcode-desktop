@@ -5,7 +5,10 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS } from '@shared/types'
-import type { PreflightComponent, PreflightReport } from '@shared/preflight'
+import { permissionsComponent, type PreflightComponent, type PreflightReport } from '@shared/preflight'
+import type { MacPermissionState } from '@shared/mac-permissions'
+import { afterWslNoticePaint } from './wsl-auto'
+import { PERMS_POLL_MS, PERMS_POLL_TRIES } from './perms-wait'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -18,10 +21,14 @@ const c = (id: PreflightComponent['id'], o: Partial<PreflightComponent> = {}): P
 })
 let platform: 'darwin' | 'win32' = 'darwin'
 let trustResult: { ok: boolean; error?: string } = { ok: true }
+let wslResult: { ok: boolean; error?: string } = { ok: true }
+let wslRun: (() => Promise<typeof wslResult>) | undefined
+let updateReport: ((report: PreflightReport) => void) | undefined
 let craftResult: { ok: boolean; error?: string } = { ok: true }
 let craftRun: (() => Promise<typeof craftResult>) | undefined
 let freeBytes = 50e9
 let allReady = false
+let macStatus: MacPermissionState = { accessibility: false, screenRecording: false }
 let reportRun: (() => Promise<PreflightReport>) | undefined
 const report = (): PreflightReport => ({
   at: 1,
@@ -41,8 +48,14 @@ const report = (): PreflightReport => ({
   ]
 })
 const calls: string[] = []
-vi.mock('../tasks/impl/bridge', () => ({
+vi.mock('../tasks/bridge', () => ({
   hasTasksBridge: () => true,
+  onTasks: (_channel: string, listener: (report: PreflightReport) => void) => {
+    updateReport = listener
+    return () => {
+      updateReport = undefined
+    }
+  },
   cw: vi.fn(async (channel: string) => {
     calls.push(channel)
     if (channel === 'preflight:run') {
@@ -50,7 +63,10 @@ vi.mock('../tasks/impl/bridge', () => ({
       const r = report()
       return allReady ? { ...r, components: r.components.map((c) => ({ ...c, ok: true })) } : r
     }
+    if (channel === 'preflight:wsl') return wslRun ? wslRun() : wslResult
     if (channel === 'preflight:trust') return trustResult
+    if (channel === 'computer:status') return { ...macStatus }
+    if (channel === 'computer:repairPermissions') return 'reset'
     if (channel === 'craft:status') return { installing: true, progress: { total: 100, done: 37 } }
     if (channel === 'craft:install') return craftRun ? craftRun() : craftResult
     if (channel === 'tasks:sandbox:status') return { state: 'ready', setup: null }
@@ -97,11 +113,14 @@ beforeEach(() => {
   vi.unstubAllGlobals()
   calls.length = 0
   runtimesInstall.mockClear()
+  wslResult = { ok: true }
+  wslRun = undefined
   trustResult = { ok: true }
   craftResult = { ok: true }
   craftRun = undefined
   freeBytes = 50e9
   allReady = false
+  macStatus = { accessibility: false, screenRecording: false }
   reportRun = undefined
   Object.defineProperty(navigator, 'onLine', { value: true, configurable: true })
   resetAutoInstall()
@@ -220,6 +239,176 @@ describe('primera vez: Bienvenida → Aceptar todo → Permisos → Conectar IA'
     expect(q('wizard-step')?.textContent).toContain('Paso 4 de 4')
     expect(localStorage.getItem('lazunox.preflight.dismissed')).toContain('trust')
     expect(localStorage.getItem('lazunox.preflight.dismissed')).not.toContain('craft')
+  })
+
+  it('ofrece ayuda inmediata, solo inicia la reparación al pulsar y no vuelve a solicitar acceso por su cuenta', async () => {
+    reportRun = async () => ({ ...report(), components: [c('engine'), permissionsComponent({ ...macStatus, helperOk: true })] })
+    await start()
+    await act(async () => btn('Continuar')!.click())
+    await act(async () => btn('Los permisos no se activan')!.click())
+    expect(host.textContent).toContain('firma anterior')
+    expect(calls).not.toContain('computer:repairPermissions')
+    await act(async () => btn('Reparar permisos…')!.click())
+    await flush()
+    expect(calls.filter((c) => c === 'computer:repairPermissions')).toHaveLength(1)
+    expect(calls).not.toContain('computer:requestPermissions')
+    expect(host.textContent).toContain('Se restablecieron')
+    expect(btn('Reparar permisos…')).toBeUndefined()
+    expect(btn('Dar permisos')).toBeDefined()
+  })
+
+  it('si la app discrepa sobre Accesibilidad, solo ofrece pedir Pantalla aunque cambie la discrepancia durante la espera', async () => {
+    macStatus = { helperOk: true, accessibility: true, screenRecording: false, macClient: { accessibility: false, screenRecording: false } }
+    reportRun = async () => ({ ...report(), components: [c('engine'), permissionsComponent(macStatus)] })
+    await start()
+    await act(async () => btn('Continuar')!.click())
+    await act(async () => btn('Los permisos no se activan')!.click())
+    expect(btn('Reparar permisos…')).toBeUndefined()
+    expect(btn('Dar permisos')).toBeDefined()
+    vi.useFakeTimers()
+    try {
+      await act(async () => btn('Dar permisos')!.click())
+      const client = macStatus.macClient
+      macStatus = { ...macStatus, macClient: undefined }
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(PERMS_POLL_MS)
+      })
+      expect(btn('Reparar permisos…')).toBeDefined()
+      macStatus = { ...macStatus, macClient: client }
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(PERMS_POLL_MS)
+      })
+      expect(btn('Reparar permisos…')).toBeUndefined()
+      expect(btn('Dar permisos')).toBeDefined()
+      expect(calls).not.toContain('computer:repairPermissions')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('Mac actualiza Pantalla tras conceder Accesibilidad y solo pide el siguiente permiso con otro clic', async () => {
+    reportRun = async () => ({
+      ...report(),
+      components: [
+        c('engine'),
+        c('perms', { ok: macStatus.accessibility && macStatus.screenRecording, reason: macStatus.accessibility ? 'screen' : 'both' })
+      ]
+    })
+    await start()
+    await act(async () => btn('Continuar')!.click())
+    const count = (channel: string): number => calls.filter((v) => v === channel).length
+    vi.useFakeTimers()
+    try {
+      await act(async () => btn('Dar permisos')!.click())
+      expect(btn('Dar permisos')?.disabled).toBe(false)
+      expect(count('computer:requestPermissions')).toBe(1)
+      const before = count('preflight:run')
+      macStatus.accessibility = true
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(PERMS_POLL_MS * 2)
+      })
+      expect(count('preflight:run')).toBe(before)
+      expect(q('preflight-row-perms')?.textContent).toContain('Grabación de pantalla')
+      expect(q('preflight-row-perms')?.getAttribute('data-state')).toBe('pending')
+      expect(btn('Dar permisos')?.disabled).toBe(false)
+      expect(count('computer:requestPermissions')).toBe(1)
+      const read = reportRun
+      const previous = await read()
+      let finish!: (r: PreflightReport) => void
+      reportRun = () => new Promise((resolve) => (finish = resolve))
+      await act(async () => btn('Dar permisos')!.click())
+      expect(count('computer:requestPermissions')).toBe(2)
+      await act(async () => {
+        window.dispatchEvent(new Event('focus'))
+      })
+      const reads = count('computer:status')
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(PERMS_POLL_MS)
+      })
+      expect(count('computer:status')).toBe(reads + 1)
+      macStatus.screenRecording = true
+      reportRun = read
+      await act(async () => {
+        window.dispatchEvent(new Event('focus'))
+      })
+      expect(q('preflight-row-perms')?.getAttribute('data-state')).toBe('ready')
+      await act(async () => finish(previous))
+      expect(q('preflight-row-perms')?.getAttribute('data-state')).toBe('ready')
+      expect(btn('Dar permisos')).toBeUndefined()
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(PERMS_POLL_MS * PERMS_POLL_TRIES)
+      })
+      expect(count('computer:status')).toBe(reads + 1)
+      expect(count('computer:requestPermissions')).toBe(2)
+      expect(calls).not.toContain('computer:reportPermsStall')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('confirma ambos permisos aunque otra revisión termine tarde o publique una muestra anterior', async () => {
+    const initial = { ...report(), components: [c('engine'), c('perms', { ok: false, reason: 'both' })] }
+    reportRun = async () => initial
+    await start()
+    await act(async () => btn('Continuar')!.click())
+    vi.useFakeTimers()
+    try {
+      await act(async () => btn('Dar permisos')!.click())
+      let finish!: (r: PreflightReport) => void
+      reportRun = () => new Promise((resolve) => (finish = resolve))
+      await act(async () => {
+        window.dispatchEvent(new Event('focus'))
+      })
+      macStatus = { accessibility: true, screenRecording: true }
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(PERMS_POLL_MS)
+      })
+      const state = () => q('preflight-row-perms')?.getAttribute('data-state')
+      expect(state()).toBe('ready')
+      await act(async () => finish(initial))
+      await act(async () => updateReport?.(initial))
+      expect(state()).toBe('ready')
+      expect(btn('Dar permisos')).toBeUndefined()
+      // Una nueva comprobación sí debe reflejar permisos revocados.
+      reportRun = async () => ({ ...initial, at: 2 })
+      await act(async () => btn('Revisar de nuevo')!.click())
+      expect(state()).toBe('pending')
+      expect(calls.filter((c) => c === 'computer:requestPermissions')).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('reintenta una sola lectura si al arrancar aún no respondía el ayudante', async () => {
+    reportRun = async () => ({ ...report(), components: [c('engine'), c('perms', { ok: false, reason: 'unknown' })] })
+    await start()
+    macStatus = { accessibility: true, screenRecording: true }
+    vi.useFakeTimers()
+    try {
+      await act(async () => btn('Continuar')!.click())
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(6000)
+      })
+      expect(q('preflight-row-perms')?.getAttribute('data-state')).toBe('ready')
+      expect(calls.filter((key) => key === 'computer:status')).toHaveLength(1)
+      expect(calls).not.toContain('computer:requestPermissions')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('integra el diagnóstico de permisos tardío de la revisión actual y descarta los anteriores', async () => {
+    const initial = { ...report(), at: 2, components: [c('engine'), c('perms', { ok: false, reason: 'unknown' })] }
+    reportRun = async () => initial
+    await start()
+    await act(async () => btn('Continuar')!.click())
+    expect(btn('Dar permisos')).toBeUndefined()
+    const granted = { ...initial, components: [c('engine'), c('perms')] }
+    await act(async () => updateReport?.({ ...granted, at: 1 }))
+    expect(q('preflight-row-perms')?.getAttribute('data-state')).toBe('pending')
+    await act(async () => updateReport?.(granted))
+    expect(q('preflight-row-perms')?.getAttribute('data-state')).toBe('ready')
+    expect(calls).not.toContain('computer:requestPermissions')
   })
 
   it('Windows: muestra ArtCraft y el entorno de Overdrive, instala solo y permite continuar al asistente', async () => {
@@ -570,5 +759,173 @@ describe('antes de cargar los ajustes', () => {
     })
     expect(q('firstrun-loading')?.className).toContain('fixed inset-0')
     expect(calls).not.toContain('preflight:run')
+  })
+})
+
+describe('V32: WSL en preparación', () => {
+  it('UAC rechazado: deja reintentar y continuar; no crea la distro', async () => {
+    wslResult = { ok: false, error: 'wsl-uac' }
+    await mount(false, 'win32')
+    await act(async () => btn('Empezar')!.click())
+    await flush()
+    expect(q('preflight-row-sandbox')?.textContent).toContain('No se concedió permiso')
+    expect(calls).not.toContain('tasks:sandbox:setup')
+    expect(btn('Reintentar')).toBeDefined()
+    await act(async () => btn('Más tarde')!.click())
+    expect(q('wizard-step')).not.toBeNull()
+  })
+  it('reinicio: ofrece Reiniciar ahora y Más tarde, sin crear la distro antes del reinicio', async () => {
+    wslResult = { ok: false, error: 'wsl-restart' }
+    await mount(false, 'win32')
+    await act(async () => btn('Empezar')!.click())
+    await flush()
+    expect(btn('Reiniciar ahora')).toBeDefined()
+    expect(btn('Más tarde')).toBeDefined()
+    expect(calls).not.toContain('tasks:sandbox:setup')
+    await act(async () => btn('Reiniciar ahora')!.click())
+    expect(calls).toContain('preflight:wsl:restart')
+  })
+  it('un informe WSL tardío actualiza sin volver a abrir la preparación tras continuar', async () => {
+    allReady = true
+    await mount(false, 'win32')
+    await act(async () => btn('Empezar')!.click())
+    await flush()
+    await act(async () => btn('Continuar')!.click())
+    expect(q('wizard-step')).not.toBeNull()
+    await act(async () => updateReport?.(report()))
+    await flush()
+    expect(q('preflight-screen')).toBeNull()
+    expect(q('wizard-step')).not.toBeNull()
+  })
+})
+
+it('V32: Reintentar tras rechazar UAC instala solo el entorno pendiente', async () => {
+  wslResult = { ok: false, error: 'wsl-uac' }
+  await mount(false, 'win32')
+  await act(async () => btn('Empezar')!.click())
+  await flush()
+  expect(calls.filter((c) => c === 'preflight:wsl')).toHaveLength(1)
+  wslResult = { ok: true }
+  await act(async () => btn('Reintentar')!.click())
+  await flush()
+  await flush()
+  expect(calls.filter((c) => c === 'preflight:wsl')).toHaveLength(2)
+  expect(calls.filter((c) => c === 'tasks:sandbox:setup')).toHaveLength(1)
+  expect(calls.filter((c) => c === 'craft:install')).toHaveLength(1)
+})
+
+describe('V36: WSL automático después de actualizar', () => {
+  const settleWsl = async (): Promise<void> => {
+    // Espera al fotograma y la tarea del aviso aun cuando el equipo tarde más de 30 ms en pintar.
+    await act(afterWslNoticePaint)
+  }
+  let version: string
+  let sandbox: PreflightComponent
+  const reopen = async (): Promise<void> => {
+    await act(async () => root.unmount())
+    resetAutoInstall()
+    root = createRoot(host)
+    await mount(true, 'win32')
+    await settleWsl()
+  }
+  beforeEach(() => {
+    version = '1.8.36'
+    sandbox = c('sandbox', { ok: false, reason: 'needsWsl' })
+    reportRun = async () => ({ ...report(), appVersion: version, components: [c('storage'), c('engine'), sandbox] })
+  })
+
+  it.each([
+    ['needsWsl', undefined],
+    ['needsWsl2', 'old-wsl'],
+    ['needsWsl2', 'kernel']
+  ])('versión nueva con %s/%s: instala sola y muestra el aviso antes del IPC UAC', async (reason, detail) => {
+    sandbox = { ...sandbox, reason, detail }
+    wslRun = async () => {
+      expect(q('preflight-screen')).not.toBeNull()
+      expect(q('preflight-wsl-notice')?.textContent).toBe('Lazunox va a instalar WSL para Overdrive. Windows te pedirá permiso')
+      expect(host.querySelector('input[type="checkbox"]')).toBeNull()
+      return { ok: true }
+    }
+    await mount(true, 'win32')
+    await settleWsl()
+    expect(calls.filter((x) => x === 'preflight:wsl')).toHaveLength(1)
+    expect(calls.filter((x) => x === 'tasks:sandbox:setup')).toHaveLength(1)
+  })
+
+  it.each(['wsl-uac', 'wsl-install'])('%s: continuar, reabrir sin repetir y volver a intentar en la versión siguiente', async (error) => {
+    wslResult = { ok: false, error }
+    await mount(true, 'win32')
+    await settleWsl()
+    expect(calls.filter((x) => x === 'preflight:wsl')).toHaveLength(1)
+    expect(calls).not.toContain('tasks:sandbox:setup')
+    const leave = btn('Más tarde') ?? btn('Continuar de todos modos')
+    expect(leave).toBeDefined()
+    await act(async () => leave!.click())
+    expect(q('wizard-step')).not.toBeNull()
+    await reopen()
+    expect(calls.filter((x) => x === 'preflight:wsl')).toHaveLength(1)
+    expect(btn('Reintentar')).toBeDefined()
+    version = '1.8.37'
+    await reopen()
+    expect(calls.filter((x) => x === 'preflight:wsl')).toHaveLength(2)
+  })
+
+  it('misma versión: el botón Reintentar permite otro UAC tras reabrir', async () => {
+    wslResult = { ok: false, error: 'wsl-uac' }
+    await mount(true, 'win32')
+    await settleWsl()
+    await reopen()
+    wslResult = { ok: true }
+    await act(async () => btn('Reintentar')!.click())
+    await settleWsl()
+    expect(calls.filter((x) => x === 'preflight:wsl')).toHaveLength(2)
+    expect(calls.filter((x) => x === 'tasks:sandbox:setup')).toHaveLength(1)
+  })
+
+  it('WSL y entorno listos: entrada directa, sin instalar ni UAC', async () => {
+    sandbox = c('sandbox')
+    await mount(true, 'win32')
+    expect(q('preflight-screen')).toBeNull()
+    expect(calls).not.toContain('preflight:wsl')
+    expect(calls).not.toContain('tasks:sandbox:setup')
+  })
+
+  it.each([
+    ['needsWsl', 'restart'],
+    ['needsWsl', 'org'],
+    ['needsVirtualization', undefined],
+    ['policyDisabled', undefined]
+  ])('%s/%s: solo aviso, sin UAC aunque cambie la versión', async (reason, detail) => {
+    sandbox = { ...sandbox, reason, detail, installable: false }
+    await mount(true, 'win32')
+    version = '1.8.37'
+    await reopen()
+    expect(calls).not.toContain('preflight:wsl')
+    expect(calls).not.toContain('tasks:sandbox:setup')
+    if (detail === 'restart') expect(btn('Reiniciar ahora')).toBeDefined()
+  })
+
+  it('WSL ausente llega tarde: abre preparación y avisa antes de instalar', async () => {
+    reportRun = async () => ({ ...report(), appVersion: version, components: [c('storage'), c('engine')] })
+    await mount(true, 'win32')
+    expect(q('preflight-screen')).toBeNull()
+    await act(async () => updateReport?.({ ...report(), appVersion: version, components: [c('storage'), c('engine'), sandbox] }))
+    await settleWsl()
+    expect(calls.filter((x) => x === 'preflight:wsl')).toHaveLength(1)
+  })
+
+  it('primer uso: WSL también se instala solo después de la bienvenida', async () => {
+    await mount(false, 'win32')
+    expect(calls).not.toContain('preflight:wsl')
+    await act(async () => btn('Empezar')!.click())
+    await settleWsl()
+    expect(calls.filter((x) => x === 'preflight:wsl')).toHaveLength(1)
+    expect(calls).toContain('tasks:sandbox:setup')
+  })
+
+  it('Mac: no intenta WSL aunque un informe incluya ese pendiente', async () => {
+    await mount(true, 'darwin')
+    expect(calls).not.toContain('preflight:wsl')
+    expect(q('preflight-wsl-notice')).toBeNull()
   })
 })

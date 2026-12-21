@@ -2,6 +2,7 @@ import type { Messages } from '../index'
 import type { errors as es } from '../es/errors'
 
 export const errors = {
+  'errors.freePrice': 'We could not confirm that this model is still free. Choose another free model or try again.',
   'errors.noAi.title': 'You haven’t connected an AI yet',
   'errors.noAi.body':
     'To send messages you need to connect an AI: use the free model, or connect your subscription or another service’s access key. It only takes a minute.',
@@ -18,6 +19,15 @@ export const errors = {
   'errors.auth.message': 'The key or session for {provider} is invalid or has expired. Reconnect it in Settings › Models.',
   'errors.quota.title': 'Usage limit reached',
   'errors.quota.message': 'Your AI has reached its usage or quota limit. Wait a few minutes or check your plan.',
+  'errors.freeQuota.title': 'This model has reached its free usage limit',
+  'errors.freeQuota.wait': 'The service asked you to wait {minutes} min before using this model again.',
+  'errors.freeQuota.unknownWait': 'Wait for the service to reset the quota before using this model again.',
+  'errors.freeQuota.options':
+    'You can choose another free model. The automatic fallback in Settings › Models switches to another free model by itself when this happens.',
+  'errors.freeQuota.fallbackTried':
+    'The free fallback ({models}) was also tried and did not respond either. Wait for the quota to renew or choose another model.',
+  'errors.freeQuota.fallbackNone':
+    'The automatic fallback is on, but there is no other free model from the same service to use. Wait for the quota to renew or choose another model.',
   'errors.network.title': 'No connection',
   'errors.network.message': 'Couldn’t reach the AI. Check your internet connection and try again.',
   'errors.unavailable.title': 'The model isn’t responding right now',

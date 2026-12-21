@@ -56,8 +56,10 @@ export class VoiceWorkerHost {
   }
 
   private ensure(): Promise<void> {
+    // Dos dictados concurrentes deben esperar a que el proceso esté listo.
+    if (this.starting) return this.starting
     if (this.proc) return Promise.resolve()
-    this.starting ??= this.launch().finally(() => {
+    this.starting = this.launch().finally(() => {
       this.starting = null
     })
     return this.starting

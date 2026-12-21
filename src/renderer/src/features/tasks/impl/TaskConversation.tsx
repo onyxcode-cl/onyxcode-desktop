@@ -8,7 +8,7 @@ import { useTasks } from './store'
  */
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { AssistantMessage, Part, PermissionRequest, ReasoningPart, ToolPart } from '@opencode-ai/sdk/v2/client'
-import { AlertCircle, Brain, ChevronRight, FileText, Loader2, Pencil, RotateCw, Sparkles, Undo2 } from 'lucide-react'
+import { AlertCircle, Brain, ChevronRight, FileText, Info, Loader2, Pencil, RotateCw, Sparkles, Undo2 } from 'lucide-react'
 import { friendlyError } from '@shared/ai-errors'
 import { t as translate } from '@shared/i18n'
 import { Button } from '../../../components/Button'
@@ -32,17 +32,20 @@ import { RetryNotice, useIsRetrying } from './RetryNotice'
 import { Spark } from '../../../components/Logo'
 import { toolImages } from './computer-tools'
 import { useT } from '../../../lib/i18n'
+import { useFaseCompactacion } from '../../../lib/compactacion'
 import { ScreenshotThumbs } from './ComputerAccess'
 import { blockIdForPart } from './conversation-logic'
 import { ScrollToEnd } from '../../../components/conversation/ScrollToEnd'
 import { useStickToBottom } from '../../../lib/conversation/use-stick-to-bottom'
 import { ElementReadonlyChip } from '../../browser/ElementChip'
 import { ShellBgWakeNote } from '../../../components/conversation/ShellBgWakeNote'
+import { VideoReminderNote } from '../../../components/conversation/VideoReminderNote'
 import { shellBgWakeOf, type ShellBgWakeInfo } from '@shared/shell-bg-wake-marker'
+import { videoReminderOf } from '@shared/video-intent'
 import { elementTextsOf, isElementContextText, parseElementContext } from '../../browser/element-context'
 import { clearPendingScroll, onScrollToPart, peekPendingScroll } from './scroll'
 import { showPath } from './conn-paths'
-import { engineNote } from '@shared/engine-notes'
+import { degradedSummaryNote, engineNote } from '@shared/engine-notes'
 import { friendlyTool, isInternalNoiseStep, isVisibleText } from './util'
 import { isInternalAccessNoise, isPlanGateText } from '../../../lib/plan-gate'
 import { expandStepGroups, useWorkView, visibleStepParts } from '../../../lib/reading-mode'
@@ -54,18 +57,29 @@ export const ATTACH_MARKER = '\n\nArchivos adjuntos (ya copiados en la carpeta d
 
 type Block =
   | { kind: 'model-change'; id: string; change: import('@shared/model-change').ModelChanged; partIds: string[] }
-  | { kind: 'user'; id: string; text: string; files: string[]; elements: string[]; partIds: string[]; wake?: ShellBgWakeInfo }
+  | {
+      kind: 'user'
+      id: string
+      text: string
+      files: string[]
+      elements: string[]
+      partIds: string[]
+      wake?: ShellBgWakeInfo
+      reminder?: string
+    }
   | { kind: 'text'; id: string; text: string; partIds: string[] }
   | { kind: 'steps'; id: string; parts: Array<ToolPart | ReasoningPart>; partIds: string[] }
   | { kind: 'error'; id: string; info: AssistantMessage; parts: Part[]; partIds: string[] }
   | { kind: 'retry'; id: string; text: string; partIds: string[] }
+  | { kind: 'summaryNote'; id: string; text: string; partIds: string[] }
   | { kind: 'file'; id: string; name: string; partIds: string[] }
 
 /** Aplana los mensajes en bloques; `partIds` permite localizar el bloque de cualquier parte (búsqueda, contexto). */
-function buildBlocks(entries: MessageEntry[], busy = false): Block[] {
+function buildBlocks(entries: MessageEntry[], busy = false, compacting = false): Block[] {
   const blocks: Block[] = []
   let steps: Extract<Block, { kind: 'steps' }> | null = null
   for (const entry of entries) {
+    if (compacting && entry === entries[entries.length - 1] && entry.info.role === 'assistant' && entry.info.summary) continue
     const streaming = busy && entry === entries[entries.length - 1]
     if (entry.info.role === 'user') {
       steps = null
@@ -74,6 +88,7 @@ function buildBlocks(entries: MessageEntry[], busy = false): Block[] {
         .map((p) => p.text)
         .join('\n')
       const wake = shellBgWakeOf(entry.parts)
+      const reminder = videoReminderOf(entry.parts)
       const idx = raw.indexOf(ATTACH_MARKER)
       const text = idx >= 0 ? raw.slice(0, idx) : raw
       const files =
@@ -92,7 +107,8 @@ function buildBlocks(entries: MessageEntry[], busy = false): Block[] {
         files,
         elements: elementTextsOf(entry.parts),
         partIds: entry.parts.map((p) => p.id),
-        ...(wake ? { wake } : {})
+        ...(wake ? { wake } : {}),
+        ...(reminder ? { reminder } : {})
       })
       continue
     }
@@ -118,6 +134,9 @@ function buildBlocks(entries: MessageEntry[], busy = false): Block[] {
         // para TODO mensaje (no solo el último).
         const text = stripEscalationMarkers(stripSkillProposalBlock(stripMemoryProposalBlock(p.text)), streaming)
         if (text) blocks.push({ kind: 'text', id: p.id, text, partIds: [p.id] })
+        // Resumen de emergencia del motor: nota tranquila tras el texto del resumen.
+        const summaryNote = degradedSummaryNote(p)
+        if (summaryNote) blocks.push({ kind: 'summaryNote', id: `${p.id}-nota`, text: summaryNote, partIds: [p.id] })
       } else if (p.type === 'retry') {
         blocks.push({
           kind: 'retry',
@@ -343,7 +362,7 @@ const UserMessage = memo(
       }
     }
 
-    if (editing) {
+    if (editing && taskId) {
       return (
         <div id={`cw-block-${block.id}`} className="flex w-full flex-col items-end gap-1.5">
           <textarea
@@ -447,6 +466,7 @@ export function TaskConversation({ entries, busy, error, permissions, footer, ta
   const t = useT()
   const { scrollRef, stickRef, atBottom, onScroll, scrollToBottom } = useStickToBottom(entries[0]?.info.id)
   const retrySid = taskId ?? entries[0]?.info.sessionID
+  const compacting = !!useFaseCompactacion(retrySid)
   const modelChanges = useTasks((s) => (retrySid ? s.modelChanges?.[retrySid] : undefined))
   const retrying = useIsRetrying(retrySid)
   const allBlocks = useMemo(() => {
@@ -457,7 +477,7 @@ export function TaskConversation({ entries, busy, error, permissions, footer, ta
         result.push({ kind: 'model-change', id: `model-change-${anchor}-${index}`, change, partIds: [] })
     }
     let anchor = ''
-    for (const block of buildBlocks(entries, busy)) {
+    for (const block of buildBlocks(entries, busy, compacting)) {
       if (block.kind === 'user' && (block.text || block.files.length)) {
         append(anchor)
         anchor = block.id
@@ -466,7 +486,7 @@ export function TaskConversation({ entries, busy, error, permissions, footer, ta
     }
     append(anchor)
     return result
-  }, [entries, busy, modelChanges])
+  }, [entries, busy, compacting, modelChanges])
   // Modo de lectura: solo escritorio (el celular conserva siempre el comportamiento de siempre).
   const readingStored = useWorkView('code')
   const reading = isRemoteSurface() ? 'normal' : readingStored
@@ -526,8 +546,15 @@ export function TaskConversation({ entries, busy, error, permissions, footer, ta
                 return <ModelChangeNote key={b.id} change={b.change} />
               case 'user':
                 if (b.wake) return <ShellBgWakeNote key={b.id} info={b.wake} />
+                if (b.reminder) return <VideoReminderNote key={b.id} text={b.reminder} />
                 return (
-                  <UserMessage key={b.id} block={b} taskId={taskId} flash={flashId === b.id} old={!noCv && isOldRow(i, blocks.length)} />
+                  <UserMessage
+                    key={b.id}
+                    block={b}
+                    taskId={compacting ? undefined : taskId}
+                    flash={flashId === b.id}
+                    old={!noCv && isOldRow(i, blocks.length)}
+                  />
                 )
               case 'text':
                 return (
@@ -570,6 +597,12 @@ export function TaskConversation({ entries, busy, error, permissions, footer, ta
                     <RotateCw size={12} /> {b.text}
                   </div>
                 )
+              case 'summaryNote':
+                return (
+                  <div key={b.id} data-testid="summary-note" className="flex items-center gap-1.5 text-xs text-muted">
+                    <Info size={12} aria-hidden /> {b.text}
+                  </div>
+                )
               case 'file':
                 return (
                   <div
@@ -586,9 +619,12 @@ export function TaskConversation({ entries, busy, error, permissions, footer, ta
           {permissions.map((p) => (
             <PermissionCard key={p.id} request={p} />
           ))}
-          {busy && permissions.length === 0 && (retrying ? <RetryNotice sessionId={retrySid!} /> : <WorkingCard entries={entries} />)}
+          {busy &&
+            !compacting &&
+            permissions.length === 0 &&
+            (retrying ? <RetryNotice sessionId={retrySid!} /> : <WorkingCard entries={entries} />)}
           {error && !lastAssistantFailed(entries) && <ErrorNotice error={error} onCompact={onCompact} />}
-          {!busy && taskId && <ResultCard taskId={taskId} />}
+          {!busy && !compacting && taskId && <ResultCard taskId={taskId} />}
           {footer}
         </div>
       </div>

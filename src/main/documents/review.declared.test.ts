@@ -4,7 +4,9 @@ import JSZip from 'jszip'
 import type { XlsxSpec } from '@shared/chat-doc-spec'
 
 vi.mock('../extras/artifact-window', () => ({ renderHtmlToPdf: vi.fn() }))
-vi.mock('../office/craft/service', () => ({ craftService: () => ({ status: () => ({ state: 'missing', bins: {} }) }) }))
+vi.mock('../office/craft/service', () => ({
+  craftService: () => ({ status: () => ({ state: 'missing', bins: {} }), installNow: async () => ({ ok: false }) })
+}))
 vi.mock('../office/craft/craft-problems', () => ({ recordCraftProblem: () => undefined }))
 
 import { renderBytes } from './engine'
@@ -27,7 +29,10 @@ const spec = {
 async function asGridCraft(realValue: string): Promise<Buffer> {
   const zip = await JSZip.loadAsync(await renderBytes({ kind: 'xlsx', data: spec }, 'prueba'))
   zip.file('docProps/app.xml', '<Properties><Application>GridCraft</Application></Properties>')
-  const sheet = (await zip.file('xl/worksheets/sheet1.xml')!.async('string')).replace(/(<f>SUM\(B2:B3\)<\/f><v>)[^<]*(<\/v>)/, `$1${realValue}$2`)
+  const sheet = (await zip.file('xl/worksheets/sheet1.xml')!.async('string')).replace(
+    /(<f>SUM\(B2:B3\)<\/f><v>)[^<]*(<\/v>)/,
+    `$1${realValue}$2`
+  )
   zip.file('xl/worksheets/sheet1.xml', sheet)
   return zip.generateAsync({ type: 'nodebuffer' })
 }

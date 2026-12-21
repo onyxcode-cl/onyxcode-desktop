@@ -2,11 +2,17 @@
  * Arranque de extras en main: atajo global de Quick Entry + bandeja.
  * Lo invoca `registerExtrasHandlers` (src/main/ipc/extras-handlers.ts); no hace falta llamarlo aparte.
  */
-import { app } from 'electron'
+import { app, type WebContents } from 'electron'
 import { publish, publishTo } from '../ipc/event-bus'
 import type { ExtrasPrefs, ExtrasPrefsState, IpcExtrasEventChannel, IpcExtrasEventContract } from '@shared/ipc-extras'
 import { extrasPrefs } from './prefs'
-import { destroyQuickEntry, registerQuickEntryShortcut, toggleQuickEntry, warmQuickEntry } from './quick-entry'
+import {
+  destroyQuickEntry,
+  registerQuickEntryShortcut,
+  unregisterQuickEntryShortcut,
+  toggleQuickEntry,
+  warmQuickEntry
+} from './quick-entry'
 import { createTray, destroyTray, setTrayRemoteActive, updateTrayShortcut } from './tray'
 import { onRemoteMode, remoteMode, stopAllRemote } from '../remote/loader'
 import { showMainWindow, type MainWindowDeps } from './windows'
@@ -18,6 +24,8 @@ export { createTrayIcon } from './tray'
 export { extrasPrefs } from './prefs'
 
 let shortcutError: string | null = null
+let resumeShortcuts: (() => void) | undefined
+let quitting = false
 
 export function getPrefsState(): ExtrasPrefsState {
   return { prefs: extrasPrefs.get(), shortcutError }
@@ -46,8 +54,11 @@ export function sendToMain<C extends IpcExtrasEventChannel>(
 }
 
 function applyPrefs(deps: MainWindowDeps, prefs: ExtrasPrefs): void {
-  shortcutError = registerQuickEntryShortcut(prefs.quickEntryShortcut)
-  if (shortcutError) console.warn('[extras]', shortcutError)
+  if (quitting) return
+  if (!resumeShortcuts) {
+    shortcutError = registerQuickEntryShortcut(prefs.quickEntryShortcut)
+    if (shortcutError) console.warn('[extras]', shortcutError)
+  }
   if (prefs.showTray) {
     createTray(
       {
@@ -65,6 +76,32 @@ function applyPrefs(deps: MainWindowDeps, prefs: ExtrasPrefs): void {
   } else {
     destroyTray()
   }
+}
+
+/** Al grabar una combinación, dejar que llegue a Ajustes. Recuperar incluso si la ventana se cierra. */
+export function suspendExtrasShortcuts(deps: MainWindowDeps, suspended: boolean, owner: WebContents): void {
+  if (!suspended) {
+    resumeShortcuts?.()
+    return
+  }
+  if (quitting || resumeShortcuts) return
+  const before = getPrefsState()
+  unregisterQuickEntryShortcut()
+  const resume = (): void => {
+    owner.off('destroyed', resume)
+    owner.off('did-start-loading', resume)
+    resumeShortcuts = undefined
+    if (quitting) return
+    applyPrefs(deps, extrasPrefs.get())
+    const after = getPrefsState()
+    // Una emisión sin cambios reiniciaría el grabador mientras aún está escuchando.
+    if (before.prefs !== after.prefs || before.shortcutError !== after.shortcutError) {
+      broadcastExtras('extras:prefs-changed', after)
+    }
+  }
+  resumeShortcuts = resume
+  owner.once('destroyed', resume)
+  owner.once('did-start-loading', resume)
 }
 
 let initialized = false
@@ -88,6 +125,8 @@ export function initExtras(deps: MainWindowDeps): void {
     }
   }, 1500)
   app.on('will-quit', () => {
+    quitting = true
+    resumeShortcuts?.()
     destroyQuickEntry()
     destroyTray()
   })

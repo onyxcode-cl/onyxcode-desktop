@@ -192,7 +192,9 @@ describe('versión limpia (PDF nuevo)', () => {
       '<p class="foot">Pie <a href="http://evil.test">enlace</a><img src="http://evil.test/a.png"></p>' +
       '<table><tr><th colspan="2" onclick="y()">A</th></tr></table><iframe src="x"></iframe></section>\n```'
     const out = sanitizeCleanHtml(dirty)
-    expect(out).toBe('<section class="page"><h1>Título</h1><p class="foot">Pie enlace</p><table><tr><th colspan="2">A</th></tr></table></section>')
+    expect(out).toBe(
+      '<section class="page"><h1>Título</h1><p class="foot">Pie enlace</p><table><tr><th colspan="2">A</th></tr></table></section>'
+    )
     expect(out).not.toMatch(/script|onclick|style|href|<img|iframe/i)
     expect(sanitizeCleanHtml('<div class="cols3"><p class="otra">x</p></div>')).toBe('<div class="cols3"><p>x</p></div>')
   })

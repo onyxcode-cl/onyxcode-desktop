@@ -171,7 +171,11 @@ const DIRECT_METHOD = /['"](GET|POST|PUT|PATCH|DELETE)['"]/
  * por forma (segmentos estáticos). Devuelve `{ routes: [{ literal, route }], unmatched: [literal] }`.
  */
 export function directCallsInSource(src, sdkRouteSet) {
-  const clean = stripComments(src)
+  // Reconstruye '/ruta/' + encodeURIComponent(obj.id) + '/accion' antes de extraer los literales.
+  const clean = stripComments(src).replace(
+    /(['"])(\/[\w/-]+\/)\1\s*\+\s*encodeURIComponent\(\s*[\w$]+(?:\.[\w$]+)*\s*\)\s*\+\s*(['"])(\/[\w/-]+)\3/g,
+    '$1$2{}$4$1'
+  )
   if (!/baseUrl/.test(clean)) return { routes: [], unmatched: [] }
   const roots = new Set([...sdkRouteSet].map((r) => r.split(' ')[1].split('/')[1]))
   const routes = []
@@ -191,6 +195,8 @@ export function directCallsInSource(src, sdkRouteSet) {
       return rm === method && shape(rp) === content
     })
     if (hit) routes.push({ literal: `${method} ${m[2]}`, route: hit })
+    // La pausa de compactación es opcional en el motor propio. Solo admite POST en esta ruta exacta.
+    else if (method === 'POST' && content === '/experimental/session/{}/compactacion') continue
     else if (ENGINE_ONLY_DIRECT.some((re) => re.test(m[2]))) continue
     else unmatched.push(`${method} ${m[2]}`)
   }

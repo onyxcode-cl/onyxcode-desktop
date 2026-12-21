@@ -8,7 +8,15 @@ const { FONT_NAMES, embeddedFonts, groupWarnings, audioFilter } = new Function(
 )() as {
   FONT_NAMES: string[]
   embeddedFonts: (data: Map<string, string>, base: string) => { files: Map<string, Buffer>; css: string }
-  groupWarnings: (items: { time?: number; message: string; selector?: string; code?: string }[]) => string[]
+  groupWarnings: (
+    items: {
+      time?: number
+      message: string
+      selector?: string
+      code?: string
+      excess?: Partial<Record<'left' | 'right' | 'top' | 'bottom', number>>
+    }[]
+  ) => string[]
   audioFilter: (tracks: Record<string, number>[], seconds: number) => string
 }
 it('agrupa por elemento, problema y rango sin repetir cada segundo; recorta datos externos', () => {
@@ -22,9 +30,10 @@ it('agrupa por elemento, problema y rango sin repetir cada segundo; recorta dato
   expect(
     groupWarnings([
       { time: 1, message: 'el contenido ocupa solo el 2 %' },
-      { time: 8, message: 'el contenido ocupa solo el 9 %' }
+      { time: 8, message: 'el contenido ocupa solo el 9 %' },
+      { time: 4, message: 'el contenido ocupa solo el 1 %' }
     ])
-  ).toHaveLength(1)
+  ).toEqual(['4 s: el contenido ocupa solo el 1 %'])
   expect(groupWarnings(Array.from({ length: 200 }, (_, i) => ({ message: String(i) + 'x'.repeat(1000) })))).toHaveLength(80)
   expect(groupWarnings([{ message: 'a\0b' }])[0]).toBe('a b')
 })
@@ -53,8 +62,44 @@ it('el filtro recorta, retrasa, cambia volumen y fundidos, mezcla y rellena hast
 it('los avisos de MP4 y texto tapado preceden al lint aunque haya más de 80 hallazgos', () => {
   const warnings = groupWarnings([
     ...Array.from({ length: 100 }, (_, i) => ({ message: `Revisión oficial: estructura ${i}` })),
-    { time: 5.3, message: 'MP4 final: cuadro casi vacío' },
-    { time: 5.4, message: 'el texto queda tapado' }
+    ...Array.from({ length: 7 }, (_, i) => ({ time: 5.3 + i / 4, message: 'MP4 final: cuadro casi vacío' })),
+    ...Array.from({ length: 7 }, (_, i) => ({ time: 5.4 + i / 4, message: 'el texto queda tapado' }))
   ])
-  expect(warnings.slice(0, 2)).toEqual(['5.3 s: MP4 final: cuadro casi vacío', '5.4 s: el texto queda tapado'])
+  expect(warnings.slice(0, 2)).toEqual(['5.3–6.8 s: MP4 final: cuadro casi vacío', '5.4–6.9 s: el texto queda tapado'])
+})
+
+it('ignora entradas y salidas breves, no une episodios y conserva errores continuos de más de un segundo', () => {
+  const samples = (start: number, count: number) =>
+    Array.from({ length: count }, (_, i) => ({ time: start + i / 4, selector: '#titulo', message: 'el texto se sale de su caja' }))
+  expect(groupWarnings([...samples(0, 3), ...samples(4, 3)])).toEqual([])
+  expect(groupWarnings(samples(0.75, 7))).toEqual(['0.75–2.25 s: el texto se sale de su caja [#titulo]'])
+  expect(
+    groupWarnings([
+      { time: 5.3, message: 'MP4 final: cuadro casi vacío entre 5.30 y 5.40 s (poca variación de color)' },
+      { time: 8, message: 'MP4 final: cuadro casi vacío entre 8.00 y 10.00 s (poca variación de color)' }
+    ])
+  ).toEqual(['MP4 final: cuadro casi vacío entre 8.00 y 10.00 s (poca variación de color)'])
+})
+
+it('informa el exceso máximo por borde, elemento e intervalo aunque cambie en cada cuadro', () => {
+  const message = 'el texto "Hola" se sale del área segura del lienzo'
+  const movement = (start: number, selector: string, count: number, extra: number) =>
+    Array.from({ length: count }, (_, i) => ({
+      time: start + i / 4,
+      selector,
+      message,
+      excess: { right: extra + i, top: extra - i }
+    }))
+  const warnings = groupWarnings([
+    ...movement(3, '#titulo', 7, 30).reverse(),
+    ...movement(0, '#titulo', 7, 20),
+    ...movement(6, '#titulo', 4, 300),
+    ...movement(0, '#pie', 7, 50),
+    { time: 1, selector: '#titulo', message, excess: { left: 32, top: 12, bottom: NaN } }
+  ])
+  expect(warnings).toEqual([
+    `0–1.5 s: ${message} (exceso máximo de 32 px por la izquierda, 26 px por la derecha, 20 px por arriba) [#titulo]`,
+    `3–4.5 s: ${message} (exceso máximo de 36 px por la derecha, 30 px por arriba) [#titulo]`,
+    `0–1.5 s: ${message} (exceso máximo de 56 px por la derecha, 50 px por arriba) [#pie]`
+  ])
 })

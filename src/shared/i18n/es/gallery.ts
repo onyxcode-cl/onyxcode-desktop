@@ -1,5 +1,6 @@
 export const gallery = {
   'labels.mode.gallery': 'Lo que has creado',
+  'gallery.short': 'Galería',
   'gallery.title': 'Lo que has creado',
   'gallery.subtitle': 'Documentos, planillas, presentaciones y páginas hechos con Lazunox',
   'gallery.search.placeholder': 'Buscar por nombre',

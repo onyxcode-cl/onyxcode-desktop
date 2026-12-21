@@ -1,15 +1,22 @@
 import { createHash } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdtemp, mkdir, readFile, writeFile, readdir, rm, symlink, link, realpath } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createConnection } from 'node:net'
 import { once } from 'node:events'
 import { VideoMcpServer, type VideoBinding, type VideoRenderDeps } from './mcp-server'
+import { parseRenderError, VideoRenderError } from './render-errors'
+import { synthesizeNarration } from './narration'
 import { MAX_ASSET_BYTES, MAX_COMPOSITION_FILES } from './composition'
 import type { RenderJob } from './render-process'
 import { chatFilesInfo, assertNativeViewable } from '../files/chat-files'
 import { macOnly, posixOnly } from '../../test/platform'
+
+vi.mock('./narration', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./narration')>()),
+  synthesizeNarration: vi.fn()
+}))
 
 class Server extends VideoMcpServer {
   invoke(binding: VideoBinding, name: string, args: Record<string, unknown>, signal?: AbortSignal) {
@@ -61,7 +68,154 @@ const text = (r: Awaited<ReturnType<Server['invoke']>>) =>
     .map((c) => c.text)
     .join('')
 
+describe('edición previa a la revisión', () => {
+  const render = { composicion: args.composicion, formato: 'vertical', duracion: 15, fps: 30, nombre: 'Demo' }
+  it('usa la misma política en cuadros y MP4 y no expone el pedido al worker', async () => {
+    const ajustes = { encuadres: 2, entradas: 3, listas: 1, campos: 1, selectores: 1 }
+    const prompt = 'Crea un video vertical sobre un tema confidencial, sin audio. Evita mostrar el nombre del modelo de prueba.'
+    binding.session = async () => 'ses_video'
+    binding.request = async () => prompt
+    const jobs: RenderJob[] = []
+    deps.render = async (job) => {
+      jobs.push(job)
+      return { ...(await result(job)), ajustes }
+    }
+    for (const [tool, input] of [
+      ['cuadros', args],
+      ['render', render]
+    ] as const) {
+      const output = await server.invoke(binding, tool, input)
+      expect(output.isError).toBeFalsy()
+      expect(JSON.parse(text(output))).toMatchObject({ ajustes, avisos: [] })
+    }
+    expect(jobs).toHaveLength(2)
+    for (const job of jobs) {
+      expect(job.refinement).toEqual({ rhythm: true, hidePicker: true })
+      expect(JSON.stringify(job)).not.toContain('confidencial')
+    }
+    expect(await readFile(join(root, args.composicion), 'utf8')).toBe('<html>composición</html>')
+  })
+
+  it('compara el ritmo entre revisiones del mismo pedido sin bloquear la entrega por una pausa', async () => {
+    binding.session = async () => 'ses_video'
+    let pedido = 'Crea un video vertical sin sonido'
+    binding.request = async () => pedido
+    deps.render = async (job) => ({
+      ...(await result(job)),
+      duration: 15,
+      movimiento: { porcentajeQuieto: 40, tramos: [{ inicio: 5, fin: 11 }], intervalo: 0.25, aviso: 'Quietud' },
+      avisos: ['Quietud']
+    })
+    const review = async () => JSON.parse(text(await server.invoke(binding, 'cuadros', args)))
+    expect((await review()).reparaciones[0]).toContain('Entre 5 y 11 s')
+    expect((await review()).reparaciones[0]).toContain('no redujo')
+    pedido = 'Haz un video de otra cosa'
+    expect((await review()).reparaciones[0]).not.toContain('no redujo')
+    pedido = 'Crea un video con música'
+    expect((await review()).reparaciones).toBeUndefined()
+    pedido = 'Crea un video sin sonido'
+    const exported = await server.invoke(binding, 'render', render)
+    expect(exported.isError).toBeFalsy()
+    expect(JSON.parse(text(exported))).toMatchObject({ avisosSinCorregir: [] })
+  })
+
+  it('conserva la puerta de publicación aunque se hayan corregido otros textos', async () => {
+    const ajustes = { encuadres: 1, entradas: 0, listas: 0, campos: 0, selectores: 0 }
+    binding.session = async () => 'ses_video'
+    binding.request = async () => 'Haz un TikTok vertical sin sonido'
+    deps.render = async (job) => ({ ...(await result(job)), ajustes, avisos: ['3–5 s: el texto se sale del área segura [#pie]'] })
+    const output = await server.invoke(binding, 'render', render)
+    expect(output.isError).toBe(true)
+    expect(JSON.parse(text(output))).toMatchObject({ ajustes, reparaciones: [expect.stringContaining('salto de línea')] })
+    expect((await readdir(root)).some((n) => n.endsWith('.mp4'))).toBe(false)
+  })
+})
+
 describe('video: atadura, copia y resultados', () => {
+  const auto = { formato: args.formato, composicion: args.composicion }
+  it('si el modelo omite segundos y planos, usa los cuadros del motor y comunica el muestreo real', async () => {
+    const reviewedTimes = [0, 5, 299 / 30, 449 / 30]
+    deps.render = async (job) => {
+      expect(job.times).toEqual([])
+      expect(job.seconds).toBeUndefined()
+      return { ...(await result({ ...job, times: reviewedTimes })), duration: 15, reviewedTimes }
+    }
+    const preview = await server.invoke(binding, 'cuadros', auto)
+    expect(preview.isError).toBeFalsy()
+    expect(JSON.parse(text(preview))).toMatchObject({
+      segundosRevisados: reviewedTimes,
+      muestreo: expect.stringContaining('automático'),
+      adjuntos: { pedidos: 4, enviados: 4 }
+    })
+  })
+
+  it('sin tiempos explícitos rechaza una respuesta vacía, fuera del video o sin las imágenes correspondientes', async () => {
+    for (const reviewedTimes of [undefined, [], [0, 1], [15], [-1], [NaN], Array(7).fill(0)]) {
+      deps.render = async (job) => ({ ...(await result({ ...job, times: [0] })), duration: 15, reviewedTimes })
+      expect((await server.invoke(binding, 'cuadros', auto)).isError).toBe(true)
+    }
+    for (const segundos of [null, [], {}, false])
+      expect((await server.invoke(binding, 'cuadros', { ...auto, segundos })).isError).toBe(true)
+  })
+
+  it('muestra cuadros interiores de planos desiguales y devuelve al agente los instantes elegidos', async () => {
+    const planos = [
+      { inicio: 0, fin: 0.4 },
+      { inicio: 0.4, fin: 12 },
+      { inicio: 12, fin: 12.6 }
+    ]
+    const preview = await server.invoke(binding, 'cuadros', { formato: 'vertical', composicion: args.composicion, planos })
+    expect(preview.isError).toBeUndefined()
+    const times = JSON.parse(text(preview)).segundosRevisados
+    expect(times).toEqual([0.2, 6.2, 12.3])
+    expect(JSON.parse(text(preview))).not.toHaveProperty('muestreo')
+    expect(vi.mocked(deps.render).mock.lastCall![0].times).toEqual(times)
+    expect(vi.mocked(deps.render).mock.lastCall![0].planEnd).toBe(12.6)
+    const explicit = await server.invoke(binding, 'cuadros', args)
+    expect(JSON.parse(text(explicit)).segundosRevisados).toEqual(args.segundos)
+    expect(vi.mocked(deps.render).mock.lastCall![0].planEnd).toBeUndefined()
+  })
+
+  it.each([15, 120])('informa el último cuadro realmente visto en un clip de %i s', async (duration) => {
+    const reviewedTimes = [0, (duration * 30 - 1) / 30]
+    deps.render = async (job) => ({ ...(await result(job)), duration, reviewedTimes })
+    const response = await server.invoke(binding, 'cuadros', { ...args, segundos: [0, duration] })
+    expect(JSON.parse(text(response)).segundosRevisados).toEqual(reviewedTimes)
+  })
+  it('conserva orden y repeticiones hasta seis instantes y solo reduce listas largas', async () => {
+    const request = async (segundos: number[]) => JSON.parse(text(await server.invoke(binding, 'cuadros', { ...args, segundos })))
+    const six = [8, 2, 0, 3, 5, 2]
+    const original = await request(six)
+    expect(original.segundosRevisados).toEqual(six)
+    expect(original).not.toHaveProperty('muestreo')
+    const repeated = await request([2, 1, 2, 1, 2, 1, 2])
+    expect(repeated.segundosRevisados).toEqual([1, 2])
+    expect(repeated.muestreo).toContain('2 de 7')
+    const full = await request(Array.from({ length: 60 }, (_, i) => 59 - i))
+    expect(full.segundosRevisados).toEqual([0, 12, 24, 35, 47, 59])
+    expect(full.muestreo).toContain('6 de 60')
+    expect(vi.mocked(deps.render).mock.lastCall![0].times).toEqual(full.segundosRevisados)
+  })
+
+  it('rechaza intervalos inválidos o ambiguos antes del render y de pedir permisos', async () => {
+    const valid = { inicio: 0, fin: 2 }
+    for (const planos of [
+      null,
+      [],
+      [null],
+      [valid, valid],
+      [{ fin: 2 }],
+      [{ ...valid, texto: 'cambio' }],
+      [valid, { inicio: 3, fin: 121 }]
+    ]) {
+      const res = await server.invoke(binding, 'cuadros', { formato: 'vertical', composicion: args.composicion, planos })
+      expect(res.isError).toBe(true)
+    }
+    expect((await server.invoke(binding, 'cuadros', { ...args, planos: [valid] })).isError).toBe(true)
+    expect(deps.render).not.toHaveBeenCalled()
+    expect(deps.consent).not.toHaveBeenCalled()
+  })
+
   it.each([
     ['vertical', 1080, 1920],
     ['cuadrado', 1080, 1080],
@@ -80,7 +234,8 @@ describe('video: atadura, copia y resultados', () => {
     const first = JSON.parse(text(await server.invoke(binding, 'cuadros', args)))
     const second = JSON.parse(text(await server.invoke({ folder: root }, 'cuadros', args)))
     expect(first.cuadros).toEqual(second.cuadros)
-    expect(first.cuadros[0]).toMatch(/\/\.lazunox\/trabajo\/video\/[a-f0-9]{16}\/cuadro-1.png$/)
+    expect(isAbsolute(first.cuadros[0])).toBe(true)
+    expect(relative(root, first.cuadros[0]).split(sep).join('/')).toMatch(/^\.lazunox\/trabajo\/video\/[a-f0-9]{16}\/cuadro-1.png$/)
     expect((await readdir(root)).sort()).toEqual(['.lazunox', 'promo'])
   })
   it.skipIf(!posixOnly)('rechaza enlaces en la carpeta de cuadros y no escribe fuera de la raíz concedida', async () => {
@@ -201,11 +356,11 @@ describe('video: atadura, copia y resultados', () => {
     expect((await readdir(root)).filter((f) => /\.(png|mp4)$/.test(f))).toEqual([])
   })
   it('devuelve las rutas de WSL solo en el resultado', async () => {
-    binding.toAgentPath = (p) => '/win/c/project/' + p.slice(root.length + 1)
+    binding.toAgentPath = (p) => '/win/c/project/' + relative(root, p).split(sep).join('/')
     const out = await server.invoke(binding, 'cuadros', args)
     expect(JSON.parse(text(out)).cuadros[0]).toMatch(/^\/win\/c\/project\/\.lazunox\/trabajo\/video\/[a-f0-9]{16}\/cuadro-1.png$/)
     expect(deps.render).toHaveBeenCalledWith(
-      expect.objectContaining({ composition: expect.stringContaining('/private/render-') }),
+      expect.objectContaining({ composition: expect.stringContaining(join(dir, 'private', 'render-')) }),
       expect.any(AbortSignal)
     )
   })
@@ -216,12 +371,21 @@ describe('video: validación y consentimiento', () => {
     { segundos: [] },
     { segundos: [NaN] },
     { segundos: [-1] },
-    { segundos: [120] },
-    { segundos: Array(7).fill(1) },
+    { segundos: [120.01] },
+    { segundos: Array(61).fill(1) },
     { sessionId: 'ses_other' },
     { carpeta: '/outside' }
   ])('rechaza argumentos %o', async (extra) => {
     expect((await server.invoke(binding, 'cuadros', { ...args, ...extra })).isError).toBe(true)
+    expect(deps.render).not.toHaveBeenCalled()
+  })
+  it('rechaza valores inválidos incluso en una posición que el muestreo omitiría', async () => {
+    deps.pieces = vi.fn(deps.pieces)
+    for (const invalid of [NaN, Infinity, -1, 120.01, '2', null, undefined, {}, []]) {
+      const out = await server.invoke(binding, 'cuadros', { ...args, segundos: [0, 1, invalid, 3, 4, 5, 6, 7] })
+      expect(out.isError).toBe(true)
+    }
+    expect(deps.pieces).not.toHaveBeenCalled()
     expect(deps.render).not.toHaveBeenCalled()
   })
   it.each([{ duracion: 121 }, { duracion: 0 }, { duracion: NaN }, { duracion: 0.01 }, { fps: 60 }, { nombre: '' }, { nombre: 'CON' }])(
@@ -330,6 +494,240 @@ describe('video: límites y cancelación', () => {
     expect(deps.install).not.toHaveBeenCalled()
   })
 })
+describe('video: gráfica animada', () => {
+  const grafica = { duracion: 10, escenas: [{ texto: 'Una idea.' }, { texto: 'Lazunox' }] }
+  const frames = { grafica, formato: 'horizontal', segundos: [0, 5, 299 / 30] }
+  const movie = { formato: 'horizontal', duracion: 10, fps: 30, nombre: 'Ideas' }
+
+  it('solo ofrece grafica en cuadros y rechaza enviarla directamente al render', async () => {
+    const tools = server.tools() as { name: string; inputSchema: { properties: Record<string, unknown> } }[]
+    expect(tools.filter((t) => t.inputSchema.properties.grafica).map((t) => t.name)).toEqual(['cuadros'])
+    const bad = await server.invoke(binding, 'render', { ...movie, composicion: args.composicion, grafica })
+    expect(bad.isError).toBe(true)
+    expect(text(bad)).toContain('no admitidos')
+    expect(deps.render).not.toHaveBeenCalled()
+  })
+
+  it.each(['Chat', 'Code', 'Overdrive'])('%s crea una composición propia y la reutiliza al exportar', async (mode) => {
+    const folder = mode === 'Code' ? { carpeta: root } : {}
+    const chat = join(dir, 'chat')
+    const scope = mode === 'Chat' ? join(chat, 'videos', createHashForTest('ses_abc')) : root
+    if (mode === 'Chat') binding = { folder: '<sidecar>', chat: { directory: chat, activeSession: async () => 'ses_abc' } }
+    if (mode === 'Code') binding = { folder: '<code>', code: { roots: () => [root] } }
+    const preview = await server.invoke(binding, 'cuadros', { ...frames, ...folder })
+    expect(preview.isError, text(preview)).toBeUndefined()
+    const { composicion, duracion } = JSON.parse(text(preview))
+    expect(composicion).toMatch(/^\.lazunox\/trabajo\/video\/composicion-[a-f0-9-]+\/index\.html$/)
+    expect(duracion).toBe(grafica.duracion)
+    expect(vi.mocked(deps.render).mock.lastCall![0]).toMatchObject({ width: 1920, height: 1080, times: frames.segundos })
+    const source = await readFile(join(scope, composicion), 'utf8')
+    expect(source).toContain('Una idea.')
+    expect(source).toContain('window.lazunoxFrame')
+    const asset = join(scope, dirname(composicion), 'assets', 'graphics.js')
+    const library = await readFile(asset, 'utf8')
+    expect(library).toContain('function drawRibbon')
+    const render = await server.invoke(binding, 'render', { ...movie, ...folder, composicion })
+    expect(render.isError, text(render)).toBeUndefined()
+    expect(JSON.parse(text(render))).toMatchObject({ ruta: join(scope, 'Ideas.mp4'), duracion: 10 })
+    expect(await readFile(join(scope, composicion), 'utf8')).toBe(source)
+    expect(await readFile(asset, 'utf8')).toBe(library)
+    expect(await readFile(join(root, args.composicion), 'utf8')).toBe('<html>composición</html>')
+  })
+
+  it('rechaza mezclas, escenas y tiempos inválidos antes de crear archivos o buscar medios', async () => {
+    const chat = join(dir, 'chat')
+    binding = { folder: '<sidecar>', chat: { directory: chat, activeSession: async () => 'ses_abc' } }
+    deps.download = vi.fn()
+    const invalid = [
+      { html: '<html/>' },
+      { archivos: { 'index.html': '<html/>' } },
+      { composicion: args.composicion },
+      { montaje: [{ foto: 'assets/foto.jpg', duracion: 2 }] },
+      { fotos: [{ origen: 'https://example.org/foto.jpg', destino: 'assets/foto.jpg' }] },
+      { grafica: { ...grafica, escenas: [] } },
+      { segundos: [0, 10.01] },
+      { segundos: [0, 1, 10.01, 3, 4, 5, 6, 7] },
+      { audio: [{ origen: 'https://example.org/audio.mp3', inicio: 10 }] }
+    ]
+    for (const extra of invalid) {
+      const response = await server.invoke(binding, 'cuadros', { ...frames, ...extra })
+      expect(response.isError, JSON.stringify(extra)).toBe(true)
+    }
+    expect(await readdir(dir)).not.toContain('chat')
+    expect(deps.render).not.toHaveBeenCalled()
+    expect(deps.download).not.toHaveBeenCalled()
+    expect(deps.consent).not.toHaveBeenCalled()
+  })
+
+  it.each(['Code', 'Overdrive'])('%s no acepta archivos libres ni con grafica ni sin ella', async (mode) => {
+    const folder = mode === 'Code' ? { carpeta: root } : {}
+    if (mode === 'Code') binding = { folder: '<code>', code: { roots: () => [root] } }
+    for (const fields of [{ html: 'archivo' }, { archivos: { 'index.html': 'archivo' } }]) {
+      for (const options of [frames, args]) {
+        const response = await server.invoke(binding, 'cuadros', { ...folder, ...options, ...fields })
+        expect(response.isError).toBe(true)
+        expect(text(response)).toMatch(/html/)
+      }
+    }
+    expect(await readdir(root)).toEqual(['promo'])
+    expect(deps.render).not.toHaveBeenCalled()
+  })
+
+  it('usa audio de Chat solo en la sesión autorizada y rechaza exportar desde otra', async () => {
+    const media = vi.fn(async () => Buffer.from('audio verificado en el worker'))
+    let id = 'ses_abc'
+    binding = { folder: '<sidecar>', chat: { directory: join(dir, 'chat'), activeSession: async () => id }, media }
+    const audio = [{ origen: 'adjunto.wav', inicio: 1, volumen: 0.5 }]
+    const preview = await server.invoke(binding, 'cuadros', { ...frames, audio })
+    expect(preview.isError, text(preview)).toBeUndefined()
+    expect(media).toHaveBeenCalledWith(id, 'adjunto.wav', 'audio')
+    expect(vi.mocked(deps.render).mock.lastCall![0].audio?.[0]).toMatchObject({ inicio: 1, volumen: 0.5 })
+    const { composicion } = JSON.parse(text(preview))
+    id = 'ses_otra'
+    expect((await server.invoke(binding, 'render', { ...movie, composicion })).isError).toBe(true)
+    expect(deps.render).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('video: narración local', () => {
+  const voice = vi.mocked(synthesizeNarration)
+  const narracion = [
+    { inicio: 0, hasta: 4, texto: 'Una idea.' },
+    { inicio: 5, hasta: 9, texto: 'Muchos pasos.' }
+  ]
+  const movie = { composicion: args.composicion, formato: 'vertical', duracion: 10, fps: 30, nombre: 'Ideas', narracion }
+  const synth = async (lines: Parameters<typeof synthesizeNarration>[0]) =>
+    lines.map(({ inicio, texto }) => ({
+      track: { origen: 'voz-interna', inicio, desde: 0, rate: 1.16, volumen: 1, fundidoEntrada: 0, fundidoSalida: 0 },
+      bytes: Buffer.from(texto)
+    }))
+  const withAudio = async (job: RenderJob) => ({ ...(await result(job)), audio: { codec: 'aac', duration: movie.duracion } })
+
+  beforeEach(() => {
+    voice.mockReset().mockImplementation(synth)
+  })
+
+  it('ofrece narracion solo en render y valida frases, límites y composición antes de sintetizar', async () => {
+    const tools = server.tools() as { name: string; inputSchema: { properties: Record<string, unknown> } }[]
+    expect(tools.filter((t) => t.inputSchema.properties.narracion).map((t) => t.name)).toEqual(['render'])
+    expect((await server.invoke(binding, 'cuadros', { ...args, narracion })).isError).toBe(true)
+    expect((await server.invoke(binding, 'render', { ...movie, narracion: [{ texto: 'Fin', inicio: 9, hasta: 11 }] })).isError).toBe(true)
+    expect((await server.invoke(binding, 'render', { ...movie, composicion: 'ausente/index.html' })).isError).toBe(true)
+    deps.download = vi.fn()
+    const audio = Array(15).fill({ origen: 'https://example.org/musica.mp3' })
+    const excess = await server.invoke(binding, 'render', { ...movie, audio })
+    expect(text(excess)).toContain('16 pistas')
+    expect(deps.download).not.toHaveBeenCalled()
+    expect(voice).not.toHaveBeenCalled()
+    expect(deps.render).not.toHaveBeenCalled()
+  })
+
+  it('mezcla la voz con el adjunto del video vertical sin exponerla como medio ni guardarla en la composición', async () => {
+    const media = vi.fn(async () => Buffer.from('música'))
+    binding = { folder: '<chat>', chat: { directory: join(dir, 'chat'), activeSession: async () => 'ses_video' }, media }
+    const frame = await server.invoke(binding, 'cuadros', {
+      formato: 'vertical',
+      segundos: [0, 5],
+      grafica: { duracion: 10, escenas: narracion.map(({ texto }) => ({ texto })) }
+    })
+    expect(frame.isError, text(frame)).toBeUndefined()
+    expect(voice).not.toHaveBeenCalled()
+    const { composicion } = JSON.parse(text(frame))
+    const tracks: Buffer[] = []
+    const render = vi.fn(async (job: RenderJob) => {
+      for (const track of job.audio ?? []) tracks.push(await readFile(track.file))
+      return withAudio(job)
+    })
+    deps.render = render
+    const output = await server.invoke(binding, 'render', { ...movie, composicion, audio: [{ origen: 'musica.wav', volumen: 0.2 }] })
+    expect(output.isError, text(output)).toBeUndefined()
+    expect(JSON.parse(text(output))).toMatchObject({ audio: { codec: 'aac', duration: 10 }, fuentes: [] })
+    expect(media).toHaveBeenCalledTimes(1)
+    expect(media).toHaveBeenCalledWith('ses_video', 'musica.wav', 'audio')
+    const [job] = render.mock.calls[0]!
+    expect(voice).toHaveBeenCalledWith(expect.any(Array), job.work, expect.any(AbortSignal))
+    expect(job.audio?.map((track) => track.inicio)).toEqual([0, 0, 5])
+    expect(job.audio?.[1]).toMatchObject({ rate: 1.16 })
+    expect(tracks.map((b) => b.toString())).toEqual(['música', 'Una idea.', 'Muchos pasos.'])
+    expect(await readdir(deps.privateDir)).toEqual([])
+  })
+
+  it('computa el límite conjunto de medios incluyendo las voces', async () => {
+    const bytes = Buffer.alloc(8 * 1024 * 1024)
+    voice.mockImplementation(async (lines) => (await synth(lines)).map((item) => ({ ...item, bytes })))
+    await writeFile(join(root, 'musica.wav'), 'audio')
+    const lines = Array.from({ length: 12 }, (_, i) => ({ inicio: i * 4, hasta: i * 4 + 3, texto: 'Hola' }))
+    const output = await server.invoke(binding, 'render', { ...movie, duracion: 48, narracion: lines, audio: [{ origen: 'musica.wav' }] })
+    expect(text(output)).toContain('96 MiB')
+    expect(deps.render).not.toHaveBeenCalled()
+    expect(await readdir(deps.privateDir)).toEqual([])
+  })
+
+  it('«hablando de» sugiere locución en cuadros, pero no rechaza un MP4 mudo', async () => {
+    binding.session = async () => 'ses_tema'
+    binding.request = async () => 'Hazme un TikTok vertical hablando de música'
+    const preview = await server.invoke(binding, 'cuadros', args)
+    expect(JSON.parse(text(preview)).locucion).toContain('puede ser un video con voz')
+    const silent = await server.invoke(binding, 'render', { ...movie, narracion: undefined })
+    expect(text(silent)).not.toContain('Repite video_render con narracion')
+  })
+
+  it('reclama la pista si se pidió locución y el modelo omitió narracion, y admite una grabación del proyecto', async () => {
+    binding.session = async () => 'ses_hablado'
+    binding.request = async () => 'Hazme un TikTok vertical narrado sobre música'
+    const preview = await server.invoke(binding, 'cuadros', args)
+    expect(JSON.parse(text(preview)).locucion).toContain('video_render')
+    const noVoice = { ...movie, narracion: undefined }
+    const silent = await server.invoke(binding, 'render', noVoice)
+    expect(silent.isError).toBe(true)
+    expect(text(silent)).toContain('Repite video_render con narracion')
+    expect(await readdir(root)).not.toContain('Ideas.mp4')
+    deps.render = withAudio
+    expect((await server.invoke(binding, 'render', noVoice)).isError).toBeUndefined()
+    expect(voice).not.toHaveBeenCalled()
+  })
+
+  it('nunca publica un video mudo ni una narración incompleta', async () => {
+    voice.mockResolvedValueOnce([])
+    const incomplete = await server.invoke(binding, 'render', movie)
+    expect(text(incomplete)).toContain('toda la narración')
+    expect(deps.render).not.toHaveBeenCalled()
+    const silent = await server.invoke(binding, 'render', movie)
+    expect(text(silent)).toContain('no contiene la narración')
+    expect(await readdir(root)).toEqual(['promo'])
+    expect(await readdir(deps.privateDir)).toEqual([])
+  })
+
+  it('también detecta cifras ajenas en la voz y mantiene el bloqueo de una narración idéntica', async () => {
+    binding.session = async () => 'ses_narracion'
+    binding.request = async () => 'Haz un video hablado sobre el lanzamiento de nuestra tienda.'
+    deps.render = withAudio
+    const request = { ...movie, narracion: [{ texto: 'Descuento del 75%.', inicio: 0, hasta: 5 }] }
+    const first = await server.invoke(binding, 'render', request)
+    expect(first.isError).toBe(true)
+    expect(text(first)).toContain('Dato que la persona no dio')
+    expect(text(first)).toContain('en narración')
+    const repeated = await server.invoke(binding, 'render', request)
+    expect(repeated.isError).toBe(true)
+    expect(text(repeated)).toContain('no cambió')
+    const corrected = await server.invoke(binding, 'render', movie)
+    expect(corrected.isError, text(corrected)).toBeUndefined()
+  })
+
+  it('interrumpe la síntesis con la operación y elimina los archivos temporales', async () => {
+    voice.mockImplementation(
+      (_lines, _work, signal) => new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
+    )
+    const ac = new AbortController()
+    const render = server.invoke(binding, 'render', movie, ac.signal)
+    await vi.waitFor(() => expect(voice).toHaveBeenCalled())
+    ac.abort()
+    expect(text(await render)).toContain('canceló')
+    expect(deps.render).not.toHaveBeenCalled()
+    expect(await readdir(deps.privateDir)).toEqual([])
+  })
+})
+
 describe('video: Code, Chat y transporte MCP', () => {
   it('Code consulta los proyectos abiertos en cada llamada', async () => {
     let roots = [root]
@@ -338,6 +736,54 @@ describe('video: Code, Chat y transporte MCP', () => {
     expect((await server.invoke(binding, 'cuadros', { ...args, carpeta: root })).isError).toBeUndefined()
     roots = []
     expect((await server.invoke(binding, 'cuadros', { ...args, carpeta: root })).isError).toBe(true)
+  })
+  it('Chat recupera solo la ruta abreviada de la vista previa vigente y comprueba el contenido', async () => {
+    let id = 'ses_abc'
+    let request = 'msg_original'
+    const chat = join(dir, 'preview')
+    binding = { folder: '<sidecar>', chat: { directory: chat, activeSession: async () => id }, request: async () => request }
+    const preview = await server.invoke(binding, 'cuadros', { formato: 'vertical', segundos: [1], html: '<html>promo</html>' })
+    const full = JSON.parse(text(preview)).composicion
+    const short = full.slice('.lazunox/trabajo/video/'.length)
+    const render = { composicion: short, formato: 'vertical', duracion: 15, fps: 30, nombre: 'Demo' }
+    for (const composicion of [short, '.' + short]) {
+      const out = await server.invoke(binding, 'render', { ...render, composicion })
+      expect(JSON.parse(text(out))).toMatchObject({ composicion: full, composicionRecibida: composicion })
+    }
+    for (const extra of [{ formato: 'cuadrado' }, { composicion: '../' + short }, { composicion: 'composicion-aaa/index.html' }])
+      expect((await server.invoke(binding, 'render', { ...render, ...extra })).isError).toBe(true)
+    id = 'ses_other'
+    expect((await server.invoke(binding, 'render', render)).isError).toBe(true)
+    id = 'ses_abc'
+    request = 'msg_other'
+    expect((await server.invoke(binding, 'render', render)).isError).toBe(true)
+    request = 'msg_original'
+    await writeFile(join(chat, 'videos', createHashForTest(id), full), '<html>otro</html>')
+    expect(text(await server.invoke(binding, 'render', render))).toContain('cambió')
+    expect(deps.render).toHaveBeenCalledTimes(3)
+  })
+  it('distingue los parámetros de exportación enviados a la vista previa', async () => {
+    const out = await server.invoke(binding, 'cuadros', { ...args, fps: 30, duracion: 15, nombre: 'Demo' })
+    expect(out.isError).toBe(true)
+    expect(text(out)).toContain('Reserva duracion, fps y nombre para video_render')
+    expect(text(out)).toContain('data-duration')
+    expect(text(out)).not.toContain('grafica.duracion')
+    expect(deps.render).not.toHaveBeenCalled()
+  })
+  it('explica la causa real cuando falta la composición o la ruta no existe', async () => {
+    binding = { folder: '<sidecar>', chat: { directory: join(dir, 'chat'), activeSession: async () => 'ses_abc' } }
+    // Una llamada cortada por el límite de salida llega solo con formato: no es una ruta mal escrita.
+    const cut = await server.invoke(binding, 'cuadros', { formato: 'vertical' })
+    expect(cut.isError).toBe(true)
+    expect(text(cut)).toContain('Falta la composición')
+    expect(text(cut)).not.toContain('ruta relativa normal')
+    expect(deps.render).not.toHaveBeenCalled()
+    // Una ruta que no existe se nombra tal cual, en vez de culpar a archivos y permisos.
+    binding = { folder: root }
+    const missing = await server.invoke(binding, 'cuadros', { ...args, composicion: 'no-existe/index.html' })
+    expect(missing.isError).toBe(true)
+    expect(text(missing)).toContain('No existe la composición "no-existe/index.html"')
+    expect(deps.render).not.toHaveBeenCalled()
   })
   it('Chat guarda html en una carpeta por conversación; rechaza sesión ambigua y html en Code', async () => {
     binding = { folder: '<sidecar>', chat: { directory: join(dir, 'chat'), activeSession: async () => 'ses_abc' } }
@@ -352,6 +798,108 @@ describe('video: Code, Chat y transporte MCP', () => {
     expect((await server.invoke(binding, 'cuadros', args)).isError).toBe(true)
     expect((await server.invoke({ folder: root }, 'cuadros', { ...args, html: '<html>' })).isError).toBe(true)
   })
+  it('Chat conserva el HTML con ocho instantes y devuelve las seis muestras reales en una sola llamada', async () => {
+    const chat = join(dir, 'chat')
+    binding = { folder: '<sidecar>', chat: { directory: chat, activeSession: async () => 'ses_abc' } }
+    const html = '<html>Composición original</html>'
+    const segundos = [4.4, 14.96, 0, 2.6, 6.4, 13.5, 11.2, 9]
+    const out = await server.invoke(binding, 'cuadros', { formato: 'vertical', segundos, html })
+    expect(out.isError).toBeUndefined()
+    const preview = JSON.parse(text(out))
+    expect(preview.segundosRevisados).toEqual([0, 2.6, 6.4, 9, 13.5, 14.96])
+    expect(preview.muestreo).toContain('6 de 8')
+    expect(preview.adjuntos).toMatchObject({ pedidos: 6, enviados: 6 })
+    expect(preview.cuadros).toHaveLength(6)
+    expect(preview.avisos).toEqual([])
+    expect(deps.render).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(deps.render).mock.lastCall![0].times).toEqual(preview.segundosRevisados)
+    expect(await readFile(join(chat, 'videos', createHashForTest('ses_abc'), preview.composicion), 'utf8')).toBe(html)
+  })
+  it.each([new VideoRenderError('sin_espacio'), Object.assign(Error('full'), { code: 'ENOSPC' })])(
+    'si se agota el disco, conserva la composición sin pedir cambios de diseño',
+    async (error) => {
+      binding = { folder: '<sidecar>', chat: { directory: join(dir, 'disk'), activeSession: async () => 'ses_disk' } }
+      deps.render = async () => {
+        throw error
+      }
+      const response = await server.invoke(binding, 'cuadros', { formato: 'vertical', segundos: [1], html: '<b>texto</b>' })
+      expect(response.isError).toBe(true)
+      expect(text(response)).toContain('espacio en disco')
+      expect(text(response)).toContain('misma composicion')
+      expect(text(response)).not.toMatch(/cambios|Esqueleto/)
+    }
+  )
+  // Ensayo lightning374, vista previa 190747: el worker ahora propone la corrección concreta del error.
+  it('un error del script llega con su corrección y sin un esqueleto que invite a reescribir la pieza', async () => {
+    binding = { folder: '<sidecar>', chat: { directory: join(dir, 'pista'), activeSession: async () => 'ses_pista' } }
+    deps.render = async () => {
+      throw parseRenderError({
+        error: {
+          code: 'no_inicializa',
+          data: {
+            console: 'index.html, línea 1, columna 2079. Uncaught TypeError: tl.label is not a function',
+            pista: 'tl.label() no existe en GSAP 3. Usa tl.addLabel("nombre", segundos) y luego úsala como posición.'
+          }
+        }
+      })
+    }
+    const response = await server.invoke(binding, 'cuadros', { formato: 'vertical', segundos: [1], html: '<b>texto</b>' })
+    expect(response.isError).toBe(true)
+    expect(text(response)).toContain('Corrección probable: tl.label() no existe en GSAP 3. Usa tl.addLabel')
+    expect(text(response)).toContain('Conserva composicion')
+    expect(text(response)).not.toContain('Esqueleto')
+  })
+  it('Chat devuelve la ruta tras un error y corrige solo fragmentos exactos del mismo HTML', async () => {
+    const chat = join(dir, 'edit')
+    binding = { folder: '<sidecar>', chat: { directory: chat, activeSession: async () => 'ses_edit' } }
+    const first = { formato: 'vertical', segundos: [1], html: '<b>texto</b><script>const x = ;</script>' }
+    deps.render = async () => {
+      throw new VideoRenderError('no_inicializa', { console: 'index.html, línea 1, columna 31' })
+    }
+    const error = text(await server.invoke(binding, 'cuadros', first))
+    const composicion = /Conserva composicion "([^"]+)"/.exec(error)?.[1]
+    expect(composicion).toBeTruthy()
+    expect(error).toContain('cambios')
+    deps.render = vi.fn(result)
+    const update = {
+      ...args,
+      composicion,
+      cambios: [
+        { antes: 'x = ;', despues: 'x = 1;' },
+        { antes: 'texto', despues: 'Precio $&' }
+      ]
+    }
+    const answer = await server.invoke(binding, 'cuadros', update)
+    expect(JSON.parse(text(answer)).composicion).toBe(composicion)
+    const path = join(chat, 'videos', createHash('sha256').update('ses_edit').digest('hex'), composicion!)
+    const corrected = '<b>Precio $&</b><script>const x = 1;</script>'
+    expect(await readFile(path, 'utf8')).toBe(corrected)
+    for (const extra of [
+      {
+        cambios: [
+          { antes: 'Precio', despues: 'Costo' },
+          { antes: 'faltante', despues: 'x' }
+        ]
+      },
+      { cambios: [{ antes: 'script', despues: 'X' }] },
+      { cambios: [{ antes: 'x', despues: 'a'.repeat(8193) }] },
+      { cambios: [] },
+      { cambios: Array(13).fill(update.cambios[0]) },
+      { cambios: [{ antes: 'Precio', despues: 'texto\0' }] },
+      { composicion: undefined },
+      { composicion: '../index.html' },
+      { composicion: 'promo/index.html' },
+      { html: first.html },
+      { archivos: { 'index.html': first.html } }
+    ])
+      expect((await server.invoke(binding, 'cuadros', { ...update, ...extra })).isError).toBe(true)
+    expect((await server.invoke({ folder: root }, 'cuadros', update)).isError).toBe(true)
+    binding.chat!.activeSession = async () => 'ses_other'
+    expect((await server.invoke(binding, 'cuadros', { ...update, cambios: [{ antes: 'Precio', despues: 'Costo' }] })).isError).toBe(true)
+    expect(await readFile(path, 'utf8')).toBe(corrected)
+    expect(deps.render).toHaveBeenCalledTimes(1)
+  })
+
   it('Chat devuelve MP4 absoluto dentro del workspace: información y autorización del visor coinciden', async () => {
     const chat = join(dir, 'chat-workspace')
     binding = { folder: '<sidecar>', chat: { directory: chat, activeSession: async () => 'ses_chat' } }
@@ -367,7 +915,8 @@ describe('video: Code, Chat y transporte MCP', () => {
     })
     expect(out.isError).toBeUndefined()
     const video = JSON.parse(text(out))
-    expect(video.ruta).toMatch(new RegExp('/chat-workspace/videos/[a-f0-9]{64}/Promo.mp4$'))
+    expect(isAbsolute(video.ruta)).toBe(true)
+    expect(relative(chat, video.ruta).split(sep).join('/')).toMatch(/^videos\/[a-f0-9]{64}\/Promo\.mp4$/)
     expect(chatFilesInfo([chat], [video.ruta])).toEqual([expect.objectContaining({ path: video.ruta, canView: true, canOpen: true })])
     expect(assertNativeViewable([chat], video.ruta)).toBe(video.ruta)
     expect(chatFilesInfo([chat], [join(dir, 'project/Promo.mp4')])).toEqual([])
@@ -430,6 +979,19 @@ it('ambas descripciones enseñan el contrato obligatorio y qué hacer con los av
       expect(tool.description).toContain(key)
   }
 })
+it('el contrato de cuadros recomienda de uno a seis instantes y permite muestrear hasta sesenta', () => {
+  expect(server.tools()).toContainEqual(
+    expect.objectContaining({
+      name: 'cuadros',
+      description: expect.stringContaining('pide de 1 a 6 instantes'),
+      inputSchema: expect.objectContaining({
+        properties: expect.objectContaining({
+          segundos: { type: 'array', minItems: 1, maxItems: 60, items: { type: 'number', minimum: 0, maximum: 120 } }
+        })
+      })
+    })
+  )
+})
 it('devuelve los avisos, su segundo, cobertura y peso de imágenes sin bloquear la salida', async () => {
   deps.render = async (job) => ({
     ...(await result(job)),
@@ -443,6 +1005,20 @@ it('devuelve los avisos, su segundo, cobertura y peso de imágenes sin bloquear 
     cobertura: [{ segundo: 5, proporcion: 0.3 }],
     imagenesBytes: 3 * 4 * Math.ceil(png.length / 3)
   })
+})
+it('resume la cobertura solo tras comprobar cada muestra y distingue avisos de estructura de bloqueos', async () => {
+  const cobertura = Array.from({ length: 200 }, (_, i) => ({ segundo: i / 10, proporcion: i === 71 ? 0.2 : 0.9 }))
+  deps.render = async (job) => ({ ...(await result(job)), avisos: ['Revisión oficial (timeline_track_too_dense)'], cobertura })
+  const response = () => server.invoke(binding, 'cuadros', args).then((r) => JSON.parse(text(r)))
+  const clean = await response()
+  expect(clean.muestrasAnalizadas).toBe(200)
+  expect(clean.cobertura).toHaveLength(14)
+  expect(clean.cobertura).toEqual(expect.arrayContaining([cobertura[0], cobertura[71], cobertura[199]]))
+  expect(clean.accion).toContain('pasa a video_render')
+  for (const sample of cobertura.slice(60, 85)) sample.proporcion = 0.2
+  const blocked = await response()
+  expect(blocked.avisos[0]).toContain('lienzo casi vacío')
+  expect(blocked.accion).not.toContain('pasa a video_render')
 })
 it('el error de formato llega al modelo con esqueleto adaptado', async () => {
   const { VideoRenderError } = await import('./render-errors')
@@ -498,9 +1074,28 @@ it('fotos por ruta, id preparado o adjunto de Chat se copian a assets sin crédi
   expect(out.isError).toBeUndefined()
   expect(await readFile(join(root, 'promo/assets/foto.png'))).toEqual(png)
   expect(text(out)).not.toContain('credit')
-  deps.photo = async (_root, _session, _chat, origin) => (origin === 'imagen:id' ? png : null)
+  deps.photo = async () => null
   expect(
-    (await server.invoke(binding, 'cuadros', { ...args, fotos: [{ origen: 'imagen:id', destino: 'assets/id.png' }] })).isError
+    (await server.invoke(binding, 'cuadros', { ...args, fotos: [{ origen: 'imagen:ajena', destino: 'assets/id.jpg' }] })).isError
+  ).toBe(true)
+  const jpg = Buffer.from('ffd8ffc0001108032004b003011100021100031100ffd9', 'hex')
+  deps.photo = async (_root, _session, _chat, origin) =>
+    origin === 'imagen:id'
+      ? {
+          bytes: jpg,
+          ext: 'jpg',
+          provenance: {
+            origen: origin,
+            urlFinal: 'https://example.org/photo',
+            proveedor: 'Brave',
+            uso: 'video',
+            tipo: 'photo',
+            sha256: 'a'.repeat(64)
+          }
+        }
+      : null
+  expect(
+    (await server.invoke(binding, 'cuadros', { ...args, fotos: [{ origen: 'imagen:id', destino: 'assets/id.jpg' }] })).isError
   ).toBeUndefined()
   binding = {
     folder: '<chat>',
@@ -626,7 +1221,7 @@ it('la misma conversación conserva su salida al renovar la atadura del motor', 
   expect(second.ruta).toBe(first.ruta)
 })
 
-it('pone los avisos graves primero y exige explicar antes de entregar, también en el render', async () => {
+it('pone los avisos graves primero y bloquea la primera entrega', async () => {
   deps.render = async (job) => ({
     ...(await result(job)),
     avisos: ['Revisión oficial: estructura', '5.3 s: texto tapado', '5.4 s: cuadro casi vacío']
@@ -643,9 +1238,11 @@ it('pone los avisos graves primero y exige explicar antes de entregar, también 
     )
   )
   expect(Object.keys(r)[0]).toBe('avisos')
-  expect(r.avisos[0]).toContain('tapado')
+  // Orden de atención: visibilidad (cuadro vacío) antes que superposición; ambos bloqueantes antes que la estructura.
+  expect(r.avisos.slice(0, 2)).toEqual(['5.4 s: cuadro casi vacío', '5.3 s: texto tapado'])
+  expect(r.avisos[2]).toContain('estructura')
   expect(r.accion).toContain('Corrige')
-  expect(r.entrega).toContain('no entregues como terminado sin decirlo')
+  expect(r.accion).toBe('Corrige y vuelve a llamar a video_render')
 })
 it('declara explícitamente toda imagen que inesperadamente supera el tope; no finge revisión completa', async () => {
   deps.render = async (job) => {
@@ -660,4 +1257,319 @@ it('declara explícitamente toda imagen que inesperadamente supera el tope; no f
   expect(info.avisos[0]).toContain('NO SE ADJUNTÓ')
   expect(info.avisos[0]).toContain('No afirmes haberla revisado visualmente')
   expect(r.content.filter((c) => c.type === 'image')).toHaveLength(2)
+})
+
+describe('F8-B338: la app obliga a corregir y conserva la nota', () => {
+  const render = { composicion: 'promo/index.html', formato: 'vertical', duracion: 15, fps: 30, nombre: 'Promo' }
+  const warning = '1–4 s: el texto "Horario" se sale de su caja [#horario]'
+  it('repetir sin cambiar el proyecto queda bloqueado incluso si cambia la atadura o el nombre', async () => {
+    binding.session = async () => 'ses_gate'
+    deps.render = async (job) => ({ ...(await result(job)), avisos: [warning] })
+    const first = await server.invoke(binding, 'render', render)
+    expect(first.isError).toBe(true)
+    expect(text(first)).toContain('Corrige y vuelve a llamar a video_render')
+    expect(await readdir(root)).not.toContain('Promo.mp4')
+    const repeated = await server.invoke({ ...binding }, 'render', { ...render, nombre: 'Otro' })
+    expect(repeated.isError).toBe(true)
+    expect(text(repeated)).toContain('La composición no cambió')
+    expect(await readdir(root)).not.toContain('Otro.mp4')
+    await writeFile(join(root, 'promo/index.html'), '<html><p style="font-size:32px">Horario</p></html>')
+    const second = JSON.parse(text(await server.invoke({ ...binding }, 'render', render)))
+    expect(second.avisosSinCorregir).toEqual([warning])
+    const third = JSON.parse(text(await server.invoke({ ...binding }, 'render', { ...render, nombre: 'Otro', aceptar_avisos: true })))
+    expect(third.ruta).toBe(second.ruta)
+    const { readVideoWarnings } = await import('./review-store')
+    expect(await readVideoWarnings(second.ruta)).toEqual([warning])
+    deps.render = result
+    const clean = await server.invoke(binding, 'render', render)
+    expect(clean.isError).toBeUndefined()
+    expect(await readVideoWarnings(second.ruta)).toEqual([])
+  })
+  it('aceptar_avisos publica desde el primer intento y mantiene la nota', async () => {
+    deps.render = async (job) => ({ ...(await result(job)), avisos: [warning] })
+    const accepted = await server.invoke(binding, 'render', { ...render, aceptar_avisos: true })
+    expect(accepted.isError).toBeUndefined()
+    expect(JSON.parse(text(accepted)).avisosSinCorregir).toEqual([warning])
+    expect((await server.invoke(binding, 'render', { ...render, aceptar_avisos: 'sí' })).isError).toBe(true)
+  })
+  it('una composición limpia pasa a la primera y otra composición mantiene su propio contador', async () => {
+    expect((await server.invoke(binding, 'render', render)).isError).toBeUndefined()
+    deps.render = async (job) => ({ ...(await result(job)), avisos: [warning] })
+    expect((await server.invoke(binding, 'render', render)).isError).toBe(true)
+    await mkdir(join(root, 'otra'))
+    await writeFile(join(root, 'otra/index.html'), '<html>Otra composición</html>')
+    expect((await server.invoke(binding, 'render', { ...render, composicion: 'otra/index.html' })).isError).toBe(true)
+  })
+  it('datos visibles y música se comprueban con el pedido; cuadros no consume intentos', async () => {
+    binding.session = async () => 'ses_content'
+    binding.request = async () => 'Una promo para mi cafetería de 8 a 20 h'
+    deps.render = async (job) => ({ ...(await result(job)), avisos: ['@video-text:"ABRIMOS CADA DÍA" [#dias]'] })
+    const preview = await server.invoke(binding, 'cuadros', args)
+    expect(preview.isError).toBeUndefined()
+    const first = await server.invoke(binding, 'render', render)
+    expect(first.isError).toBe(true)
+    expect(text(first)).toContain('Dato que la persona no dio')
+    expect(text(first)).toContain('sin pista de audio')
+  })
+})
+
+it('cobertura inferior al 45 % durante más de 2 s bloquea el primer MP4', async () => {
+  deps.render = async (job) => ({
+    ...(await result(job)),
+    cobertura: Array.from({ length: 13 }, (_, i) => ({ segundo: i / 4, proporcion: 0.4 }))
+  })
+  const response = await server.invoke(binding, 'render', {
+    composicion: args.composicion,
+    formato: 'vertical',
+    duracion: 15,
+    fps: 30,
+    nombre: 'Vacío'
+  })
+  expect(response.isError).toBe(true)
+  expect(text(response)).toContain('0–3 s: lienzo casi vacío')
+})
+it.each(['Una promo sin música', 'Un reel mudo'])('respeta la petición de silencio: %s', async (request) => {
+  binding.session = async () => 'ses_silence'
+  binding.request = async () => request
+  const response = await server.invoke(binding, 'render', {
+    composicion: args.composicion,
+    formato: 'vertical',
+    duracion: 15,
+    fps: 30,
+    nombre: 'Mudo'
+  })
+  expect(response.isError).toBeUndefined()
+  expect(JSON.parse(text(response)).avisosSinCorregir).toEqual([])
+})
+it('los archivos humanos respaldan datos pero no pueden cambiar la indicación de música', async () => {
+  const { videoRequest } = await import('./request')
+  const session = 'ses_humanfiles',
+    request = 'msg_human'
+  await videoRequest({ baseUrl: 'http://127.0.0.1:1', authorization: 'test' }, root, session, async () =>
+    Response.json([
+      {
+        info: { id: request, role: 'user', sessionID: session, time: { created: 1 } },
+        parts: [
+          { type: 'text', text: 'Un video para anunciar mi cafetería' },
+          { type: 'file', url: 'data:text/plain;base64,' + Buffer.from('Todos los días. Sin música.').toString('base64') }
+        ]
+      }
+    ])
+  )
+  binding.session = async () => session
+  binding.request = async () => request
+  deps.render = async (job) => ({ ...(await result(job)), avisos: ['@video-text:"Todos los días" [#dias]'] })
+  const response = await server.invoke(binding, 'render', {
+    composicion: args.composicion,
+    formato: 'vertical',
+    duracion: 15,
+    fps: 30,
+    nombre: 'Promo'
+  })
+  expect(response.isError).toBe(true)
+  expect(text(response)).toContain('sin pista de audio')
+  expect(text(response)).not.toContain('Dato que la persona no dio')
+})
+
+it.each([null, 'msg_unknown'])('evidencia desconocida (%s) no bloquea ni publica acusaciones', async (request) => {
+  binding.session = async () => 'ses_unknown'
+  binding.request = async () => request
+  deps.render = async (job) => ({ ...(await result(job)), avisos: ['@video-text:"Av. Siempre Viva 742" (5–11 s) [#datos]'] })
+  const response = await server.invoke(binding, 'render', {
+    composicion: args.composicion,
+    formato: 'vertical',
+    duracion: 15,
+    fps: 30,
+    nombre: 'Sin acusar'
+  })
+  expect(response.isError).toBeUndefined()
+  expect(JSON.parse(text(response)).avisosSinCorregir).toEqual([])
+  expect(text(response)).not.toContain('Dato que la persona no dio')
+})
+it('Overdrive con cuadros voluminosos acepta horario/dirección y sigue bloqueando días inventados', async () => {
+  const { overdriveEngine } = await import('./fixtures/overdrive')
+  const { videoRequest } = await import('./request')
+  const { activeDocumentSession } = await import('../documents/mcp-server')
+  const connection = { baseUrl: 'http://127.0.0.1:1', authorization: 'test' }
+  const fetcher = overdriveEngine('ses_overdriveRender', root)
+  binding.session = async () => activeDocumentSession(connection, root, fetcher)
+  binding.request = async (_root, session) => videoRequest(connection, root, session, fetcher)
+  let visible = 'Av. Siempre Viva 742. Abrimos de 8:00 a 20:00'
+  deps.render = async (job) => ({
+    ...(await result(job)),
+    audio: { codec: 'aac', duration: 15 },
+    avisos: ['@video-text:' + JSON.stringify(visible) + ' (5–11 s) [#datos]']
+  })
+  const render = { composicion: args.composicion, formato: 'vertical', duracion: 15, fps: 30, nombre: 'Cafetería' }
+  expect((await server.invoke(binding, 'render', render)).isError).toBeUndefined()
+  visible = 'Todos los días de 8:00 a 20:00'
+  const invented = await server.invoke(binding, 'render', render)
+  expect(invented.isError).toBe(true)
+  expect(text(invented)).toContain('Dato que la persona no dio')
+})
+
+it('compara los intentos del mismo pedido, manda volver a la mejor versión y no cuenta la exportación como repetición', async () => {
+  const warnings: Record<string, string[]> = {
+    uno: ['5.4 s: cuadro casi vacío'],
+    dos: ['5.4 s: cuadro casi vacío', '5.3 s: el texto "Hola" queda tapado por otro elemento (#b) [#a]'],
+    tres: []
+  }
+  deps.render = vi.fn(async (job) => {
+    const html = await readFile(job.composition, 'utf8')
+    return { ...(await result(job)), avisos: warnings[Object.keys(warnings).find((k) => html.includes(k))!] }
+  })
+  binding = {
+    folder: '<sidecar>',
+    chat: { directory: join(dir, 'ciclo'), activeSession: async () => 'ses_ciclo' },
+    request: async () => 'msg_ciclo'
+  }
+  const preview = async (html: string) =>
+    JSON.parse(text(await server.invoke(binding, 'cuadros', { formato: 'vertical', segundos: [1], html })))
+  const first = await preview('<html>uno</html>')
+  expect(first.progreso).toMatchObject({ intento: 1, estado: 'primero', detener: false })
+  const second = await preview('<html>dos</html>')
+  expect(second.progreso).toMatchObject({ intento: 2, estado: 'empeora', mejor: { intento: 1, composicion: first.composicion } })
+  // En Chat la versión anterior se corrige con cambios sobre su ruta: el modelo no puede leer archivos.
+  expect(second.accion).toContain('no supera a la del intento 1')
+  expect(second.accion).toContain(`composicion "${first.composicion}" y cambios`)
+  const third = await preview('<html>tres</html>')
+  expect(third.progreso).toMatchObject({ intento: 3, estado: 'mejora' })
+  // Sin bloqueos, el siguiente paso es exportar: la comparación no lo sustituye.
+  expect(third.accion).toContain('Sin bloqueos técnicos')
+  const mp4 = JSON.parse(
+    text(
+      await server.invoke(binding, 'render', {
+        composicion: third.composicion,
+        formato: 'vertical',
+        duracion: 15,
+        fps: 30,
+        nombre: 'Ciclo'
+      })
+    )
+  )
+  expect(mp4.progreso).toBeUndefined()
+  // Tampoco cuenta exportar una versión revisada antes que la última.
+  const old = JSON.parse(
+    text(
+      await server.invoke(binding, 'render', {
+        composicion: first.composicion,
+        formato: 'vertical',
+        duracion: 15,
+        fps: 30,
+        nombre: 'Viejo'
+      })
+    )
+  )
+  expect(old.progreso).toBeUndefined()
+  expect(JSON.stringify(mp4)).not.toContain('idéntica')
+  expect(mp4.ruta).toBeTruthy()
+})
+
+describe('orden de entrega de la app y bloqueo por pedido', () => {
+  const vacio = ['5.4 s: cuadro casi vacío']
+  const exportar = (composicion: string, nombre = 'Pieza') =>
+    server.invoke(binding, 'render', { composicion, formato: 'vertical', duracion: 15, fps: 30, nombre })
+  const chat = (id: string) => {
+    deps.render = vi.fn(async (job) => {
+      const html = await readFile(job.composition, 'utf8')
+      return { ...(await result(job)), avisos: html.includes('vacio') ? vacio : [] }
+    })
+    binding = {
+      folder: '<sidecar>',
+      chat: { directory: join(dir, id), activeSession: async () => 'ses_' + id },
+      request: async () => 'msg_' + id
+    }
+    return async (html: string) => JSON.parse(text(await server.invoke(binding, 'cuadros', { formato: 'vertical', segundos: [1], html })))
+  }
+
+  it('en Chat un html nuevo sin composicion no reinicia el bloqueo: el segundo render corregido sale con la nota', async () => {
+    const preview = chat('nuevo')
+    const a = await preview('<html>vacio a</html>')
+    const blocked = await exportar(a.composicion)
+    expect(blocked.isError).toBe(true)
+    const b = await preview('<html>vacio b</html>')
+    expect(b.composicion).not.toBe(a.composicion)
+    const delivered = await exportar(b.composicion)
+    expect(delivered.isError, text(delivered)).toBeUndefined()
+    expect(JSON.parse(text(delivered)).avisosSinCorregir).toEqual(vacio)
+  })
+
+  it('exporta sin aceptar_avisos solo la versión exacta que la app ordenó entregar', async () => {
+    const preview = chat('orden')
+    const first = await preview('<html>vacio 1</html>')
+    for (let n = 2; n <= 5; n++) expect((await preview(`<html>vacio ${n}</html>`)).progreso.detener).toBe(false)
+    // Antes de la orden, la misma exportación se bloquea y repetirla idéntica también.
+    expect((await exportar(first.composicion)).isError).toBe(true)
+    expect(text(await exportar(first.composicion))).toContain('no cambió')
+    const sixth = await preview('<html>vacio 6</html>')
+    expect(sixth.progreso.detener).toBe(true)
+    expect(sixth.accion).toContain(`composicion "${first.composicion}"`)
+    // Tras la orden, esa misma versión (misma huella) sale con sus avisos pendientes y una nota para la persona.
+    const delivered = await exportar(first.composicion)
+    expect(delivered.isError, text(delivered)).toBeUndefined()
+    const info = JSON.parse(text(delivered))
+    expect(info.ruta).toBeTruthy()
+    expect(info.avisosSinCorregir).toEqual(vacio)
+    expect(info.pendiente).toContain('avisos quedan pendientes')
+  })
+
+  it('la orden no desbloquea otra versión ni otro pedido', async () => {
+    const preview = chat('ajena')
+    const first = await preview('<html>vacio 1</html>')
+    for (let n = 2; n <= 6; n++) await preview(`<html>vacio ${n}</html>`)
+    const other = await preview('<html>vacio 7</html>')
+    // La séptima no es la señalada: es un primer render de este pedido y se bloquea.
+    expect((await exportar(other.composicion)).isError).toBe(true)
+    expect(text(await exportar(other.composicion))).toContain('no cambió')
+    binding.request = async () => 'msg_otro_pedido'
+    expect((await exportar(first.composicion)).isError).toBe(true)
+  })
+})
+
+describe('mismos retoques en la vista previa y en el MP4', () => {
+  it('el render de la versión revisada reutiliza sus retoques aunque añada música, y una corrección no los pierde', async () => {
+    const { videoRequest } = await import('./request')
+    const session = 'ses_retoques'
+    const messages: string[] = []
+    const ask = async (text: string) => {
+      messages.push(text)
+      const list = messages.map((t, i) => ({
+        info: { id: `msg_retoque${i}`, role: 'user', sessionID: session, time: { created: i + 1 } },
+        parts: [{ type: 'text', text: t }]
+      }))
+      return (await videoRequest({ baseUrl: 'http://127.0.0.1:1', authorization: 'test' }, root, session, async () => Response.json(list)))!
+    }
+    let request = await ask('Crea un video vertical del ciclo del agua, sin voz')
+    binding.session = async () => session
+    binding.request = async () => request
+    const jobs: RenderJob[] = []
+    deps.render = async (job) => {
+      jobs.push(job)
+      return { ...(await result(job)), audio: job.audio?.length ? { codec: 'aac', duration: 15 } : undefined }
+    }
+    await writeFile(join(root, 'musica.wav'), 'audio')
+    const render = { composicion: args.composicion, formato: 'vertical', duracion: 15, fps: 30, nombre: 'Agua' }
+    expect((await server.invoke(binding, 'cuadros', args)).isError).toBeFalsy()
+    expect((await server.invoke(binding, 'render', { ...render, audio: [{ origen: 'musica.wav' }] })).isError).toBeFalsy()
+    expect(jobs[0]!.refinement).toEqual({ rhythm: true, hidePicker: false })
+    expect(jobs[1]!.audio).toHaveLength(1)
+    expect(jobs[1]!.refinement).toEqual(jobs[0]!.refinement)
+    // Sin vista previa de esa versión, la música en la llamada conserva los tiempos del autor.
+    await writeFile(join(root, args.composicion), '<html>otra versión</html>')
+    expect((await server.invoke(binding, 'render', { ...render, audio: [{ origen: 'musica.wav' }] })).isError).toBeFalsy()
+    expect(jobs[2]!.refinement).toEqual({ rhythm: false, hidePicker: false })
+    request = await ask('cambia el color del título a rojo')
+    expect((await server.invoke(binding, 'cuadros', args)).isError).toBeFalsy()
+    expect(jobs[3]!.refinement).toEqual({ rhythm: true, hidePicker: false })
+    // La narración se escribe contra los tiempos del autor: aunque la vista previa reajustara el ritmo, con voz no se toca.
+    vi.mocked(synthesizeNarration).mockImplementation(async (lines) =>
+      lines.map(({ inicio, texto }) => ({
+        track: { origen: 'voz-interna', inicio, desde: 0, rate: 1, volumen: 1, fundidoEntrada: 0, fundidoSalida: 0 },
+        bytes: Buffer.from(texto)
+      }))
+    )
+    const narracion = [{ inicio: 0, hasta: 4, texto: 'El agua sube.' }]
+    expect((await server.invoke(binding, 'render', { ...render, narracion })).isError).toBeFalsy()
+    expect(jobs[4]!.refinement).toEqual({ rhythm: false, hidePicker: false })
+  })
 })

@@ -21,7 +21,10 @@ const TEMPLATE_LEFTOVERS: Array<[RegExp, string]> = [
     /\ben evaluaci[oó]n\b|\bsujet[oa]s? a (confirmaci[oó]n|definici[oó]n|aprobaci[oó]n de (finanzas|presupuesto))\b|\bmontos? (por|a) (confirmar|definir|estimar)\b/i,
     '«en evaluación»'
   ],
-  [/^\s*(pendiente|n\/d|s\/d|n\.d\.|tbd)\s*$/im, 'celda «pendiente»'],
+  // Cada párrafo o celda ocupa una línea. Los espacios alrededor del marcador no deben abarcar otras líneas.
+  [/^[^\S\r\n]*pendiente[^\S\r\n]*$/im, '«pendiente»'],
+  [/^[^\S\r\n]*(n\/d|s\/d|n\.d\.)[^\S\r\n]*$/im, '«N/D», «S/D» o «N.D.»'],
+  [/^[^\S\r\n]*tbd[^\S\r\n]*$/im, 'TBD'],
   [/texto de (ejemplo|relleno)|placeholder text|your text here|escribe aquí|escriba aquí/i, 'texto de relleno'],
   [/haga clic para|haz clic para|click to (add|edit)/i, 'texto de plantilla'],
   [/\bx{3,}\b/i, 'xxx']

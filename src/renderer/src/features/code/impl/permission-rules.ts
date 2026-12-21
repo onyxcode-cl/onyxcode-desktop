@@ -18,11 +18,6 @@ import { bgshellSessionRules } from '@shared/shell-bg-permissions'
 import { documentsSessionRules } from '@shared/documents-permissions'
 import type { PermissionMode } from './types'
 
-/** ¿Dos rulesets son iguales (mismas reglas, mismo orden)? */
-export function sameRuleset(a: PermissionRuleset | undefined, b: PermissionRuleset | undefined): boolean {
-  return JSON.stringify(a ?? []) === JSON.stringify(b ?? [])
-}
-
 // ── Conectores que trae la carpeta (W-A2) ──────────────────────────────────────────────────────────────────────
 
 /**

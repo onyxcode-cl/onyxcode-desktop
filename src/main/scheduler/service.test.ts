@@ -68,7 +68,7 @@ describe('planificador y el aviso de términos', () => {
     await tick(svc)
     expect(execute).not.toHaveBeenCalled()
     expect(console.warn).toHaveBeenCalledTimes(1)
-    expect(String((console.warn as unknown as { mock: { calls: string[][] } }).mock.calls[0][0])).toContain('términos de OpenCode')
+    expect(String((console.warn as unknown as { mock: { calls: string[][] } }).mock.calls[0][0])).toContain('términos del servicio')
   })
 
   it('con reconocimiento ejecuta las vencidas', async () => {

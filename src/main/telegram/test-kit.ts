@@ -5,6 +5,7 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { ModelRef } from '@shared/types'
 import { startFakeTelegram, type FakeTelegram } from '../../../e2e/fake-telegram/server.mjs'
 import type { SafeStorageLike } from '../remote/devices-store'
 import { TelegramApi } from './api'
@@ -77,7 +78,7 @@ export class FakeEngine implements EngineLink {
     id: string
     input: {
       agent: string
-      model?: { providerID: string; modelID: string }
+      model?: ModelRef
       text: string
       files: { mime: string; filename: string; url: string }[]
     }
@@ -111,7 +112,7 @@ export class FakeEngine implements EngineLink {
     id: string,
     input: {
       agent: string
-      model?: { providerID: string; modelID: string }
+      model?: ModelRef
       text: string
       files: { mime: string; filename: string; url: string }[]
     }
@@ -250,6 +251,7 @@ export async function makeRig(
     sleep?: (ms: number) => Promise<void>
     editFloodMs?: number
     sessionDirs?: { directory: string; kind: 'chat' | 'code' }[]
+    modelFor?: (kind: 'chat' | 'code') => ModelRef | undefined
     /** ¿La carpeta de Code está abierta con confianza? Por defecto sí (las pruebas anteriores no lo miran). */
     codeLive?: (directory: string) => boolean
     fileRoots?: (s: { directory: string; kind: 'chat' | 'code' }) => string[]
@@ -285,7 +287,7 @@ export async function makeRig(
         ],
       fileRoots: o.fileRoots,
       isCodeDirLive: o.codeLive ?? (() => true),
-      modelFor: () => ({ providerID: 'opencode', modelID: 'por-defecto' }),
+      modelFor: o.modelFor ?? (() => ({ providerID: 'opencode', modelID: 'por-defecto' })),
       pollTimeoutSec: 1,
       codeGen: o.codeGen,
       log: (m) => logs.push(m)

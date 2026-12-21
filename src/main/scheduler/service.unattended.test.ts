@@ -17,6 +17,7 @@ vi.mock('electron', () => ({
 }))
 
 const fakeClient = vi.hoisted(() => ({
+  config: { providers: vi.fn() },
   session: {
     create: vi.fn(async () => ({ data: { id: 'sess-1' } })),
     get: vi.fn(async () => ({ data: null })),
@@ -34,6 +35,7 @@ const fakeClient = vi.hoisted(() => ({
 vi.mock('@opencode-ai/sdk/v2/client', () => ({ createOpencodeClient: () => fakeClient }))
 
 import type { RoutineRunRecord, ScheduledRoutine } from '@shared/ipc-tasks'
+import { t } from '@shared/i18n'
 import { DEFAULT_SETTINGS } from '@shared/types'
 import { unattendedFor } from '../tasks/unattended'
 import { SchedulerService, type RoutineTasksPort } from './service'
@@ -107,6 +109,28 @@ afterEach(() => {
 })
 
 describe('rutina sin nadie mirando', () => {
+  it('envía solo los identificadores al SDK y conserva la restricción de coste en los metadatos del turno', async () => {
+    const ids = { providerID: 'opencode', modelID: 'alternativa' }
+    const model = { ...ids, freeOnly: true as const }
+    const chosen = routine({ model })
+    const service = makeService(false)
+    const execute = () => perform(service, chosen, record(), new AbortController().signal)
+    fakeClient.config.providers.mockRejectedValueOnce(new Error('Sin catálogo'))
+    await expect(execute()).rejects.toThrow(t('errors.freePrice'))
+    expect(fakeClient.session.promptAsync).not.toHaveBeenCalled()
+    const provider = { id: ids.providerID, source: 'custom', models: { alternativa: { cost: { input: 0, output: 0 } } } }
+    fakeClient.config.providers.mockResolvedValueOnce({ data: { providers: [provider], default: {} } })
+    fakeClient.session.promptAsync.mockRejectedValueOnce(new Error('Fin de prueba'))
+    await expect(execute()).rejects.toThrow('Fin de prueba')
+    expect(fakeClient.config.providers).toHaveBeenLastCalledWith({ directory: projectDir })
+    expect(fakeClient.session.promptAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model: ids,
+        parts: [{ type: 'text', text: expect.stringContaining(chosen.prompt), metadata: { lazunox_free_only: true } }]
+      })
+    )
+    expect(unattendedFor(projectDir)).toBeNull()
+  })
   it('durante la ejecución la carpeta está desatendida y lo negado se anota; después ya no', async () => {
     let during: boolean | null = null
     const sentAt = Date.now()

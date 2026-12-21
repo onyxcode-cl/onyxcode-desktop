@@ -113,3 +113,26 @@ export function engineNote(part: { type: string; metadata?: unknown }): string |
   }
   return null
 }
+
+/**
+ * Resumen de emergencia (motor lazunox, `compaction.ts`): si el modelo no devolvió ningún resumen, el motor guarda uno determinista y
+ * marca su parte de texto con `metadata.lazunox_resumen = "degradado"`. A diferencia de las demás notas, el texto del resumen SE SIGUE
+ * mostrando (la persona puede leerlo): esta función solo devuelve la nota breve que va junto a él, o `null` si la parte no lleva la marca
+ * (también con `"incompleto"` u otro valor: no se inventa un aviso que el motor no pidió).
+ */
+export function degradedSummaryNote(part: { type: string; metadata?: unknown }): string | null {
+  if (part.type !== 'text') return null
+  return asMeta(part.metadata).lazunox_resumen === 'degradado' ? t('interfazAjustes.resumenDegradado') : null
+}
+
+/** La primera nota de resumen de emergencia entre las partes de unos mensajes (la tarjeta de compactación solo muestra una). */
+export function degradedSummaryNoteOf(
+  messages: ReadonlyArray<{ parts: ReadonlyArray<{ type: string; metadata?: unknown }> }>
+): string | null {
+  for (const m of messages)
+    for (const p of m.parts) {
+      const n = degradedSummaryNote(p)
+      if (n) return n
+    }
+  return null
+}

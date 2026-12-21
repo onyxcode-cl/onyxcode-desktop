@@ -20,32 +20,33 @@ export const wizard = {
   'wizard.fullControl.win': 'Full PC control',
   'wizard.fullControlShort': 'Full control',
   'wizard.connectTasksNotice':
-    'Any of these services works in every mode. Only {tasks} with “One folder” requires OpenCode Go or the free models; to use another service there, choose {fullControl}.',
+    'Any of these services works in every mode. Only {tasks} with “One folder” requires Go or the free models; to use another service there, choose {fullControl}.',
   'wizard.connectTasksNotice.win': 'Any of these services works in every mode.',
-  'wizard.connectTermsNotice': 'Each person is responsible for complying with the terms of their AI service and OpenCode’s.',
+  'wizard.connectTermsNotice': 'Follow the terms of the AI services you connect, including Zen and Go if you use them.',
 
   'wizard.opencode.bundledLead': '{app} includes its own engine (Lazunox Motor), so there is nothing to install.',
   'wizard.opencode.included': 'Built in: Lazunox Motor{version}',
   'wizard.opencode.starting': 'Starting Lazunox Motor…',
   'wizard.opencode.running': 'Lazunox Motor is running.',
-  'wizard.opencode.ownCliHint': 'Prefer your own OpenCode installation? You can use it instead.',
+  'wizard.opencode.externalStarting': 'Starting the external engine…',
+  'wizard.opencode.externalRunning': 'The external engine is running.',
+  'wizard.opencode.externalInstall': 'How to install a compatible external CLI',
+  'wizard.opencode.ownCliHint': 'If you already have a compatible external CLI, you can select it here.',
   'wizard.opencode.useMyCli': 'Use a program I already have…',
   'wizard.opencode.retry': 'Try again',
-  'wizard.opencode.leadFound': '{app} uses Lazunox Motor to make the AI work. We already found it on this Mac.',
-  'wizard.opencode.leadFound.win': '{app} uses Lazunox Motor to make the AI work. We already found it on this PC.',
-  'wizard.opencode.leadMissing':
-    '{app} needs a program that makes the AI work (Lazunox Motor) and couldn’t find it on this Mac. It normally comes included: reinstall {app}. Or install it yourself:',
-  'wizard.opencode.leadMissing.win':
-    '{app} needs a program that makes the AI work (Lazunox Motor) and couldn’t find it on this PC. It normally comes included: reinstall {app}. Or install it yourself:',
+  'wizard.opencode.leadFound': '{app} detected an external engine on this Mac.',
+  'wizard.opencode.leadFound.win': '{app} detected an external engine on this PC.',
+  'wizard.opencode.leadMissing': 'Reinstall {app} to restore Lazunox Motor on this Mac. You can also choose a compatible external CLI.',
+  'wizard.opencode.leadMissing.win': 'Reinstall {app} to restore Lazunox Motor on this PC. You can also choose a compatible external CLI.',
   'wizard.opencode.searching': 'Looking for Lazunox Motor…',
-  'wizard.opencode.foundTitle': 'Lazunox Motor found{version}',
+  'wizard.opencode.foundTitle': 'External engine found{version}',
   'wizard.opencode.versionSuffix': ' (version {version})',
   'wizard.opencode.versionMismatch': 'This version of {app} was tested with Lazunox Motor {sdk}. Other versions may behave differently.',
   'wizard.opencode.notFound': 'Lazunox Motor was not found.',
   'wizard.opencode.installHint':
-    'Install it by opening the Terminal app and pasting this command (copy it with the button; {app} never runs it for you):',
+    'This command installs the third-party tool shown below. {app} only copies the command. Review it before pasting it into Terminal.',
   'wizard.opencode.installHint.win':
-    'Install it by opening PowerShell and pasting this command (copy it with the button; {app} never runs it for you). It needs Node.js:',
+    'This command installs the third-party tool shown below and requires Node.js. {app} only copies the command. Review it before pasting it into PowerShell.',
   'wizard.opencode.copied': 'Command copied',
   'wizard.opencode.copyInstall': 'Copy install command',
   'wizard.opencode.openDocs': 'Open instructions',
@@ -56,15 +57,15 @@ export const wizard = {
   'wizard.auth.free': 'Free',
   'wizard.auth.freeChosen': 'Free model chosen',
   'wizard.auth.freeDescription':
-    'No account, key or card. It is slower and less accurate than a paid service, and it may change over time. You can switch any time in Settings › Models.',
+    'No account, key or card needed. The AI service may change availability and usage limits. You can switch models in Settings › Models.',
   'wizard.auth.freeUse': 'Use the free model',
   'wizard.auth.freeUnavailable': 'No free models are available right now. Try another service or try again later.',
   'wizard.auth.paid': 'Subscription',
-  'wizard.auth.goConnected': 'OpenCode Go connected',
+  'wizard.auth.goConnected': 'Go connected',
   'wizard.auth.goDescription':
     'Paid subscription with open models for coding. Use it only if you already have one: copy your access key and paste it here. It is stored only for {app}, in a protected place on your computer.',
   'wizard.auth.getKey': 'Get my access key',
-  'wizard.auth.learnGo': 'Learn about OpenCode Go',
+  'wizard.auth.learnGo': 'Learn about Go',
   'wizard.auth.otherTitle': 'Another AI service',
   'wizard.auth.otherDescription': 'Use another AI service’s access key, or sign in with your account.',
   'wizard.auth.waitingServer': 'Waiting for the AI to finish starting… If it takes too long, close and reopen {app}.',
@@ -99,9 +100,9 @@ export const wizard = {
   'wizard.welcome.title': 'Welcome to {app}',
   'wizard.welcome.tagline': 'An AI assistant that chats with you and does tasks on your own computer.',
   'wizard.welcome.madeBy': 'Made by {maker}',
-  'wizard.perms.restart.title': 'A restart is needed for Screen Recording',
+  'wizard.perms.restart.title': 'Already enabled Screen Recording?',
   'wizard.perms.restart.body':
-    'Accessibility is already on. Also turn on Screen Recording in System Settings (that pane was opened) and restart {app}: macOS only applies Screen Recording when the app opens again.',
+    'If macOS asked you to reopen {app}, save your work and restart the app. Otherwise, use the permissions button to review access.',
   'wizard.perms.restart.button': 'Restart {app}',
   'wizard.perms.location.translocated':
     '{app} is running from a temporary macOS location (App Translocation), so permissions are not saved properly. Move {app} to the Applications folder, quit it and open it from there.',
@@ -109,11 +110,27 @@ export const wizard = {
     '{app} is running from the installer (.dmg). Drag {app} to the Applications folder, eject the installer, quit it and open it from Applications.',
   'wizard.perms.help.toggle': "Permissions won't turn on",
   'wizard.perms.help.intro':
-    'Try this in order: 1) Turn on {app} in System Settings › Privacy & Security › Accessibility and Screen Recording. 2) Restart {app}: macOS applies Screen Recording only when the app opens again. 3) Check that {app} is in Applications, not in the .dmg or Downloads.',
+    'Open {app} from Applications. If the switch is already on, reopen the app. After an update, macOS may still associate the permission with an earlier signature.',
   'wizard.perms.help.repair':
-    'If nothing changes, an old permission from a previous version may be stuck. Quit {app} completely (Cmd+Q), paste these commands in the Terminal app, open it again and grant the permissions again. {app} does not run them for you.',
-  'wizard.perms.help.copy': 'Copy commands',
-  'wizard.perms.help.copied': 'Copied',
+    'If the problem persists, review which {app} permissions can be reset. You will see a confirmation before anything changes.',
+  'wizard.perms.help.review': 'Repair permissions…',
+  'wizard.perms.confirm.title': 'Reset pending permissions for {app}?',
+  'wizard.perms.confirm.both': 'Accessibility and Screen Recording',
+  'wizard.perms.confirm.accessibility': 'Accessibility',
+  'wizard.perms.confirm.screen': 'Screen Recording',
+  'wizard.perms.confirm.detail':
+    'This clears the macOS decision for {permissions} for {app} only. You will need to grant access again. Other permissions and apps stay unchanged.',
+  'wizard.perms.confirm.reset': 'Reset',
+  'wizard.perms.result.working': 'Checking pending permissions…',
+  'wizard.perms.result.reset':
+    'Pending permissions were reset. Use the permissions button and approve access in macOS. If another permission is missing, press the button again.',
+  'wizard.perms.result.partial':
+    'Only Accessibility was reset. Use the permissions button, then check Screen Recording in Privacy & Security.',
+  'wizard.perms.result.unavailable': 'Could not confirm which permissions to reset. Open {app} from Applications and check again.',
+  'wizard.perms.result.failed':
+    'macOS could not reset access. In Privacy & Security, remove {app} from the list for the missing permission and add it again from Applications.',
+  'wizard.perms.result.ready': 'Access is already enabled.',
+  'wizard.perms.result.busy': 'Another request is in progress. Finish it before trying again.',
   'wizard.perms.help.restart': 'Restart {app}',
   'preflight.laterHint':
     'Anything you leave for later can be installed or turned on from Settings › Diagnostics › “Install or turn on pieces”.',
@@ -125,7 +142,7 @@ export const wizard = {
   'preflight.acceptAll.size':
     'About {size} will be downloaded in total, from GitHub and nodejs.org; it is verified as authentic and asks for no administrator password.',
   'preflight.acceptAll.size.win':
-    'About {size} will be downloaded in total, from GitHub; it is verified as authentic and asks for no administrator password.',
+    'About {size} will be downloaded in total, from GitHub and nodejs.org; files are verified as authentic. Lazunox asks for administrator permission only to install or update WSL.',
   'preflight.firstRun.subtitle':
     '{app} automatically prepares missing tools. You can see their progress here and continue while they finish.',
   'preflight.acceptAll.progress': '{done} of {total} ready',
@@ -174,7 +191,7 @@ export const wizard = {
   'preflight.perms.grant': 'Grant permissions',
   'preflight.perms.showApp': 'Show {app}',
   'preflight.perms.guide':
-    'Drag {app} into the list (it opens in Finder) or press “+” and paste the path with Cmd+Shift+G (already copied). Turn the switch on and press “Restart {app}”.',
+    'If {app} is missing from the list, choose “Show {app}” and drag it from Finder. Check the selection when you return.',
   'preflight.state.ready': 'Ready',
   'preflight.state.missing': 'Missing',
   'preflight.state.downloading': 'Installing…',
@@ -217,14 +234,22 @@ export const wizard = {
   'preflight.hint.sandbox.other':
     'Needs Windows features turned on (WSL or virtualization). The steps are in Overdrive; you can continue and do it later.',
   'preflight.hint.helper.not-found': 'The {app} control helper was not found. Reinstall the app to be able to control the computer.',
-  'preflight.hint.perms.both': 'The Accessibility and Screen Recording permissions are missing; computer control needs them.',
-  'preflight.hint.perms.accessibility': 'The Accessibility permission is missing; computer control needs it.',
+  'preflight.hint.perms.both':
+    'Review Device Control and Data Access (Accessibility) first, then Screen Recording. Each click checks one permission.',
+  'preflight.hint.perms.accessibility': 'Check Device Control and Data Access (Accessibility) in Privacy & Security.',
   'preflight.hint.perms.both-adhoc':
-    'The Accessibility and Screen Recording permissions are missing. If they were already on, macOS drops them every time {app} updates: turn them off and on again in System Settings, then press “Check again”.',
+    'This copy of {app} has a local signature that changes with each build. Enabled switches may belong to an older version. Review Device Control and Data Access (Accessibility) first, then Screen Recording.',
   'preflight.hint.perms.accessibility-adhoc':
-    'The Accessibility permission is missing. If it was already on, macOS drops it every time {app} updates: turn it off and on again in System Settings, then press “Check again”.',
-  'preflight.hint.perms.restart':
-    'Accessibility is on but Screen Recording is not yet: turn it on and restart {app} (macOS applies it when the app opens again).',
+    'This copy of {app} has a local signature that changes with each build. Review Device Control and Data Access (Accessibility) for this version.',
+  'preflight.hint.perms.screen': 'Accessibility is ready. Check Screen Recording for {app}.',
+  'preflight.hint.perms.screen-adhoc':
+    'Accessibility is ready. The local signature of {app} changes with each build. Check Screen Recording for this version.',
+  'preflight.hint.perms.both-helper':
+    'The app and its control helper see different permissions. Grant only the missing permission. If both are on, quit and reopen {app} from Applications.',
+  'preflight.hint.perms.accessibility-helper':
+    'The app sees Accessibility access, but its helper cannot control the computer yet. Check access for this copy.',
+  'preflight.hint.perms.screen-helper':
+    'The app sees Screen Recording access, but its helper cannot see the screen yet. Check access for this copy.',
   'preflight.hint.perms.unknown': 'The permissions could not be checked. Press “Check again”.',
   'preflight.hint.location.translocated':
     '{app} is running from a temporary macOS location, so permissions are not saved properly. Move it to Applications and open it from there.',
@@ -261,5 +286,16 @@ export const wizard = {
   'wizard.welcome.greetingNote.connect': 'Next, connect your AI. You can start for free.',
   'wizard.welcome.greetingNote.perms':
     'A few short steps: install what is needed, turn on permissions (Mac only) and connect your AI. You can start for free.',
-  'wizard.auth.moreWays': 'Other ways to connect'
+  'wizard.auth.moreWays': 'Other ways to connect',
+  'preflight.wsl.notice': 'Lazunox will install WSL for Overdrive. Windows will ask for permission',
+  'preflight.wsl.uac':
+    'Permission to install WSL was not granted. Choose “Retry” and accept the Windows prompt; if it asks for an administrator password, ask someone who has it. You can keep using Lazunox; Overdrive remains pending. As a last resort, install WSL from the Microsoft Store or run “wsl --install --no-distribution” in an administrator terminal.',
+  'preflight.wsl.error':
+    'Windows could not install or update WSL. Choose “Retry”. You can keep using Lazunox; Overdrive remains pending. As a last resort, install WSL from the Microsoft Store or run “wsl --install --no-distribution” (or “wsl --update”) in an administrator terminal.',
+  'preflight.wsl.hash': 'The WSL download does not match the expected official file and was discarded without running it. Choose “Retry”.',
+  'preflight.wsl.blocked': 'WSL setup is not allowed on this PC. Check the isolated environment notice or contact your administrator.',
+  'preflight.wsl.restart':
+    'WSL needs Windows to restart to finish. Save your work before restarting. When you open Lazunox after the restart, the isolated environment will be prepared automatically.',
+  'preflight.wsl.restartNow': 'Restart now',
+  'preflight.wsl.later': 'Later'
 } as const satisfies Messages<typeof es>

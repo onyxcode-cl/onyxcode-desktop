@@ -10,9 +10,16 @@ import { execFileSync } from 'node:child_process'
 import { posixOnly } from '../../test/platform'
 import { RestorePoints } from './restore-points'
 import { DocumentsMcpServer } from '../documents/mcp-server'
+import { toSandboxPath } from '@shared/wsl-paths'
 
 let dir: string
 let folder: string
+const enginePath = (path: string): string => {
+  if (process.platform !== 'win32') return path
+  const mapped = toSandboxPath(path)
+  if (!mapped.ok) throw new Error('Ruta de prueba inválida')
+  return mapped.path
+}
 const sid = 'ses_abcdefgh'
 const child = 'ses_child123'
 const callId = 'call_123'
@@ -66,9 +73,9 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }))
 const makeHandler = () =>
   createOwnDeleteHandler({
     folder,
-    platform: 'darwin',
+    platform: process.platform,
     excluded: [],
-    server: () => ({ baseUrl: 'http://127.0.0.1:1234', authorization: 'Basic test', directory: folder }),
+    server: () => ({ baseUrl: 'http://127.0.0.1:1234', authorization: 'Basic test', directory: enginePath(folder) }),
     enabled: () => enabled,
     baseline: getBaseline,
     fetchImpl: fetchImpl as typeof fetch
@@ -132,14 +139,14 @@ describe('frontera real de main', () => {
     expect(await makeHandler()(body)).toEqual({ deleted: false })
   })
   it.each(['afuera', 'enlace', 'relativo', 'punto-punto'])('valida también cwd: %s', async (kind) => {
-    if (kind === 'afuera') body.workdir = dir
+    if (kind === 'afuera') body.workdir = enginePath(dir)
     if (kind === 'enlace') {
       symlinkSync(dir, join(folder, 'link'), 'junction')
-      body.workdir = join(folder, 'link')
+      body.workdir = enginePath(join(folder, 'link'))
     }
     if (kind === 'relativo') body.workdir = '.'
-    if (kind === 'punto-punto') body.workdir = folder + '/../task'
-    body.command = `rm ${folder}/nuevo`
+    if (kind === 'punto-punto') body.workdir = enginePath(folder) + '/../task'
+    body.command = `rm ${enginePath(folder)}/nuevo`
     messages = partMessages()
     expect(await makeHandler()(body)).toEqual({ deleted: false })
   })
@@ -185,7 +192,7 @@ describe('frontera real de main', () => {
     writeFileSync(join(folder, 'previo'), 'previo')
     getBaseline.mockReturnValue({ version: 1, notBefore: 0, paths: ['previo'], unknown: [] })
     // Incluso si el propio está en scratch, un destino previo cancela el lote entero.
-    body.command = command.replace(/\brm(?: -[rf]+)? [^;&\n]+/, '$& ' + folder + '/previo')
+    body.command = command.replace(/\brm(?: -[rf]+)? [^;&\n]+/, '$& ' + enginePath(folder) + '/previo')
     messages = partMessages()
     expect(await makeHandler()(body)).toEqual({ deleted: false })
     expect(existsSync(join(folder, target))).toBe(true)
@@ -328,7 +335,7 @@ describe('frontera real de main', () => {
   it('cd a enlace o carpeta inexistente no adelanta el borrado', async () => {
     symlinkSync(folder, join(folder, 'enlace'), 'junction')
     for (const cwd of ['enlace', 'inexistente']) {
-      body.command = 'cd ' + cwd + '; rm ' + folder + '/nuevo'
+      body.command = 'cd ' + cwd + '; rm ' + enginePath(folder) + '/nuevo'
       messages = partMessages()
       expect(await makeHandler()(body)).toEqual({ deleted: false })
     }

@@ -24,7 +24,7 @@ export function prepareOwnDeleteBin(configDir: string, python: string, source: s
   for (const verb of ['rm', 'rmdir', 'unlink']) {
     const path = join(bin, verb)
     safeFile(path)
-    writeFileSync(path, `#!/bin/sh\nexec ${quote(python)} -I ${quote(script)} --lazunox-verb ${verb} "$@"\n`, { mode: 0o700 })
+    writeFileSync(path, `#!/bin/sh\nexec ${quote(python)} -I -B ${quote(script)} --lazunox-verb ${verb} "$@"\n`, { mode: 0o700 })
     chmodSync(path, 0o700)
   }
   return bin

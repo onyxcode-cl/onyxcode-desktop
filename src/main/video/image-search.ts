@@ -4,6 +4,7 @@ import {
   FreeImageError,
   FreeImagesService,
   normalizeImageEvaluation,
+  imageEvaluationStatus,
   validateSearch,
   type FreeImageAsset,
   type FreeImageCandidate,
@@ -23,6 +24,7 @@ import type { ImageSearchConfig } from './image-search-store'
 interface Search {
   input: FreeImageSearch & { requirements: FreeImageRequirements }
   round: number
+  pages: Map<string, WebImageResult[]>
 }
 interface Candidate {
   item: FreeImageCandidate
@@ -42,6 +44,13 @@ const PEOPLE = /\b(personas?|people|portrait|retratos?|rostros?|faces?|baristas?
 export function preferNoPeople(input: FreeImageSearch): boolean {
   return !PEOPLE.test([input.requirements?.subject, ...(input.requirements?.required ?? [])].join(' '))
 }
+
+// Una coincidencia en el título sólo sirve para ordenar la hoja. La ampliación y la revisión siguen siendo obligatorias.
+function words(text: string): Set<string> {
+  const plain = text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+  return new Set((plain.match(/[\p{L}\p{N}]+/gu) ?? []).filter((w) => !/^(de|del|la|las|el|los|en|con|una?|the|of|in|with)$/.test(w)))
+}
+
 export class VideoImagesService {
   private readonly fallback: Pick<FreeImagesService, 'search' | 'view' | 'use'>
   private readonly processor: FreeImageProcessor
@@ -94,59 +103,92 @@ export class VideoImagesService {
     if ((previous?.round ?? 0) >= 2 || (this.searches.size >= 16 && !previous) || this.candidates.size >= 96)
       throw new FreeImageError('Se alcanzó el límite de búsquedas o candidatas; elige una foto disponible.')
     const searchId = input.searchId ?? `web-${randomUUID()}`
-    const state: Search = { input: normalized, round: (previous?.round ?? 0) + 1 }
+    const state: Search = { input: normalized, round: (previous?.round ?? 0) + 1, pages: new Map() }
     this.searches.set(searchId, state)
     const result: FreeImageSearchResult = { searchId, round: state.round, candidates: [], mimeType: 'image/png' }
-    const thumbs: Buffer[] = [],
-      seen = new Set<string>()
+    const thumbs: Buffer[] = []
+    const shown = new Set([...this.candidates.values()].filter((c) => c.search === previous).map((c) => c.file.url))
+    const firstRoundCount = shown.size
+    let repeated = false
+    const pending = new Map<string, { file: WebImageResult; score: number; position: number }>()
+    const { subject, place, required } = normalized.requirements
+    const terms = [...words([subject, place, ...required].join(' '))]
     const signal = AbortSignal.timeout(60000)
-    try {
-      for (const query of normalized.queries.slice(0, 4)) {
-        const found = await (this.deps.search ?? searchWebImages)(
-          config.provider,
-          key,
-          preferNoPeople(normalized) ? `${query} -people -portrait` : query,
-          signal
-        )
-        for (const file of found) {
-          if (result.candidates.length >= 6 || this.candidates.size >= 96) break
-          if (
-            seen.has(file.url) ||
-            file.width < (normalized.minWidth ?? 1000) ||
-            file.height < (normalized.minHeight ?? 600) ||
-            !matchesOrientation(file.width, file.height, orientation)
-          )
-            continue
-          seen.add(file.url)
-          try {
-            const media = await (this.deps.download ?? downloadVideoMedia)(file.thumb, 'photo', signal)
-            const thumb = await this.processor.normalize(media.bytes, 380)
-            const id = randomUUID()
-            const item: FreeImageCandidate = {
-              id,
-              uso: 'video',
-              title: file.title,
-              source: file.source,
-              author: 'Sin dato',
-              license: 'Sin dato',
-              licenseUrl: '',
-              width: file.width,
-              height: file.height,
-              description: 'Resultado de buscador general; comprueba visualmente el tema y la calidad.'
-            }
-            this.candidates.set(id, { item, file, search: state, provider: config.provider === 'serper' ? 'Serper' : 'Brave' })
-            result.candidates.push(item)
-            thumbs.push(thumb)
-          } catch {
-            signal.throwIfAborted()
-          }
+    const full = () => result.candidates.length >= 6 || this.candidates.size >= 96
+    const add = async (file: WebImageResult) => {
+      shown.add(file.url)
+      try {
+        const media = await (this.deps.download ?? downloadVideoMedia)(file.thumb, 'photo', signal)
+        const thumb = await this.processor.normalize(media.bytes, 380)
+        const id = randomUUID()
+        const item: FreeImageCandidate = {
+          id,
+          uso: 'video',
+          title: file.title,
+          source: file.source,
+          author: 'Sin dato',
+          license: 'Sin dato',
+          licenseUrl: '',
+          width: file.width,
+          height: file.height,
+          description: 'Resultado de buscador general; comprueba visualmente el tema y la calidad.'
         }
-        if (result.candidates.length >= 6) break
+        this.candidates.set(id, { item, file, search: state, provider: config.provider === 'serper' ? 'Serper' : 'Brave' })
+        result.candidates.push(item)
+        thumbs.push(thumb)
+      } catch {
+        /* Miniatura no disponible. Intentar otra sin repetir la descarga en esta ronda. */
       }
-    } catch {
-      /* Si falla la API conserva las candidatas; sin ellas continúa con los catálogos. */
+    }
+    const queries = normalized.queries.slice(0, 4)
+    for (const query of queries) {
+      if (full() || signal.aborted) break
+      const term = preferNoPeople(normalized) ? `${query} -people -portrait` : query
+      const cacheKey = JSON.stringify([config.provider, term])
+      let found = previous?.pages.get(cacheKey)
+      if (!found) {
+        try {
+          found = await (this.deps.search ?? searchWebImages)(config.provider, key, term, signal)
+        } catch {
+          // Conservar las alternativas ya recibidas si la API falla o agota su cuota.
+          break
+        }
+      }
+      if (!previous) state.pages.set(cacheKey, found)
+      for (const [position, file] of found.entries()) {
+        if (full() || signal.aborted) break
+        if (shown.has(file.url)) {
+          repeated = true
+          continue
+        }
+        if (
+          file.width < (normalized.minWidth ?? 1000) ||
+          file.height < (normalized.minHeight ?? 600) ||
+          !matchesOrientation(file.width, file.height, orientation)
+        )
+          continue
+        const title = words(file.title)
+        const score = terms.filter((word) => title.has(word)).length
+        // Seis títulos que identifican al sujeto bastan. Reservar las opciones dudosas hasta consultar las variantes.
+        if (score === terms.length) {
+          pending.delete(file.url)
+          await add(file)
+        } else if ((pending.get(file.url)?.score ?? -1) < score) {
+          pending.set(file.url, { file, score, position })
+        }
+      }
+    }
+    previous?.pages.clear()
+    // A igual coincidencia, intercalar los primeros resultados de cada consulta.
+    for (const { file } of [...pending.values()].sort((a, b) => b.score - a.score || a.position - b.position)) {
+      if (full() || signal.aborted) break
+      await add(file)
     }
     if (!result.candidates.length) {
+      if (previous && repeated && shown.size === firstRoundCount) {
+        result.notice = 'No hay fotos nuevas en esta ronda. Conserva las candidatas de la primera o prueba otro referente.'
+        return result
+      }
       const found = await this.fallback.search({ ...normalized, searchId: undefined })
       found.notice = `El buscador web no devolvió imágenes utilizables; continúa con catálogos o una URL HTTPS de websearch/webfetch. ${found.notice ?? ''}`
       return found
@@ -180,7 +222,8 @@ export class VideoImagesService {
     const item = this.candidates.get(id)
     if (!item) return this.fallback.use(id, evaluation)
     if (!item.viewedSha) throw new FreeImageError('Primero amplía la foto con imagenes_ver.')
-    const checked = normalizeImageEvaluation(evaluation)
+    const checked = normalizeImageEvaluation(evaluation, 'video')
+    const evaluationStatus = imageEvaluationStatus(checked, item.search.input, item.file.title)
     const media = await (this.deps.download ?? downloadVideoMedia)(item.file.url, 'photo', AbortSignal.timeout(30000))
     if (media.provenance.sha256 !== item.viewedSha) throw new FreeImageError('Cambió la foto desde la revisión; vuelve a verla.')
     const bytes = await this.processor.normalize(
@@ -218,7 +261,7 @@ export class VideoImagesService {
         queries: item.search.input.queries.slice(0, 4),
         requirements: item.search.input.requirements,
         evaluation: checked,
-        evaluationStatus: checked.mode === 'visual' ? 'declarada-por-el-modelo' : 'seleccion-manual-declarada',
+        evaluationStatus,
         status: 'licencia-registrada',
         transformations: ['Conversión a JPEG y reducción si era necesaria; sin recorte.'],
         width: info.width,

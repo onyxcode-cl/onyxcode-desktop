@@ -29,6 +29,14 @@ after(() => roots.forEach((r) => rmSync(r, { recursive: true, force: true })))
 
 // Dobles de los comandos del sistema. Cada uno anota su llamada en $LOG y se comporta según variables MOCK_*.
 const MOCKS = {
+  // Jamás llamar a rm real. Solo registrar la intención para la app ficticia y apartar el temporal de descarga.
+  // Un intento de borrar otra ruta (también ~/Applications del usuario simulado) debe hacer fallar la prueba.
+  rm: `[ "$#" = 2 ] && [ "$1" = "-rf" ] || exit 70
+case "$2" in
+  "$MOCK_ROOT/Applications/Lazunox.app") printf 'rm %s\\n' "$2" >> "$LOG" ;;
+  "$MOCK_ROOT/tmp"/lazunox-install.??????) /bin/mv "$2" "$MOCK_ROOT/limpieza" ;;
+  *) echo "Destino de borrado ajeno a la prueba" >&2; exit 71 ;;
+esac`,
   uname: `[ "$1" = "-s" ] && echo "\${MOCK_OS:-Darwin}" || echo "\${MOCK_ARCH:-arm64}"`,
   curl: `echo "curl $*" >> "$LOG"
 out=""; url=""
@@ -68,20 +76,22 @@ function setup(env = {}) {
   const log = join(root, 'calls.log')
   writeFileSync(log, '')
   const baseEnv = {
-    PATH: `${bin}:/usr/bin:/bin`,
-    HOME: home,
-    TMPDIR: tmp,
-    LOG: log,
     LAZUNOX_RELEASES_REPO: 'dueno/repo',
-    LAZUNOX_INSTALL_DIR: apps,
     MOCK_SUMS: `${sha(DMG_BYTES)}  ${DMG}`,
     MOCK_DMG: DMG_BYTES,
     MOCK_SHA: sha(DMG_BYTES),
     MOCK_SIG: GOOD_SIG,
-    ...env
+    ...env,
+    MOCK_ROOT: root,
+    HOME: home,
+    TMPDIR: tmp,
+    LOG: log,
+    LAZUNOX_INSTALL_DIR: apps
   }
   const run = (...args) => {
-    const r = spawnSync('/bin/sh', [SCRIPT, ...args], { env: baseEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+    // Al desinstalar, solo los dobles de la prueba están en PATH. Ni siquiera un doble ausente puede caer en /bin/rm.
+    const PATH = args.includes('--uninstall') ? bin : `${bin}:/usr/bin:/bin`
+    const r = spawnSync('/bin/sh', [SCRIPT, ...args], { env: { ...baseEnv, PATH }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
     return { ...r, calls: readFileSync(log, 'utf8') }
   }
   return { run, apps, tmp, data, home }
@@ -165,14 +175,27 @@ test('--dry-run no ejecuta nada', () => {
   assert.ok(!existsSync(join(t.apps, 'Lazunox.app')))
 })
 
-test('--uninstall borra la app pero nunca los datos, y lo dice', () => {
+test('--uninstall solo pide borrar la copia elegida y conserva los datos y las demás instalaciones', () => {
   const t = setup()
-  mkdirSync(join(t.apps, 'Lazunox.app'))
+  const target = join(t.apps, 'Lazunox.app')
+  const other = join(t.home, 'Applications', 'Lazunox.app')
+  mkdirSync(target)
+  mkdirSync(other, { recursive: true })
   const r = t.run('--uninstall')
   assert.equal(r.status, 0, r.stderr)
-  assert.ok(!existsSync(join(t.apps, 'Lazunox.app')))
+  assert.equal(r.calls, `rm ${target}\n`)
+  assert.ok(existsSync(target), 'el doble de rm no borra nada')
+  assert.ok(existsSync(other))
   assert.equal(readFileSync(join(t.data, 'datos.txt'), 'utf8'), 'importante')
   assert.match(r.stdout, /datos NO se han tocado/)
+})
+
+test('--uninstall sin la copia elegida no busca otra en el directorio personal', () => {
+  const t = setup()
+  mkdirSync(join(t.home, 'Applications', 'Lazunox.app'), { recursive: true })
+  const r = t.run('--uninstall')
+  assert.equal(r.status, 0, r.stderr)
+  assert.ok(r.stdout.includes(`No se encontró Lazunox.app en ${t.apps}.`))
   assert.equal(r.calls, '')
 })
 
@@ -181,6 +204,7 @@ test('--uninstall --dry-run no borra nada', () => {
   mkdirSync(join(t.apps, 'Lazunox.app'))
   const r = t.run('--uninstall', '--dry-run')
   assert.equal(r.status, 0, r.stderr)
+  assert.equal(r.calls, '')
   assert.ok(existsSync(join(t.apps, 'Lazunox.app')))
 })
 

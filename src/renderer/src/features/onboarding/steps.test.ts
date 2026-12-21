@@ -97,10 +97,11 @@ describe('paso 1 informativo', () => {
     for (const source of ['cli', 'env', 'settings'] as const) expect(opencodeStepMode({ found: true, source })).toBe('found')
   })
 
-  it('el título del paso 1 cambia solo con el motor incluido', () => {
+  it('el título del paso 1 identifica el estado del motor', () => {
+    expect(stepTitle('opencode', 'loading')).toBe('Buscando Lazunox Motor…')
     expect(stepTitle('opencode', 'bundled')).toBe('Todo listo para empezar')
     expect(stepTitle('opencode', 'missing')).toBe('Falta el programa de la IA')
-    expect(stepTitle('opencode', 'found')).toBe('Falta el programa de la IA')
+    expect(stepTitle('opencode', 'found')).toBe('Motor externo')
     expect(stepTitle('auth', 'bundled')).toBe('Conecta tu IA')
   })
 
@@ -144,8 +145,8 @@ describe('paso «Conecta tu IA»', () => {
     expect(connectedNames(null, {})).toEqual([])
   })
 
-  it('los avisos nombran OpenCode Go y el modo Tareas con su nombre visible', () => {
-    expect(connectTasksNotice()).toContain('OpenCode Go')
+  it('los avisos nombran Go y el modo Tareas con su nombre visible', () => {
+    expect(connectTasksNotice()).toContain('Go')
     expect(connectTasksNotice()).toContain(MODE_LABELS.tasks)
     expect(connectTermsNotice()).toContain('términos')
   })

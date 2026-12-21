@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// Test de contrato con la API de OpenCode (`npm run check:opencode`).
+// Test de contrato con la API de Lazunox Motor (`npm run check:opencode`).
 //
-// Arranca un binario de OpenCode con HOME/XDG TEMPORALES en un puerto libre, pide su OpenAPI (`/doc`) y:
+// Arranca un binario de Lazunox Motor con HOME/XDG TEMPORALES en un puerto libre, pide su OpenAPI (`/doc`) y:
 //   (a) comprueba que TODAS las rutas que la app usa existen (método + ruta);
 //   (b) compara el conjunto de rutas con la instantánea resources/opencode-bin/api-routes.json;
 //   (c) compara la forma (request/response, con $ref resueltos) de las rutas usadas con la instantánea.
@@ -176,7 +176,7 @@ async function main() {
     }
     if (!existsSync(bin)) throw new Error(`No existe el binario: ${bin} (¿falta \`node scripts/fetch-opencode.mjs\`?)`)
     const version = (await binaryVersion(bin)) ?? 'desconocida'
-    log(`OpenCode ${version} (${label})`)
+    log(`Lazunox Motor ${version} (${label})`)
 
     const used = usedRoutes({ sdk: sdkRoutes() })
     if (used.unmatched.length)
@@ -220,7 +220,7 @@ async function main() {
     printList('Rutas nuevas respecto a la instantánea (informativo)', res.added)
     printList('Rutas eliminadas respecto a la instantánea', res.removed)
     const clean = !res.missing.length && !res.changed.length && !res.added.length && !res.removed.length && !res.unbaselined.length
-    if (clean) log(`Sin cambios respecto a la instantánea (OpenCode ${snapshot.opencodeVersion}): 0 rutas faltantes.`)
+    if (clean) log(`Sin cambios respecto a la instantánea (Lazunox Motor ${snapshot.opencodeVersion}): 0 rutas faltantes.`)
     log(
       res.code === 0
         ? 'RESULTADO: OK'

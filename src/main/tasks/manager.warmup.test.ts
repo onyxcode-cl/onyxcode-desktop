@@ -220,6 +220,30 @@ async function advanceWarmup(): Promise<void> {
 }
 
 describe('Windows: un solo motor aislado en espera', () => {
+  it('si se revoca otro proveedor durante el arranque, comprueba el directorio WSL y entrega la lista nueva', async () => {
+    seed()
+    let fallback = { models: ['otro/a'], otherProvider: true }
+    const m = mk({ tasksWin: true, winBackend, modelFallback: () => fallback })
+    nextPaths.value = { map: { kind: 'identity' }, directory: '/win/c/lzx/tareas/a' }
+    starts.before = async () => {
+      fallback = { models: ['opencode/b'], otherProvider: false }
+      starts.before = null
+    }
+    const status = vi.fn(async () => Response.json({}))
+    vi.stubGlobal('fetch', status)
+    try {
+      await m.start(A)
+      expect(stops).toEqual([A])
+      expect(started).toHaveLength(2)
+      expect(status).toHaveBeenCalledWith(expect.stringContaining('directory=%2Fwin%2Fc%2Flzx%2Ftareas%2Fa'), expect.anything())
+      const env = started[1].extraEnv as Record<string, string>
+      expect(JSON.parse(env.OPENCODE_CONFIG_CONTENT).respaldo).toEqual({ modelos: ['opencode/b'], otro_proveedor: false })
+    } finally {
+      vi.unstubAllGlobals()
+      await m.stopAll()
+    }
+  })
+
   it('documentos conserva el plazo combinado y obtiene la sesión del motor propio', async () => {
     seed()
     documentState.enabled = true
@@ -387,4 +411,26 @@ it('Overdrive Windows ata video al host y recibe solo URL/token del proxy; al pa
   expect(JSON.stringify(started[0])).toContain('proxy-video')
   await m.stopAll()
   expect(videoState.revoked).toEqual(['real-video-test'])
+})
+
+it('la atadura real de Overdrive recupera la evidencia paginada desde el directorio del motor', async () => {
+  const { overdriveEngine, overdriveRequest } = await import('../video/fixtures/overdrive')
+  const { videoEvidence } = await import('../video/request')
+  videoState.enabled = true
+  seed()
+  nextPaths.value = { map: { kind: 'identity' }, directory: '/caja-del-motor' }
+  const m = mk({ tasksWin: true, winBackend })
+  await m.start(A)
+  const original = globalThis.fetch
+  globalThis.fetch = overdriveEngine('ses_overdriveBinding', '/caja-del-motor')
+  try {
+    const binding = videoState.binding!
+    expect(await binding.session!(A)).toBe('ses_overdriveBinding')
+    const request = await binding.request!(A, 'ses_overdriveBinding', false)
+    expect(request).toBe('msg_human')
+    expect(videoEvidence('ses_overdriveBinding', request!)).toBe(overdriveRequest)
+  } finally {
+    globalThis.fetch = original
+    await m.stopAll()
+  }
 })

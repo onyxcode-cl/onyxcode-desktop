@@ -1,4 +1,6 @@
 export const models = {
+  'models.freeOnly.label': 'Usar solo si sigue gratis',
+  'models.freeOnly.aria': '{model} · Usar solo si sigue gratis',
   'models.mode.chat.description': 'Conversaciones generales. Es el mismo modelo que eliges en el selector de Chat.',
   'models.mode.code.description': 'Agente de programación sobre una carpeta. Es el mismo modelo que eliges en el selector de Code.',
   'models.mode.tasks.description': 'Trabajo autónomo sobre documentos. Es el mismo modelo que eliges en el selector de Overdrive.',
@@ -13,10 +15,19 @@ export const models = {
   'models.useDefault': 'Usar el predeterminado',
   'models.useDefaultNamed': 'Predeterminado: {model}',
   'models.fallback.title': 'Modelo de respaldo',
-  'models.fallback.label': 'Si el modelo gratuito se queda sin cuota',
+  'models.fallback.enabled.label': 'Cambiar solo a otro modelo gratuito',
+  'models.fallback.enabled.description':
+    'Encendido por defecto. Si el modelo gratuito se queda sin cuota, su servicio falla o no empieza a responder en 4 minutos, el turno sigue con otro modelo gratuito y verás cuál respondió. Nunca cambia a un modelo de pago ni desde uno de pago.',
+  'models.fallback.label': 'Modelos de respaldo',
   'models.fallback.description':
-    'Lazunox sigue con otro modelo gratuito de esta lista (hasta {max}), en el orden en que los elijas. Solo se ofrecen modelos gratuitos.',
-  'models.fallback.none': 'Ninguno elegido: el respaldo está apagado.',
+    'Lazunox prueba hasta {max} modelos gratuitos en orden. Solo cambia si el modelo falla antes de responder o de usar herramientas.',
+  'models.fallback.auto':
+    'Automático: si un modelo gratuito falla, se prueban en este orden otros modelos gratuitos del mismo servicio. Puedes elegirlos a mano abajo.',
+  'models.fallback.auto.none':
+    'Automático: con tus modelos actuales no hay otro modelo gratuito del mismo servicio para usar como respaldo.',
+  'models.fallback.auto.for': 'Si falla {model}:',
+  'models.fallback.suggestions.connected': 'Modelos gratuitos de tus servicios conectados',
+  'models.fallback.activate.connected': 'Usar estos respaldos',
   'models.fallback.add.aria': 'Añadir un modelo de respaldo',
   'models.fallback.remove': 'Quitar {model} del respaldo',
   'models.fallback.other.label': 'Permitir también modelos de otro servicio',
@@ -130,6 +141,6 @@ export const models = {
   'code.planExec.role.exec': 'Ejecutar',
   'code.planExec.picker.title': 'Modelo para {role} (solo en esta conversación)',
   'code.planExec.fallback':
-    'El modelo para {role} ({wanted}) ya no está disponible o no tiene clave. Se usó el de la conversación ({used}). Puedes elegir otro en el selector o revisar Ajustes › Modelos.',
+    'El modelo para {role} ({wanted}) ya no está disponible o no tiene clave. Se usó el modelo gratuito {used}. Puedes elegir otro en el selector o revisar Ajustes › Modelos.',
   'code.planExec.fallback.dismiss': 'Entendido'
 } as const

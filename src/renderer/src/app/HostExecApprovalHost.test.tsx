@@ -11,7 +11,7 @@ import type { HostExecApprovalRequest } from '@shared/ipc-tasks'
 const listeners = new Map<string, (p: unknown) => void>()
 const invoked: Array<{ ch: string; req: unknown }> = []
 
-vi.mock('../features/tasks/impl/bridge', () => ({
+vi.mock('../features/tasks/bridge', () => ({
   hasTasksBridge: () => true,
   onTasks: (ch: string, fn: (p: unknown) => void) => {
     listeners.set(ch, fn)

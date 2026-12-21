@@ -6,11 +6,6 @@ export const NEW_HERE_COOLDOWN_MS = 400
 
 const lastActivation = new Map<string, number>()
 
-/** Solo para pruebas. */
-export function resetNewHereCooldown(): void {
-  lastActivation.clear()
-}
-
 /**
  * Sesión de `directory` que sigue vacía: sin título propio (el del motor «New session - …»), sin mensajes cargados y sin archivar.
  * Si no se sabe con certeza que está vacía (mensajes aún sin cargar), no cuenta: ante la duda se crea una nueva.

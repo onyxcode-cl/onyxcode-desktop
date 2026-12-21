@@ -1,7 +1,7 @@
 import { CalendarClock } from 'lucide-react'
 import { MODE_LABELS } from '@shared/labels'
 import type { ModeDefinition } from '../../app/types'
-import { RoutinesView } from './impl/RoutinesView'
+import { RoutinesView } from './views'
 
 export const routinesMode: ModeDefinition = {
   id: 'routines',

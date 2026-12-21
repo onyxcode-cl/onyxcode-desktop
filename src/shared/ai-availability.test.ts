@@ -2,20 +2,148 @@ import { describe, expect, it } from 'vitest'
 import { DEFAULT_MODEL } from './types'
 import {
   aiAvailability,
+  automaticFallbacks,
+  FREE_MODEL_PREFERENCE,
   firstFreeModel,
+  hasZeroCost,
   isChoiceUnavailable,
   isConfiguredProvider,
   reconcileChoices,
   resolveModel,
   sendGate,
+  suggestedFreeFallbacks,
   type ProviderLike
 } from './ai-availability'
 
+const verified = { cost: { input: 0, output: 0 } }
 const go: ProviderLike = { id: 'opencode-go', source: 'api', models: { 'deepseek-v4.1-flash': {}, 'other-go': {} } }
-const free: ProviderLike = { id: 'opencode', source: 'custom', models: { 'fake-free-model': {} } }
+const free: ProviderLike = { id: 'opencode', source: 'custom', models: { 'fake-free-model': verified } }
 const other: ProviderLike = { id: 'acme', source: 'api', models: { 'acme-1': {}, 'acme-2': {} } }
 const saved = { providerID: 'opencode-go', modelID: 'deepseek-v4.1-flash' }
 const defaults = { 'opencode-go': 'other-go', acme: 'acme-2' }
+
+describe('tarifas de modelos gratuitos', () => {
+  const zero = { input: 0, output: 0, cache: { read: 0, write: 0 } }
+  const paid = { ...zero, cache: { read: 0, write: 0.001 } }
+
+  it('acepta la tarifa base antigua y las tarifas con todos los tramos a cero', () => {
+    expect(hasZeroCost({ input: 0, output: 0 })).toBe(true)
+    expect(hasZeroCost({ ...zero, tiers: [zero], experimentalOver200K: zero, unverified: false })).toBe(true)
+    expect(hasZeroCost(undefined)).toBe(false)
+  })
+
+  it.each([
+    undefined,
+    { ...zero, input: 1 },
+    { ...zero, output: 1 },
+    { ...zero, cache: { read: 0.01, write: 0 } },
+    paid,
+    { ...zero, tiers: [zero, { ...zero, output: 1 }] },
+    { ...zero, tiers: [paid] },
+    { ...zero, experimentalOver200K: { ...zero, input: 1 } },
+    { ...zero, experimentalOver200K: paid },
+    { ...zero, unverified: true }
+  ])('la oferta gratuita descarta tarifas con cobros o sin verificar (%#)', (cost) => {
+    const modelID = 'ling-3.1-flash-free'
+    const provider = { ...free, models: { [modelID]: { cost, capabilities: { toolcall: true, input: { image: true } } } } }
+    expect(firstFreeModel([provider])).toBeNull()
+    expect(firstFreeModel([{ ...provider, models: { ...provider.models, otro: { cost: zero } } }])).toEqual({
+      providerID: free.id,
+      modelID: 'otro'
+    })
+    expect(resolveModel({ providerID: free.id, modelID: 'ausente' }, [provider], {})).toBeNull()
+    // Una elección manual sigue disponible, sin presentar un precio dudoso como gratuito.
+    const wanted = { providerID: free.id, modelID }
+    expect(resolveModel(wanted, [provider], {})).toEqual(wanted)
+    expect(sendGate('free-only', wanted, false, [provider])).toEqual({ blocked: false, reason: null, freeNote: false })
+  })
+})
+
+describe('recomendación del servicio gratuito', () => {
+  const visual = { ...verified, capabilities: { toolcall: true, input: { image: true } } }
+  const tools = { ...verified, capabilities: { toolcall: true, input: { image: false } } }
+  const text = { ...verified, capabilities: { toolcall: false, input: { image: false } } }
+  const missing = { providerID: free.id, modelID: 'retirado' }
+
+  it.each([
+    [tools, visual],
+    [verified, tools],
+    [text, verified],
+    [{ ...verified, capabilities: { toolcall: false, input: { image: true } } }, tools]
+  ])('prioriza herramientas y revisión de imágenes antes del orden histórico (%#)', (lower, higher) => {
+    const modelID = 'ling-3.1-flash-free'
+    const provider = { ...free, models: { [modelID]: lower, nuevo: higher } }
+    const recommended = { providerID: free.id, modelID: 'nuevo' }
+    expect(firstFreeModel([provider])).toEqual(recommended)
+    expect(resolveModel(missing, [provider], {})).toEqual(recommended)
+    const explicit = { providerID: free.id, modelID }
+    expect(resolveModel(explicit, [provider], {})).toEqual(explicit)
+  })
+
+  it('omite candidatos retirados y conserva el orden de preferencia a igualdad de capacidades', () => {
+    const models = { nuevo: visual, 'hy4-flash-free': visual, 'muse-ember-1.1-free': { ...visual, status: 'deprecated' } }
+    expect(firstFreeModel([{ ...free, models }])?.modelID).toBe('hy4-flash-free')
+    expect(firstFreeModel([{ ...free, models: { texto: text } }])?.modelID).toBe('texto')
+  })
+
+  it('conserva el predeterminado de otro servicio al sustituir dentro de ese servicio', () => {
+    const provider = { ...other, models: { nuevo: visual, 'acme-2': tools } }
+    expect(firstFreeModel([provider])).toBeNull()
+    expect(resolveModel({ ...missing, providerID: other.id }, [provider], defaults)?.modelID).toBe('acme-2')
+  })
+
+  const current = { providerID: free.id, modelID: 'actual' }
+
+  it('sugiere hasta tres respaldos del mismo servicio con herramientas y en el orden del selector', () => {
+    const models = { actual: visual, extra: tools, 'deepseek-v4.1-flash-free': tools, nuevo: visual, 'hy4-flash-free': visual }
+    const providers = [
+      { ...other, models: { externo: visual } },
+      { ...free, models }
+    ]
+    expect(suggestedFreeFallbacks(providers, current)).toEqual([
+      'opencode/hy4-flash-free',
+      'opencode/nuevo',
+      'opencode/deepseek-v4.1-flash-free'
+    ])
+    // El respaldo automático del motor ordena solo por preferencia y luego por catálogo (sin agrupar por imágenes).
+    expect(automaticFallbacks(providers, current)).toEqual([
+      'opencode/hy4-flash-free',
+      'opencode/deepseek-v4.1-flash-free',
+      'opencode/extra'
+    ])
+  })
+
+  it('excluye del respaldo modelos sin herramientas confirmadas, retirados o de tarifa dudosa', () => {
+    const models = {
+      actual: visual,
+      texto: text,
+      desconocido: verified,
+      viejo: { ...visual, status: 'deprecated' },
+      sinTarifa: { capabilities: visual.capabilities },
+      incierto: { ...visual, cost: { ...verified.cost, unverified: true } },
+      cache: { ...visual, cost: { ...verified.cost, cache: { read: 1, write: 0 } } },
+      'id inválido': visual,
+      util: tools
+    }
+    expect(suggestedFreeFallbacks([{ ...free, models }], current)).toEqual(['opencode/util'])
+  })
+
+  it('reconoce la elección por modo sin proponer como respaldo los modelos ya elegidos', () => {
+    const models = { actual: visual, otro: tools, respaldo: tools }
+    const byMode = { chat: current, code: { ...current, modelID: 'otro' } }
+    expect(suggestedFreeFallbacks([{ ...free, models }], missing, byMode)).toEqual(['opencode/respaldo'])
+    expect(suggestedFreeFallbacks([{ ...free, models }], missing, { chat: missing })).toEqual([])
+  })
+
+  it('exige una elección gratuita vigente del servicio preinstalado', () => {
+    const models = { actual: visual, respaldo: tools }
+    expect(suggestedFreeFallbacks([{ ...other, models }], { ...current, providerID: other.id })).toEqual([])
+    expect(suggestedFreeFallbacks([{ ...free, models }], missing)).toEqual([])
+    for (const actual of [{}, { ...verified, status: 'deprecated' }, { cost: { input: 0, output: 1 } }]) {
+      expect(suggestedFreeFallbacks([{ ...free, models: { ...models, actual } }], current)).toEqual([])
+    }
+  })
+})
 
 describe('disponibilidad de IA', () => {
   it('el gratuito preinstalado no cuenta como configurado', () => {
@@ -45,15 +173,13 @@ describe('disponibilidad de IA', () => {
     expect(firstFreeModel([free])).toEqual({ providerID: 'opencode', modelID: 'fake-free-model' })
     expect(firstFreeModel([go])).toBeNull()
     // Prefiere los que se sabe que responden, aunque no sean el primero del catálogo.
-    const many = { ...free, models: { 'ling-3.0-flash-fin-free': {}, 'big-pickle': {}, 'ling-3.1-flash-free': {} } } as typeof free
-    expect(firstFreeModel([many])).toEqual({ providerID: 'opencode', modelID: 'ling-3.1-flash-free' })
+    const many = { ...free, models: { 'ling-3.0-flash-fin-free': verified, 'big-pickle': verified, 'muse-ember-1.1-free': verified } }
+    expect(firstFreeModel([many])).toEqual({ providerID: 'opencode', modelID: 'muse-ember-1.1-free' })
     // Un modelo obsoleto nunca se elige, ni siquiera si es el preferido o el primero.
-    const dep = {
-      ...free,
-      models: { 'exo-free': { status: 'deprecated' }, 'ling-3.1-flash-free': { status: 'deprecated' }, 'big-pickle': {} }
-    } as typeof free
+    const retired = { ...verified, status: 'deprecated' }
+    const dep = { ...free, models: { 'exo-free': retired, 'muse-ember-1.1-free': retired, 'big-pickle': verified } }
     expect(firstFreeModel([dep])).toEqual({ providerID: 'opencode', modelID: 'big-pickle' })
-    const noPref = { ...free, models: { 'otro-free': {}, 'zeta-free': {} } } as typeof free
+    const noPref = { ...free, models: { 'otro-free': verified, 'zeta-free': verified } }
     expect(firstFreeModel([noPref])).toEqual({ providerID: 'opencode', modelID: 'otro-free' })
     expect(firstFreeModel(null)).toBeNull()
   })
@@ -62,13 +188,14 @@ describe('disponibilidad de IA', () => {
     const wanted = { providerID: 'opencode', modelID: 'fake-free-model' }
     const eff = resolveModel(wanted, [free], {})
     expect(eff).toEqual(wanted)
-    expect(sendGate('free-only', eff)).toEqual({ blocked: false, reason: null, freeNote: true })
+    expect(sendGate('free-only', eff)).toEqual({ blocked: false, reason: null, freeNote: false })
+    expect(sendGate('free-only', eff, false, [free]).freeNote).toBe(true)
   })
 
-  it('Go con modelo guardado inválido cae al predeterminado de Go sin persistir', () => {
+  it('Go con modelo guardado inválido no autoriza un sustituto de tarifa desconocida', () => {
     const wanted = { providerID: 'opencode-go', modelID: 'no-existe' }
     expect(aiAvailability([free, go])).toBe('ready')
-    expect(resolveModel(wanted, [free, other, go], defaults)).toEqual({ providerID: 'opencode-go', modelID: 'other-go' })
+    expect(resolveModel(wanted, [free, other, go], defaults)).toBeNull()
     expect(wanted.modelID).toBe('no-existe')
   })
 
@@ -87,9 +214,9 @@ describe('elección explícita que falta (F8-B42)', () => {
   const goWithoutLuna: ProviderLike = { id: 'opencode-go', source: 'api', models: { 'deepseek-v4.1-flash': {}, 'other-go': {} } }
   const goWithLuna: ProviderLike = { id: 'opencode-go', source: 'api', models: { 'deepseek-v4.1-flash': {}, 'gpt-5.6-luna': {} } }
 
-  it('modelo elegido ausente de la lista cargada: no disponible (y resolveModel sigue sustituyendo solo para Code/Tareas)', () => {
+  it('modelo elegido ausente de la lista cargada: no disponible si no hay sustituto verificado', () => {
     expect(isChoiceUnavailable(luna, [goWithoutLuna])).toBe(true)
-    expect(resolveModel(luna, [goWithoutLuna], defaults)).toEqual({ providerID: 'opencode-go', modelID: 'other-go' })
+    expect(resolveModel(luna, [goWithoutLuna], defaults)).toBeNull()
   })
 
   it('modelo presente: disponible', () => {
@@ -122,11 +249,12 @@ describe('elección explícita que falta (F8-B42)', () => {
 })
 
 describe('reconcileChoices', () => {
+  const freeGo = { ...go, models: { 'deepseek-v4.1-flash': verified, 'other-go': verified } }
   const gpt = { providerID: 'openai', modelID: 'gpt-5' }
   const openai: ProviderLike = { id: 'openai', source: 'custom', models: { 'gpt-5': {} } }
   const base = { defaultModel: gpt, modelsByMode: { chat: gpt, code: { providerID: 'opencode-go', modelID: 'other-go' } } }
-  it('al conectar Go con elecciones en otro proveedor vuelve a DEFAULT_MODEL y limpia el modo', () => {
-    const r = reconcileChoices(base, [openai, go], defaults, ['openai'])
+  it('al conectar Go puede volver a DEFAULT_MODEL y limpiar el modo si el destino es gratuito', () => {
+    const r = reconcileChoices(base, [openai, freeGo], defaults, ['openai'])
     expect(r.changed).toBe(true)
     expect(r.choices.defaultModel).toEqual(DEFAULT_MODEL)
     expect(r.choices.modelsByMode).toEqual({ code: { providerID: 'opencode-go', modelID: 'other-go' } })
@@ -137,33 +265,58 @@ describe('reconcileChoices', () => {
     expect(reconcileChoices(base, [openai, go], defaults, ['openai', 'opencode-go']).changed).toBe(false)
   })
   it('al desconectar el proveedor sustituye el predeterminado y limpia los modos', () => {
-    const r = reconcileChoices(base, [go], defaults, ['openai', 'opencode-go'])
+    const r = reconcileChoices(base, [freeGo], defaults, ['openai', 'opencode-go'])
     expect(r.choices.defaultModel).toEqual({ providerID: 'opencode-go', modelID: 'other-go' })
     expect(r.choices.modelsByMode.chat).toBeUndefined()
+  })
+  it('conectar Go o perder un proveedor no lleva a pago el predeterminado ni las elecciones de cada modo', () => {
+    const ref = { providerID: 'opencode', modelID: 'retirado' }
+    const paid = { ...go, models: { [saved.modelID]: { cost: { input: 1, output: 0 } } } }
+    for (const defaultModel of [ref, saved]) {
+      const choices = { defaultModel, modelsByMode: { code: ref, tasks: ref } }
+      expect(reconcileChoices(choices, [paid], defaults, ['opencode']).changed).toBe(false)
+      expect(reconcileChoices(choices, [paid], defaults, ['opencode', 'opencode-go']).changed).toBe(false)
+    }
   })
   it('sin lista cargada o sin IA configurada no cambia nada', () => {
     expect(reconcileChoices(base, null, defaults, []).changed).toBe(false)
     expect(reconcileChoices(base, [free], defaults, []).changed).toBe(false)
   })
   it('si Go no tiene DEFAULT_MODEL usa su predeterminado', () => {
-    const g2: ProviderLike = { id: 'opencode-go', source: 'api', models: { 'other-go': {} } }
+    const g2: ProviderLike = { id: 'opencode-go', source: 'api', models: { 'other-go': verified } }
     expect(reconcileChoices(base, [openai, g2], defaults, ['openai']).choices.defaultModel.modelID).toBe('other-go')
   })
 })
 
 describe('modelo gratuito guardado que el catálogo ya no trae (reinicio con catálogo recortado)', () => {
-  const freeList: ProviderLike = { id: 'opencode', source: 'custom', models: { 'ling-3.1-flash-free': {}, 'big-pickle': {} } }
+  const freeList: ProviderLike = { id: 'opencode', source: 'custom', models: { 'big-pickle': verified, 'muse-ember-1.1-free': verified } }
   const savedFree = { providerID: 'opencode', modelID: 'otro-modelo-free' }
 
   it('sin IA configurada sigue usando el gratuito (no «Aún no conectaste ninguna IA»)', () => {
     const eff = resolveModel(savedFree, [freeList], {})
-    expect(eff).toEqual({ providerID: 'opencode', modelID: 'ling-3.1-flash-free' })
-    const gate = sendGate(aiAvailability([freeList]), eff)
+    expect(eff).toEqual({ providerID: 'opencode', modelID: 'muse-ember-1.1-free' })
+    const gate = sendGate(aiAvailability([freeList]), eff, false, [freeList])
     expect(gate).toEqual({ blocked: false, reason: null, freeNote: true })
   })
 
-  it('con otro proveedor configurado manda el configurado, como antes', () => {
-    expect(resolveModel(savedFree, [freeList, other], defaults)).toEqual({ providerID: 'acme', modelID: 'acme-2' })
+  it('prefiere otro gratuito verificado del mismo proveedor aunque exista otra cuenta configurada', () => {
+    expect(resolveModel(savedFree, [freeList, other], defaults)).toEqual({ providerID: 'opencode', modelID: 'muse-ember-1.1-free' })
+  })
+  it.each([
+    {},
+    { cost: { input: 1, output: 0 } },
+    { cost: { ...verified.cost, unverified: true } },
+    { cost: { ...verified.cost, tiers: [{ input: 0, output: 1 }] } },
+    { cost: { ...verified.cost, cache: { read: 1, write: 0 } } }
+  ])('el nombre no autoriza al sustituto con tarifa %j y se admite si se elige expresamente', (model) => {
+    const catalog = { ...freeList, models: { 'otro-free': model } }
+    expect(resolveModel(savedFree, [catalog, go], defaults)).toBeNull()
+    const explicit = { providerID: 'opencode', modelID: 'otro-free' }
+    expect(resolveModel(explicit, [catalog, go], defaults)).toEqual(explicit)
+  })
+  it('salta un predeterminado de pago y un modelo obsoleto para encontrar una opción gratuita', () => {
+    const models = { 'acme-2': { cost: { input: 1, output: 0 } }, old: { ...verified, status: 'deprecated' }, safe: verified }
+    expect(resolveModel(savedFree, [go, { ...other, models }], defaults)).toEqual({ providerID: 'acme', modelID: 'safe' })
   })
 
   it('el predeterminado de fábrica sigue sin sustituirse por uno gratuito a escondidas', () => {
@@ -172,5 +325,38 @@ describe('modelo gratuito guardado que el catálogo ya no trae (reinicio con cat
 
   it('proveedor gratuito sin modelos vigentes: sigue sin haber ninguno', () => {
     expect(resolveModel(savedFree, [{ ...freeList, models: { x: { status: 'deprecated' } } }], {})).toBeNull()
+  })
+})
+
+describe('respaldo automático y preferencia (motor-respaldo)', () => {
+  const tool = { ...verified, capabilities: { toolcall: true } }
+  it('la preferencia empieza por modelos con entregas y no nombra retirados ni sin datos a favor', () => {
+    expect(FREE_MODEL_PREFERENCE.slice(0, 2)).toEqual(['muse-ember-1.1-free', 'hy4-flash-free'])
+    for (const sinEntregas of ['ling-3.1-flash-free', 'mimo-v2.6-flash-free', 'nemotron-3.5-lightning-free', 'big-pickle'])
+      expect(FREE_MODEL_PREFERENCE).not.toContain(sinEntregas)
+  })
+  it('lista automática: mismo servicio, gratis verificados con herramientas, sin el actual, por preferencia y hasta 3', () => {
+    const models = {
+      'zeta-free': tool,
+      'hy4-flash-free': tool,
+      'muse-ember-1.1-free': tool,
+      'sin-herramientas': verified,
+      caro: { cost: { input: 1, output: 1 }, capabilities: { toolcall: true } },
+      viejo: { ...tool, status: 'deprecated' },
+      'flint-v1.1-free': tool
+    }
+    const providers = [
+      { ...free, models },
+      { ...other, models: { 'acme-free': tool } }
+    ]
+    const current = { providerID: 'opencode', modelID: 'hy4-flash-free' }
+    expect(automaticFallbacks(providers, current)).toEqual([
+      'opencode/muse-ember-1.1-free',
+      'opencode/flint-v1.1-free',
+      'opencode/zeta-free'
+    ])
+    // nunca desde un modelo de pago o desconocido
+    expect(automaticFallbacks(providers, { providerID: 'opencode', modelID: 'caro' })).toEqual([])
+    expect(automaticFallbacks(providers, { providerID: 'acme', modelID: 'acme-1' })).toEqual([])
   })
 })

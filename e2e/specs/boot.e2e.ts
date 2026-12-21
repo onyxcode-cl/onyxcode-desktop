@@ -3,28 +3,52 @@ import { MODE } from '../lib/launch'
 import { useApp } from '../lib/harness'
 import { MODE_LABELS, UI_LABELS } from '../../src/shared/labels'
 import { expectAttr, expectCount, expectVisible } from '../lib/wait'
-import { IS_WIN } from '../lib/proc'
+import type { Page } from 'playwright-core'
+import { capsFor } from '../../src/shared/platform-caps'
 
 const app = useApp()
 
-// Windows v1: sin modo Tareas ni sus ajustes (Tareas, Red, Control del PC, Modo automático) ni Actualizaciones.
-const MODES = [MODE_LABELS.chat, MODE_LABELS.code, MODE_LABELS.tasks, MODE_LABELS.routines, MODE_LABELS.gallery] as readonly string[]
-const SETTINGS = IS_WIN
-  ? ['General', 'Modelos', 'Conectores', 'Navegador', 'Uso', 'Atajos', 'Diagnóstico', 'Acerca de']
-  : [
+// Las capacidades vienen del preload. En Windows dependen de WSL y de los auxiliares de la instalación.
+async function expectedUi(page: Page) {
+  const { platform, flags } = await page.evaluate(() => ({ platform: window.api.platform, flags: window.api.capsFlags }))
+  const caps = capsFor(platform, flags)
+  return {
+    modes: [
+      MODE_LABELS.chat,
+      MODE_LABELS.code,
+      ...(caps.tasks ? [MODE_LABELS.tasks] : []),
+      MODE_LABELS.routines,
+      `Galería · ${MODE_LABELS.gallery}`
+    ],
+    settings: [
       'General',
+      'Instrucciones',
+      'Memoria',
       'Modelos',
-      'Conectores',
-      UI_LABELS.tasksMode,
-      UI_LABELS.network,
-      UI_LABELS.computer,
-      UI_LABELS.autoMode,
-      'Navegador',
       'Uso',
       'Atajos',
+      ...(caps.tasks ? [UI_LABELS.tasksMode, UI_LABELS.network, UI_LABELS.autoMode] : []),
+      'Experimentales',
+      'Ayudantes',
+      ...(caps.computer ? [UI_LABELS.computer] : []),
+      'Navegador',
+      'Conectores',
+      'Importar',
+      ...(caps.remote ? ['Celular (beta)'] : []),
+      'Telegram',
       'Diagnóstico',
       'Acerca de'
     ]
+  }
+}
+
+async function checkMode(page: Page, label: string): Promise<void> {
+  const nav = page.locator('nav[aria-label="Modo"]')
+  await expectAttr(nav.getByRole('button', { name: label, exact: true }), 'aria-current', 'page')
+  await expectVisible(page.locator('main'))
+  await expectCount(page.locator('[data-panel-loading]'), 0)
+  await expectCount(page.locator('[role="alert"]:not(:empty)'), 0)
+}
 
 describe(`arranque (${MODE})`, () => {
   it('conecta con el OpenCode falso', async () => {
@@ -35,18 +59,18 @@ describe(`arranque (${MODE})`, () => {
     expect(await fake.unknownRoutes()).toEqual([])
   })
 
-  it('recorre Chat/Code/Tareas/Rutinas con ⌃Tab sin caer en el ErrorBoundary', async () => {
+  it('recorre los modos disponibles con ⌃Tab sin caer en el ErrorBoundary', async () => {
     const { page } = app()
+    const { modes } = await expectedUi(page)
     const nav = page.locator('nav[aria-label="Modo"]')
     await page
       .locator('main')
       .click({ position: { x: 300, y: 300 } })
       .catch(() => undefined)
     await nav.getByRole('button', { name: 'Chat' }).click()
-    for (let i = 0; i < MODES.length; i++) {
-      await expectAttr(nav.getByRole('button', { name: MODES[i] }), 'aria-current', 'page')
-      await expectCount(page.locator('[role="alert"]:not(:empty)'), 0)
-      await expectVisible(page.locator('main'))
+    await expectCount(nav.getByRole('button'), modes.length)
+    for (const label of modes) {
+      await checkMode(page, label)
       await page.keyboard.press('Control+Tab')
     }
     // Vuelta completa: de nuevo en Chat.
@@ -55,12 +79,11 @@ describe(`arranque (${MODE})`, () => {
 
   it('recorre los modos por clic', async () => {
     const { page } = app()
+    const { modes } = await expectedUi(page)
     const nav = page.locator('nav[aria-label="Modo"]')
-    for (const m of [...MODES].reverse()) {
-      await nav.getByRole('button', { name: m }).click()
-      await expectAttr(nav.getByRole('button', { name: m }), 'aria-current', 'page')
-      await page.waitForTimeout(300)
-      await expectCount(page.locator('[role="alert"]:not(:empty)'), 0)
+    for (const label of modes.reverse()) {
+      await nav.getByRole('button', { name: label, exact: true }).click({ timeout: 15_000 })
+      await checkMode(page, label)
     }
   })
 
@@ -69,9 +92,10 @@ describe(`arranque (${MODE})`, () => {
     await page.keyboard.press('ControlOrMeta+,')
     const nav = page.locator('nav[aria-label="Secciones de ajustes"]')
     await expectVisible(nav)
-    for (const label of SETTINGS) await expectVisible(nav.getByRole('button', { name: label, exact: true }))
-    for (const label of SETTINGS) {
-      await nav.getByRole('button', { name: label, exact: true }).click()
+    const { settings } = await expectedUi(page)
+    await expectCount(nav.locator('[role="group"] button'), settings.length)
+    for (const label of settings) {
+      await nav.getByRole('button', { name: label, exact: true }).click({ timeout: 15_000 })
       await expectAttr(nav.getByRole('button', { name: label, exact: true }), 'aria-current', 'page')
       await page.waitForTimeout(250)
       await expectCount(page.locator('[role="alert"]:not(:empty)'), 0)

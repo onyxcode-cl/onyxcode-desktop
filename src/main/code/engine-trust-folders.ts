@@ -8,7 +8,7 @@
  * trabajo recibirían `403 folder_not_trusted` tras reiniciar. Un árbol de trabajo que la persona haya hecho a mano, fuera de esa carpeta,
  * no se declara solo (puede traer otra rama con su propio `.opencode`): se abre como cualquier carpeta.
  */
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, join, sep } from 'node:path'
 import type { GitWorktreeDetailed } from '@shared/ipc-code'
 import { listWorktrees } from '../git/service'
 import { engineTrust, type TrustResult } from '../opencode/engine-trust'
@@ -30,7 +30,8 @@ export function appWorktreesOf(list: readonly GitWorktreeDetailed[]): string[] {
   const main = list.find((w) => w.main)
   if (!main) return []
   const appDir = join(dirname(main.path), `.${basename(main.path)}-worktrees`)
-  return list.filter((w) => !w.main && !w.bare && !w.prunable && dirname(w.path) === appDir).map((w) => w.path)
+  // Git también devuelve C:/... en Windows. Compara separadores sin resolver ".." ni cambiar la ruta enviada al motor.
+  return list.filter((w) => !w.main && !w.bare && !w.prunable && dirname(w.path).replaceAll('/', sep) === appDir).map((w) => w.path)
 }
 
 /** `true` si el motor quedó enterado (o no tiene la función: motor anterior). */

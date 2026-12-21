@@ -8,7 +8,7 @@ const h = vi.hoisted(() => ({
   connectFolder: vi.fn(async (_folder: string, _full?: boolean): Promise<void> => undefined),
   setAutoModeSettings: vi.fn(async () => undefined)
 }))
-vi.mock('./bridge', async (orig) => ({ ...(await orig<typeof import('./bridge')>()), cw: h.cw }))
+vi.mock('../bridge', async (orig) => ({ ...(await orig<typeof import('../bridge')>()), cw: h.cw }))
 vi.mock('./store', async (orig) => ({
   ...(await orig<typeof import('./store')>()),
   connectFolder: h.connectFolder,

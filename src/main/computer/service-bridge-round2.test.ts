@@ -27,6 +27,7 @@ vi.mock('electron', async () => {
   }
 })
 
+import { app } from 'electron'
 import { ComputerService } from './service'
 // El ayudante falso de estas pruebas es un script sh (POSIX); en Windows no se puede ejecutar (spawn EFTYPE). Windows se cubrió en el PC real.
 import { posixOnly } from '../../test/platform'
@@ -263,20 +264,23 @@ describe.skipIf(!posixOnly)('F1: key en origen aislado', () => {
     expect(keyCalls(m)).toEqual([['cmd+tab cmd+v return']])
   })
 
-  it('CONTROL: sin origen aislado el cambio de foco entre comprobación y pulsación NO se vigila (hoy igual)', async () => {
+  it('CONTROL: con plan aprobado también se comprueba de nuevo el foco antes de pulsar', async () => {
     svc.grants.grant(NOTES.bundleId, 'Notes', 'full')
     svc.approvePlanFor(SES2)
     svc.prefs.set({ mode: 'full' })
     const m = await mcpFor({ front: [NOTES, { name: 'Otra', bundleId: 'com.otra.App' }] })
     const r = await m.call('key', { keys: 'return', lazunox_session: SES2 })
-    expect(r.isError, textOf(r)).not.toBe(true)
-    expect(keyCalls(m)).toEqual([['return']])
+    expect(r.isError, textOf(r)).toBe(true)
+    expect(textOf(r)).toContain('cambió antes de pulsar')
+    expect(keyCalls(m)).toEqual([])
   })
 
   it('paste_key de origen aislado: el MCP lo fija por plataforma (guardia de código; el pegado real toca el portapapeles y no se prueba aquí)', () => {
     const src = readFileSync(join(__dirname, 'mcp-server.ts'), 'utf8')
     expect(src).toMatch(/const pasteKey = isolatedCall\s*\?\s*isolatedPasteKey\(backend\.id\)/)
-    expect(src).toMatch(/backend\.pasteText!\(text, pasteKey, isolatedCall \? \(\) => recheckFront\(checkedFront, session\) : undefined\)/)
+    expect(src).toMatch(
+      /backend\.pasteText!\(text, pasteKey, async \(\) => \{\s*await verifyField\(\)\s*await guardNextInput\(\)\s*await recheckFront\(checkedFront, session\)\s*\}\)/
+    )
   })
 })
 
@@ -639,3 +643,26 @@ describe.skipIf(!posixOnly)(
     )
   }
 )
+
+describe('entorno del MCP: las variables de doble de pruebas de la captura no llegan desde main', () => {
+  it.each([false, true])('COMPUTER_TEST_SCREENCAPTURE / COMPUTER_TEST_BIN_DIR NO van al MCP (empaquetada=%s)', async (packaged) => {
+    const electronApp = app as { isPackaged: boolean }
+    const saved = { sc: process.env.COMPUTER_TEST_SCREENCAPTURE, bin: process.env.COMPUTER_TEST_BIN_DIR, pk: electronApp.isPackaged }
+    process.env.COMPUTER_TEST_SCREENCAPTURE = '/tmp/falso-screencapture'
+    process.env.COMPUTER_TEST_BIN_DIR = '/tmp/falso-bin'
+    electronApp.isPackaged = packaged
+    vi.spyOn(svc as unknown as { helperPath: () => string }, 'helperPath').mockReturnValue('/x/cu-helper')
+    try {
+      const env = await (svc as unknown as { mcpEnv: () => Promise<Record<string, string>> }).mcpEnv()
+      expect(Object.keys(env).filter((k) => k.startsWith('COMPUTER_TEST_'))).toEqual([])
+      expect(Object.values(env)).not.toContain('/tmp/falso-screencapture')
+      expect(Object.values(env)).not.toContain('/tmp/falso-bin')
+    } finally {
+      electronApp.isPackaged = saved.pk
+      if (saved.sc === undefined) delete process.env.COMPUTER_TEST_SCREENCAPTURE
+      else process.env.COMPUTER_TEST_SCREENCAPTURE = saved.sc
+      if (saved.bin === undefined) delete process.env.COMPUTER_TEST_BIN_DIR
+      else process.env.COMPUTER_TEST_BIN_DIR = saved.bin
+    }
+  })
+})

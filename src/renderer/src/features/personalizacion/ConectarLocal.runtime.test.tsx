@@ -21,7 +21,7 @@ const snap = (o: Partial<RuntimesSnapshot> = {}): RuntimesSnapshot => ({
   installing: false,
   ...o
 })
-vi.mock('../tasks/impl/bridge', () => ({
+vi.mock('../tasks/bridge', () => ({
   hasTasksBridge: () => true,
   cw: vi.fn(async (channel: string) => {
     calls.push(channel)

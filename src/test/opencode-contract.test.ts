@@ -7,7 +7,7 @@
  */
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { compareContract, sdkCallsInSource, sdkRoutes, usedRoutes } from '../../scripts/opencode-contract-lib.mjs'
+import { compareContract, directCallsInSource, sdkCallsInSource, sdkRoutes, usedRoutes } from '../../scripts/opencode-contract-lib.mjs'
 
 const sdk = sdkRoutes()
 const used = usedRoutes({ sdk })
@@ -30,6 +30,18 @@ describe('rutas que la app usa', () => {
     expect(used.routes).toContain('GET /session/status') // fetch directo (monitor)
     expect(used.routes).toContain('GET /global/health') // fetch directo (util/net)
     expect(used.routes).toContain('POST /global/dispose')
+  })
+
+  it('reconoce la llamada real de compactación y exige la ruta y el método exactos del motor propio', () => {
+    const source = readFileSync('src/renderer/src/lib/compactacion.ts', 'utf8')
+    const route = 'POST /experimental/session/{sessionID}/compactacion'
+    const withRoute = new Set([...sdk.routes, route])
+    expect(directCallsInSource(source, withRoute).routes.map((call) => call.route)).toContain(route)
+    expect(directCallsInSource(source, sdk.routes).unmatched).toEqual([])
+    const request = (action: string, method: string): string =>
+      `fetch(baseUrl + '/experimental/session/' + encodeURIComponent(sessionID) + '/${action}', { method: '${method}' })`
+    expect(directCallsInSource(request('compactacion', 'GET'), sdk.routes).unmatched).toEqual(['GET /experimental/session/{}/compactacion'])
+    expect(directCallsInSource(request('otra', 'POST'), sdk.routes).unmatched).toEqual(['POST /experimental/session/{}/otra'])
   })
 
   it('el extractor resuelve alias, cadenas multilínea y descarta lo que no es el cliente', () => {

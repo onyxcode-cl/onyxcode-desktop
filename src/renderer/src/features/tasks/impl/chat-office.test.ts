@@ -9,7 +9,7 @@ const h = vi.hoisted(() => ({
   state: {} as Record<string, unknown>
 }))
 vi.mock('../../chat/office-overdrive', () => ({ chatOfficeAvailable: h.available }))
-vi.mock('./bridge', () => ({ cw: h.cw }))
+vi.mock('../bridge', () => ({ cw: h.cw }))
 vi.mock('./unified', () => ({ useUnified: { setState: h.unified } }))
 vi.mock('../../../stores/ui', () => ({ useUi: { getState: () => ({ setMode: h.mode }) } }))
 vi.mock('./store', () => ({

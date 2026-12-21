@@ -11,7 +11,7 @@ import { Button } from '../../../components/Button'
 import { DialogFrame } from '../../../components/DialogFrame'
 import { call } from '../../../lib/api'
 import { useT } from '../../../lib/i18n'
-import { resolveModelForMode } from '../../settings/impl/extras'
+import { resolveModelForMode } from '../../settings/preferences'
 import { errorMessage } from './client'
 import { useCode } from './store'
 

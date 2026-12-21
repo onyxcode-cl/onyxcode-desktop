@@ -94,6 +94,11 @@ describe('fetchSessionsIdle: «nada en curso» de verdad', () => {
     expect(await fetchSessionsIdle('http://x', 'auth', ['/chat'])).toBe(false)
   })
 
+  it('una lista vacía no es un mapa de estados válido para autorizar el reinicio', async () => {
+    fakeEngine({ sessions: 'missing', status: { '/tarea': [] } })
+    expect(await fetchSessionsIdle('http://x', 'auth', ['/tarea'])).toBe(false)
+  })
+
   it('si el motor no ofrece la lista experimental se usan solo las carpetas dadas', async () => {
     const asked = fakeEngine({ sessions: 'missing', status: {} })
     expect(await fetchSessionsIdle('http://x', 'auth', ['/chat'])).toBe(true)

@@ -63,6 +63,7 @@ import {
   markAgentInputWindow,
   surfaceEvents,
   tabById,
+  tabByWebContents,
   tabsForOwner,
   TabLimitError,
   type TabRuntime
@@ -927,6 +928,7 @@ function init(deps: { getMainWindow(): BrowserWindow | null; getMainConnection()
   })
 
   initDownloads({
+    ownerOf: (wc) => tabByWebContents(wc)?.owner ?? null,
     attributionFor: (owner) => {
       const rt = ownerRuntime(owner)
       const active = rt.activeTabId ? tabById(rt.activeTabId) : null

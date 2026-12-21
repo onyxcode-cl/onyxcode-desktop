@@ -6,7 +6,8 @@
  * Código movido de `tasks-handlers.ts` sin cambios de comportamiento.
  */
 import { t } from '@shared/i18n'
-import { BrowserWindow, Notification, app, clipboard, nativeImage, screen, shell } from 'electron'
+import { BrowserWindow, Notification, app, clipboard, dialog, nativeImage, screen, shell } from 'electron'
+import { DISPLAY_NAME } from '@shared/brand'
 import { guideAppAccess } from '../computer/app-guide'
 import { execFile } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
@@ -109,6 +110,10 @@ export function createComputerParts(): ComputerParts {
   // Lote C: ventana "assist" (globo de Teach mode + píldora de grabar una skill), grabadora de
   // skills y ocultar/mostrar las demás apps mientras el agente controla la pantalla.
   const assist = new AssistWindow()
+  computer.showPoint = async (point, valid) => {
+    const pixel = { x: Math.round(point.x), y: Math.round(point.y) }
+    return assist.showPoint(computer.ownConsent ? screen.screenToDipPoint(pixel) : pixel, valid)
+  }
   const recorder = new SkillRecorder(() => computer.helperPath(), join(app.getPath('userData'), 'skill-recordings'))
   const appVisibility = new AppVisibility(() => computer.helperPath(), join(app.getPath('userData'), 'computer-hidden.json'))
   recorder.purgeOld()
@@ -280,6 +285,24 @@ export function wireComputer(parts: ComputerParts, deps: ComputerWiringDeps): { 
   // ── Computer use ──
   handle('computer:status', () => computer.status())
   handle('computer:requestPermissions', () => computer.requestPermissions())
+  handle('computer:repairPermissions', (_req, event) => {
+    const parent = getWindow()
+    if (!parent || process.platform !== 'darwin' || computer.ownConsent) return 'unavailable'
+    const active = (): boolean =>
+      !parent.isDestroyed() && parent === getWindow() && parent.webContents === event.sender && parent.isFocused()
+    return computer.repairPermissions(active, async (scope) => {
+      const answer = await dialog.showMessageBox(parent, {
+        type: 'warning',
+        message: t('wizard.perms.confirm.title', { app: DISPLAY_NAME }),
+        detail: t('wizard.perms.confirm.detail', { app: DISPLAY_NAME, permissions: t(`wizard.perms.confirm.${scope}`) }),
+        buttons: [t('common.cancel'), t('wizard.perms.confirm.reset')],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true
+      })
+      return answer.response === 1
+    })
+  })
   handle('computer:reportPermsStall', () => computer.reportPermsStall())
   handle('computer:guideAppAccess', ({ pane }) =>
     guideAppAccess(pane, {

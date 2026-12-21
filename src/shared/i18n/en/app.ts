@@ -9,7 +9,7 @@ export const app = {
   'app.sidebar.hide': 'Hide sidebar{hint}',
   'app.sidebar.aria': 'Sidebar',
   'a11y.sidePanel': 'Side panel',
-  'app.sidebar.emptyHint.chat': 'Type a message below to start one.',
+  'app.sidebar.emptyHint.chat': 'Your first conversation will appear here.',
   'app.sidebar.emptyHint.code': 'Open a folder with + to start coding.',
   'app.sidebar.emptyHint.tasks': 'Describe a task in the box below.',
   'app.sidebar.search': 'Search or jump to…',

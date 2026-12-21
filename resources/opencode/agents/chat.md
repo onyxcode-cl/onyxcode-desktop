@@ -10,7 +10,7 @@ permission:
   chat_fotos_imagenes_buscar: allow
   chat_fotos_imagenes_ver: allow
   chat_fotos_imagenes_usar: allow
-  # `read` debe seguir anunciado al modelo (el modelo gratuito de OpenCode rechaza peticiones sin esa
+  # `read` debe seguir anunciado al modelo (el proveedor de modelos gratuitos rechaza peticiones sin esa
   # herramienta), pero ninguna ruta real coincide con el patrón permitido: no lee nada.
   read:
     "*": deny

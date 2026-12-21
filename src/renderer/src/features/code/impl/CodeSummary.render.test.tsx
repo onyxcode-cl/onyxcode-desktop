@@ -16,7 +16,7 @@ vi.mock('./BackgroundJobsConnectors', () => ({
 }))
 vi.mock('../../../components/ContextDetail', () => ({ ContextDetail: () => null }))
 vi.mock('../../../components/UsageMeter', () => ({ UsageMeter: () => null }))
-vi.mock('../../settings/impl/extras', () => ({ useModeModel: () => null }))
+vi.mock('../../settings/preferences', () => ({ useModeModel: () => null }))
 vi.mock('../../project-profile/ProjectCard', () => ({ ProjectCard: () => createElement('section', null, 'project') }))
 vi.mock('../../project-profile/useLinkedFolders', () => ({ useLinkedFolders: () => [] }))
 vi.mock('./PlanCard', () => ({ PlanCard: () => null }))

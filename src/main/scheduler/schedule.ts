@@ -1,7 +1,7 @@
 /** Utilidades puras de programación (presets → cron, próxima ejecución, etiquetas). */
 import { t, type MsgKey } from '@shared/i18n'
 import { Cron } from 'croner'
-import { WEEKDAYS_ES, type RoutineSchedule, type SchedulePreview } from '@shared/ipc-tasks'
+import { MISSED_RUNS_COUNT_CAP, WEEKDAYS_ES, type RoutineSchedule, type SchedulePreview } from '@shared/ipc-tasks'
 
 const HOUR_MS = 3_600_000
 
@@ -120,8 +120,18 @@ export function previewSchedule(s: RoutineSchedule, count = 3): SchedulePreview 
  * Ejecuciones que tocaban entre `basis` y `now` (la más reciente y cuántas hubo, con tope), para ofrecer UNA sola
  * recuperación sin acumular decenas. `null` = ninguna.
  */
-export function missedRuns(s: RoutineSchedule, basis: number, now: number, cap = 500): { latest: number; count: number } | null {
+export function missedRuns(
+  s: RoutineSchedule,
+  basis: number,
+  now: number,
+  cap = MISSED_RUNS_COUNT_CAP
+): { latest: number; count: number } | null {
   if (s.kind === 'file') return null
+  if (s.kind === 'interval') {
+    scheduleToCron(s) // valida el intervalo
+    const total = Math.floor((now - basis) / (s.hours * HOUR_MS))
+    return total > 0 ? { latest: basis + total * s.hours * HOUR_MS, count: Math.min(total, cap) } : null
+  }
   let count = 0
   let latest = 0
   let from = basis
@@ -131,6 +141,14 @@ export function missedRuns(s: RoutineSchedule, basis: number, now: number, cap =
     count++
     latest = n
     from = n
+  }
+  if (count === cap && count > 0) {
+    const job = new Cron(scheduleToCron(s)!, { paused: true, mode: '5-part' })
+    try {
+      latest = job.previousRuns(1, new Date(Math.floor(now / 60_000) * 60_000 + 60_000))[0]?.getTime() ?? latest
+    } finally {
+      job.stop()
+    }
   }
   return count > 0 ? { latest, count } : null
 }

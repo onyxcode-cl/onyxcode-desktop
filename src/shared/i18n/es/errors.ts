@@ -1,4 +1,5 @@
 export const errors = {
+  'errors.freePrice': 'No pudimos confirmar que este modelo siga siendo gratuito. Elige otro modelo gratuito o vuelve a intentarlo.',
   'errors.noAi.title': 'Aún no conectaste ninguna IA',
   'errors.noAi.body':
     'Para enviar mensajes necesitas conectar una IA: usa el modelo gratuito o conecta tu suscripción o la clave de acceso de otro servicio. Solo toma un minuto.',
@@ -14,6 +15,15 @@ export const errors = {
   'errors.auth.message': 'La clave o la sesión de {provider} no es válida o caducó. Vuelve a conectarla en Ajustes › Modelos.',
   'errors.quota.title': 'Límite de uso alcanzado',
   'errors.quota.message': 'Tu IA alcanzó su límite de uso o de cuota. Espera unos minutos o revisa tu plan.',
+  'errors.freeQuota.title': 'Se agotó la cuota gratuita de este modelo',
+  'errors.freeQuota.wait': 'El servicio pidió esperar {minutes} min antes de volver a usar este modelo.',
+  'errors.freeQuota.unknownWait': 'Para volver a usar este modelo, espera a que el servicio renueve la cuota.',
+  'errors.freeQuota.options':
+    'Puedes elegir otro modelo gratuito. El respaldo automático de Ajustes › Modelos cambia solo a otro modelo gratuito cuando pasa esto.',
+  'errors.freeQuota.fallbackTried':
+    'También se probó el respaldo gratuito ({models}) y tampoco respondió. Espera a que se renueve la cuota o elige otro modelo.',
+  'errors.freeQuota.fallbackNone':
+    'El respaldo automático está encendido, pero no hay otro modelo gratuito del mismo servicio que usar. Espera a que se renueve la cuota o elige otro modelo.',
   'errors.network.title': 'Sin conexión',
   'errors.network.message': 'No se pudo contactar con la IA. Revisa tu conexión a internet e inténtalo de nuevo.',
   'errors.unavailable.title': 'El modelo no responde ahora',

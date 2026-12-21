@@ -59,6 +59,13 @@ function install(): { abort: ReturnType<typeof vi.fn> } {
   return { abort }
 }
 
+/** Motor falso: GET /mcp/elicitation lista los ids dados (con la sesión que pida el test vía `asked`); POST contesta 200. */
+function engineWithPending(ids: string[]): void {
+  fetchMock.mockImplementation(async (_u: string, init?: RequestInit) =>
+    init?.method === 'POST' ? ok() : ok(ids.map((id) => asked(id, 'root')))
+  )
+}
+
 const ok = (body: unknown = true, status = 200): Response => new Response(JSON.stringify(body), { status })
 
 describe('eventos mcp.elicitation.*', () => {
@@ -180,7 +187,7 @@ describe('replyElicitation (POST /mcp/elicitation/{id}/reply)', () => {
 describe('Detener (abort) cancela los formularios de la conversación y de sus ayudantes', () => {
   it('cancela los de la raíz y los de su ayudante vivo, no los de otra conversación', async () => {
     const { abort } = install()
-    fetchMock.mockImplementation(async () => ok())
+    engineWithPending(['eli_root', 'eli_kid', 'eli_otra'])
     apply(sessionCreated(makeSession('root', D)))
     apply(sessionCreated(makeSession('kid', D, { parentID: 'root' })))
     apply(sessionCreated(makeSession('otra', D)))
@@ -193,7 +200,9 @@ describe('Detener (abort) cancela los formularios de la conversación y de sus a
 
     await st().abort()
 
-    const posts = fetchMock.mock.calls.map((c) => ({ url: c[0] as string, body: JSON.parse((c[1] as RequestInit).body as string) }))
+    const posts = fetchMock.mock.calls
+      .filter((c) => (c[1] as RequestInit | undefined)?.method === 'POST')
+      .map((c) => ({ url: c[0] as string, body: JSON.parse((c[1] as RequestInit).body as string) }))
     expect(posts.map((p) => p.url.split('/mcp/elicitation/')[1]!.split('/reply')[0]).sort()).toEqual(['eli_kid', 'eli_root'])
     for (const p of posts) expect(p.body).toEqual({ action: 'cancel' }) // cancelar, nunca aceptar ni enviar contenido
     expect(Object.keys(st().elicitations)).toEqual(['eli_otra'])
@@ -201,16 +210,52 @@ describe('Detener (abort) cancela los formularios de la conversación y de sus a
     expect(abort.mock.invocationCallOrder[0]).toBeLessThan(fetchMock.mock.invocationCallOrder[0]!)
   })
 
+  it('carrera Detener/rechazo: si el motor ya cerró el formulario al abortar, NO se le contesta (evita el 404) y la tarjeta se va', async () => {
+    install()
+    engineWithPending([]) // el motor ya publicó `rejected` y borró el pendiente, pero el evento aún no llegó a la interfaz
+    apply(sessionCreated(makeSession('root', D)))
+    useCode.setState({ activeSessionID: 'root' })
+    apply(statusBusy('root', D))
+    apply(ev('mcp.elicitation.asked', asked('eli_cerrado', 'root')))
+    await st().abort()
+    expect(fetchMock.mock.calls.filter((c) => (c[1] as RequestInit | undefined)?.method === 'POST')).toEqual([])
+    expect(st().elicitations).toEqual({})
+    expect(st().globalError).toBeNull()
+  })
+
+  it('si no se puede saber qué sigue pendiente (GET falla), se cancela como antes y un 404 tardío es inocuo', async () => {
+    install()
+    fetchMock.mockImplementation(async (_u: string, init?: RequestInit) =>
+      init?.method === 'POST' ? ok({}, 404) : Promise.reject(new Error('caído'))
+    )
+    apply(sessionCreated(makeSession('root', D)))
+    useCode.setState({ activeSessionID: 'root' })
+    apply(statusBusy('root', D))
+    apply(ev('mcp.elicitation.asked', asked('eli_x', 'root')))
+    await st().abort()
+    expect(st().elicitations).toEqual({})
+    expect(st().globalError).toBeNull()
+  })
+
   it('un fallo al cancelar uno no impide cancelar los demás ni rompe el Detener', async () => {
     install()
-    fetchMock.mockRejectedValueOnce(new Error('caído')).mockResolvedValue(ok())
+    engineWithPending(['eli_a', 'eli_b'])
+    let first = true
+    const base = fetchMock.getMockImplementation()!
+    fetchMock.mockImplementation(async (u: string, init?: RequestInit) => {
+      if (init?.method === 'POST' && first) {
+        first = false
+        throw new Error('caído')
+      }
+      return base(u, init)
+    })
     apply(sessionCreated(makeSession('root', D)))
     useCode.setState({ activeSessionID: 'root' })
     apply(statusBusy('root', D))
     apply(ev('mcp.elicitation.asked', asked('eli_a', 'root')))
     apply(ev('mcp.elicitation.asked', asked('eli_b', 'root')))
     await st().abort()
-    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(fetchMock.mock.calls.filter((c) => (c[1] as RequestInit | undefined)?.method === 'POST')).toHaveLength(2)
     expect(st().globalError).toBeNull()
   })
 })

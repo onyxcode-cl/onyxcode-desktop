@@ -1,12 +1,13 @@
 /**
- * Ventana "assist": Teach mode (el globo que señala un elemento, sin hacer clic) y la píldora de
- * "Grabar una skill". Ninguna de las dos cabe en la píldora de control: su preload
+ * Ventana "assist": modo guía, marca temporal y píldora de grabación.
+ * Estas funciones viven fuera de la píldora de control. Su preload
  * (`src/preload/pill.ts`) solo tiene 3 canales y no se toca (ver plan Lote C §A.4). Esta ventana
  * tiene su propio rol (`assist`), preload (`src/preload/assist.ts`) y página
  * (`src/renderer/overlay/assist.{html,ts,css}`).
  *
- * Dos `BrowserWindow` independientes (misma página, distinta franja por el hash de la URL):
+ * Ventanas independientes (misma página, distinta franja por el hash de la URL):
  * - `#teach`: globo 340×170 px junto al punto que señala el paso (+24, ajustado al `workArea`).
+ * - `#point`: anillo temporal sin foco que deja pasar los clics.
  * - `#record`: píldora 360×56 px arriba al centro, bajo la píldora de control (`overlay.ts`).
  *
  * Mismo endurecimiento que la píldora de control: sin marco, transparente, siempre encima por
@@ -14,6 +15,7 @@
  * `showInactive` (nunca roba el foco) y `acceptFirstMouse` (el primer clic ya cuenta).
  */
 import { BrowserWindow, screen } from 'electron'
+import { E2E_HEADLESS } from '../e2e-headless'
 import type { AssistMessage, SkillRecordingState, TeachStep } from '@shared/ipc-tasks'
 import { extrasWindows, isLangStale, loadLocalizedPage, preloadPath } from '../extras/windows'
 import { registerWindowRole } from '../ipc/guard'
@@ -27,7 +29,7 @@ const RECORD_H = 56
 /** Debajo de la píldora de control (que mide 84 px de alto y empieza a 4 px del borde). */
 const RECORD_TOP = 96
 
-function loadAssistPage(win: BrowserWindow, hash: '#teach' | '#record'): Promise<void> {
+function loadAssistPage(win: BrowserWindow, hash: '#teach' | '#record' | '#point'): Promise<void> {
   return loadLocalizedPage(win, `overlay/assist.html${hash}`)
 }
 
@@ -35,6 +37,62 @@ export class AssistWindow {
   private teachWin: BrowserWindow | null = null
   private recordWin: BrowserWindow | null = null
   private disposed = false
+  private pointWin: BrowserWindow | null = null
+  private cancelPointLoad: (() => void) | null = null
+  private pointTimer: ReturnType<typeof setInterval> | null = null
+
+  /** La marca se cierra sola. Nunca activa una app, intercepta un clic ni espera al usuario. */
+  async showPoint(point: { x: number; y: number }, valid: () => boolean): Promise<boolean> {
+    if (this.disposed || !valid()) return false
+    this.clearPoint()
+    const size = 96
+    const win = this.create(size, size)
+    this.pointWin = win
+    let shown = false
+    const cancelled = new Promise<false>((resolve) => {
+      this.cancelPointLoad = () => resolve(false)
+    })
+    const deadline = setTimeout(() => {
+      if (this.pointWin === win) this.clearPoint()
+    }, 1800)
+    try {
+      win.setFocusable(false)
+      win.setIgnoreMouseEvents(true)
+      win.setBounds({ x: point.x - size / 2, y: point.y - size / 2, width: size, height: size })
+      const loaded = await Promise.race([loadAssistPage(win, '#point').then(() => true), cancelled])
+      if (!loaded || this.pointWin !== win || win.isDestroyed() || !valid()) return false
+      this.cancelPointLoad = null
+      // El sistema puede ajustar los límites junto a la barra de menú. Usa siempre el centro real del elemento.
+      const bounds = win.getContentBounds()
+      const x = point.x - bounds.x
+      const y = point.y - bounds.y
+      if (x < 0 || y < 0 || x >= bounds.width || y >= bounds.height) return false
+      // loadAssistPage ya resolvió did-finish-load. isLoadingMainFrame puede seguir en true
+      // durante ese evento y dejar el mensaje esperando una segunda carga que nunca llegará.
+      win.webContents.send('computer:assist', { type: 'point', x, y } satisfies AssistMessage)
+      if (E2E_HEADLESS) win.setOpacity(0)
+      win.showInactive()
+      const until = performance.now() + 4000
+      this.pointTimer = setInterval(() => {
+        if (win.isDestroyed() || performance.now() >= until || !valid()) this.clearPoint()
+      }, 200)
+      shown = true
+      return true
+    } finally {
+      clearTimeout(deadline)
+      if (!shown && this.pointWin === win) this.clearPoint()
+    }
+  }
+
+  private clearPoint(): void {
+    this.cancelPointLoad?.()
+    this.cancelPointLoad = null
+    if (this.pointTimer) clearInterval(this.pointTimer)
+    this.pointTimer = null
+    const win = this.pointWin
+    this.pointWin = null
+    if (win && !win.isDestroyed()) win.destroy()
+  }
 
   /** Muestra (o mueve) el globo de Teach junto al punto del paso. */
   showTeach(step: TeachStep): void {
@@ -47,6 +105,7 @@ export class AssistWindow {
 
   /** Fin de Teach mode (el agente terminó o el usuario pulsó "Salir de la guía"). */
   clearTeach(): void {
+    this.clearPoint()
     if (this.disposed) return
     const win = this.teachWin
     if (!win || win.isDestroyed()) return
@@ -69,6 +128,7 @@ export class AssistWindow {
 
   dispose(): void {
     this.disposed = true
+    this.clearPoint()
     for (const w of [this.teachWin, this.recordWin]) if (w && !w.isDestroyed()) w.destroy()
     this.teachWin = null
     this.recordWin = null

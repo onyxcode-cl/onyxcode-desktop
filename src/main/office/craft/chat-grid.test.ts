@@ -185,7 +185,17 @@ describe('vista previa en PDF', () => {
 
 describe('formato condicional, congelado, anchos y validaciones', () => {
   const base = (extra: object): unknown => ({
-    sheets: [{ name: 'V', rows: [['Nombre', 'Monto', 'Estado'], ['a', 5, 'ok'], ['b', 9, 'mal']], ...extra }]
+    sheets: [
+      {
+        name: 'V',
+        rows: [
+          ['Nombre', 'Monto', 'Estado'],
+          ['a', 5, 'ok'],
+          ['b', 9, 'mal']
+        ],
+        ...extra
+      }
+    ]
   })
   it('valida lo bueno y rechaza lo malo', () => {
     expect(
@@ -194,8 +204,14 @@ describe('formato condicional, congelado, anchos y validaciones', () => {
           freeze: 'both',
           filter: true,
           columnWidths: [20, null, 12],
-          conditional: [{ range: 'B2:B3', rule: 'greater', value: 6, color: 'amber' }, { range: 'C2:C3', rule: 'text', text: 'mal' }],
-          validations: [{ range: 'C2:C3', type: 'list', values: ['ok', 'mal'] }, { range: 'B2:B3', type: 'whole', min: 0, max: 100 }]
+          conditional: [
+            { range: 'B2:B3', rule: 'greater', value: 6, color: 'amber' },
+            { range: 'C2:C3', rule: 'text', text: 'mal' }
+          ],
+          validations: [
+            { range: 'C2:C3', type: 'list', values: ['ok', 'mal'] },
+            { range: 'B2:B3', type: 'whole', min: 0, max: 100 }
+          ]
         })
       )
     ).toBe(true)
@@ -234,9 +250,11 @@ describe('formato condicional, congelado, anchos y validaciones', () => {
   })
   it('usa los operadores cortos de GridCraft (con lessThan salía «mayor que»)', () => {
     const ops = (rule: string): unknown =>
-      (cmds(chatGridScript(base({ conditional: [{ range: 'B2:B3', rule, value: 2 }] }) as XlsxSpec)).find(
-        (x) => x.command === 'home.conditionalFormat' && (x.params?.rule as { type: string }).type === 'cellIs'
-      )?.params?.rule as { operator: string }).operator
+      (
+        cmds(chatGridScript(base({ conditional: [{ range: 'B2:B3', rule, value: 2 }] }) as XlsxSpec)).find(
+          (x) => x.command === 'home.conditionalFormat' && (x.params?.rule as { type: string }).type === 'cellIs'
+        )?.params?.rule as { operator: string }
+      ).operator
     expect(ops('greater')).toBe('greater')
     expect(ops('less')).toBe('less')
   })

@@ -23,6 +23,7 @@ export const notices = {
   'notices.update.install': 'Update',
   'notices.update.download': 'View download',
   'notices.update.actionFailed': 'Couldn’t start the download. Try again.',
+  'notices.engine.external': 'External engine',
   'notices.engine.bundled': 'bundled',
   'notices.engine.cli': 'your CLI',
   'notices.engine.custom': 'custom path',

@@ -10,6 +10,7 @@ import {
   plainText,
   rejectionNeedsNotice,
   replyElicitation,
+  splitStillPending,
   type ElicitationField
 } from './mcp-elicitation'
 
@@ -270,5 +271,31 @@ describe('replyElicitation (POST /mcp/elicitation/{id}/reply)', () => {
         throw new Error('sin red')
       }) as never)
     ).toEqual({ ok: false, error: 'sin red' })
+  })
+})
+
+describe('splitStillPending', () => {
+  const conn = { baseUrl: 'http://127.0.0.1:1', authorization: '' }
+  const item = (id: string): { id: string } => ({ id })
+  const listing = (ids: string[]): Response =>
+    new Response(
+      JSON.stringify(ids.map((id) => ({ id, sessionID: 's', server: 'x', message: '', fields: [], expiresAt: Date.now() + 1e4 })))
+    )
+  it('separa lo que el motor sigue teniendo pendiente de lo que ya cerró', async () => {
+    const f = vi.fn(async () => listing(['a']))
+    const r = await splitStillPending(conn, [item('a'), item('b')], () => '/d', f as never)
+    expect(r).toEqual({ pending: [item('a')], closed: [item('b')] })
+    expect(f).toHaveBeenCalledTimes(1)
+  })
+  it('sin ruta (404) o con la red caída no se descarta nada', async () => {
+    expect(await splitStillPending(conn, [item('a')], () => undefined, (async () => new Response('', { status: 404 })) as never)).toEqual({
+      pending: [item('a')],
+      closed: []
+    })
+    expect(
+      await splitStillPending(conn, [item('a')], () => undefined, (async () => {
+        throw new Error('x')
+      }) as never)
+    ).toEqual({ pending: [item('a')], closed: [] })
   })
 })

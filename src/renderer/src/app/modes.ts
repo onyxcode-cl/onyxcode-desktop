@@ -11,7 +11,7 @@ import { galleryMode } from '../features/gallery'
 /** Registro de modos (orden = orden en el selector). Agregar un modo = una línea. */
 const ALL_MODES: ModeDefinition[] = [chatMode, codeMode, tasksMode, routinesMode, galleryMode]
 
-/** Los modos visibles en esta plataforma: sin Tareas en Windows (selector, paleta y atajos salen de aquí). */
+/** Selector, paleta y atajos comparten los modos habilitados por plataforma y capacidades. */
 export const MODES: ModeDefinition[] = ALL_MODES.filter((m) => modeAvailable(m.id, currentPlatform(), currentFlags()))
 
 /** Todos los modos por id (también los no disponibles, para que una búsqueda nunca devuelva `undefined`). */

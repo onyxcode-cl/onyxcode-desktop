@@ -4,7 +4,7 @@
  */
 import { formatForPrompt } from '@shared/memory-format'
 import type { LearnedMemoryBundle, LearnedMemoryProposal } from '@shared/ipc-tasks'
-import { cw, hasTasksBridge } from '../tasks/impl/bridge'
+import { cw, hasTasksBridge } from '../tasks/bridge'
 
 export interface PromptMemory {
   /** Memoria de usuario lista para el prompt (o `null` si no hay). */

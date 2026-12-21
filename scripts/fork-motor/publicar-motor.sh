@@ -7,31 +7,30 @@ cd "$(dirname "$0")/../.."
 TAG="${1:?falta la etiqueta}"
 DIR="${2:?falta la carpeta armada con armar-release.sh}"
 REPO="onyxcode-cl/lazunox-motor"
-[ -f "$DIR/release.json" ] || { echo "No está $DIR/release.json: corre antes armar-release.sh" >&2; exit 2; }
+DIR="$(cd -- "$DIR" && pwd -P)"
+node scripts/fork-motor/verificar-motor.mjs "$TAG" "$DIR"
 
 echo "Subiendo la release ${TAG} a ${REPO}..."
 gh release create "$TAG" --repo "$REPO" --target main --title "Motor de Lazunox ${TAG#v}" \
-  --notes "Base OpenCode 1.19.0 congelada, sin conexiones a servicios de OpenCode (ver LAZUNOX.md). Compilación repetible byte a byte. SHA-256 en SHA256SUMS. El binario de macOS lleva firma ad-hoc (la app lo vuelve a firmar)." \
+  --notes "Lazunox Motor (ver LAZUNOX.md). Compilación repetible byte a byte. SHA-256 en SHA256SUMS. El binario de macOS lleva firma ad-hoc (la app lo vuelve a firmar)." \
   "$DIR/lazunox-motor-darwin-arm64.zip" "$DIR/lazunox-motor-windows-x64.zip" "$DIR/lazunox-motor-linux-x64.tar.gz" \
   "$DIR/opencode-linux-x64.tar.gz" "$DIR/SHA256SUMS"
 
 echo "Comprobando lo publicado contra las huellas locales..."
 CHK="$(mktemp -d)"
 trap 'rm -rf "$CHK"' EXIT
-(cd "$CHK" && gh release download "$TAG" --repo "$REPO" >/dev/null && shasum -a 256 -c SHA256SUMS)
+gh release download "$TAG" --repo "$REPO" --dir "$CHK" >/dev/null
+cmp "$DIR/SHA256SUMS" "$CHK/SHA256SUMS"
+(cd "$CHK" && shasum -a 256 -c "$DIR/SHA256SUMS")
 
 echo "Apuntando pin.json a ${TAG}..."
-node --input-type=module - "$DIR/release.json" <<'JS'
-import { readFileSync, writeFileSync } from 'node:fs'
-const rel = JSON.parse(readFileSync(process.argv[2], 'utf8'))
-const pinPath = 'resources/opencode-bin/pin.json'
-const pin = JSON.parse(readFileSync(pinPath, 'utf8'))
-const base = `https://github.com/onyxcode-cl/lazunox-motor/releases/download/${rel.tag}`
-pin.version = rel.version
-pin.assets = Object.fromEntries(
-  Object.entries(rel.assets).map(([k, a]) => [k, { url: `${base}/${a.file}`, sha256: a.sha256, size: a.size }])
-)
-writeFileSync(pinPath, JSON.stringify(pin, null, 2) + '\n')
+node --input-type=module - "$TAG" "$DIR" <<'JS'
+import { writeFileSync } from 'node:fs'
+import { verifyMotor } from './scripts/fork-motor/verificar-motor.mjs'
+import { PIN_PATH } from './scripts/fetch-opencode.mjs'
+const [, , tag, dir] = process.argv
+const pin = await verifyMotor({ tag, dir })
+writeFileSync(PIN_PATH, JSON.stringify(pin, null, 2) + '\n')
 console.log('pin.json actualizado:', Object.keys(pin.assets).join(', '))
 JS
 rm -f resources/opencode-bin/bin/opencode resources/opencode-bin/bin/opencode.exe

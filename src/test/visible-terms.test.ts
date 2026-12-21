@@ -26,6 +26,7 @@ const RULES: Rule[] = [
   { id: 'artifact-en-comillas', re: / artifact/, inStrings: true },
   { id: 'Teach-mode', re: /Teach mode|Modo Teach/i },
   { id: 'computer-use', re: /computer use/i },
+  { id: 'marca-motor', re: /\bOpenCode\b/ },
   { id: 'Dispatch', re: /\bDispatch\b/ },
   { id: 'Claude|Anthropic', re: /Claude|Anthropic/ }
 ]
@@ -41,6 +42,12 @@ interface Exception {
 
 const EXCEPTIONS: Exception[] = [
   {
+    file: 'src/main/tasks/sandbox-profile.ts',
+    rule: 'marca-motor',
+    line: /;; …salvo la config de OpenCode de la app \(agentes\), solo lectura…/,
+    reason: 'Comentario interno del perfil Seatbelt protegido, sin texto en pantalla.'
+  },
+  {
     file: '*',
     rule: 'artifact-en-comillas',
     line: /-artifact|['"`]artifact['"`]/,
@@ -55,7 +62,7 @@ const EXCEPTIONS: Exception[] = [
   {
     file: 'src/shared/i18n/*/settings.ts',
     rule: 'Claude|Anthropic',
-    line: /no afiliado a OpenCode ni a Anthropic|not affiliated with OpenCode or Anthropic/,
+    line: /no afiliado a Anthropic ni a otros servicios de IA|not affiliated with Anthropic or other external providers/,
     reason: 'Aviso legal de Acerca de (es/en): debe nombrar a Anthropic para desvincularse.'
   },
   {
@@ -160,6 +167,12 @@ function scan(): string[] {
 }
 
 describe('guardia de términos visibles', () => {
+  it('la página del producto identifica el motor distribuido', () => {
+    const page = readFileSync(join(ROOT, 'site/lazunox/index.html'), 'utf8')
+    expect(page).toContain('Lazunox Motor')
+    expect(page).not.toMatch(/\bOpenCode\b/i)
+  })
+
   it('ningún texto visible nombra productos de terceros', () => {
     expect(scan().join('\n')).toBe('')
   })

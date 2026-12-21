@@ -248,3 +248,38 @@ describe('TranslateJobs', () => {
     expect(aviso.textContent).toContain('Entregar igual con avisos')
   })
 })
+
+it.each(['darwin', 'win32'])('un solo pendiente nunca aparece como terminado en %s', (platform) => {
+  Object.assign(window, { api: { platform, capsFlags: { tasksWin: false } } })
+  useTranslateJobs.setState({
+    jobs: [
+      {
+        id: 'pending',
+        preset,
+        state: {
+          kind: 'error',
+          reason: 'incomplete',
+          pending: {
+            apply: { jobId: 'aaaaaaaaaaaaaaaa', translations: {}, target: 'es', pages: 1, pagesWithoutText: [], failedSegments: 1 },
+            extraction: {
+              ok: true,
+              jobId: 'aaaaaaaaaaaaaaaa',
+              pages: 1,
+              pagesWithoutText: [],
+              segments: [{ id: 'd1-12', pagina: 1, texto: 'The policy covers damage to third parties.' }]
+            },
+            issues: { 'd1-12': 'This text came back untranslated.' },
+            glossary: {}
+          }
+        }
+      }
+    ]
+  })
+  m = mount(createElement(TranslateJobs))
+  expect(m.q('[data-state="done"]')).toBeNull()
+  expect(m.q('[role="alert"]')?.textContent).toContain('1 texto sin traducir')
+  expect(m.q('li')?.textContent).toContain('d1-12: The policy covers')
+  expect(button('Reintentar lo pendiente')).toBeDefined()
+  expect(button('Entregar igual')).toBeDefined()
+  expect(button('Guardar como…')).toBeUndefined()
+})

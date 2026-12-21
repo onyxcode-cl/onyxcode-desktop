@@ -259,6 +259,28 @@ describe('escribir a la sesión', () => {
     expect(r.engine.replies).toHaveLength(0)
   })
 
+  it('respeta la elección gratuita del modo incluso si la sesión anterior usaba otro modelo', async () => {
+    const model = { providerID: 'opencode', modelID: 'elegido-gratis', freeOnly: true as const }
+    const r = await ready({ modelFor: () => model })
+    seed(r)
+    r.svc.setAllowWrite(true)
+    await pick(r, 'Revisar el informe')
+    r.tg.sendUser({ chatId: OWNER, text: 'Sigue' })
+    await until(() => r.engine.prompts.length === 1)
+    expect(r.engine.prompts[0]!.input.model).toEqual(model)
+  })
+
+  it('si no puede comprobar el último turno evita sustituirlo por el modelo predeterminado', async () => {
+    const r = await ready()
+    seed(r)
+    r.svc.setAllowWrite(true)
+    await pick(r, 'Revisar el informe')
+    vi.spyOn(r.engine, 'messages').mockResolvedValue(null)
+    r.tg.sendUser({ chatId: OWNER, text: 'Sigue' })
+    await until(() => lastMsg(r)!.text.includes('No pude enviarlo'))
+    expect(r.engine.prompts).toHaveLength(0)
+  })
+
   it('en Code usa el agente de la sesión (build o plan), nunca otro', async () => {
     const r = await ready()
     seed(r)

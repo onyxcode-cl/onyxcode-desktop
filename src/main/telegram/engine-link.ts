@@ -11,8 +11,9 @@
  */
 import { noteWork } from '../code/work-registry'
 import { createOpencodeClient, type OpencodeClient } from '@opencode-ai/sdk/v2/client'
-import type { OpencodeConnection } from '@shared/types'
-import { CHAT_AGENT } from '@shared/types'
+import { CHAT_AGENT, type ModelRef, type OpencodeConnection } from '@shared/types'
+import { freeRequestParts, verifyFreeRequest } from '@shared/free-request'
+import { modelSelection } from '@shared/model-change'
 import {
   effectiveModeFor,
   endsWithModeBlock,
@@ -89,7 +90,7 @@ export interface EngineMessage {
   completed: boolean
   error: string
   agent: string | null
-  model: { providerID: string; modelID: string } | null
+  model: ModelRef | null
   parts: EnginePart[]
 }
 
@@ -127,7 +128,7 @@ export interface EngineLink {
     id: string,
     input: {
       agent: string
-      model?: { providerID: string; modelID: string }
+      model?: ModelRef
       text: string
       files: { mime: string; filename: string; url: string }[]
     }
@@ -317,6 +318,9 @@ export function toEngineMessage(raw: unknown): EngineMessage | null {
   const err = rec(info.error)
   const providerID = str(model?.providerID)
   const modelID = str(model?.modelID)
+  const parts = Array.isArray(o?.parts) ? o.parts : []
+  const choice: ModelRef | null = providerID && modelID ? { providerID, modelID } : null
+  if (choice && model?.freeOnly === true) choice.freeOnly = true
   return {
     id,
     role,
@@ -324,8 +328,13 @@ export function toEngineMessage(raw: unknown): EngineMessage | null {
     completed: typeof time?.completed === 'number',
     error: err ? describeEngineError(err) || str(err.name) || 'error' : '',
     agent: str(info.agent),
-    model: providerID && modelID ? { providerID, modelID } : null,
-    parts: Array.isArray(o?.parts) ? o.parts.map(toPart) : []
+    model: choice
+      ? modelSelection(
+          { model: choice },
+          parts.filter((p) => rec(p))
+        ).model
+      : null,
+    parts: parts.map(toPart)
   }
 }
 
@@ -512,16 +521,18 @@ export function createEngineLink(deps: EngineLinkDeps): EngineLink {
       let res: { error?: unknown; response?: { status?: number } }
       try {
         const client = await clientOf()
+        if (input.model?.freeOnly) await verifyFreeRequest(client, directory, input.model)
+        const parts = [
+          ...(input.text || input.files.length === 0 ? [{ type: 'text' as const, text: input.text }] : []),
+          ...input.files.map((f) => ({ type: 'file' as const, mime: f.mime, filename: f.filename, url: f.url }))
+        ]
         noteWork(directory)
         res = (await client.session.promptAsync({
           sessionID: id,
           directory,
           agent: input.agent,
           model: input.model ? { providerID: input.model.providerID, modelID: input.model.modelID } : undefined,
-          parts: [
-            ...(input.text || input.files.length === 0 ? [{ type: 'text' as const, text: input.text }] : []),
-            ...input.files.map((f) => ({ type: 'file' as const, mime: f.mime, filename: f.filename, url: f.url }))
-          ]
+          parts: freeRequestParts(input.model, parts)
         })) as typeof res
       } catch (err) {
         throw new EngineReplyError('failed', err instanceof Error ? err.message : 'error')

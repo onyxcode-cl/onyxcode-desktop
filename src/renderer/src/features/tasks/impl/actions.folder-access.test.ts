@@ -18,7 +18,7 @@ vi.mock('../../code/impl/client', async (orig) => ({
   ...(await orig<typeof import('../../code/impl/client')>()),
   nativeCode: () => native
 }))
-vi.mock('./bridge', async (orig) => ({ ...(await orig<typeof import('./bridge')>()), cw: cwMock }))
+vi.mock('../bridge', async (orig) => ({ ...(await orig<typeof import('../bridge')>()), cw: cwMock }))
 
 let A: typeof import('./actions')
 let C: typeof import('./store')

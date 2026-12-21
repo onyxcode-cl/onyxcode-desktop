@@ -1,7 +1,7 @@
 import { LayoutGrid } from 'lucide-react'
 import { MODE_LABELS } from '@shared/labels'
 import type { ModeDefinition } from '../../app/types'
-import { GalleryView } from './impl/GalleryView'
+import { GalleryView } from './views'
 
 /** «Lo que has creado»: galería de los archivos que la IA creó en Chat y en Overdrive (solo escritorio). */
 export const galleryMode: ModeDefinition = {

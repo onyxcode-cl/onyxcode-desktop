@@ -1,36 +1,23 @@
 import { useEffect, useState } from 'react'
 import { Keyboard, RotateCcw, X, Zap } from 'lucide-react'
 import { t as tr } from '@shared/i18n'
+import { normalizeBinding } from '@shared/keybindings'
+import { displayParts, kbPlatform } from '../../../keybindings/bindings'
+import { suspendKeybindings } from '../../../keybindings/dispatch'
 import { defaultQuickEntryShortcut } from '@shared/ipc-extras'
 import { Button } from '../../../components/Button'
 import { useT } from '../../../lib/i18n'
-import { currentPlatform } from '../../../lib/platform'
+import { currentPlatform, isMacPlatform } from '../../../lib/platform'
 import { getExtras, useExtrasPrefs } from './extras'
 import { KeybindingsList } from './KeybindingsList'
 import { Card, ErrorText, Row, SectionHeader, SubTitle } from './ui'
 
-const isMac = navigator.userAgent.includes('Mac')
-
-const MOD_SYMBOL: Record<string, string> = isMac
-  ? { Command: '⌘', CommandOrControl: '⌘', Control: '⌃', Alt: '⌥', Option: '⌥', Shift: '⇧', Super: '⌘' }
-  : { Command: 'Win', CommandOrControl: 'Ctrl', Control: 'Ctrl', Alt: 'Alt', Option: 'Alt', Shift: 'Shift', Super: 'Win' }
-
-const KEY_LABEL: Record<string, () => string> = {
-  Space: () => tr('settings.shortcuts.space'),
-  Return: () => '↩',
-  Up: () => '↑',
-  Down: () => '↓',
-  Left: () => '←',
-  Right: () => '→',
-  Backspace: () => '⌫',
-  Delete: () => '⌦',
-  Tab: () => '⇥'
-}
-
-/** Convierte un acelerador de Electron a teclas legibles. */
+/** Usa las mismas teclas visibles que la barra lateral y conserva aceleradores heredados. */
 export function acceleratorParts(acc: string): string[] {
   if (!acc) return []
-  return acc.split('+').map((p) => MOD_SYMBOL[p] ?? KEY_LABEL[p]?.() ?? p)
+  const binding = normalizeBinding(acc, kbPlatform())
+  if (binding) return displayParts(binding)
+  return acc.split('+').map((key) => (key === 'Super' ? 'Win' : key))
 }
 
 /** KeyboardEvent → acelerador de Electron (usa `code` para ignorar caracteres de Option). */
@@ -38,7 +25,7 @@ function toAccelerator(e: KeyboardEvent): string | null {
   const key = codeToKey(e.code)
   if (!key) return null
   const mods: string[] = []
-  if (e.metaKey) mods.push(isMac ? 'Command' : 'Super')
+  if (e.metaKey) mods.push(isMacPlatform() ? 'Command' : 'Super')
   if (e.ctrlKey) mods.push('Control')
   if (e.altKey) mods.push('Alt')
   if (e.shiftKey) mods.push('Shift')
@@ -103,89 +90,107 @@ export function Keys({ accelerator }: { accelerator: string }): React.JSX.Elemen
 export function ShortcutsSection(): React.JSX.Element {
   const t = useT()
   const { prefs, shortcutError, update, error } = useExtrasPrefs()
-  const [recording, setRecording] = useState(false)
+  const [target, setRecording] = useState<string | null>(null)
+  const recording = target === 'quickEntryShortcut'
+  const fallback = defaultQuickEntryShortcut(currentPlatform())
   const [hint, setHint] = useState<string | null>(null)
 
   useEffect(() => {
     if (!recording) return
+    const release = suspendKeybindings()
     const extras = getExtras()
     void extras?.invoke('extras:suspendShortcut', { suspended: true })
     const onKey = (e: KeyboardEvent): void => {
       e.preventDefault()
       e.stopPropagation()
       if (e.key === 'Escape' && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
-        setRecording(false)
+        setRecording(null)
         setHint(null)
         return
       }
       if (['Meta', 'Control', 'Alt', 'Shift'].includes(e.key)) return
       const acc = toAccelerator(e)
       if (!acc) {
-        setHint(t('settings.shortcuts.needModifier'))
+        setHint(tr('settings.shortcuts.needModifier'))
         return
       }
-      setRecording(false)
+      setRecording(null)
       setHint(null)
       void update({ quickEntryShortcut: acc })
     }
     window.addEventListener('keydown', onKey, true)
     return () => {
       window.removeEventListener('keydown', onKey, true)
+      release()
       void extras?.invoke('extras:suspendShortcut', { suspended: false })
     }
-  }, [recording, update, t])
+  }, [recording, update])
 
   return (
     <div>
       <SectionHeader title={t('settings.shortcuts.title')} description={t('settings.shortcuts.subtitle')} />
-      <Card>
-        <Row
-          label={
-            <span className="flex items-center gap-2">
-              <Zap size={15} /> Quick Entry
-            </span>
-          }
-          description={t('settings.shortcuts.quick.description')}
-        >
-          <div className="flex items-center gap-2">
-            {recording ? (
-              <span className="rounded-lg border border-accent bg-accent-soft px-3 py-1 text-xs text-accent">
-                {t('settings.shortcuts.recording')}
+      <section aria-label="Quick Entry" className="mb-3">
+        <Card>
+          <Row
+            label={
+              <span className="flex items-center gap-2">
+                <Zap size={15} /> Quick Entry
               </span>
-            ) : (
-              <Keys accelerator={prefs.quickEntryShortcut} />
-            )}
-            <Button onClick={() => setRecording((r) => !r)}>
-              <Keyboard size={14} /> {recording ? t('settings.shortcuts.cancel') : t('settings.shortcuts.change')}
-            </Button>
+            }
+            layout="stack-narrow"
+            description={t('settings.shortcuts.quick.description')}
+          >
+            <div className="flex items-center gap-2">
+              {recording ? (
+                <span className="rounded-lg border border-accent bg-accent-soft px-3 py-1 text-xs text-accent">
+                  {t('settings.shortcuts.recording')}
+                </span>
+              ) : (
+                <Keys accelerator={prefs.quickEntryShortcut} />
+              )}
+              <Button
+                disabled={!!target && !recording}
+                onClick={() => {
+                  setRecording(recording ? null : 'quickEntryShortcut')
+                  setHint(null)
+                }}
+              >
+                <Keyboard size={14} /> {recording ? t('settings.shortcuts.cancel') : t('settings.shortcuts.change')}
+              </Button>
+            </div>
+          </Row>
+          <Row layout="stack-narrow" label={t('settings.shortcuts.actions')}>
+            <div className="flex gap-1">
+              <Button variant="ghost" disabled={!!target} onClick={() => void getExtras()?.invoke('extras:quickToggle')}>
+                {t('settings.shortcuts.try')}
+              </Button>
+              <Button
+                variant="ghost"
+                disabled={!!target || prefs.quickEntryShortcut === fallback}
+                onClick={() => void update({ quickEntryShortcut: fallback })}
+              >
+                <RotateCcw size={14} /> {t('settings.shortcuts.reset')}
+              </Button>
+              <Button
+                variant="ghost"
+                disabled={!!target || !prefs.quickEntryShortcut}
+                onClick={() => void update({ quickEntryShortcut: '' })}
+              >
+                <X size={14} /> {t('settings.shortcuts.disable')}
+              </Button>
+            </div>
+          </Row>
+        </Card>
+        {recording && hint && <p className="mt-2 text-xs text-muted">{hint}</p>}
+        {shortcutError && (
+          <div className="mt-3">
+            <ErrorText>{shortcutError}</ErrorText>
           </div>
-        </Row>
-        <Row label={t('settings.shortcuts.actions')}>
-          <div className="flex gap-1">
-            <Button variant="ghost" onClick={() => void getExtras()?.invoke('extras:quickToggle')}>
-              {t('settings.shortcuts.try')}
-            </Button>
-            <Button
-              variant="ghost"
-              disabled={prefs.quickEntryShortcut === defaultQuickEntryShortcut(currentPlatform())}
-              onClick={() => void update({ quickEntryShortcut: defaultQuickEntryShortcut(currentPlatform()) })}
-            >
-              <RotateCcw size={14} /> {t('settings.shortcuts.reset')}
-            </Button>
-            <Button variant="ghost" disabled={!prefs.quickEntryShortcut} onClick={() => void update({ quickEntryShortcut: '' })}>
-              <X size={14} /> {t('settings.shortcuts.disable')}
-            </Button>
-          </div>
-        </Row>
-      </Card>
-      {hint && <p className="mt-2 text-xs text-muted">{hint}</p>}
-      {(shortcutError || error) && (
-        <div className="mt-3">
-          <ErrorText>{shortcutError ?? error}</ErrorText>
-        </div>
-      )}
+        )}
+      </section>
+      {error && <ErrorText>{error}</ErrorText>}
 
-      <KeybindingsList />
+      <KeybindingsList recording={recording ? null : target} setRecording={setRecording} disabled={recording} />
 
       <SubTitle>{t('settings.shortcuts.inQuick')}</SubTitle>
       <Card>

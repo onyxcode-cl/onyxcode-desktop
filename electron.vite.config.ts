@@ -1,5 +1,6 @@
 import { resolve } from 'node:path'
 import { defineConfig } from 'electron-vite'
+import { engineSdkMessage } from './build/engine-sdk'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 
@@ -7,6 +8,7 @@ const shared = resolve(__dirname, 'src/shared')
 
 export default defineConfig({
   main: {
+    plugins: [engineSdkMessage()],
     resolve: { alias: { '@shared': shared } },
     // `true` solo en el build de prueba del actualizador (docs/DISTRIBUCION.md §11); nunca en uno normal.
     define: { __LAZUNOX_TEST_BUILD__: JSON.stringify(process.env.LAZUNOX_TEST_BUILD === '1') },
@@ -48,7 +50,7 @@ export default defineConfig({
         '@shared': shared
       }
     },
-    plugins: [react(), tailwindcss()],
+    plugins: [engineSdkMessage(), react(), tailwindcss()],
     build: {
       // electron-vite no minifica el renderer por defecto.
       minify: 'esbuild',

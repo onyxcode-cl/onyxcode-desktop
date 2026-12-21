@@ -1,13 +1,12 @@
 /**
- * Indicador de revisión de calidad en la tarjeta de un Word/Excel/PowerPoint entregado: «Revisado ✔», «N avisos ✘» o «Sin revisar», con la
- * lista ✔/✘ al desplegarlo. La revisión se pide al main sobre el archivo tal como está (clave ruta+fecha+tamaño): si cambió, se vuelve a
- * revisar y mientras llega o si no se pudo, dice «Sin revisar»; nunca muestra un ✔ de una versión anterior.
+ * Revisión estructural de un Word/Excel/PowerPoint entregado. La lista automática no acredita una revisión visual.
+ * Cada versión (ruta+fecha+tamaño) se revisa por separado para no mostrar un resultado anterior mientras llega el nuevo.
  */
 import { useEffect, useState } from 'react'
 import { AlertTriangle, CheckCircle2, ChevronDown, CircleDashed } from 'lucide-react'
 import type { TasksFileReview } from '@shared/ipc-tasks'
 import { useT } from '../../../lib/i18n'
-import { cw } from './bridge'
+import { cw } from '../bridge'
 import { baseName } from './util'
 
 const REVIEWABLE = /\.(docx|xlsx|pptx)$/i
@@ -26,7 +25,7 @@ function load(f: { path: string; mtime: number; size: number }): Promise<TasksFi
     p = cw('tasks:reviewFile', { path: f.path })
       .catch((): TasksFileReview => ({ status: 'unavailable', items: [] }))
       .then((r) => {
-        cache.set(key, r)
+        if (r.status !== 'unavailable') cache.set(key, r)
         if (cache.size > 200) cache.delete(cache.keys().next().value as string)
         inflight.delete(key)
         return r
@@ -59,7 +58,13 @@ export function FileReview({ file }: { file: { path: string; mtime: number; size
   if (!canReview(file.path)) return null
   const bad = review ? review.items.filter((i) => !i.ok && !i.note).length : 0
   const status = !review || review.status === 'unavailable' ? 'none' : review.status === 'ok' ? 'ok' : 'issues'
-  const label = status === 'ok' ? t('tasks.review.ok') : status === 'issues' ? t('tasks.review.issues', { n: bad }) : t('tasks.review.none')
+  const label = !review
+    ? t('tasks.review.pending')
+    : status === 'ok'
+      ? t('tasks.review.ok')
+      : status === 'issues'
+        ? t('tasks.review.issues', { count: bad })
+        : t('tasks.review.none')
   const Icon = status === 'ok' ? CheckCircle2 : status === 'issues' ? AlertTriangle : CircleDashed
   const tone = status === 'ok' ? 'text-success' : status === 'issues' ? 'text-warning' : 'text-muted'
   const detail = status === 'none' ? [] : (review?.items ?? [])
@@ -71,6 +76,7 @@ export function FileReview({ file }: { file: { path: string; mtime: number; size
         data-testid="file-review"
         data-status={status}
         aria-expanded={open}
+        aria-busy={!review}
         title={`${full}. ${t('tasks.review.hint')}`}
         aria-label={full}
         onClick={() => setOpen((v) => !v)}
@@ -85,7 +91,7 @@ export function FileReview({ file }: { file: { path: string; mtime: number; size
           aria-label={t('tasks.review.title', { name: baseName(file.path) })}
           className="ml-7 mt-0.5 grid basis-full max-w-md gap-0.5 rounded-ctl bg-elevated p-2 text-meta ring-1 ring-inset ring-border"
         >
-          {detail.length === 0 && <li className="text-muted">{t('tasks.review.unavailable')}</li>}
+          <li className="text-muted">{t(review?.status === 'unavailable' ? 'tasks.review.unavailable' : 'tasks.review.hint')}</li>
           {detail.map((i, n) => (
             <li key={n} className="flex gap-1.5">
               <span aria-hidden className={i.note ? 'text-muted' : i.ok ? 'text-success' : 'text-warning'}>

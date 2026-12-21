@@ -26,7 +26,7 @@ vi.mock('./store', () => {
   })
   return { useCode: Object.assign((sel: (s: Record<string, unknown>) => unknown) => sel(state()), { getState: state }) }
 })
-vi.mock('../../settings/impl/extras', () => ({ resolveModelForMode: () => ({ providerID: 'p', modelID: 'm' }) }))
+vi.mock('../../settings/preferences', () => ({ resolveModelForMode: () => ({ providerID: 'p', modelID: 'm' }) }))
 
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -139,6 +139,7 @@ describe('GoalDialog', () => {
     expect(dlg.getAttribute('aria-labelledby')).toBeTruthy()
     expect(dlg.textContent).toContain('No empieza solo')
     expect(dlg.textContent).toContain('pide permiso como cualquier otra orden')
+    expect(dlg.textContent).toContain('Evita incluir claves')
     const create = button('Fijar objetivo')!
     expect(create.disabled).toBe(true) // sin condición
     await type(host.querySelector('textarea')!, '  Las pruebas pasan  ')

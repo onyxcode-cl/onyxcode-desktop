@@ -1,8 +1,8 @@
 /**
  * Último paso del primer uso: «Conecta tu IA», modelo, modos y cierre «Todo listo» son pantallas del mismo paso global.
  * Va sobre fondo opaco; solo con un motor propio o sin motor se añade su configuración al principio. Los permisos de macOS ya no se piden aquí: se piden al usar «Control total».
- * «Conecta tu IA» ofrece primero lo gratuito (los modelos gratuitos de OpenCode, sin cuenta ni clave), luego OpenCode Go (con suscripción)
- * y cualquier otro servicio del catálogo de OpenCode (clave u OAuth). Nada de pago se destaca como recomendado.
+ * «Conecta tu IA» ofrece primero lo gratuito (los modelos gratuitos de Zen, sin cuenta ni clave), luego Go (con suscripción)
+ * y cualquier otro servicio del catálogo de proveedores (clave u OAuth). Nada de pago se destaca como recomendado.
  * El último paso ofrece «Probar con un ejemplo» a la vista.
  * Solo aparece si `settings.onboarded !== true` y falta el binario o ningún proveedor está
  * configurado (`decideOnboarding`); si todo ya funciona, marca `onboarded` sin mostrar nada.
@@ -26,7 +26,9 @@ import {
 import { firstFreeModel } from '@shared/ai-availability'
 import { DISPLAY_NAME } from '@shared/brand'
 import { MODE_LABELS } from '@shared/labels'
+import { sameModel } from '@shared/model-change'
 import type { MsgKey } from '@shared/i18n'
+import { GO_LABEL } from '../../lib/provider-label'
 import { openCodeInstallCommand, type OpencodeAction } from '@shared/opencode-links'
 import type { ModeId, OpencodeInfo } from '@shared/types'
 import { Button } from '../../components/Button'
@@ -61,7 +63,7 @@ import {
 } from './steps'
 
 const GO_PROVIDER = 'opencode-go'
-const GO_FORM_PROVIDERS = [{ id: GO_PROVIDER, name: 'OpenCode Go', env: [] as string[] }]
+const GO_FORM_PROVIDERS = [{ id: GO_PROVIDER, name: GO_LABEL, env: [] as string[] }]
 
 /** Puerta del asistente: no monta nada hasta que los ajustes cargaron y `onboarded` es false. */
 export function OnboardingGate({ total }: { total: number }): React.JSX.Element | null {
@@ -81,6 +83,11 @@ function OnboardingHost({ total }: { total: number }): React.JSX.Element | null 
   /** Paso actual; `null` = todavía no se decidió mostrar el asistente. Una vez mostrado, no se oculta solo. */
   const [step, setStep] = useState<OnboardingStep | null>(null)
   const completed = useRef(false)
+  const [waitExpired, setWaitExpired] = useState(false)
+  useEffect(() => {
+    const timer = setTimeout(() => setWaitExpired(true), 1000)
+    return () => clearTimeout(timer)
+  }, [])
   /** ¿Lleva el paso del motor? Se decide al mostrar el asistente y no cambia a mitad del recorrido (el contador de pasos sería inestable). */
   const [withEngine, setWithEngine] = useState(true)
 
@@ -117,7 +124,8 @@ function OnboardingHost({ total }: { total: number }): React.JSX.Element | null 
     binary: info === null ? 'unknown' : info.found ? 'found' : 'missing',
     source: info?.source ?? null,
     server: serverStatus.state,
-    connected
+    connected,
+    waitExpired
   })
 
   useEffect(() => {
@@ -229,7 +237,7 @@ function runAction(action: OpencodeAction): Promise<void> {
   return call('app:opencodeAction', { action })
 }
 
-// ───────────── Paso 1: OpenCode ─────────────
+// ───────────── Paso 1: Motor ─────────────
 
 function StepOpencode({
   info,
@@ -333,7 +341,7 @@ function StepOpencode({
 
   return (
     <div className="space-y-4">
-      <Lead>{t(info?.found ? 'wizard.opencode.leadFound' : 'wizard.opencode.leadMissing', { app: DISPLAY_NAME })}</Lead>
+      {info && <Lead>{t(info.found ? 'wizard.opencode.leadFound' : 'wizard.opencode.leadMissing', { app: DISPLAY_NAME })}</Lead>}
 
       {info === null ? (
         <p className="flex items-center gap-2 text-sm text-muted">
@@ -353,21 +361,35 @@ function StepOpencode({
           )}
           {!ready && !failure && (
             <p className="mt-2 flex items-center gap-2 text-xs text-muted">
-              <Loader2 size={12} className="animate-spin" /> {t('wizard.opencode.starting')}
+              <Loader2 size={12} className="animate-spin" /> {t('wizard.opencode.externalStarting')}
             </p>
           )}
-          {ready && <p className="mt-2 text-xs text-success">{t('wizard.opencode.running')}</p>}
+          {ready && <p className="mt-2 text-xs text-success">{t('wizard.opencode.externalRunning')}</p>}
         </div>
       ) : (
         <div className="rounded-xl border border-border bg-bg px-3.5 py-3 text-sm">
           <p className="font-medium">{t('wizard.opencode.notFound')}</p>
+        </div>
+      )}
+
+      {info && (
+        <details className="rounded-xl border border-border bg-bg px-3.5 py-3 text-sm">
+          <summary className="cursor-pointer font-medium">{t('wizard.opencode.externalInstall')}</summary>
           <p className="mt-1 text-xs text-muted">{t('wizard.opencode.installHint', { app: DISPLAY_NAME })}</p>
           <code className="mt-2 block rounded-lg bg-hover px-2.5 py-1.5 font-mono text-xs break-all">
             {openCodeInstallCommand(currentPlatform())}
           </code>
-        </div>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <Button size="sm" onClick={() => void copy()}>
+              {copied ? <Check size={13} /> : <ClipboardCopy size={13} />}{' '}
+              {copied ? t('wizard.opencode.copied') : t('wizard.opencode.copyInstall')}
+            </Button>
+            <Button size="sm" onClick={() => void runAction('openDocs')}>
+              <ExternalLink size={13} /> {t('wizard.opencode.openDocs')}
+            </Button>
+          </div>
+        </details>
       )}
-
       {failure && (
         <div role="alert" className="rounded-lg border border-danger/30 bg-danger/5 px-3 py-2 text-xs whitespace-pre-wrap text-danger">
           {failure}
@@ -380,13 +402,6 @@ function StepOpencode({
       )}
 
       <div className="flex flex-wrap gap-2">
-        <Button size="sm" onClick={() => void copy()}>
-          {copied ? <Check size={13} /> : <ClipboardCopy size={13} />}{' '}
-          {copied ? t('wizard.opencode.copied') : t('wizard.opencode.copyInstall')}
-        </Button>
-        <Button size="sm" onClick={() => void runAction('openDocs')}>
-          <ExternalLink size={13} /> {t('wizard.opencode.openDocs')}
-        </Button>
         <Button size="sm" disabled={busy} onClick={() => void pick()}>
           <FolderSearch size={13} /> {t('wizard.opencode.pickBinary')}
         </Button>
@@ -419,7 +434,7 @@ function StepAuth({
   const defaultModel = useSettings((s) => s.settings.defaultModel)
   const updateSettings = useSettings((s) => s.update)
   const freeModel = providersLoaded ? firstFreeModel(providers) : null
-  const freeChosen = freeModel !== null && defaultModel.providerID === freeModel.providerID && defaultModel.modelID === freeModel.modelID
+  const freeChosen = defaultModel.freeOnly === true && sameModel(defaultModel, freeModel)
   /** Tarjeta que originó la última acción, para mostrar el error bajo ella. */
   const [origin, setOrigin] = useState<'go' | 'other'>('go')
   /** «Otras formas de conectar» va plegado; se abre solo si ya hay algo conectado por esa vía. */
@@ -496,7 +511,7 @@ function StepAuth({
           <Button
             variant="primary"
             disabled={!freeModel || freeChosen}
-            onClick={() => freeModel && void updateSettings({ defaultModel: freeModel })}
+            onClick={() => freeModel && void updateSettings({ defaultModel: { ...freeModel, freeOnly: true } })}
           >
             {t('wizard.auth.freeUse')}
           </Button>
@@ -518,7 +533,7 @@ function StepAuth({
           <section aria-labelledby="onb-go" className="rounded-card border-0 bg-elevated p-4 shadow-raised">
             <div className="flex items-center gap-2">
               <h3 id="onb-go" className="text-sm font-semibold">
-                OpenCode Go
+                {GO_LABEL}
               </h3>
               <Badge>{t('wizard.auth.paid')}</Badge>
               {goConnected && (

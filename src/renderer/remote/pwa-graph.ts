@@ -1,5 +1,5 @@
 /**
- * Ayuda de pruebas (no se incluye en ninguna build): recorre el grafo de importaciones ESTÁTICAS que ve la PWA completa desde
+ * Recorre el grafo de importaciones ESTÁTICAS que ve la PWA completa desde
  * `main.tsx`, aplicando los SWAPS como hace `pwa/vite.full.config.ts`, y extrae las claves de i18n que ese código puede pedir.
  * Los `import()` no se siguen (son los trozos perezosos); se devuelven aparte para recorrerlos por separado.
  */
@@ -23,8 +23,8 @@ export function rel(file: string): string {
   return relative(REPO, file).split(sep).join('/')
 }
 
-function target(importer: string, spec: string): string | null {
-  const swapped = SWAPS[rel(importer)]?.[spec]
+function target(importer: string, spec: string, swaps: typeof SWAPS): string | null {
+  const swapped = swaps[rel(importer)]?.[spec]
   if (swapped) return resolve(REMOTE, swapped)
   if (spec.startsWith('@renderer/')) return resolveFile(resolve(REPO, 'src/renderer/src', spec.slice(10)))
   if (spec.startsWith('@shared/')) return resolveFile(resolve(REPO, 'src/shared', spec.slice(8)))
@@ -41,8 +41,8 @@ export interface Graph {
   dynamic: Set<string>
 }
 
-/** Cierre de importaciones estáticas desde `entries` (rutas absolutas). */
-export function walk(entries: string[]): Graph {
+/** Cierre de importaciones estáticas desde `entries` (rutas absolutas). Pasar `{}` para recorrer el escritorio sin sustituciones. */
+export function walk(entries: string[], swaps = SWAPS): Graph {
   const files = new Set<string>()
   const dynamic = new Set<string>()
   const queue = [...entries]
@@ -53,12 +53,12 @@ export function walk(entries: string[]): Graph {
     const src = readFileSync(f, 'utf8')
     for (const re of [STATIC_RE, MULTI_RE]) {
       for (const m of src.matchAll(re)) {
-        const t = target(f, m[1])
+        const t = target(f, m[1], swaps)
         if (t && !files.has(t)) queue.push(t)
       }
     }
     for (const m of src.matchAll(DYN_RE)) {
-      const t = target(f, m[1])
+      const t = target(f, m[1], swaps)
       if (t) dynamic.add(t)
     }
   }
@@ -80,4 +80,18 @@ export function keysIn(src: string, all: ReadonlySet<string>): Set<string> {
   for (const m of src.matchAll(/['"]([a-z][A-Za-z0-9.-]*\.)['"]\s*\+/g)) prefixes.add(m[1])
   for (const p of prefixes) for (const k of all) if (k.startsWith(p)) out.add(k)
   return out
+}
+
+/** Archivos fuente que Tailwind necesita para la PWA, incluyendo todas las pantallas que se abren después del arranque. */
+export function rendererSources(): Set<string> {
+  const sources = new Set<string>()
+  const entries = ['boot.tsx', 'main.tsx'].map((file) => resolve(REMOTE, file))
+  while (entries.length) {
+    const root = entries.pop()!
+    if (sources.has(root)) continue
+    const graph = walk([root])
+    for (const file of graph.files) sources.add(file)
+    for (const file of graph.dynamic) entries.push(file)
+  }
+  return sources
 }

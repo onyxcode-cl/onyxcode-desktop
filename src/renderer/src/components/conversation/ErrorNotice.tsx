@@ -1,3 +1,4 @@
+import { providerLabel } from '../../lib/provider-label'
 import { useMemo, useState } from 'react'
 import { AlertCircle } from 'lucide-react'
 import { friendlyError } from '@shared/ai-errors'
@@ -30,7 +31,7 @@ export function ErrorNotice({
   const providers = useProviders((s) => s.providers)
   const f = useMemo(() => {
     const providerNames: Record<string, string> = {}
-    for (const p of providers) providerNames[p.id] = p.name
+    for (const p of providers) providerNames[p.id] = providerLabel(p.id, p.name)
     return friendlyError(error, { providerNames })
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `lang` fuerza el recálculo al cambiar de idioma
   }, [error, providers, lang])

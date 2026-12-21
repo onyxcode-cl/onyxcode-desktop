@@ -34,6 +34,12 @@ describe('withModeModel', () => {
   it('compatibilidad: sin overrides previos (solo defaultModel) todo sigue igual', () => {
     expect(pickModeModel({}, 'tasks', DEF)).toBe(DEF)
   })
+  it('conserva el uso gratuito del modo hasta que se elige un modelo manualmente', () => {
+    const choice = { providerID: 'opencode', modelID: 'modelo' }
+    const next = withModeModel({}, 'code', { ...choice, freeOnly: true })
+    expect(pickModeModel(next, 'code', DEF)).toEqual({ ...choice, freeOnly: true })
+    expect(withModeModel(next, 'code', choice)).toEqual({ code: choice })
+  })
 })
 
 describe('adoptFreeModel', () => {
@@ -42,6 +48,8 @@ describe('adoptFreeModel', () => {
     const update = vi.fn(() => Promise.resolve())
     useExtrasPrefs.setState({ prefs: { ...useExtrasPrefs.getState().prefs, modelsByMode: { code: CLAUDE } }, update } as never)
     adoptFreeModel(FREE)
-    expect(update).toHaveBeenCalledWith({ modelsByMode: { code: CLAUDE, chat: FREE, tasks: FREE } })
+    const protectedChoice = { ...FREE, freeOnly: true }
+    expect(update).toHaveBeenCalledWith({ modelsByMode: { code: CLAUDE, chat: protectedChoice, tasks: protectedChoice } })
+    expect(FREE.freeOnly).toBeUndefined()
   })
 })

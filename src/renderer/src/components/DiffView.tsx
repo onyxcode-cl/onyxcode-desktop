@@ -1,3 +1,4 @@
+import './code-highlighting.css'
 import { memo, useEffect, useMemo, useState } from 'react'
 import { createTwoFilesPatch } from 'diff'
 import hljs from 'highlight.js/lib/common'

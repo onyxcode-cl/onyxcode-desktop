@@ -93,12 +93,14 @@ test('windows.yml: YAML válido, solo lectura, sin secretos, sin publicar y con 
   assert.ok(!/secrets\./.test(c), 'sin secretos')
   assert.ok(!/write/.test(c.replace(/cancel-in-progress/g, '')), 'sin permisos de escritura')
   assert.ok(!/environment:|gh release|--publish|CSC_LINK|WIN_CSC|UPDATE_PRIVATE|update\.pem|sign-update/i.test(c), 'no publica ni firma')
-  assert.ok(!/test:e2e|test:smoke|npm run verify\b/.test(c), 'sin E2E de Electron en el runner')
+  // verify arranca Electron. verify:release solo comprueba la identidad, la clave pública y el pin.
+  assert.ok(!/test:e2e|test:smoke|npm run verify\b(?!:release(?:\s|$))/.test(c), 'sin E2E de Electron en el runner')
   const order = [
     'npm ci',
     'npm run typecheck',
     'vitest run --maxWorkers=2',
     'npm run build',
+    'npm run verify:release',
     'npm run package:win',
     'pack-check.ps1',
     'tar-check.mjs',

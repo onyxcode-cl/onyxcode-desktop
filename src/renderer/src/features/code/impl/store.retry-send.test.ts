@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { makeSession, resetEventIds, sessionCreated, statusBusy, statusIdle } from '../../../../../test/fixtures/events'
 
 vi.mock('../../../lib/notify', () => ({ sendNotification: vi.fn(), setAttentionCount: vi.fn() }))
@@ -46,6 +46,76 @@ beforeEach(async () => {
   })
   code.setState({ directory: D, activeSessionID: 's1' })
   state().applyEvent(sessionCreated(makeSession('s1', D)).event, D)
+})
+
+describe('Código: envío durante la compactación', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  async function paused() {
+    const compact = await import('../../../lib/compactacion')
+    const done = Promise.withResolvers<Response>()
+    const response = (estado: string) => new Response(JSON.stringify({ estado, messageID: 'm1' }))
+    const request = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(response('pausada')).mockReturnValue(done.promise)
+    const conn = { baseUrl: 'http://test.invalid', authorization: 'local' }
+    compact.eventoCompactacion(conn, D, {
+      type: 'message.part.updated',
+      properties: { part: { type: 'compaction', sessionID: 's1', messageID: 'm1' } }
+    })
+    await vi.waitFor(() => expect(compact.faseCompactacion('s1')).toBe('pausada'))
+    return { request, finish: () => done.resolve(response('finalizada')) }
+  }
+
+  it.each(['antes', 'después'])('respeta FIFO y no duplica el envío si idle llega %s de la confirmación', async (order) => {
+    status('busy')
+    await state().submit('primero', [], [IMG])
+    const { request, finish } = await paused()
+    status('retry')
+    expect(request).toHaveBeenCalledTimes(1)
+    const sending = state().submit('segundo')
+    expect(await state().sendNow('tercero')).toBe(false)
+    expect(request).toHaveBeenCalledTimes(2)
+    expect(JSON.parse(String(request.mock.calls[1][1]?.body))).toEqual({ accion: 'enviar', messageID: 'm1' })
+    if (order === 'antes') status('idle')
+    expect(abort).not.toHaveBeenCalled()
+    expect(prompt).not.toHaveBeenCalled()
+    expect(queued()).toEqual(['primero'])
+    finish()
+    expect(await sending).toBe(true)
+    if (order === 'después') {
+      status('idle')
+      state().applyEvent({ id: 'compact-idle', type: 'session.idle', properties: { sessionID: 's1' } } as never, D)
+      expect(state().runState.s1).toBe('busy')
+    }
+    expect(sent()).toEqual(['primero'])
+    expect(prompt.mock.calls[0][0].parts[1]).toMatchObject({ url: IMG.url })
+    expect(queued()).toEqual(['segundo'])
+    status('busy')
+    status('idle')
+    await vi.waitFor(() => expect(sent()).toEqual(['primero', 'segundo']))
+    expect(queued()).toEqual([])
+  })
+
+  it('al cambiar de conversación durante la reanudación no envía el borrador', async () => {
+    const { finish } = await paused()
+    const sending = state().send('solo en s1')
+    code.setState({ activeSessionID: 's2' })
+    finish()
+    expect(await sending).toBe(false)
+    expect(prompt).not.toHaveBeenCalled()
+    expect(abort).not.toHaveBeenCalled()
+  })
+
+  it('la compactación activa conserva el borrador incluso al forzar el envío en retry', async () => {
+    const { iniciarCompactacion } = await import('../../../lib/compactacion')
+    const finish = iniciarCompactacion('s1')
+    status('retry')
+    expect(await state().submit('texto')).toBe(false)
+    expect(await state().sendNow('texto')).toBe(false)
+    expect(queued()).toEqual([])
+    expect(prompt).not.toHaveBeenCalled()
+    expect(abort).not.toHaveBeenCalled()
+    finish()
+  })
 })
 
 describe('Código: envío normal durante retry', () => {

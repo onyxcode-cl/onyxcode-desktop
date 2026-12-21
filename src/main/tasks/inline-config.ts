@@ -57,7 +57,8 @@ export interface InlineConfigInput {
    */
   toSandbox?: (hostPath: string) => string
   /**
-   * «Modelo de respaldo» de los ajustes (`Settings.modelFallback`), igual que en el motor principal. Ausente o sin modelos = no se escribe nada.
+   * «Modelo de respaldo» de los ajustes (`Settings.modelFallback`), igual que en el motor principal. Ausente = encendido en automático;
+   * `enabled: false` = no se escribe nada.
    * En el sandbox solo quedan los modelos que se pueden alcanzar desde ahí: los gratuitos del servicio propio (`opencode`) y los servicios de
    * la tabla fija con clave guardada (`credentialProviderIds`); los demás se omiten sin romper nada.
    */
@@ -94,17 +95,22 @@ function projectTextBlock(i: InlineConfigInput, instr: string[]): Record<string,
   }
 }
 
-/** Bloque `respaldo` de Tareas, o `{}` si no hay nada que escribir. */
+/**
+ * Bloque `respaldo` de Tareas, o `{}` si no hay nada que escribir. Sin lista propia va el modo automático (el motor elige del MISMO servicio
+ * que el modelo de la tarea, que ya es alcanzable desde el sandbox). Con lista propia, solo los alcanzables; si no queda ninguno, nada.
+ */
 function fallbackBlock(i: InlineConfigInput): Record<string, unknown> {
+  if (i.modelFallback === undefined) return {}
   const n = normalizeModelFallback(i.modelFallback)
+  if (!n.enabled) return {}
+  if (!n.models.length) return { respaldo: modelFallbackInline(n) }
   const models = i.fullAccess
     ? n.models
     : n.models.filter((m) => {
         const id = m.slice(0, m.indexOf('/'))
         return id === SANDBOX_FREE_PROVIDER || (i.credentialProviderIds ?? []).includes(id)
       })
-  const block = modelFallbackInline({ models, otherProvider: n.otherProvider })
-  return block ? { respaldo: block } : {}
+  return models.length ? { respaldo: { modelos: models, otro_proveedor: n.otherProvider } } : {}
 }
 
 export function buildInlineConfig(i: InlineConfigInput): Record<string, unknown> {

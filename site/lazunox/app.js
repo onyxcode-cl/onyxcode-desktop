@@ -60,18 +60,38 @@
       return r.ok ? r.json() : Promise.reject(new Error('sin manifiesto'))
     })
     .then(function (m) {
-      function wire(el, f, label, shaId) {
-        if (!f) return
+      function validFile(f, expected) {
+        return (
+          f &&
+          f.file === expected &&
+          Number.isSafeInteger(f.size) &&
+          f.size > 0 &&
+          typeof f.sha256 === 'string' &&
+          /^[a-f0-9]{64}$/.test(f.sha256)
+        )
+      }
+      if (!m || typeof m.version !== 'string' || !/^\d+\.\d+\.\d+$/.test(m.version)) return
+      var macFile = m.files && m.files.mac
+      var winFile = m.files && m.files.win
+      if (!validFile(macFile, 'Lazunox-' + m.version + '-arm64.dmg') || !validFile(winFile, 'Lazunox-Setup-' + m.version + '-x64.exe'))
+        return
+
+      function wire(el, f, label, os, verification) {
+        var href = 'descargas/' + f.file
         if (el) {
-          el.href = 'descargas/' + f.file
+          el.href = href
           var sub = el.querySelector('.btn-sub')
           if (sub) sub.textContent = label + ' · versión ' + m.version + ' · ' + Math.round(f.size / 1048576) + ' MB'
         }
-        var sha = document.getElementById(shaId)
+        var sha = document.getElementById('sha-' + os)
         if (sha) sha.textContent = f.sha256
+        var inline = document.getElementById('install-' + os)
+        if (inline) inline.href = href
+        var command = document.getElementById('cmd-' + os)
+        if (command) command.textContent = verification
       }
-      wire(mac, m.files && m.files.mac, 'Chip Apple (M1 o posterior)', 'sha-mac')
-      wire(win, m.files && m.files.win, 'Windows 10 u 11, 64 bits', 'sha-win')
+      wire(mac, macFile, 'Chip Apple (M1 o posterior)', 'mac', 'shasum -a 256 ~/Downloads/' + macFile.file)
+      wire(win, winFile, 'Windows 10 u 11, 64 bits', 'win', 'Get-FileHash "$HOME\\Downloads\\' + winFile.file + '" -Algorithm SHA256')
     })
     .catch(function () {})
 

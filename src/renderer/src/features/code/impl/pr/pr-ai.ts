@@ -8,8 +8,9 @@ import { CHAT_AGENT } from '@shared/types'
 import { NO_AI_ERROR } from '@shared/ai-errors'
 import { t } from '@shared/i18n'
 import { currentAiGate } from '../../../../lib/ai-gate'
-import { resolveModelForMode } from '../../../settings/impl/extras'
+import { resolveModelForMode } from '../../../settings/preferences'
 import { errorMessage, requireClient } from '../client'
+import { codeSendModel, useCode } from '../store'
 
 /** Marca de las sesiones efímeras: el store de Code y las listas las ignoran. */
 export const PR_HELPER_MODE = 'pr-helper'
@@ -65,11 +66,26 @@ export function finishedAnswer(messages: Msg[]): string | null {
 
 const realSleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
 
-export async function askModel(directory: string, prompt: string, opts: AskOptions = {}): Promise<string> {
-  const client = requireClient()
-  const wanted = resolveModelForMode(opts.mode ?? 'code')
-  const { effective, gate } = currentAiGate(wanted)
+function helperModel(mode: AskOptions['mode']) {
+  if (mode !== 'chat') {
+    const { effective, error } = codeSendModel(useCode.getState())
+    if (!effective) throw typeof error === 'string' ? new Error(error) : error
+    return effective
+  }
+  const wanted = resolveModelForMode('chat')
+  const { effective, gate } = currentAiGate(wanted, { strict: true })
+  if (gate.reason === 'model-unavailable') throw new Error(t('chat.modelUnavailable.send', { model: wanted.modelID }))
   if (gate.blocked || !effective) throw NO_AI_ERROR
+  return effective
+}
+
+export async function askModel(directory: string, prompt: string, opts: AskOptions = {}): Promise<string> {
+  const checkAbort = (): void => {
+    if (opts.signal?.aborted) throw new Error('aborted')
+  }
+  checkAbort()
+  const client = requireClient()
+  const effective = helperModel(opts.mode)
   const sleep = opts.sleep ?? realSleep
   const created = await client.session.create({
     directory,
@@ -81,7 +97,9 @@ export async function askModel(directory: string, prompt: string, opts: AskOptio
   if (created.error || !created.data) throw new Error(errorMessage(created.error))
   const sessionID = created.data.id
   const deadline = Date.now() + (opts.timeoutMs ?? DEFAULT_TIMEOUT_MS)
+  let complete = false
   try {
+    checkAbort()
     const sent = await client.session.promptAsync({
       sessionID,
       directory,
@@ -92,23 +110,25 @@ export async function askModel(directory: string, prompt: string, opts: AskOptio
         ...(opts.images ?? []).map((i) => ({ type: 'file' as const, mime: i.mime, filename: i.filename, url: i.url }))
       ]
     })
+    checkAbort()
     if ((sent as { error?: unknown }).error) throw new Error(errorMessage((sent as { error?: unknown }).error))
     for (;;) {
-      if (opts.signal?.aborted) throw new Error('aborted')
+      checkAbort()
       if (Date.now() > deadline) throw new Error(t('pr.err.timeout'))
       await sleep(POLL_MS)
+      checkAbort()
       const res = await client.session.messages({ sessionID, directory })
+      checkAbort()
       if (res.error) throw new Error(errorMessage(res.error))
       const answer = finishedAnswer((res.data ?? []) as unknown as Msg[])
       if (answer !== null) {
         if (!answer) throw new Error(t('code.client.emptyResponse'))
+        complete = true
         return answer
       }
     }
-  } catch (err) {
-    await client.session.abort({ sessionID, directory }).catch(() => undefined)
-    throw err
   } finally {
+    if (!complete) await client.session.abort({ sessionID, directory }).catch(() => undefined)
     await client.session.delete({ sessionID, directory }).catch(() => undefined)
   }
 }

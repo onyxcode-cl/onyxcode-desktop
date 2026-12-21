@@ -227,9 +227,7 @@ describe.skipIf(!posixOnly)('safeCopyIntoDir (descargas, importar archivos)', ()
     expect(statSync(join(base, 'b.bin')).size).toBe(statSync(src).size)
     const dir = join(base, 'sub')
     mkdirSync(dir)
-    expect(() => safeCopyIntoDirSync(base, dir, src, ['x.plist'], { hooks: { afterDirCheck: swapForLink(dir) } })).toThrow(
-      LinkRefusedError
-    )
+    expect(() => safeCopyIntoDirSync(base, dir, src, ['x.plist'], { hooks: { afterDirCheck: swapForLink(dir) } })).toThrow(LinkRefusedError)
     outsideIntact()
   })
 })

@@ -323,3 +323,47 @@ describe.skipIf(!posixOnly)('hasSessionActivity (Detener de un chat aislado)', (
     svc.removeAllListeners('requestAccess')
   })
 })
+
+describe.skipIf(!posixOnly)('confirmación de una marca de Overdrive', () => {
+  async function postPoint(session = SES, x: unknown = 120): Promise<Response> {
+    const url = await svc.planGateUrl()
+    return fetch(url + '/teach-step', {
+      method: 'POST',
+      body: JSON.stringify({ pointOnly: true, text: 'point', session, bundleId: NOTES, x, y: 180 })
+    })
+  }
+
+  it('confirma solo si la ventana mostró el punto de la sesión con acceso y la marca se invalida al detener', async () => {
+    const show = vi.fn(async (_point: { x: number; y: number }, valid: () => boolean) => valid())
+    svc.showPoint = show
+    svc.checkBridgeCall({ origin: SECRET, server: SERVER_A, session: SES })
+    expect((await postPoint()).status).toBe(409)
+    await grant(SES, 'view')
+    expect((await postPoint(SES2)).status).toBe(409)
+    expect((await postPoint(SES, '150')).status).toBe(409)
+    expect(show).not.toHaveBeenCalled()
+    const res = await postPoint()
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ action: 'point' })
+    expect(show).toHaveBeenCalledWith({ x: 120, y: 180 }, expect.any(Function))
+    const valid = show.mock.calls[0][1]
+    expect(valid()).toBe(true)
+    await svc.stop('prueba')
+    expect(valid()).toBe(false)
+    expect((await postPoint()).status).toBe(409)
+    expect(show).toHaveBeenCalledTimes(1)
+  })
+
+  it('si falla la ventana o se revoca durante la carga, nunca confirma la marca', async () => {
+    svc.checkBridgeCall({ origin: SECRET, server: SERVER_A, session: SES })
+    await grant(SES, 'view')
+    expect((await postPoint()).status).toBe(409)
+    svc.showPoint = async () => false
+    expect((await postPoint()).status).toBe(409)
+    svc.showPoint = async () => {
+      svc.revokePlan(SES)
+      return true
+    }
+    expect((await postPoint()).status).toBe(409)
+  })
+})

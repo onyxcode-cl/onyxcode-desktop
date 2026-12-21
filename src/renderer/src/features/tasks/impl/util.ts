@@ -11,7 +11,7 @@ import { t, type MsgKey } from '@shared/i18n'
 import { isProtectedPermission } from '@shared/protected-path'
 import { subcommandRules } from '@shared/auto-review'
 import { isBackgroundShell } from '@shared/engine-notes'
-import { dateLocale } from '../../../lib/i18n'
+export { isArchivedSession, relTime } from '../../../lib/session-list'
 import { isInternalAccessNoise } from '../../../lib/plan-gate'
 import { plainBash } from './plain-bash'
 import { computerToolDetail, computerToolInfo, computerToolKind } from './computer-tools'
@@ -41,19 +41,6 @@ const VIEWER_EXTS = new Set(['pdf', 'docx', 'xlsx', 'pptx', 'mp4'])
 export function isHelperFile(f: { relPath: string; path: string }): boolean {
   const name = baseName(f.path)
   return /(^|\/)\.lazunox\//.test(f.relPath) || /^spec[-_.a-z0-9]*\.json$/i.test(name) || name.startsWith('~$') || name.endsWith('.pyc')
-}
-
-export function relTime(ts: number, now = Date.now()): string {
-  const diff = now - ts
-  const min = Math.floor(diff / 60_000)
-  if (min < 1) return t('tasks.rel.now')
-  if (min < 60) return t('tasks.rel.min', { min })
-  const h = Math.floor(min / 60)
-  if (h < 24) return t('tasks.rel.h', { h })
-  const d = Math.floor(h / 24)
-  if (d === 1) return t('tasks.rel.yesterday')
-  if (d < 7) return t('tasks.rel.days', { d })
-  return new Date(ts).toLocaleDateString(dateLocale(), { day: 'numeric', month: 'short' })
 }
 
 export function formatSize(n: number): string {
@@ -115,17 +102,6 @@ function lastAssistant(entries: MessageEntry[] | undefined): Message | undefined
   if (!entries) return undefined
   for (let i = entries.length - 1; i >= 0; i--) if (entries[i].info.role === 'assistant') return entries[i].info
   return undefined
-}
-
-/**
- * ¿La sesión está archivada? Igual que `time.archived`, salvo que el respaldo de "Restaurar"
- * (`metadata.unarchivedAt`, cuando el servidor no acepta `archived: 0`) sea posterior al archivado.
- */
-export function isArchivedSession(s: Pick<Session, 'time' | 'metadata'>): boolean {
-  const archived = s.time.archived
-  if (!archived) return false
-  const back = s.metadata?.unarchivedAt
-  return !(typeof back === 'number' && back > archived)
 }
 
 /**

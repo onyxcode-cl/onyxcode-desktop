@@ -11,6 +11,7 @@ import {
   craftWebDir,
   installCraft,
   loadCraftPin,
+  resolveCraftPinPath,
   parseCraftPin,
   removeCraft,
   type CraftDeps,
@@ -142,6 +143,24 @@ const raw = (p: CraftPin): Record<string, unknown> => ({
 const rawWeb = (name: string, patch: object): Record<string, unknown> => raw(withWeb(name, patch))
 const winPin = (name: string, patch: object): CraftPin => withAsset(name, 'win32-x64', patch)
 const webDirOf = (prog: string): string => join(dir, 'craft-0.5.0', 'web', prog)
+
+describe('resolveCraftPinPath', () => {
+  const pinOf = (root: string): string => join(root, 'resources', 'craft', 'pin.json')
+  it('usa la raíz de la app si tiene el pin (empaquetada o npm run dev)', () => {
+    expect(resolveCraftPinPath(['/app', '/app/out/main/../..'], () => true)).toBe(pinOf('/app'))
+  })
+  it('con Electron lanzado sobre out/main (E2E) cae a la raíz deducida del código compilado', () => {
+    const root = join(__dirname, '../../../..')
+    const real = resolveCraftPinPath([join(root, 'out', 'main'), root])
+    expect(real).toBe(pinOf(root))
+    expect(loadCraftPin(real)).not.toBeNull()
+  })
+  it('si ninguna raíz lo tiene devuelve la primera y loadCraftPin falla cerrado', () => {
+    const p = resolveCraftPinPath(['/no/uno', '/no/dos'], () => false)
+    expect(p).toBe(pinOf('/no/uno'))
+    expect(loadCraftPin(p)).toBeNull()
+  })
+})
 
 describe('pin de Craft', () => {
   it('el pin real del repo es válido: tres programas, cuatro plataformas, firma de Apple solo en macOS y descargas de sus repositorios', () => {

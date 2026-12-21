@@ -28,7 +28,7 @@
 # Variables de entorno:
 #   LAZUNOX_RELEASES_REPO   «dueño/repositorio» con las releases en el servidor (anula la constante de abajo).
 #   LAZUNOX_RELEASES_ORIGIN servidor de releases (https://…); solo para pruebas.
-#   LAZUNOX_INSTALL_DIR     carpeta destino (por defecto /Applications o ~/Applications). Útil para pruebas.
+#   LAZUNOX_INSTALL_DIR     único destino para instalar y desinstalar. Por defecto usa /Applications o ~/Applications.
 
 set -eu
 
@@ -96,15 +96,20 @@ run() {
 # --- Desinstalar (no necesita release ni red) -------------------------------------------------------
 if [ "$UNINSTALL" = 1 ]; then
   found=0
-  for dir in "${LAZUNOX_INSTALL_DIR:-}" /Applications "$HOME/Applications"; do
-    [ -n "$dir" ] || continue
+  # Una instalación en una ruta explícita es independiente de las copias en las ubicaciones habituales.
+  if [ -n "${LAZUNOX_INSTALL_DIR:-}" ]; then
+    set -- "$LAZUNOX_INSTALL_DIR"
+  else
+    set -- /Applications "$HOME/Applications"
+  fi
+  for dir in "$@"; do
     if [ -d "$dir/$APP_NAME" ]; then
       found=1
       say "Borrando $dir/$APP_NAME"
       run rm -rf "$dir/$APP_NAME"
     fi
   done
-  [ "$found" = 1 ] || say "No se encontró $APP_NAME en /Applications ni en ~/Applications."
+  [ "$found" = 1 ] || say "No se encontró $APP_NAME en ${LAZUNOX_INSTALL_DIR:-/Applications ni en ~/Applications}."
   say "Tus datos NO se han tocado: siguen en $DATA_DIR"
   say "(Si algún día quieres borrarlos, hazlo tú a mano: este script nunca lo hace.)"
   exit 0

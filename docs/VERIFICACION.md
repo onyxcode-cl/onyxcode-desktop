@@ -129,7 +129,7 @@ Saltos de `vitest` en Windows (`src/test/platform.ts`; ninguno es de la v1 salvo
 
 `e2e/perf/startup.perf.ts` (config `vitest.perf.config.ts`, `E2E_MODE=prod`, con OpenCode falso y userData temporal; nunca toca datos reales). No forma parte de `verify`: tarda ~5,5 min y depende de la máquina. Hace dos cosas:
 
-1. **Arranque en frío** (`PERF_STARTS`, 5 lanzamientos): milisegundos desde el inicio del proceso principal hasta el primer pintado del renderer (`first-contentful-paint`) y hasta que la app está **interactiva** (barra de modos visible y servidor falso conectado; es el tiempo de pared desde el lanzamiento, con la ventana oculta del modo E2E).
+1. **Arranque en frío** (`PERF_STARTS`, 5 lanzamientos): milisegundos desde el inicio del proceso principal hasta el primer pintado del renderer (`first-contentful-paint`) y hasta que la app está **interactiva** (barra de modos visible, servidor falso conectado y cuadro de Chat visible y editable, medidos desde el inicio del arnés de prueba con la ventana oculta).
 2. **Memoria** (`PERF_MINUTES`, 5): crea 3 conversaciones de Chat largas (`PERF_TURNS`=6 turnos de 1 500 deltas cada una, ~25 KB por respuesta), las alterna cada 30 s con la app abierta y mide el RSS de **todo el árbol** de procesos (Electron, helpers y el servidor falso; `ps -o rss`) cada 30 s.
 
 Variables: `PERF_STARTS`, `PERF_MINUTES`, `PERF_TURNS`, `PERF_JSON=/ruta` (guarda `.startup.json` y `.memory.json`), `PERF_STRICT=1` (superar un umbral falla en vez de avisar). Hace falta el cerrojo de E2E si otra tarea usa Electron a la vez.

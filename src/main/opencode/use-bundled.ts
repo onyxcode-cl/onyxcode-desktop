@@ -1,6 +1,5 @@
 /**
- * «Usar el motor incluido»: deja de preferir un OpenCode elegido aparte (`settings.opencodeBin`). No descarga ni
- * crea ningún binario: solo suelta la ruta guardada para que la resolución normal vuelva al motor que viene en la app.
+ * «Usar el motor incluido» guarda una preferencia explícita y verifica el origen antes del reinicio.
  * Las dependencias se inyectan para poder probarlo sin Electron.
  */
 import type { OpencodeInfo, UseBundledEngineResult } from '@shared/types'
@@ -12,8 +11,8 @@ export interface UseBundledDeps {
   /** `OPENCODE_BIN` del proceso. */
   envBin: () => string | undefined
   isExecutable: (path: string) => boolean
-  /** Olvida `settings.opencodeBin`. */
-  clearConfigured: () => void
+  /** Olvida la ruta elegida y da prioridad al incluido frente al CLI de PATH. */
+  selectBundled: () => void
   /** Resolución con los ajustes ya limpios. */
   resolve: () => Promise<ResolvedOpencode | null>
   describe: (resolved: ResolvedOpencode | null) => Promise<OpencodeInfo>
@@ -24,7 +23,8 @@ export async function useBundledEngine(d: UseBundledDeps): Promise<UseBundledEng
   const env = d.envBin()
   // Una variable de entorno gana a los ajustes: soltar la ruta no cambiaría nada, y decir «listo» sería mentir.
   if (env && d.isExecutable(env)) return { status: 'pinned' }
-  d.clearConfigured()
+  d.selectBundled()
   const resolved = await d.resolve()
+  if (resolved?.source !== 'bundled') return { status: 'unavailable' }
   return { status: 'ok', info: await d.describe(resolved) }
 }

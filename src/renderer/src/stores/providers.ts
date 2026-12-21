@@ -1,3 +1,4 @@
+import { providerLabel } from '../lib/provider-label'
 import { create } from 'zustand'
 import type { Provider } from '@opencode-ai/sdk/v2/client'
 import type { OpencodeClient } from '../lib/opencode'
@@ -19,7 +20,13 @@ export const PREFERRED_PROVIDER = 'opencode-go'
 
 /** Proveedor preferido primero; el resto por nombre. */
 export function sortProviders(list: Provider[]): Provider[] {
-  return [...list].sort((a, b) => (a.id === PREFERRED_PROVIDER ? -1 : b.id === PREFERRED_PROVIDER ? 1 : a.name.localeCompare(b.name, 'es')))
+  return [...list].sort((a, b) =>
+    a.id === PREFERRED_PROVIDER
+      ? -1
+      : b.id === PREFERRED_PROVIDER
+        ? 1
+        : providerLabel(a.id, a.name).localeCompare(providerLabel(b.id, b.name), 'es')
+  )
 }
 
 export const useProviders = create<ProvidersState>((set, get) => ({

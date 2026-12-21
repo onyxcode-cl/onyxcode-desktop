@@ -64,7 +64,7 @@ export async function cacheXlsxFormulaValues(path: string, run: RunFormulaCache 
       'if values and any(cached.get(key) is None for key in values): formula_cache.save_with_cache(wb, output)',
       'wb.close()'
     ].join('\n')
-    await run(python, ['-I', '-c', code, join(script, '..'), path, output], 20_000)
+    await run(python, ['-I', '-B', '-c', code, join(script, '..'), path, output], 20_000)
     const data = await readFile(output).catch(() => null)
     if (!data) return false
     const after = await stat(path)

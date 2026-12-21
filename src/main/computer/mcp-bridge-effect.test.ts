@@ -3,7 +3,7 @@
  * veredicto de acción (`efecto: confirmed | unverifiable | suspected_noop`) con sondas antes/después, foco tras teclear (`type_text` por
  * trozos y `[rechazo: focus-stolen]`), `wait` con condición y `screenshot: true/false`.
  * Lo que más importa aquí: las sondas nunca llegan al modelo y se borran; `screenshot: true` solo captura LA VENTANA de la app concedida;
- * el troceo no cambia el texto que se escribe; y fuera del modo de apps no cambia nada.
+ * el troceo no cambia el texto que se escribe. En Control total se prueba también la espera condicionada con app explícita.
  *
  * Los tiempos son reales (el MCP corre como proceso aparte con el sondeo de 400 ms): un «no cambió» tarda ~1,6 s en una app local y ~4,4 s con
  * un cliente de escritorio remoto, así que cada prueba de «sin cambios» cuesta un par de segundos.
@@ -89,13 +89,22 @@ interface Setup {
   isolated?: boolean
   /** Kill-switch simulado (Detener). */
   stopped?: () => boolean
+  foreground?: () => boolean
+  planApproved?: () => boolean
+  sessionValid?: () => boolean
   env?: Record<string, string>
 }
 
 async function bootMac(o: Setup = {}): Promise<{ mcp: McpProc; side: SideChannel; done: () => Promise<void> }> {
   const side = await startSideChannel({
-    planApproved: o.isolated === false,
-    bridgeCheck: () => (o.isolated === false ? { isolated: false, ok: false } : ISOLATED_OK),
+    get planApproved() {
+      return o.planApproved?.() ?? o.isolated === false
+    },
+    get controlMode() {
+      const foreground = o.foreground?.() ?? true
+      return { mode: foreground ? ('full' as const) : ('background' as const), foreground }
+    },
+    bridgeCheck: () => (o.isolated === false ? { isolated: false, ok: false } : { isolated: true, ok: o.sessionValid?.() ?? true }),
     tier: o.tier ?? (() => 'full'),
     stopped: o.stopped
   })
@@ -230,6 +239,26 @@ describe.skipIf(!posixOnly)('veredicto de acción (macOS)', () => {
       expect(firstLine(r)).toMatch(/^efecto: unverifiable — se entregó; no se pudo comparar la ventana/)
       expect(clicks(mcp)).toHaveLength(1)
       expect(probeFiles(mcp)).toEqual([])
+    } finally {
+      await done()
+    }
+  })
+
+  it.each(['revocar', 'detener'])('%s justo tras entregar el clic impide nuevas sondas y no afirma un efecto', async (modo) => {
+    let clicked = (): boolean => false
+    const { mcp, done } = await bootMac({
+      tier: () => (modo === 'revocar' && clicked() ? null : 'full'),
+      stopped: () => modo === 'detener' && clicked(),
+      shots: [A, A, B]
+    })
+    try {
+      await shot(mcp)
+      clicked = () => clicks(mcp).length > 0
+      const r = await call(mcp, 'left_click', { x: 100, y: 100 })
+      expect(clicks(mcp)).toHaveLength(1)
+      expect(shotCalls(mcp)).toHaveLength(2)
+      expect(textOf(r)).not.toContain('efecto:')
+      expect(hasImage(r)).toBe(false)
     } finally {
       await done()
     }
@@ -542,13 +571,13 @@ describe.skipIf(!posixOnly)('foco al teclear (macOS)', () => {
     }
   })
 
-  it('fuera del origen aislado type_text sigue siendo UNA sola llamada al helper (sin trozos)', async () => {
+  it('en Control total también se revisa el foco entre trozos y se entrega el texto completo una sola vez', async () => {
     const { mcp, done } = await bootMac({ isolated: false, verdict: false })
     try {
       const text = longText(450)
       const r = await mcp.call('type_text', { text, input: 'unicode', lazunox_session: SES })
       expect(r.isError, textOf(r)).not.toBe(true)
-      expect(typed(mcp)).toEqual([text])
+      expect(typed(mcp)).toEqual([text.slice(0, 200), text.slice(200, 400), text.slice(400)])
     } finally {
       await done()
     }
@@ -568,8 +597,39 @@ describe.skipIf(!posixOnly)('wait con condición (macOS)', () => {
       expect(firstLine(r)).toMatch(/^efecto: confirmed — apareció «Listo» en Notes/)
       expect(textOf(r)).toMatch(/\[AXButton\] "Listo" en \(\d+, \d+\) px/)
       expect(mcp.calls().filter((c) => c.cmd === 'find-elements' && c.args.includes('--query'))).toHaveLength(3)
-      expect(ms).toBeGreaterThan(900)
+      // Inicio, lectura temprana y primer plazo ordinario. No se acumula el tiempo de las consultas.
+      expect(ms).toBeGreaterThan(450)
       expect(ms).toBeLessThan(4000)
+    } finally {
+      await done()
+    }
+  })
+
+  it('until_text local permite detectar texto antes de 500 ms sin repetir una sonda visual', async () => {
+    const { mcp, done } = await bootMac({
+      shots: [A, A, B],
+      responses: { 'find-elements': [{ out: [] }, { out: [BUTTON] }] },
+      env: { FAKE_CU_TIMING: '1' }
+    })
+    try {
+      const r = await call(mcp, 'wait', { seconds: 2, until_text: 'Listo', until_change: true, app: 'Notes' })
+      expect(firstLine(r)).toContain('confirmed — apareció «Listo»')
+      const reads = mcp.log().filter((entry) => entry.cmd === 'find-elements')
+      expect(reads).toHaveLength(2)
+      expect(Number(reads[1].at) - Number(reads[0].at)).toBeLessThan(500)
+      expect(shotCalls(mcp)).toHaveLength(2)
+    } finally {
+      await done()
+    }
+  })
+
+  it('una respuesta de texto posterior al plazo se descarta aunque contenga la palabra exacta', async () => {
+    const { mcp, done } = await bootMac({ responses: { 'find-elements': { sleepMs: 750, then: { out: [BUTTON] } } } })
+    try {
+      const r = await call(mcp, 'wait', { seconds: 0.3, until_text: 'Listo', app: 'Notes' })
+      expect(firstLine(r)).toContain('unverifiable')
+      expect(textOf(r)).not.toContain('AXButton')
+      expect(mcp.calls().filter((entry) => entry.cmd === 'find-elements')).toHaveLength(1)
     } finally {
       await done()
     }
@@ -624,6 +684,79 @@ describe.skipIf(!posixOnly)('wait con condición (macOS)', () => {
     }
   })
 
+  it.each([true, false])('recupera una sola lectura inicial fallida en la misma ventana (aislado: %s)', async (isolated) => {
+    const { mcp, done } = await bootMac({ isolated, shots: [FAIL, A, B] })
+    try {
+      const r = await call(mcp, 'wait', { seconds: 3, until_change: true, app: 'Notes' })
+      expect(r.isError, textOf(r)).not.toBe(true)
+      expect(firstLine(r)).toContain('la ventana de Notes cambió')
+      expect(shotCalls(mcp).map((c) => [c.args[0], c.args[2]])).toEqual(Array(3).fill([NOTES.bundleId, '0']))
+      expect(clicks(mcp)).toHaveLength(0)
+      expect(probeFiles(mcp)).toEqual([])
+    } finally {
+      await done()
+    }
+  })
+
+  it.each(['persistente', 'movida', 'incompatible'])(
+    'descarta la referencia %s sin inventar un cambio ni encadenar reintentos',
+    async (caso) => {
+      const { mcp, done } = await bootMac({
+        shots:
+          caso === 'incompatible'
+            ? [{ writeImage: true, imageB64: b64(PNG_A), out: { ok: true, width: 600, height: 400 } }, A, B]
+            : [FAIL, FAIL, A, B],
+        responses: caso === 'movida' ? { 'windows-of': [{ out: [FRAME] }, { out: [{ ...FRAME, x: FRAME.x + 20 }] }] } : {}
+      })
+      try {
+        const r = await call(mcp, 'wait', { seconds: 3, until_change: true, app: 'Notes' })
+        expect(firstLine(r)).toContain('unverifiable')
+        expect(shotCalls(mcp)).toHaveLength(caso === 'persistente' ? 2 : 1)
+        expect(hasImage(r)).toBe(false)
+        expect(probeFiles(mcp)).toEqual([])
+      } finally {
+        await done()
+      }
+    }
+  )
+
+  it.each(['sonda fallida', 'sonda final', 'texto', 'lote'])(
+    'descarta la lectura al perder la sesión durante %s, sin reintentar ni seguir el lote',
+    async (caso) => {
+      let revoked = (): boolean => false
+      const { mcp, done } = await bootMac({
+        shots: caso === 'sonda fallida' ? [FAIL, A, B] : [A, B],
+        sessionValid: () => !revoked(),
+        responses: { 'find-elements': { out: [BUTTON] } }
+      })
+      try {
+        const visual = caso.startsWith('sonda')
+        revoked = () =>
+          visual ? shotCalls(mcp).length >= (caso === 'sonda fallida' ? 1 : 2) : mcp.calls().some((c) => c.cmd === 'find-elements')
+        const args = { seconds: 3, app: 'Notes', ...(visual ? { until_change: true } : { until_text: 'Listo' }) }
+        const r =
+          caso === 'lote'
+            ? await call(mcp, 'batch', {
+                actions: [
+                  { tool: 'wait', args },
+                  { tool: 'key', args: { keys: 'tab' } }
+                ]
+              })
+            : await call(mcp, 'wait', args)
+        expect(revoked()).toBe(true)
+        if (caso === 'lote') expect(textOf(r)).toContain('Lote detenido en el paso 1')
+        else expect(r.isError).toBe(true)
+        expect(textOf(r)).not.toMatch(/confirmed|AXButton|Listo» en|la ventana de Notes cambió/)
+        expect(shotCalls(mcp)).toHaveLength(visual ? (caso === 'sonda fallida' ? 1 : 2) : 0)
+        expect(mcp.calls().some((c) => c.cmd === 'key')).toBe(false)
+        expect(hasImage(r)).toBe(false)
+        expect(probeFiles(mcp)).toEqual([])
+      } finally {
+        await done()
+      }
+    }
+  )
+
   it('until_change: vuelve en cuanto la ventana cambia (confirmed con %), y la lista de elementos anterior queda invalidada', async () => {
     // window-shot: [app_screenshot, sonda de antes, sin cambio, cambio].
     const { mcp, done } = await bootMac({ shots: [A, A, A, B], responses: { 'find-elements': { out: [BUTTON] } } })
@@ -650,17 +783,585 @@ describe.skipIf(!posixOnly)('wait con condición (macOS)', () => {
       await done()
     }
   })
+})
 
-  it('fuera del origen aislado until_text/until_change/app se ignoran (pausa fija de siempre)', async () => {
+describe.skipIf(!posixOnly)('Control total: esperas con una app concedida (macOS)', () => {
+  const wait = { tool: 'wait', args: { seconds: 3, until_text: 'Listo', app: 'Notes' } }
+  const click = { tool: 'left_click', args: { x: 100, y: 100 } }
+  const auto = { COMPUTER_AUTO_SCREENSHOT: '1' }
+
+  it('conserva la pausa simple y rechaza condiciones ambiguas sin consultar una app implícita', async () => {
     const { mcp, done } = await bootMac({ isolated: false })
     try {
-      const r = await mcp.call('wait', { seconds: 0.2, until_text: 'x', until_change: true, app: 'Notes', lazunox_session: SES })
-      expect(textOf(r)).toBe('Esperado 0.2s')
+      expect(textOf(await call(mcp, 'wait', { seconds: 0.2 }))).toBe('Esperado 0.2s')
+      for (const args of [{ until_text: 'Listo' }, { app: 'Notes', until_text: ' ' }, { app: 'Notes', until_change: 'true' }]) {
+        const r = await call(mcp, 'batch', { actions: [{ tool: 'wait', args }, click] })
+        expect(textOf(r)).toContain('Lote detenido en el paso 1')
+      }
+      expect(clicks(mcp)).toHaveLength(0)
       expect(mcp.calls().some((c) => c.cmd === 'find-elements' || c.cmd === 'window-shot')).toBe(false)
     } finally {
       await done()
     }
   })
+
+  it('consulta solo la app indicada con permiso de vista y no adjunta el escritorio ni el contenido del campo', async () => {
+    const { mcp, done } = await bootMac({
+      isolated: false,
+      front: OTRA,
+      tier: (id) => (id === NOTES.bundleId ? 'view' : null),
+      env: auto,
+      responses: { 'resolve-app': { out: { ...NOTES, found: true } }, 'find-elements': { out: [FIELD('Listo · reservado')] } }
+    })
+    try {
+      const r = await call(mcp, 'wait', { ...wait.args, screenshot: true })
+      expect(textOf(r)).toContain('apareció «Listo» en Notes')
+      expect(textOf(r)).not.toMatch(/reservado|AXTextArea/)
+      expect(hasImage(r)).toBe(false)
+      expect(mcp.calls().find((c) => c.cmd === 'find-elements')?.args).toContain(NOTES.bundleId)
+      expect(mcp.calls().some((c) => c.cmd.includes('screenshot'))).toBe(false)
+    } finally {
+      await done()
+    }
+  })
+
+  it('until_change compara solo la ventana de la app y elimina las sondas', async () => {
+    const { mcp, done } = await bootMac({ isolated: false, tier: () => 'view', shots: [A, B], env: auto })
+    try {
+      const r = await call(mcp, 'wait', { seconds: 3, app: 'Notes', until_change: true })
+      expect(textOf(r)).toContain('la ventana de Notes cambió')
+      expect(hasImage(r)).toBe(false)
+      expect(shotCalls(mcp).map((c) => c.args[0])).toEqual([NOTES.bundleId, NOTES.bundleId])
+      expect(probeFiles(mcp)).toEqual([])
+    } finally {
+      await done()
+    }
+  })
+
+  const visual = { tool: 'wait', args: { seconds: 4, app: 'Notes', until_change: true } }
+  const press = { tool: 'left_click', args: { x: 200, y: 200 } }
+  it('recupera la primera referencia antes de pulsar exactamente una vez', async () => {
+    const { mcp, done } = await bootMac({ isolated: false, shots: [FAIL, A, B], env: auto })
+    try {
+      const r = await call(mcp, 'batch', { actions: [press, visual] })
+      expect(textOf(r)).toContain('Lote completo')
+      expect(textOf(r)).toContain('la ventana de Notes cambió')
+      expect(
+        mcp
+          .calls()
+          .map((c) => c.cmd)
+          .filter((cmd) => cmd === 'click' || cmd === 'window-shot')
+      ).toEqual(['window-shot', 'window-shot', 'click', 'window-shot'])
+      expect(probeFiles(mcp)).toEqual([])
+    } finally {
+      await done()
+    }
+  })
+
+  it.each(['permiso', 'plan', 'control', 'detención', 'movimiento'])(
+    'cancela el reintento de referencia por %s antes de cualquier clic',
+    async (caso) => {
+      let failed = (): boolean => false
+      const { mcp, done } = await bootMac({
+        isolated: false,
+        shots: [FAIL, A, B],
+        env: auto,
+        tier: () => (caso === 'permiso' && failed() ? null : 'full'),
+        stopped: () => caso === 'detención' && failed(),
+        planApproved: () => caso !== 'plan' || !failed(),
+        foreground: () => caso !== 'control' || !failed(),
+        responses: caso === 'movimiento' ? { 'windows-of': [{ out: [FRAME] }, { out: [{ ...FRAME, x: 120 }] }] } : {}
+      })
+      try {
+        failed = () => shotCalls(mcp).length > 0
+        const r = await call(mcp, 'batch', { actions: [press, visual] })
+        expect(textOf(r)).toContain('Lote detenido en el paso 1')
+        expect(shotCalls(mcp)).toHaveLength(1)
+        expect(clicks(mcp)).toHaveLength(0)
+        expect(probeFiles(mcp)).toEqual([])
+      } finally {
+        await done()
+      }
+    }
+  )
+
+  it('no pulsa si el tamaño de la ventana capturada no coincide con el marco enumerado', async () => {
+    const { mcp, done } = await bootMac({
+      isolated: false,
+      shots: [A, B],
+      env: auto,
+      responses: { 'windows-of': { out: [rect(100, 100, 520, 320)] } }
+    })
+    try {
+      const r = await call(mcp, 'batch', { actions: [press, visual] })
+      expect(textOf(r)).toContain('No se envió el clic')
+      expect(shotCalls(mcp)).toHaveLength(1)
+      expect(mcp.calls().some((c) => c.cmd === 'click')).toBe(false)
+      expect(probeFiles(mcp)).toEqual([])
+    } finally {
+      await done()
+    }
+  })
+
+  it('conserva el cambio instantáneo en la ventana pulsada sin repetir la acción ni confirmar el lote', async () => {
+    const { mcp, done } = await bootMac({
+      isolated: false,
+      shots: [A, B],
+      env: auto,
+      responses: { 'windows-of': { out: [FRAME, rect(650, 100, 700, 400)] } }
+    })
+    try {
+      const r = await call(mcp, 'batch', { actions: [press, visual] })
+      expect(textOf(r)).toContain('Lote completo')
+      expect(textOf(r)).toContain('la ventana de Notes cambió')
+      expect(textOf(r)).toContain('unverifiable')
+      expect(textOf(r)).not.toContain('confirmed')
+      expect(
+        mcp
+          .calls()
+          .filter((c) => ['window-shot', 'click'].includes(c.cmd))
+          .map((c) => c.cmd)
+      ).toEqual(['window-shot', 'click', 'window-shot'])
+      expect(shotCalls(mcp).map((c) => [c.args[0], c.args[2]])).toEqual([
+        [NOTES.bundleId, '1'],
+        [NOTES.bundleId, '1']
+      ])
+      expect(hasImage(r)).toBe(false)
+      expect(probeFiles(mcp)).toEqual([])
+    } finally {
+      await done()
+    }
+  })
+
+  it.each(['sin permiso', 'sin referencia', 'revocado', 'detenido', 'otra app', 'ambiguo'])(
+    'antes del clic no actúa si el destino queda %s',
+    async (mode) => {
+      let probed = (): boolean => false
+      const { mcp, done } = await bootMac({
+        isolated: false,
+        env: auto,
+        shots: mode === 'sin referencia' ? [FAIL] : [A, B],
+        tier: () => (mode === 'sin permiso' || (mode === 'revocado' && probed()) ? null : 'full'),
+        stopped: () => mode === 'detenido' && probed(),
+        responses: {
+          'app-at': { out: mode === 'otra app' ? OTRA : NOTES },
+          'windows-of': { out: mode === 'ambiguo' ? [FRAME, { ...FRAME, x: 150 }] : [FRAME] }
+        }
+      })
+      try {
+        probed = () => shotCalls(mcp).length > 0
+        const r = await call(mcp, 'batch', { actions: [press, visual] })
+        expect(textOf(r)).toContain('Lote detenido en el paso 1')
+        expect(probed()).toBe(['sin referencia', 'revocado', 'detenido'].includes(mode))
+        expect(textOf(r)).not.toContain('confirmed')
+        expect(clicks(mcp)).toHaveLength(0)
+        expect(hasImage(r)).toBe(false)
+        expect(probeFiles(mcp)).toEqual([])
+      } finally {
+        await done()
+      }
+    }
+  )
+
+  it.each(['plan', 'permiso'])('si se revoca el %s al localizar la ventana no se captura ni se pulsa', async (mode) => {
+    let located = (): boolean => false
+    const { mcp, done } = await bootMac({
+      isolated: false,
+      env: auto,
+      shots: [A, B],
+      planApproved: () => mode !== 'plan' || !located(),
+      tier: () => (mode === 'permiso' && located() ? null : 'full')
+    })
+    try {
+      located = () => mcp.calls().some((c) => c.cmd === 'windows-of')
+      const r = await call(mcp, 'batch', { actions: [press, visual] })
+      expect(located()).toBe(true)
+      expect(textOf(r)).toContain('Lote detenido en el paso 1')
+      expect(shotCalls(mcp)).toHaveLength(0)
+      expect(clicks(mcp)).toHaveLength(0)
+      expect(hasImage(r)).toBe(false)
+    } finally {
+      await done()
+    }
+  })
+
+  it('si se desactiva Control total durante la referencia no envía el clic aunque se conserve el permiso de la app', async () => {
+    let probed = (): boolean => false
+    const { mcp, done } = await bootMac({ isolated: false, env: auto, shots: [A, B], foreground: () => !probed() })
+    try {
+      probed = () => shotCalls(mcp).length > 0
+      const r = await call(mcp, 'batch', { actions: [press, visual] })
+      expect(textOf(r)).toContain('Lote detenido en el paso 1')
+      expect(textOf(r)).toContain('Modo segundo plano')
+      expect(shotCalls(mcp)).toHaveLength(1)
+      expect(clicks(mcp)).toHaveLength(0)
+      expect(hasImage(r)).toBe(false)
+      expect(probeFiles(mcp)).toEqual([])
+    } finally {
+      await done()
+    }
+  })
+
+  it('un cambio visual en la misma ventana sin captura inicial exige observar antes de otro clic', async () => {
+    const { mcp, done } = await bootMac({ isolated: false, env: auto, shots: [A, B] })
+    try {
+      const r = await call(mcp, 'batch', { actions: [press, visual, press] })
+      expect(textOf(r)).toContain('Lote detenido en el paso 2')
+      expect(textOf(r)).toContain('la ventana de Notes cambió')
+      expect(textOf(r)).toContain('captura nueva')
+      expect(textOf(r)).not.toContain('confirmed')
+      expect(shotCalls(mcp)).toHaveLength(2)
+      expect(clicks(mcp)).toHaveLength(1)
+      expect(hasImage(r)).toBe(false)
+      expect(probeFiles(mcp)).toEqual([])
+    } finally {
+      await done()
+    }
+  })
+
+  it.each(['sin cambios', 'otra ventana'])('no habilita el siguiente clic al observar %s', async (mode) => {
+    const { mcp, done } = await bootMac({
+      isolated: false,
+      env: auto,
+      shots: mode === 'sin cambios' ? [A, A] : [A, B],
+      responses: { 'windows-of': [FRAME, FRAME, mode === 'sin cambios' ? FRAME : { ...FRAME, x: 900 }].map((f) => ({ out: [f] })) }
+    })
+    try {
+      const r = await call(mcp, 'batch', { actions: [press, { ...visual, args: { ...visual.args, seconds: 2 } }, press] })
+      expect(textOf(r)).toContain('Lote detenido en el paso 2')
+      expect(textOf(r)).not.toContain('confirmed')
+      expect(clicks(mcp)).toHaveLength(1)
+      expect(shotCalls(mcp).length).toBeGreaterThanOrEqual(2)
+      expect(hasImage(r)).toBe(false)
+      expect(probeFiles(mcp)).toEqual([])
+    } finally {
+      await done()
+    }
+  })
+
+  it('revalida el plan entre dos entradas del lote', async () => {
+    let pressed = (): boolean => false
+    const { mcp, done } = await bootMac({ isolated: false, planApproved: () => !pressed() })
+    try {
+      pressed = () => clicks(mcp).length > 0
+      const r = await call(mcp, 'batch', { actions: [press, { tool: 'key', args: { keys: 'tab' } }] })
+      expect(textOf(r)).toContain('Lote detenido en el paso 2')
+      expect(textOf(r)).toContain('plan aprobado')
+      expect(clicks(mcp)).toHaveLength(1)
+      expect(mcp.calls().some((c) => c.cmd === 'key')).toBe(false)
+    } finally {
+      await done()
+    }
+  })
+
+  it('una condición válida deja continuar el lote', async () => {
+    const { mcp, done } = await bootMac({ isolated: false, responses: { 'find-elements': { out: [BUTTON] } } })
+    try {
+      const r = await call(mcp, 'batch', { actions: [wait, click] })
+      expect(textOf(r)).toContain('Lote completo')
+      expect(textOf(r)).toContain('apareció «Listo» en Notes')
+      expect(textOf(r)).not.toContain('confirmed')
+      expect(clicks(mcp)).toHaveLength(1)
+    } finally {
+      await done()
+    }
+  })
+
+  it('no presenta la espera cumplida como confirmación cuando falla el siguiente paso', async () => {
+    const { mcp, done } = await bootMac({ isolated: false, tier: () => 'view', responses: { 'find-elements': { out: [BUTTON] } } })
+    try {
+      const r = await call(mcp, 'batch', { actions: [wait, click] })
+      expect(textOf(r)).toContain('Lote detenido en el paso 2')
+      expect(textOf(r)).toContain('apareció «Listo» en Notes')
+      expect(textOf(r)).not.toContain('confirmed')
+      expect(clicks(mcp)).toHaveLength(0)
+    } finally {
+      await done()
+    }
+  })
+
+  it('un identificador técnico por sí solo no habilita el paso siguiente', async () => {
+    const state = { ...BUTTON, title: 'Cargando', identifier: 'estado_listo' }
+    const { mcp, done } = await bootMac({ isolated: false, responses: { 'find-elements': { out: [state] } } })
+    try {
+      const r = await call(mcp, 'batch', { actions: [{ ...wait, args: { ...wait.args, seconds: 0.8 } }, click] })
+      expect(textOf(r)).toContain('Lote detenido en el paso 1')
+      expect(clicks(mcp)).toHaveLength(0)
+    } finally {
+      await done()
+    }
+  })
+
+  it('una respuesta fuera de plazo no habilita el clic siguiente ni una captura automática', async () => {
+    const { mcp, done } = await bootMac({
+      isolated: false,
+      env: auto,
+      responses: { 'find-elements': { sleepMs: 1200, then: { out: [BUTTON] } } }
+    })
+    try {
+      const r = await call(mcp, 'batch', { actions: [{ ...wait, args: { ...wait.args, seconds: 0.6 } }, click] })
+      expect(textOf(r)).toContain('Lote detenido en el paso 1')
+      expect(textOf(r)).toContain('unverifiable')
+      expect(clicks(mcp)).toHaveLength(0)
+      expect(hasImage(r)).toBe(false)
+    } finally {
+      await done()
+    }
+  })
+
+  it.each(['sin permiso', 'revocar', 'detener'])('%s impide seguir el lote y mostrar datos de la consulta', async (mode) => {
+    let read = (): boolean => false
+    const { mcp, done } = await bootMac({
+      isolated: false,
+      env: auto,
+      tier: () => (mode === 'sin permiso' || (mode === 'revocar' && read()) ? null : 'full'),
+      stopped: () => mode === 'detener' && read(),
+      responses: { 'find-elements': { out: [BUTTON] } }
+    })
+    try {
+      read = () => mcp.calls().some((c) => c.cmd === 'find-elements')
+      const r = await call(mcp, 'batch', { actions: [wait, click] })
+      expect(read()).toBe(mode !== 'sin permiso')
+      expect(textOf(r)).toContain('Lote detenido en el paso 1')
+      expect(textOf(r)).not.toMatch(/confirmed|Listo/)
+      expect(clicks(mcp)).toHaveLength(0)
+      expect(hasImage(r)).toBe(false)
+    } finally {
+      await done()
+    }
+  })
+})
+
+describe.skipIf(!posixOnly)('captura tras la condición (macOS)', () => {
+  const espera = { seconds: 2, until_text: 'Listo' }
+  const clic = { tool: 'left_click', args: { x: 100, y: 100 } }
+  const acciones = [clic, { tool: 'wait', args: espera }]
+
+  it('la app indicada se captura con «ver», sin depender de la captura previa ni exponer otra app', async () => {
+    const { mcp, done } = await bootMac({
+      tier: () => 'view',
+      responses: {
+        'resolve-app': [NOTES, OTRA].map((app) => ({ out: { ...app, found: true } })),
+        'find-elements': { out: [BUTTON] }
+      }
+    })
+    try {
+      await shot(mcp)
+      const r = await call(mcp, 'wait', { ...espera, app: 'Otra', screenshot: true })
+      expect(hasImage(r), textOf(r)).toBe(true)
+      expect(textOf(r)).toContain('Ventana de Otra:')
+      expect(textOf(r)).not.toContain('Ventana de Notes:')
+      expect(shotCalls(mcp).map((c) => c.args[0])).toEqual([NOTES.bundleId, OTRA.bundleId])
+      expect(mcp.calls().some((c) => /^screenshot/.test(c.cmd))).toBe(false)
+    } finally {
+      await done()
+    }
+  })
+
+  it('until_change sin captura previa informa del cambio visual sin afirmar que una acción tuvo éxito', async () => {
+    const { mcp, done } = await bootMac({ shots: [A, B, B] })
+    try {
+      const r = await call(mcp, 'wait', { seconds: 2, until_change: true, app: 'Notes', screenshot: true })
+      expect(hasImage(r), textOf(r)).toBe(true)
+      expect(textOf(r)).toContain('la ventana de Notes cambió')
+      expect(textOf(r)).not.toMatch(/toma app_screenshot|probe-/)
+      expect(shotCalls(mcp)).toHaveLength(3)
+      expect(probeFiles(mcp)).toEqual([])
+    } finally {
+      await done()
+    }
+  })
+
+  it('si vence la espera no se hace ninguna captura final ni se ejecuta el siguiente paso', async () => {
+    const { mcp, done } = await bootMac()
+    try {
+      await shot(mcp)
+      const args = { ...espera, seconds: 0.3 }
+      const r = await call(mcp, 'wait', { ...args, screenshot: true })
+      expect(textOf(r)).toContain('unverifiable')
+      expect(hasImage(r)).toBe(false)
+      const b = await call(mcp, 'batch', { actions: [{ tool: 'wait', args }, clic], screenshot: true })
+      expect(firstLine(b)).toContain('Lote detenido en el paso 1 de 2')
+      expect(hasImage(b)).toBe(false)
+      expect(clicks(mcp)).toHaveLength(0)
+      expect(shotCalls(mcp).filter((c) => c.args[1].includes('raw-app-'))).toHaveLength(1)
+    } finally {
+      await done()
+    }
+  })
+
+  it('lote con clic y condición al final devuelve una captura fresca sin emitir el clic dos veces ni sondear de nuevo', async () => {
+    const { mcp, done } = await bootMac({ shots: [A, B], responses: { 'find-elements': { out: [BUTTON] } } })
+    try {
+      const id = await shot(mcp)
+      const r = await call(mcp, 'batch', { actions: acciones, screenshot: true })
+      expect(hasImage(r), textOf(r)).toBe(true)
+      expect(firstLine(r)).toMatch(/^efecto: unverifiable/)
+      expect(textOf(r)).toContain('apareció «Listo» en Notes')
+      expect(textOf(r).match(/efecto:/g)).toHaveLength(1)
+      expect(Number(/Captura #(\d+)/.exec(textOf(r))?.[1])).toBeGreaterThan(id)
+      expect(clicks(mcp)).toHaveLength(1)
+      expect(shotCalls(mcp)).toHaveLength(2)
+      expect(mcp.calls().filter((c) => c.cmd === 'find-elements' && c.args.includes('--query'))).toHaveLength(1)
+    } finally {
+      await done()
+    }
+  })
+
+  it('el clic se entrega una vez aunque venza la condición final, sin imagen de respaldo ni reintento', async () => {
+    const { mcp, done } = await bootMac()
+    try {
+      await shot(mcp)
+      const actions = [clic, { tool: 'wait', args: { ...espera, seconds: 0.3 } }]
+      const r = await call(mcp, 'batch', { actions, screenshot: true })
+      expect(firstLine(r)).toContain('Lote detenido en el paso 2 de 2')
+      expect(textOf(r)).toContain('No repitas los pasos anteriores')
+      expect(hasImage(r)).toBe(false)
+      expect(clicks(mcp)).toHaveLength(1)
+      expect(shotCalls(mcp)).toHaveLength(1)
+    } finally {
+      await done()
+    }
+  })
+
+  it('el lote distingue un cambio de píxeles del éxito de la acción y no adjunta imagen sin solicitud explícita', async () => {
+    const { mcp, done } = await bootMac({ shots: [A, A, B] })
+    try {
+      await shot(mcp)
+      const actions = [clic, { tool: 'wait', args: { seconds: 2, until_change: true } }]
+      const r = await call(mcp, 'batch', { actions })
+      expect(firstLine(r)).toContain('efecto: unverifiable')
+      expect(textOf(r)).toContain('la ventana de Notes cambió')
+      expect(textOf(r)).not.toContain('confirmed')
+      expect(hasImage(r)).toBe(false)
+      expect(clicks(mcp)).toHaveLength(1)
+      expect(shotCalls(mcp)).toHaveLength(3)
+      expect(probeFiles(mcp)).toEqual([])
+    } finally {
+      await done()
+    }
+  })
+
+  it.each(['revocar', 'detener', 'sesión'])('descarta la captura y el zoom tras %s durante la lectura final', async (caso) => {
+    let leyendo = (): boolean => false
+    const { mcp, done } = await bootMac({
+      tier: () => (caso === 'revocar' && leyendo() ? null : 'view'),
+      stopped: () => caso === 'detener' && leyendo(),
+      sessionValid: () => caso !== 'sesión' || !leyendo(),
+      responses: { 'find-elements': { out: [BUTTON] } }
+    })
+    try {
+      leyendo = () => shotCalls(mcp).length > 0
+      const r = await call(mcp, 'wait', { ...espera, app: 'Notes', screenshot: true })
+      expect(shotCalls(mcp)).toHaveLength(1)
+      expect(hasImage(r)).toBe(false)
+      expect(textOf(r)).not.toMatch(/confirmed|AXButton|Listo» en|Ventana de/)
+      expect(readdirSync(mcp.shotDir).filter((f) => /^(shot|raw|probe)-/.test(f))).toEqual([])
+      leyendo = () => false
+      const zoom = await call(mcp, 'zoom', { x: 1, y: 1, width: 100, height: 80 })
+      expect(hasImage(zoom)).toBe(false)
+      expect(mcp.calls().some((c) => c.cmd === 'zoom-image')).toBe(false)
+    } finally {
+      await done()
+    }
+  })
+
+  it('una ventana que se mueve durante la espera no se recaptura', async () => {
+    const { mcp, done } = await bootMac({
+      responses: {
+        'windows-of': [{ out: [FRAME] }, { out: [{ ...FRAME, x: 400 }] }],
+        'find-elements': { out: [BUTTON] }
+      }
+    })
+    try {
+      await shot(mcp)
+      const r = await call(mcp, 'wait', { ...espera, screenshot: true })
+      expect(hasImage(r)).toBe(false)
+      expect(textOf(r)).toContain('window-moved')
+      expect(shotCalls(mcp)).toHaveLength(1)
+    } finally {
+      await done()
+    }
+  })
+
+  it('si la ventana cambia entre la comprobación y la lectura se descarta la captura nueva', async () => {
+    const { mcp, done } = await bootMac({
+      responses: {
+        // Ubicación inicial, cobertura (propias y todas), alcance del texto, comprobación previa y ubicación de la nueva imagen.
+        'windows-of': [FRAME, FRAME, FRAME, FRAME, FRAME, { ...FRAME, x: 400 }].map((frame) => ({ out: [frame] })),
+        'find-elements': { out: [BUTTON] }
+      }
+    })
+    try {
+      await shot(mcp)
+      const r = await call(mcp, 'wait', { ...espera, screenshot: true })
+      expect(hasImage(r)).toBe(false)
+      expect(textOf(r)).toContain('window-moved')
+      expect(shotCalls(mcp)).toHaveLength(2)
+      expect(readdirSync(mcp.shotDir).filter((f) => /^shot-app-/.test(f))).toHaveLength(1)
+    } finally {
+      await done()
+    }
+  })
+
+  it('una coincidencia en otra ventana de la misma app no entrega la imagen de la ventana equivocada', async () => {
+    const { mcp, done } = await bootMac({
+      responses: { 'find-elements': { out: [{ ...BUTTON, screenPoint: { x: 950, y: 200 } }] } }
+    })
+    try {
+      await shot(mcp)
+      const r = await call(mcp, 'wait', { ...espera, screenshot: true })
+      expect(hasImage(r)).toBe(false)
+      expect(textOf(r)).toContain('fuera de la ventana')
+      expect(shotCalls(mcp)).toHaveLength(1)
+    } finally {
+      await done()
+    }
+  })
+
+  it.runIf(process.env.LAZUNOX_MEDIR_ESPERA === '1')(
+    'mide clic, espera y captura separados o agrupados con el mismo texto a la segunda lectura',
+    async () => {
+      for (let i = 0; i < 7; i++) {
+        for (const lote of i % 2 ? [true, false] : [false, true]) {
+          const { mcp, done } = await bootMac({
+            shots: lote ? [A, B] : [A, A, B, B],
+            responses: { 'find-elements': [{ out: [] }, { out: [] }, { out: [BUTTON] }] }
+          })
+          try {
+            await shot(mcp)
+            const start = Date.now()
+            let requests = 0
+            const send = async (name: string, args: Record<string, unknown>) => {
+              requests++
+              const r = await call(mcp, name, args)
+              expect(r.isError, textOf(r)).not.toBe(true)
+              return r
+            }
+            if (!lote) {
+              await send(clic.tool, clic.args)
+              expect(textOf(await send('wait', espera))).toContain('apareció «Listo»')
+            }
+            const r = lote
+              ? await send('batch', { actions: acciones, screenshot: true })
+              : await send('app_screenshot', { app: 'Notes', fresh: true })
+            const ms = Date.now() - start
+            if (lote) expect(textOf(r)).toContain('apareció «Listo»')
+            expect(hasImage(r), textOf(r)).toBe(true)
+            expect(textOf(r)).toContain('Ventana de Notes:')
+            expect(clicks(mcp)).toHaveLength(1)
+            expect(probeFiles(mcp)).toEqual([])
+            const queries = mcp.calls().filter((c) => c.cmd === 'find-elements' && c.args.includes('--query')).length
+            expect(queries).toBe(2)
+            console.log('ESPERA_MS', lote ? 'lote' : 'separados', i, ms, requests, clicks(mcp).length, queries, shotCalls(mcp).length - 1)
+          } finally {
+            await done()
+          }
+        }
+      }
+    },
+    120_000
+  )
 })
 
 describe.skipIf(!posixOnly)('revisión de seguridad de T6 (macOS)', () => {
@@ -744,6 +1445,19 @@ describe.skipIf(!posixOnly)('revisión de seguridad de T6 (macOS)', () => {
       const { r, ms } = await timed(() => call(mcp, 'wait', { seconds: 1, until_change: true, app: 'Notes' }))
       expect(firstLine(r)).toMatch(/^efecto: unverifiable — no apareció un cambio en la ventana en 1 s/)
       expect(ms).toBeLessThan(3000)
+    } finally {
+      await done()
+    }
+  })
+
+  it('una sonda que escribe después de vencer el plazo no deja archivos ni confirma cambios', async () => {
+    const { mcp, done } = await bootMac({ shots: [lento(600, A)] })
+    try {
+      const r = await call(mcp, 'wait', { seconds: 0.25, until_change: true, app: 'Notes' })
+      expect(firstLine(r)).toContain('unverifiable')
+      expect(shotCalls(mcp)).toHaveLength(1)
+      await new Promise((resolve) => setTimeout(resolve, 750))
+      expect(probeFiles(mcp)).toEqual([])
     } finally {
       await done()
     }
@@ -857,9 +1571,14 @@ describe.skipIf(!posixOnly)('veredicto y foco en Windows (helper falso)', () => 
     }
   })
 
-  async function bootWin(shots: unknown[], front: unknown = WNOTE): Promise<{ mcp: McpProc; done: () => Promise<void> }> {
+  async function bootWin(
+    shots: unknown[],
+    front: unknown = WNOTE,
+    fullControl = false,
+    elevatedTarget = false
+  ): Promise<{ mcp: McpProc; done: () => Promise<void> }> {
     const side = await startSideChannel({
-      planApproved: false,
+      planApproved: fullControl,
       bridgeCheck: () => ISOLATED_OK,
       tier: (b) => (b === NOTEPAD ? 'full' : null)
     })
@@ -873,19 +1592,21 @@ describe.skipIf(!posixOnly)('veredicto y foco en Windows (helper falso)', () => 
       script: {
         responses: {
           version: { out: { protocol: 1, helper: 'fake-1.0.0', platform: 'win32' } },
-          session: { out: { interactive: true, secureDesktop: false, elevatedTarget: false } },
+          session: { out: { interactive: true, secureDesktop: false, elevatedTarget } },
           screens: { out: [{ width: 1920, height: 1080, scale: 1, x: 0, y: 0, main: true }] },
           frontmost: Array.isArray(front) ? front.map((f) => ({ out: f })) : { out: front },
           'app-at': { out: WNOTE },
           'list-apps': { out: [{ name: 'Bloc de notas', appKey: NOTEPAD, pid: 2 }] },
           'windows-of': { out: [{ title: 'Sin título', ...WFRAME }] },
-          'find-elements': { out: [] },
+          'find-elements': { out: fullControl ? [{ ...BUTTON, role: 'Button' }] : [] },
+          ...(fullControl ? { 'resolve-app': { out: { ...WNOTE, found: true } } } : {}),
           'window-shot': shots
         }
       },
       env: {
         COMPUTER_BACKEND: 'win32',
         CU_HELPER_ARGV0: 'node',
+        FAKE_CU_TIMING: process.env.LAZUNOX_MEDIR_CONTROL === '1' ? '1' : '0',
         COMPUTER_AUTO_SCREENSHOT: '0',
         COMPUTER_INSTANT: '1',
         COMPUTER_VERDICT: '1'
@@ -899,6 +1620,146 @@ describe.skipIf(!posixOnly)('veredicto y foco en Windows (helper falso)', () => 
       }
     }
   }
+
+  it('el lote de Windows rechaza una tecla si la ventana requiere permisos de administrador', async () => {
+    const { mcp, done } = await bootWin([], WNOTE, true, true)
+    try {
+      const r = await mcp.call('batch', { lazunox_session: SES, actions: [{ tool: 'key', args: { keys: 'tab' } }] })
+      expect(textOf(r)).toContain('Lote detenido en el paso 1')
+      expect(textOf(r)).toContain('permisos de administrador')
+      expect(mcp.calls().some((c) => c.cmd === 'key')).toBe(false)
+    } finally {
+      await done()
+    }
+  })
+
+  it('Windows también recupera una referencia fallida sin duplicar el clic', async () => {
+    const { mcp, done } = await bootWin([FAIL, wshot(PNG_A), wshot(PNG_B)], WNOTE, true)
+    try {
+      const r = await mcp.call('batch', {
+        lazunox_session: SES,
+        actions: [
+          { tool: 'left_click', args: { x: 200, y: 200 } },
+          { tool: 'wait', args: { seconds: 4, app: WNOTE.name, until_change: true } }
+        ]
+      })
+      expect(textOf(r)).toContain('Lote completo')
+      expect(textOf(r)).toContain('la ventana de Bloc de notas cambió')
+      expect(
+        mcp
+          .calls()
+          .map((c) => c.cmd)
+          .filter((cmd) => cmd === 'click' || cmd === 'window-shot')
+      ).toEqual(['window-shot', 'window-shot', 'click', 'window-shot'])
+      expect(probeFiles(mcp)).toEqual([])
+    } finally {
+      await done()
+    }
+  })
+
+  it('rechaza antes de hacer clic un marco de Windows desplazado aunque conserve el tamaño', async () => {
+    const wrong = { writeImage: true, imageB64: b64(PNG_A), out: { ok: true, width: 256, height: 192, frame: { ...WFRAME, x: 160 } } }
+    const { mcp, done } = await bootWin([wrong, wshot(PNG_B)], WNOTE, true)
+    try {
+      const r = await mcp.call('batch', {
+        lazunox_session: SES,
+        actions: [
+          { tool: 'left_click', args: { x: 200, y: 200 } },
+          { tool: 'wait', args: { seconds: 4, app: WNOTE.name, until_change: true } }
+        ]
+      })
+      expect(textOf(r)).toContain('No se envió el clic')
+      expect(shotCalls(mcp)).toHaveLength(1)
+      expect(mcp.calls().some((c) => c.cmd === 'click')).toBe(false)
+      expect(probeFiles(mcp)).toEqual([])
+    } finally {
+      await done()
+    }
+  })
+
+  it('Control total compara la ventana antes y después de un único clic en Windows', async () => {
+    const { mcp, done } = await bootWin([wshot(PNG_A), wshot(PNG_B)], WNOTE, true)
+    try {
+      const r = await mcp.call('batch', {
+        lazunox_session: SES,
+        actions: [
+          { tool: 'left_click', args: { x: 200, y: 200 } },
+          { tool: 'wait', args: { seconds: 4, app: WNOTE.name, until_change: true } }
+        ]
+      })
+      expect(textOf(r)).toContain('Lote completo')
+      expect(textOf(r)).toContain('la ventana de Bloc de notas cambió')
+      expect(textOf(r)).not.toContain('confirmed')
+      expect(
+        mcp
+          .calls()
+          .filter((c) => ['window-shot', 'click'].includes(c.cmd))
+          .map((c) => c.cmd)
+      ).toEqual(['window-shot', 'click', 'window-shot'])
+      expect(shotCalls(mcp).map((c) => c.args[0])).toEqual([NOTEPAD, NOTEPAD])
+      expect(probeFiles(mcp)).toEqual([])
+    } finally {
+      await done()
+    }
+  })
+
+  it('Control total espera texto de UIA y cambios de la ventana indicada, aunque otra app tenga el foco', async () => {
+    const { mcp, done } = await bootWin([wshot(PNG_A), wshot(PNG_B)], WOTRA, true)
+    try {
+      const args = { seconds: 4, app: WNOTE.name, lazunox_session: SES }
+      const text = await mcp.call('wait', { ...args, until_text: 'Listo' })
+      expect(textOf(text)).toContain('apareció «Listo» en Bloc de notas')
+      expect(mcp.calls().find((c) => c.cmd === 'find-elements')?.args).toContain(NOTEPAD)
+      const visual = await mcp.call('wait', { ...args, until_change: true })
+      expect(textOf(visual)).toContain('la ventana de Bloc de notas cambió')
+      expect(shotCalls(mcp).map((c) => c.args[0])).toEqual([NOTEPAD, NOTEPAD])
+      expect(probeFiles(mcp)).toEqual([])
+      expect(hasImage(visual)).toBe(false)
+    } finally {
+      await done()
+    }
+  })
+
+  // Medición voluntaria del recorrido MCP con los mismos datos para cada muestra. Sin escritorio ni proveedor real.
+  it.runIf(process.env.LAZUNOX_MEDIR_CONTROL === '1')(
+    'latencia del puente con ventanas sintéticas',
+    async () => {
+      for (let i = 0; i < 7; i++) {
+        for (const ruta of ['darwin', 'win32', 'texto'] as const) {
+          const { mcp, done } =
+            ruta === 'win32'
+              ? await bootWin([wshot(PNG_A), wshot(PNG_A), wshot(PNG_B)])
+              : await bootMac({
+                  shots: [A, A, B],
+                  env: { FAKE_CU_TIMING: '1' },
+                  responses: { 'find-elements': [{ out: [] }, { out: [] }, { out: [BUTTON] }] }
+                })
+          try {
+            const inicio = await timed(() => call(mcp, 'app_screenshot', { app: ruta === 'win32' ? 'notepad' : 'Notes' }))
+            expect(inicio.r.isError).not.toBe(true)
+            const start = Date.now()
+            const r = await (ruta === 'texto'
+              ? call(mcp, 'wait', { seconds: 4, until_text: 'Listo' })
+              : call(mcp, 'left_click', { x: 100, y: 100 }))
+            const ms = Date.now() - start
+            expect(r.isError).not.toBe(true)
+            expect(firstLine(r)).toContain(ruta === 'texto' ? 'confirmed — apareció' : 'unverifiable — se entregó; la ventana cambió')
+            expect(clicks(mcp)).toHaveLength(ruta === 'texto' ? 0 : 1)
+            expect(probeFiles(mcp)).toEqual([])
+            const recibido = mcp.log().findLast((c) => c.cmd === (ruta === 'texto' ? 'find-elements' : 'click'))?.at
+            expect(recibido).toBeTypeOf('number')
+            const llegada = Number(recibido) - start
+            expect(llegada).toBeGreaterThanOrEqual(0)
+            expect(llegada).toBeLessThanOrEqual(ms)
+            console.log('CONTROL_MS', ruta, i, inicio.ms, ms, llegada, ms - llegada)
+          } finally {
+            await done()
+          }
+        }
+      }
+    },
+    120_000
+  )
 
   it('sondas iguales ⇒ unverifiable «no verificable»; la sonda (--max-long 256) se borra', async () => {
     const a = await bootWin([wshot(PNG_A)])
@@ -971,6 +1832,7 @@ describe.skipIf(!posixOnly)('veredicto de accesibilidad (macOS, helper falso)', 
       expect(r.isError, textOf(r)).not.toBe(true)
       expect(firstLine(r)).toMatch(/^efecto: confirmed — el valor leído del campo coincide con lo escrito/)
       expect(textOf(r)).toContain('Valor escrito en w0.2.1 de Notes (10 caracteres).')
+      expect(r).toHaveProperty('metadata', { lazunoxControl: { version: 2, campo: true, id: expect.stringMatching(/^[0-9a-f]{32}$/) } })
       expect(calls(mcp, 'ax-set-value')).toHaveLength(1)
       expect(textOf(r)).not.toMatch(/screenPoint|"nodes"|probe-|\.png/)
       expect(hasImage(r)).toBe(false)
@@ -985,6 +1847,7 @@ describe.skipIf(!posixOnly)('veredicto de accesibilidad (macOS, helper falso)', 
     const a = await bootMac({ responses: { 'ax-tree': tree(node({ value: 'viejo' })) } })
     try {
       const r = await set(a.mcp, 'nuevo texto')
+      expect(r).not.toHaveProperty('metadata')
       expect(firstLine(r)).toMatch(/^efecto: suspected_noop — el valor del campo no cambió tras escribir; siguiente:/)
     } finally {
       await a.done()
@@ -1051,6 +1914,7 @@ describe.skipIf(!posixOnly)('veredicto de accesibilidad (macOS, helper falso)', 
       const r = await ins(a.mcp, ' mundo')
       expect(firstLine(r)).toMatch(/^efecto: confirmed — el valor leído del campo contiene el texto agregado/)
       expect(textOf(r)).toContain('Agregado al final de w0.2.1 en Notes (6 caracteres).')
+      expect(r).toHaveProperty('metadata', { lazunoxControl: { version: 2, campo: true, id: expect.stringMatching(/^[0-9a-f]{32}$/) } })
       expect(calls(a.mcp, 'ax-insert-text')).toHaveLength(1)
     } finally {
       await a.done()
@@ -1079,6 +1943,7 @@ describe.skipIf(!posixOnly)('veredicto de accesibilidad (macOS, helper falso)', 
     const { mcp, done } = await bootMac({ responses: { 'ax-tree': [tree(node({ value: before })), tree(node({ value: after }))] } })
     try {
       const r = await ins(mcp, ' fin de la nota agregada hoy mismo')
+      expect(r).not.toHaveProperty('metadata')
       expect(firstLine(r)).toMatch(/^efecto: confirmed — el campo creció/)
     } finally {
       await done()
@@ -1397,6 +2262,7 @@ describe.skipIf(!posixOnly)('veredicto de accesibilidad (Windows, helper falso)'
       expect(r.isError, textOf(r)).not.toBe(true)
       expect(firstLine(r)).toMatch(/^efecto: confirmed — el valor leído del campo coincide/)
       expect(a.mcp.calls().filter((c) => c.cmd === 'ax-set-value')).toHaveLength(1)
+      expect(r).toHaveProperty('metadata', { lazunoxControl: { version: 2, campo: true, id: expect.stringMatching(/^[0-9a-f]{32}$/) } })
     } finally {
       await a.done()
     }

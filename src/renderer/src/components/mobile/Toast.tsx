@@ -33,12 +33,6 @@ export function showToast(text: string, tone: ToastTone = 'default', ms = 2600):
   )
 }
 
-/** Quita el aviso actual (para pruebas y para cambios de pantalla). */
-export function clearToast(): void {
-  clearTimers()
-  useToastStore.setState({ current: null })
-}
-
 /** Pastilla del aviso (separada del host para poder probar su marcado). */
 export function ToastView({
   text,

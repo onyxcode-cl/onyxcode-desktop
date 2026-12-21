@@ -6,14 +6,17 @@
 // Pesos: sin xterm (terminal fuera de alcance en el celular), highlight.js limitado a ~15 lenguajes y Tareas/Rutinas/Ajustes
 // en trozos que se bajan al entrar en esas pantallas (`src/renderer/remote/lazy`).
 import { fileURLToPath } from 'node:url'
-import { resolve, relative, sep } from 'node:path'
+import { dirname, resolve, relative, sep } from 'node:path'
 import { defineConfig, type Plugin } from 'vite'
 import type { OutputChunk } from 'rollup'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
+import { engineSdkMessage } from '../build/engine-sdk'
 import { SWAPS } from '../src/renderer/remote/swaps'
 import { i18nSplit, readCoreKeys } from '../src/renderer/remote/i18n-split'
 import { stripDesktopCss } from '../src/renderer/remote/strip-desktop-css'
+import { rendererSources } from '../src/renderer/remote/pwa-graph'
+import { pdfChunkName, pdfChunks } from '../src/renderer/remote/pdf-chunks'
 import { stripDesktopJs } from '../src/renderer/remote/strip-desktop-js'
 
 const repo = resolve(fileURLToPath(new URL('.', import.meta.url)), '..')
@@ -31,6 +34,24 @@ function swaps(): Plugin {
         .join('/')
       const target = SWAPS[rel]?.[source]
       return target ? resolve(remote, target) : null
+    }
+  }
+}
+
+/** Escanea solo los módulos del celular (también los diferidos), sin los recursos de escritorio, documentación ni pruebas. */
+function mobileTailwindSources(): Plugin {
+  return {
+    name: 'lazunox-mobile-tailwind-sources',
+    enforce: 'pre',
+    transform(code, id) {
+      if (id !== resolve(src, 'app/globals.css').split(sep).join('/')) return null
+      this.addWatchFile(id)
+      const sources = [...rendererSources()].map((file) => {
+        this.addWatchFile(file)
+        const path = relative(dirname(id), file).split(sep).join('/')
+        return `@source ${JSON.stringify(path.startsWith('.') ? path : './' + path)};`
+      })
+      return { code: code.replace("@import 'tailwindcss';", "@import 'tailwindcss' source(none);\n" + sources.join('\n')), map: null }
     }
   }
 }
@@ -115,13 +136,16 @@ export default defineConfig({
   base: './',
   publicDir: false,
   plugins: [
+    engineSdkMessage(),
     // Diccionario `es` partido: en `main` solo las claves del arranque; el resto, en un trozo que bajan las pantallas perezosas.
     i18nSplit({
       esDir: resolve(repo, 'src/shared/i18n/es'),
       coreKeys: readCoreKeys(resolve(remote, 'i18n-core-keys.json'))
     }),
     swaps(),
+    pdfChunks(),
     react(),
+    mobileTailwindSources(),
     tailwindcss(),
     stripDesktopCssPlugin(),
     stripDesktopJsPlugin(),
@@ -152,6 +176,8 @@ export default defineConfig({
       input: { main: resolve(remote, 'main.tsx') },
       output: {
         entryFileNames: 'assets/[name]-[hash].js',
+        manualChunks: pdfChunkName,
+        onlyExplicitManualChunks: true,
         chunkFileNames: 'assets/[name]-[hash].js',
         assetFileNames: 'assets/[name]-[hash][extname]'
       }

@@ -11,7 +11,7 @@ import { Eye, FolderClosed, Loader2, Plus, ShieldCheck, Trash2, Zap } from 'luci
 import type { AutoModeState, TasksFolder, TasksTaskMeta } from '@shared/ipc-tasks'
 import { getLang, t as tr, type MsgKey } from '@shared/i18n'
 import { UI_LABELS } from '@shared/labels'
-import { cw, hasTasksBridge } from '../../tasks/impl/bridge'
+import { cw, hasTasksBridge } from '../../tasks/bridge'
 import { Badge, Card, ErrorText, NOTICE_DESK, Row, SectionHeader, SubTitle, TextInput, Toggle } from './ui'
 import { errText } from '../../../lib/format'
 import { useT } from '../../../lib/i18n'

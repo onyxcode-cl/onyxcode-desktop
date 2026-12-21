@@ -11,7 +11,7 @@ import type { PermissionRequest } from '@opencode-ai/sdk/v2/client'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 const cw = vi.hoisted(() => vi.fn((..._a: unknown[]) => Promise.resolve([] as unknown)))
-vi.mock('./bridge', async (orig) => ({ ...(await orig<typeof import('./bridge')>()), cw }))
+vi.mock('../bridge', async (orig) => ({ ...(await orig<typeof import('../bridge')>()), cw }))
 vi.mock('../../../lib/notify', () => ({ sendNotification: vi.fn(), setAttentionCount: vi.fn() }))
 
 const FOLDER = '/proj'

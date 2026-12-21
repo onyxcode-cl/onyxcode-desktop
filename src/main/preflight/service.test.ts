@@ -1,7 +1,15 @@
 import { describe, expect, it, vi } from 'vitest'
 import { autoInstallPlan, blocking, installPlan, optionalPending, type PreflightComponent } from '@shared/preflight'
 import type { CraftPart } from '../office/craft/craft-install'
-import { failureDetail, placementOf, runPreflightChecks, skippedReport, type CraftCheck, type PreflightDeps } from './service'
+import {
+  failureDetail,
+  placementOf,
+  runPreflightChecks,
+  runResponsivePreflight,
+  skippedReport,
+  type CraftCheck,
+  type PreflightDeps
+} from './service'
 
 const part = (name: string, problem: CraftPart['problem'] = null): CraftPart => ({ name, kind: 'cli', problem, sizeBytes: 100e6 })
 const ALL = ['deckcraft', 'wordcraft', 'gridcraft', 'web-deckcraft', 'web-wordcraft', 'web-gridcraft', 'web-extra']
@@ -212,7 +220,7 @@ describe('macOS: permisos, ubicación y ayudante (no esenciales)', () => {
   })
   it.each([
     [{ accessibility: false, screenRecording: false }, 'both'],
-    [{ accessibility: true, screenRecording: false }, 'restart'],
+    [{ accessibility: true, screenRecording: false }, 'screen'],
     [{ accessibility: false, screenRecording: true }, 'accessibility']
   ])('permisos %j -> %s, solo pendiente', async (st, reason) => {
     const r = await runPreflightChecks(deps(mac(st)))
@@ -222,10 +230,22 @@ describe('macOS: permisos, ubicación y ayudante (no esenciales)', () => {
   it.each([
     [{ accessibility: false, screenRecording: false, adhoc: true }, 'both-adhoc'],
     [{ accessibility: false, screenRecording: true, adhoc: true }, 'accessibility-adhoc'],
-    [{ accessibility: true, screenRecording: false, adhoc: true }, 'restart']
+    [{ accessibility: true, screenRecording: false, adhoc: true }, 'screen-adhoc']
   ])('firma ad-hoc, permisos %j -> %s', async (st, reason) => {
     const r = await runPreflightChecks(deps(mac(st)))
     expect(r.components.find((c) => c.id === 'perms')).toMatchObject({ ok: false, reason })
+  })
+  it('distingue un ayudante sin permiso de una comprobación fallida o de una autorización de Electron', async () => {
+    const macClient = { accessibility: true, screenRecording: true }
+    const status = { accessibility: true, screenRecording: false, adhoc: true, macClient }
+    expect(await get(mac(status), 'perms')).toMatchObject({ ok: false, reason: 'screen-helper', canRequestPermission: false })
+    const broken = { ...status, helperOk: false }
+    expect(await get(mac(broken), 'perms')).toMatchObject({ ok: false, reason: 'unknown', canRequestPermission: false })
+  })
+  it('si la app y el ayudante discrepan en un permiso, permite solicitar el otro que falta en ambos', async () => {
+    const macClient = { accessibility: true, screenRecording: false }
+    const status = { helperOk: true, accessibility: false, screenRecording: false, macClient }
+    expect(await get(mac(status), 'perms')).toMatchObject({ ok: false, reason: 'both-helper', canRequestPermission: true })
   })
   it('sin respuesta del ayudante de permisos: pendiente "unknown"', async () => {
     expect(await get(mac(null), 'perms')).toMatchObject({ ok: false, reason: 'unknown', essential: false })
@@ -238,11 +258,88 @@ describe('macOS: permisos, ubicación y ayudante (no esenciales)', () => {
     })
   })
   it('ayudante ausente', async () => {
-    expect(await get({ ...mac({ accessibility: true, screenRecording: true }), helperPresent: () => false }, 'helper')).toMatchObject({
+    const options = { ...mac({ accessibility: true, screenRecording: true }), helperPresent: () => false }
+    expect(await get(options, 'helper')).toMatchObject({
       ok: false,
       essential: false,
       reason: 'not-found'
     })
+    expect(await get(options, 'perms')).toMatchObject({ ok: false, reason: 'unknown' })
+  })
+})
+
+describe('primer arranque con el ayudante del Mac frío', () => {
+  it('acepta la comprobación tardía sin repetirla, retrasar el arranque ni perder el resto de la revisión', async () => {
+    vi.useFakeTimers()
+    try {
+      const status = vi.fn(async () => {
+        await new Promise((r) => setTimeout(r, 3500))
+        return { helperOk: true, accessibility: true, screenRecording: true }
+      })
+      const engine = vi.fn(async () => ({ found: true, version: '1.2.3' }))
+      const onCheckError = vi.fn()
+      const update = vi.fn()
+      const check = runResponsivePreflight(deps({ engine, onCheckError, mac: { status, placement: () => null } }), update)
+      await vi.advanceTimersByTimeAsync(1500)
+      const initial = await check
+      expect(initial.components.find((c) => c.id === 'perms')).toMatchObject({ ok: false, reason: 'unknown' })
+      expect(blocking(initial)).toEqual([])
+      expect(update).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(2001)
+      expect(update).toHaveBeenCalledTimes(1)
+      expect(update).toHaveBeenCalledWith({
+        ...initial,
+        components: initial.components.map((c) => (c.id === 'perms' ? { id: 'perms', ok: true, essential: false, installable: false } : c))
+      })
+      expect(engine).toHaveBeenCalledTimes(1)
+      expect(status).toHaveBeenCalledTimes(1)
+      expect(onCheckError).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('si el motor tarda más, incluye la respuesta antes de entregar el informe inicial', async () => {
+    vi.useFakeTimers()
+    try {
+      const status = async () => {
+        await new Promise((r) => setTimeout(r, 2000))
+        return { helperOk: true, accessibility: true, screenRecording: true }
+      }
+      const engine = async () => {
+        await new Promise((r) => setTimeout(r, 3000))
+        return { found: true, version: 'test' }
+      }
+      const update = vi.fn()
+      const check = runResponsivePreflight(deps({ engine, mac: { status, placement: () => null } }), update)
+      await vi.runAllTimersAsync()
+      expect((await check).components.find((c) => c.id === 'perms')).toMatchObject({ ok: true })
+      expect(update).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('sin respuesta conserva unknown, comunica un solo fallo y deja de esperar', async () => {
+    vi.useFakeTimers()
+    try {
+      const onCheckError = vi.fn()
+      const update = vi.fn()
+      const check = runResponsivePreflight(
+        deps({ onCheckError, mac: { status: () => new Promise(() => undefined), placement: () => null } }),
+        update
+      )
+      await vi.advanceTimersByTimeAsync(1500)
+      expect((await check).components.find((c) => c.id === 'perms')).toMatchObject({ ok: false, reason: 'unknown' })
+      expect(onCheckError).not.toHaveBeenCalled()
+      await vi.runAllTimersAsync()
+      expect(onCheckError).toHaveBeenCalledTimes(1)
+      expect(onCheckError).toHaveBeenCalledWith('perms', expect.any(Error))
+      expect(update).not.toHaveBeenCalled()
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 
@@ -267,10 +364,15 @@ describe('Windows: entorno aislado', () => {
   })
   it('falta WSL o virtualización: avisa pero deja entrar', async () => {
     for (const s of ['needsWsl', 'needsWsl2', 'needsVirtualization']) {
-      expect(await get(win(s), 'sandbox')).toMatchObject({ ok: false, essential: false, installable: false, reason: s })
+      expect(await get(win(s), 'sandbox')).toMatchObject({
+        ok: false,
+        essential: false,
+        installable: s !== 'needsVirtualization',
+        reason: s
+      })
     }
   })
-  it('WSL ausente, WSL2 o virtualización: no son instalables y el arranque automático no los incluye', async () => {
+  it('WSL ausente y antiguo entran en el plan automático; virtualización no', async () => {
     for (const s of ['needsWsl', 'needsWsl2', 'needsVirtualization']) {
       const r = await runPreflightChecks(
         deps({
@@ -280,8 +382,12 @@ describe('Windows: entorno aislado', () => {
           runtimes: () => ({ offered: false, ready: true, broken: false, sizeBytes: 0 })
         })
       )
-      expect(r.components.find((c) => c.id === 'sandbox')).toMatchObject({ ok: false, installable: false, reason: s })
-      expect(autoInstallPlan(r).map((c) => c.id)).not.toContain('sandbox')
+      expect(r.components.find((c) => c.id === 'sandbox')).toMatchObject({ ok: false, installable: s !== 'needsVirtualization', reason: s })
+      expect(
+        autoInstallPlan(r)
+          .map((c) => c.id)
+          .includes('sandbox')
+      ).toBe(s !== 'needsVirtualization')
       expect(autoInstallPlan(r).map((c) => c.id)).toContain('craft')
     }
   })
@@ -385,4 +491,12 @@ describe('V30: revisión local lenta de Windows', () => {
       vi.useRealTimers()
     }
   })
+})
+
+it('V32: organización y reinicio pendiente nunca entran en el plan de instalar WSL', async () => {
+  for (const detail of ['org', 'restart']) {
+    const report = await runPreflightChecks(deps({ platform: 'win32', sandbox: async () => ({ state: 'needsWsl', detail }) }))
+    expect(installPlan(report).some((c) => c.id === 'sandbox')).toBe(false)
+    expect(autoInstallPlan(report).some((c) => c.id === 'sandbox')).toBe(false)
+  }
 })

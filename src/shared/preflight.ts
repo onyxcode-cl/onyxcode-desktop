@@ -8,6 +8,8 @@
  * avisan como «Pendiente», se puede continuar («Más tarde») y se ofrecen cuando se necesiten o desde Ajustes.
  */
 
+import { nextMacPermission, permissionIssue, type MacPermissionState } from './mac-permissions'
+
 export type PreflightId =
   'storage' | 'disk' | 'engine' | 'craft' | 'runtimes' | 'sandbox' | 'trust' | 'helper' | 'perms' | 'files' | 'location'
 
@@ -49,6 +51,10 @@ export const DISK_FACTOR: Partial<Record<PreflightId, number>> = { craft: 4, run
 export const QUIET_IDS: readonly PreflightId[] = ['files']
 
 export interface PreflightComponent {
+  /** En macOS indica si la app y el ayudante coinciden en que falta algún permiso que se pueda solicitar. */
+  canRequestPermission?: boolean
+  /** Solo tras una lectura válida y coherente de la app y el ayudante. Main vuelve a comprobarlo antes de reparar. */
+  canRepairPermission?: boolean
   id: PreflightId
   /** Sin esto no se entra a la app. */
   essential: boolean
@@ -149,6 +155,24 @@ export function installStageNeeded(report: PreflightReport): boolean {
   return blocking(report).length > 0 || optionalPending(report).some((c) => !PERMS_IDS.includes(c.id) && !QUIET_IDS.includes(c.id))
 }
 
+/** Misma fila para el primer arranque y las comprobaciones posteriores al volver de Ajustes. */
+export function permissionsComponent(state: MacPermissionState | null): PreflightComponent {
+  const reason = state ? permissionIssue(state) : 'unknown'
+  return {
+    id: 'perms',
+    essential: false,
+    ok: !reason,
+    installable: false,
+    ...(reason
+      ? {
+          reason,
+          canRequestPermission: !!state && !!nextMacPermission(state),
+          canRepairPermission: state?.helperOk === true && !state.location && !state.macClient
+        }
+      : {})
+  }
+}
+
 /** ¿Hay que ofrecer el paso de permisos? Solo en macOS (en Windows no hay componente `perms`) y mientras falte alguno. */
 export function permsStageNeeded(report: PreflightReport): boolean {
   return !report.skipped && report.platform === 'darwin' && report.components.some((c) => c.id === 'perms' && !c.ok)
@@ -166,8 +190,7 @@ export function acceptAllPlan(report: PreflightReport): PreflightComponent[] {
 }
 
 /**
- * Piezas que la app instala SOLA, con avance en la preparación o en segundo plano, sin casillas: solo descargan (verificadas) y no piden administrador ni
- * contraseña. `trust` (contraseña de macOS) y los permisos NO están aquí: los decide una persona y siguen en la pantalla.
+ * Piezas que la app instala SOLA, con avance en la preparación o en segundo plano, sin casillas: descargan piezas verificadas. En Windows, WSL puede pedir UAC para su instalador; la app sigue sin elevar. `trust` (contraseña de macOS) y los permisos NO están aquí: los decide una persona y siguen en la pantalla.
  */
 export const AUTO_INSTALL_IDS: readonly PreflightId[] = ['craft', 'runtimes', 'sandbox']
 
@@ -302,4 +325,10 @@ export function reportLines(report: PreflightReport | null): string[] {
   }
   if (report.freeBytes !== null) lines.push(`  disco libre: ${Math.round(report.freeBytes / 1e6)} MB`)
   return lines
+}
+
+/** Resultado del requisito WSL; la distro se prepara después por su servicio habitual. */
+export interface WslInstallResult {
+  ok: boolean
+  error?: 'wsl-uac' | 'wsl-install' | 'wsl-hash' | 'wsl-restart' | 'wsl-blocked' | 'wsl-elevated'
 }

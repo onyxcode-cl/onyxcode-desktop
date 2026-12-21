@@ -115,7 +115,8 @@ export function registrarOla6({ bin, checkRun: registrar, runEngine }) {
       modelLimit: LIM,
       usage: ({ body }) => {
         if (esResumen(body)) return { prompt_tokens: 3000, completion_tokens: 100, total_tokens: 3100 }
-        const p = uso(est.w)
+        // Si el motor vuelve a pedir una respuesta ya terminada, permitir que cierre y fallar por la repetición.
+        const p = est.w > pasos + 1 ? 6000 : uso(est.w)
         return { prompt_tokens: p, completion_tokens: 50, total_tokens: p + 50 }
       },
       inline: { permission: { bash: 'allow' } },
@@ -131,6 +132,8 @@ export function registrarOla6({ bin, checkRun: registrar, runEngine }) {
       firstTimeoutMs: 60_000,
       ...extra
     })
+    exige(r.promptStatus === 200, 'el turno de compactación no se cerró correctamente', r.promptStatus)
+    exige(est.w === pasos + 1, 'se esperaba una única respuesta final tras las herramientas', { pasos, peticiones: est.w, resumenes: est.res })
     return { resumenes: est.res, peticiones: est.w, r }
   }
 
@@ -167,6 +170,34 @@ export function registrarOla6({ bin, checkRun: registrar, runEngine }) {
 
   // ═══ resumen (6.4): resumen robusto ════════════════════════════════════════════════════════════════════════════
   const VALIDO = ['## Objective', 'o', '', '## Important Details', 'd', '', '## Work State', 'w', '', '## Next Move', 'n', '', '## Relevant Files', 'f'].join('\n')
+  checkRun('umbral (e): una respuesta final por encima del límite se cierra y la siguiente instrucción compacta antes de responder', async () => {
+    const orden = []
+    await motor({
+      git: true,
+      skipFirst: true,
+      modelLimit: LIM,
+      usage: ({ body }) => {
+        const entrada = body.tools?.length && orden.length === 1 ? 70_000 : 3000
+        return { prompt_tokens: entrada, completion_tokens: 50, total_tokens: entrada + 50 }
+      },
+      decide: ({ body }) => {
+        if (esResumen(body)) {
+          orden.push('resumen')
+          return { text: VALIDO }
+        }
+        if (!body.tools?.length) return { text: 'título' }
+        orden.push(textoDe(body).includes('SEGUNDO_PEDIDO_235') ? 'segundo' : 'primero')
+        return { text: 'Terminado' }
+      },
+      http: async ({ prompt }) => {
+        exige((await prompt('PRIMER_PEDIDO_125 ' + 'dato '.repeat(65_000))) === 200, 'el primer turno quedó pendiente')
+        exige(orden.join(',') === 'primero', 'la respuesta final provocó otra petición sin instrucción nueva', orden)
+        exige((await prompt('SEGUNDO_PEDIDO_235')) === 200, 'el segundo turno quedó pendiente')
+        exige(orden.join(',') === 'primero,resumen,segundo', 'se perdió el siguiente pedido o no se compactó antes de responder', orden)
+      }
+    })
+    return true
+  })
   const MALO = 'MALO_MARCA_55: texto sin ninguna de las secciones pedidas'
   const ultimoUsuario = (body) => ultimo(body.messages ?? []).texto
   /** Motor para el resumen: `respuestas(k)` = texto de la k-ésima (0..) petición de resumen; el resto del guion lo da `plan` (turno → llamadas). */

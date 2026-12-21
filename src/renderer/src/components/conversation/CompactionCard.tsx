@@ -24,11 +24,13 @@ export interface CompactionCardProps {
   meta: CompactionMeta
   /** El resumen todavía se está generando. */
   running?: boolean
+  /** Nota breve y tranquila junto al resumen (p. ej. «el modelo no pudo resumir; se guardó un resumen automático»). */
+  note?: string
   /** El resumen (se abre con «Ver resumen»). Sin él no hay botón. */
   children?: React.ReactNode
 }
 
-export function CompactionCard({ meta, running, children }: CompactionCardProps): React.JSX.Element {
+export function CompactionCard({ meta, running, note, children }: CompactionCardProps): React.JSX.Element {
   const t = useT()
   const [open, setOpen] = useState(false)
   const panelId = useId()
@@ -79,6 +81,11 @@ export function CompactionCard({ meta, running, children }: CompactionCardProps)
                     })
                   : t('code.compaction.context', { before: formatNumber(metrics.tokensBefore), after: formatNumber(metrics.tokensAfter) })}
               </span>
+            </p>
+          )}
+          {!running && note && (
+            <p data-testid="summary-note" className="text-xs text-muted">
+              {note}
             </p>
           )}
           {!running && kept.length > 0 && <p className="text-xs text-muted">{t('code.compaction.kept', { items: kept.join(', ') })}</p>}

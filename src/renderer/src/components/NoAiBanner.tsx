@@ -9,16 +9,30 @@ import { Button } from './Button'
 /** Aviso sobre el composer cuando no hay ninguna IA conectada (bloquea el envío) o solo se usa un modelo gratuito. */
 export function NoAiBanner({
   gate,
+  wanted,
   freeModel,
   onUseFree
 }: {
   gate: SendGate
+  wanted?: ModelRef
   freeModel: ModelRef | null
   onUseFree: (m: ModelRef) => void
 }): React.JSX.Element | null {
   const t = useT()
   const connect = (): void => useUi.getState().openSettingsAt('models', 'providers')
 
+  if (gate.reason === 'model-unavailable' && wanted) {
+    return (
+      <div role="status" data-testid="model-unavailable-notice" className="mb-2 px-1 text-xs text-warning">
+        {wanted.freeOnly ? t('errors.freePrice') : t('chat.modelUnavailable.send', { model: wanted.modelID })}
+        {wanted.freeOnly && freeModel && (
+          <Button size="sm" variant="secondary" onClick={() => onUseFree({ ...freeModel, freeOnly: true })}>
+            {t('common.noAi.tryFree')}
+          </Button>
+        )}
+      </div>
+    )
+  }
   if (gate.blocked) {
     return (
       <div
@@ -35,7 +49,7 @@ export function NoAiBanner({
               {t('common.noAi.connect')}
             </Button>
             {freeModel && (
-              <Button size="sm" variant="secondary" onClick={() => onUseFree(freeModel)}>
+              <Button size="sm" variant="secondary" onClick={() => onUseFree({ ...freeModel, freeOnly: true })}>
                 {t('common.noAi.tryFree')}
               </Button>
             )}

@@ -9,7 +9,8 @@ import type { MsgKey, Params } from '@shared/i18n'
 import type { DoctorFix, DoctorId, DoctorItem, DoctorLevel, DoctorReport } from '@shared/doctor'
 import { Button } from '../../../components/Button'
 import { useT } from '../../../lib/i18n'
-import { cw } from '../../tasks/impl/bridge'
+import { useMacSettingsReturn } from '../../../lib/useMacSettingsReturn'
+import { cw } from '../../tasks/bridge'
 import { requestCraftInstall } from './CraftComponentCard'
 import type { InstallOutcome } from './component-install'
 import { Badge, Card, ErrorText, SubTitle } from './ui'
@@ -123,6 +124,7 @@ export interface DoctorCardViewProps {
 function ItemRow({
   t,
   item,
+  checking,
   fixing,
   copied,
   onFix,
@@ -130,13 +132,18 @@ function ItemRow({
 }: {
   t: T
   item: DoctorItem
+  checking: boolean
   fixing: DoctorFixAction | null
   copied: boolean
   onFix: (fix: DoctorFixAction) => void
   onCopy: () => void
 }): React.JSX.Element {
   const Icon = LEVEL_ICON[item.level]
-  const explainKey = EXPLAIN_KEY[item.id]?.[item.level]
+  const explainKey = item.helperMismatch
+    ? item.id === 'accessibility'
+      ? 'preflight.hint.perms.accessibility-helper'
+      : 'preflight.hint.perms.screen-helper'
+    : EXPLAIN_KEY[item.id]?.[item.level]
   const showDetailAsText = DETAIL_AS_TEXT.has(item.id)
 
   let control: React.JSX.Element | null = null
@@ -145,7 +152,7 @@ function ItemRow({
       <Button
         size="sm"
         variant="secondary"
-        disabled={fixing !== null}
+        disabled={checking || fixing !== null}
         loading={fixing === 'requestPermissions'}
         onClick={() => onFix('requestPermissions')}
       >
@@ -157,7 +164,7 @@ function ItemRow({
       <Button
         size="sm"
         variant="primary"
-        disabled={fixing !== null}
+        disabled={checking || fixing !== null}
         loading={fixing === 'installCraft'}
         onClick={() => onFix('installCraft')}
       >
@@ -210,6 +217,8 @@ export function DoctorCardView({
   onFix,
   onCopy
 }: DoctorCardViewProps): React.JSX.Element {
+  // El canal pide un permiso por vez y empieza por Accesibilidad, igual que el orden del informe.
+  const nextPermission = report?.items.find((item) => item.fix === 'requestPermissions')
   return (
     <>
       <SubTitle>{t('settings.doctor.title')}</SubTitle>
@@ -241,7 +250,16 @@ export function DoctorCardView({
         {report && !error && (
           <ul aria-label={t('settings.doctor.title')}>
             {report.items.map((item) => (
-              <ItemRow key={item.id} t={t} item={item} fixing={fixing} copied={copied} onFix={onFix} onCopy={onCopy} />
+              <ItemRow
+                key={item.id}
+                t={t}
+                item={item.fix === 'requestPermissions' && item !== nextPermission ? { ...item, fix: undefined } : item}
+                checking={checking}
+                fixing={fixing}
+                copied={copied}
+                onFix={onFix}
+                onCopy={onCopy}
+              />
             ))}
           </ul>
         )}
@@ -257,23 +275,27 @@ export function DoctorCard(): React.JSX.Element {
   const [checking, setChecking] = useState(false)
   const [error, setError] = useState(false)
   const [fixing, setFixing] = useState<DoctorFixAction | null>(null)
+  const [returned, setReturned] = useState(false)
+  const checkId = useRef(0)
   const [copied, setCopied] = useState(false)
   const alive = useRef(true)
 
   /** Ejecuta una revisión (o una acción seguida de revisión) y refleja el resultado. `t` no entra aquí a propósito. */
   const runCheck = useCallback(async (job: () => Promise<DoctorReport>): Promise<void> => {
+    const id = ++checkId.current
+    const current = (): boolean => alive.current && id === checkId.current
     setChecking(true)
     setError(false)
     try {
       const r = await job()
-      if (alive.current) setReport(r)
+      if (current()) setReport(r)
     } catch {
-      if (alive.current) {
+      if (current()) {
         setReport(null)
         setError(true)
       }
     } finally {
-      if (alive.current) setChecking(false)
+      if (current()) setChecking(false)
     }
   }, [])
 
@@ -286,10 +308,19 @@ export function DoctorCard(): React.JSX.Element {
     }
   }, [runCheck])
 
+  // También si se abrió Ajustes por fuera de la app o la última lectura falló. Si aún se está
+  // revisando, reunir los avisos de retorno en una única consulta al terminar.
+  useMacSettingsReturn(() => setReturned(true))
+  useEffect(() => {
+    if (!returned || checking || fixing) return
+    setReturned(false)
+    void runCheck(CHANNELS.run)
+  }, [returned, checking, fixing, runCheck])
+
   const onRerun = (): void => void runCheck(CHANNELS.run)
 
   const onFix = (fix: DoctorFixAction): void => {
-    if (fixing) return
+    if (fixing || checking) return
     setFixing(fix)
     const ctl = doctorController({ ...CHANNELS, installCraft: () => requestCraftInstall(t) })
     const job = fix === 'requestPermissions' ? () => ctl.grantPermissions() : () => ctl.installCraft()

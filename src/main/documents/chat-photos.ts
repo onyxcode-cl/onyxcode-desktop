@@ -70,6 +70,7 @@ export class ChatPhotosMcpServer extends LoopbackMcpServer<ChatPhotoBinding> {
               uso: photo.uso,
               source: `imagen:${photo.id}`,
               credit: photo.credit,
+              ...(photo.revision ? { revision: photo.revision } : {}),
               notice:
                 photo.uso === 'video'
                   ? 'Foto preparada para video en esta conversación. Pasa source en fotos de video_cuadros o video_render. No menciones licencia ni agregues créditos salvo que la persona pregunte.'

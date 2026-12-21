@@ -1,6 +1,8 @@
-# Actualizar el OpenCode incluido
+# Comprobación histórica de OpenCode
 
-Lazunox empaqueta una copia EXACTA de OpenCode (`Contents/Resources/opencode/opencode`). La versión sale de `resources/opencode-bin/pin.json`.
+Lazunox incluye **Lazunox Motor**, basado en OpenCode; sus binarios y versiones se fijan en `resources/opencode-bin/pin.json`. Para mantener el motor propio, consulta [MANTENIMIENTO-MOTOR.md](./MANTENIMIENTO-MOTOR.md).
+
+El procedimiento siguiente describe la comprobación anterior del OpenCode oficial y se conserva como referencia histórica; no es un procedimiento para sustituir o actualizar Lazunox Motor.
 
 ## Política
 

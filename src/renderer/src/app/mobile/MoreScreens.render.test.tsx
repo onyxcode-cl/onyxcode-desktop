@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { renderToStaticMarkup } from 'react-dom/server'
-import { createElement } from 'react'
+import { count, renderScreen } from '../../../../test/mobile-shell'
 import { ConnectionCard, confirmUnlink } from './ConnectionCard'
 import { SettingsHome } from './MoreScreens'
 
@@ -8,7 +7,6 @@ const confirm = vi.hoisted(() => vi.fn())
 vi.mock('../../components/ConfirmDialog', () => ({ confirmDialog: confirm }))
 
 const g = globalThis as unknown as { window?: { api?: { platform?: string } } }
-const count = (html: string, re: RegExp): number => (html.match(re) ?? []).length
 
 beforeEach(() => {
   g.window = { api: { platform: 'remote' } }
@@ -19,8 +17,8 @@ afterEach(() => {
 })
 
 describe('Ajustes: una sola pantalla apilada (rediseño PWA T4)', () => {
-  it('tarjeta de conexión + un grupo «General» con filas de 52 px y sin controles que no existen', () => {
-    const html = renderToStaticMarkup(createElement(SettingsHome))
+  it('tarjeta de conexión + un grupo «General» con filas de 52 px y sin controles que no existen', async () => {
+    const html = await renderScreen(SettingsHome)
     expect(count(html, /data-m="connection"/g)).toBe(1)
     expect(count(html, /data-m="list-group"/g)).toBe(1)
     expect(count(html, /<h2/g)).toBe(2) // «Tu Mac» y el overline del grupo
@@ -32,8 +30,8 @@ describe('Ajustes: una sola pantalla apilada (rediseño PWA T4)', () => {
 })
 
 describe('Tarjeta de conexión', () => {
-  it('estado del enlace con punto, motor, «Bloquear ahora» y «Desvincular» (peligro) de 44 px', () => {
-    const html = renderToStaticMarkup(createElement(ConnectionCard))
+  it('estado del enlace con punto, motor, «Bloquear ahora» y «Desvincular» (peligro) de 44 px', async () => {
+    const html = await renderScreen(ConnectionCard)
     expect(html).toContain('Tu Mac')
     expect(html).toContain('role="status"')
     expect(html).toContain('Conectado') // sin enlace se considera en línea

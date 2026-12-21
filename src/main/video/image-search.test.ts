@@ -58,6 +58,55 @@ function service(extra = {}) {
   })
 }
 
+const fotoWeb = (id: number, title: string) => ({
+  ...photo,
+  title,
+  url: `https://cdn.example.org/foto-${id}.jpg`,
+  thumb: `https://cdn.example.org/mini-${id}.jpg`
+})
+
+it('reserva espacio para el referente específico y no descarga miniaturas genéricas innecesarias', async () => {
+  const search = vi
+    .fn<typeof searchWebImages>()
+    .mockResolvedValueOnce(Array.from({ length: 10 }, (_, i) => fotoWeb(i, 'Puerto de otra ciudad')))
+    .mockResolvedValueOnce(Array.from({ length: 6 }, (_, i) => fotoWeb(20 + i, `Valparaiso puerto ${i}`)))
+  const media = vi.fn<typeof downloadVideoMedia>(download)
+  const result = await service({ search, download: media }).search({
+    uso: 'video',
+    queries: ['puertos del Pacífico', 'puerto Valparaíso', 'otro puerto'],
+    requirements: { subject: 'Puerto de Valparaíso', usage: 'Video' }
+  })
+  expect(search).toHaveBeenCalledTimes(2)
+  expect(result.candidates.map((p) => p.title)).toEqual(Array.from({ length: 6 }, (_, i) => `Valparaiso puerto ${i}`))
+  expect(media.mock.calls.map(([url]) => url)).toEqual(Array.from({ length: 6 }, (_, i) => fotoWeb(20 + i, '').thumb))
+})
+
+it('reutiliza una consulta suficiente en la segunda ronda sin repetir fotos ni gastar otra llamada', async () => {
+  const search = vi.fn<typeof searchWebImages>(async () => Array.from({ length: 12 }, (_, i) => fotoWeb(i, `Fortnite ${i}`)))
+  const media = vi.fn<typeof downloadVideoMedia>(download)
+  const s = service({ search, download: media })
+  const first = await s.search(input)
+  const second = await s.search({ queries: input.queries, searchId: first.searchId })
+  expect(search).toHaveBeenCalledTimes(1)
+  expect(first.candidates).toHaveLength(6)
+  expect(second.candidates.map((p) => p.title)).toEqual(Array.from({ length: 6 }, (_, i) => `Fortnite ${i + 6}`))
+  expect(new Set(media.mock.calls.map(([url]) => url)).size).toBe(12)
+  expect(media).toHaveBeenCalledTimes(12)
+})
+
+it('en consultas nuevas descarta URLs ya ofrecidas y conserva la variedad si los títulos no identifican al sujeto', async () => {
+  const search = vi
+    .fn<typeof searchWebImages>()
+    .mockResolvedValueOnce(Array.from({ length: 6 }, (_, i) => fotoWeb(i, `Fortnite ${i}`)))
+    .mockResolvedValueOnce([fotoWeb(1, 'Repetida'), ...Array.from({ length: 7 }, (_, i) => fotoWeb(i + 10, `A${i}`))])
+    .mockResolvedValueOnce([fotoWeb(2, 'Repetida'), ...Array.from({ length: 7 }, (_, i) => fotoWeb(i + 20, `B${i}`))])
+  const s = service({ search })
+  const first = await s.search(input)
+  const second = await s.search({ queries: ['otra opción', 'segunda opción'], searchId: first.searchId })
+  expect(second.candidates.map((p) => p.title)).toEqual(['A0', 'B0', 'A1', 'B1', 'A2', 'B2'])
+  expect(search).toHaveBeenCalledTimes(3)
+})
+
 it('buscador general: tema de juego, hoja, revisión, persistencia y exclusión de documentos', async () => {
   const s = service(),
     found = await s.search(input),
@@ -126,7 +175,7 @@ it('limita rondas, rechaza ids ajenos y conserva uso video', async () => {
     first = await s.search(input)
   await expect(s.search({ ...input, uso: 'documento', searchId: first.searchId })).rejects.toThrow('uso')
   await expect(s.search({ ...input, searchId: 'web-falso' })).rejects.toThrow('searchId')
-  await s.search({ queries: input.queries, searchId: first.searchId })
+  expect((await s.search({ queries: input.queries, searchId: first.searchId })).candidates).toEqual([])
   await expect(s.search({ ...input, searchId: first.searchId })).rejects.toThrow('límite')
 })
 it.each(['serper', 'brave'] as const)('%s usa su API, clave solo hacia ese destino y parámetros del proveedor', async (provider) => {
@@ -197,4 +246,33 @@ it('prefiere búsquedas sin personas en primer plano para sujetos que no son per
     requirements: { subject: 'retratos de personas', usage: 'promo' }
   })
   expect(search.mock.calls[0][2]).toBe('portrait')
+})
+
+it('solo para video se admite la selección por título, nunca antes de la ampliación', async () => {
+  const s = service({ search: vi.fn(async () => [{ ...photo, title: 'Lago de los Cisnes al amanecer' }]) })
+  const evaluation = {
+    mode: 'metadata' as const,
+    observed: 'Título del catálogo',
+    meets: ['Lago de los Cisnes'],
+    doubts: 'Sin inspección visual.'
+  }
+  for (const [subject, excluded, ok] of [
+    ['Lago de los cisnes', [], true],
+    ['Lago de los cisnes', ['amanecer'], false],
+    ['Lago Verde', [], false],
+    ['lag', [], false]
+  ] as [string, string[], boolean][]) {
+    const found = await s.search({ uso: 'video', queries: ['lago', 'lake'], requirements: { subject, usage: 'Paisaje', excluded } })
+    const id = found.candidates[0]?.id
+    if (!id) {
+      expect(ok).toBe(false)
+      continue
+    }
+    await expect(s.use(id, evaluation)).rejects.toThrow('Primero')
+    await s.view([id])
+    if (ok) expect((await s.use(id, evaluation)).provenance.evaluationStatus).toBe('solo-metadatos')
+    else await expect(s.use(id, evaluation)).rejects.toThrow('título')
+  }
+  const { normalizeImageEvaluation } = await import('../documents/free-images')
+  expect(() => normalizeImageEvaluation(evaluation, 'documento')).toThrow('evaluation.mode')
 })

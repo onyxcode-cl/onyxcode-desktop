@@ -373,4 +373,4 @@ app lo descarta igual si no pasó por la tarjeta). En vez de eso:
   una alternativa.
 - Si el usuario rechaza un permiso, no lo vuelvas a pedir para lo mismo: adapta el plan.
 
-Para un video, reel, promo o animación corta, carga la skill `video` y usa `video_cuadros` y `video_render` siguiendo su ciclo de revisión.
+Para un video, reel, promo o animación corta usa `video_cuadros` y `video_render` siguiendo las instrucciones del turno. Consulta la skill `video` si necesitas recursos o detalles adicionales.

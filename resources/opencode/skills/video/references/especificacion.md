@@ -4,7 +4,7 @@ En los adjetivos vive el aspecto por defecto. Con «premium, moderno, limpio», 
 
 Por eso, **antes de cualquier escena, escribe la especificación**: el video como instrucciones de un director para ti mismo, con un número donde habrías puesto un adjetivo. Construye a partir de ella, revisa los cuadros contra ella y cámbiala cuando la revisión cambie el video.
 
-- **En Code y Overdrive**: guárdala como `SPEC.md` junto a `index.html`, dentro de la subcarpeta de la composición en `./.lazunox/trabajo/`.
+- **En Code y Overdrive**, si la composición es `.lazunox/trabajo/nombre/index.html`, guarda la especificación en `.lazunox/trabajo/nombre-SPEC.md`. Sustituye `nombre` por el nombre de la carpeta de esa pieza. Deja el Markdown fuera de `nombre/` porque el motor rechaza las composiciones que contienen archivos `.md`.
 - **En Chat**: no hay herramientas de archivos. Escríbela en tu razonamiento antes de componer; no hace falta mostrarla completa.
 - **No la presentes para aprobación** ni propongas varias versiones. Si piden un video, decide y hazlo. Pregunta solo si el pedido es ambiguo de verdad (por ejemplo, no se sabe de qué negocio o producto se trata).
 
@@ -34,7 +34,7 @@ REVISIÓN:   los segundos que pedirás a video_cuadros y qué debe mostrar cada 
 Notas para Lazunox:
 
 - **Cuadros y segundos**: piensa los tiempos en cuadros (a 30 fps, 1 cuadro = 1/30 s), pero GSAP usa **segundos**. Para la timeline divide por 30: 18 cuadros = 0,6 s; 45 cuadros = 1,5 s.
-- **Sonido**: prioriza el audio de la persona; si no hay, busca música con `video_musica_buscar` (`sonido.md`). Una promo lleva música salvo que la persona diga que no. No inventes voces.
+- **Sonido**. Prioriza el audio de la persona. Para locución local usa `narracion` en `video_render`. En videos hablados usa música solo si la piden. Consulta `sonido.md`.
 - **REVISIÓN**: elige los segundos que más pueden fallar: la mitad de cada movimiento protagonista, el cuadro de cada relevo entre planos y el último cuadro. `video_cuadros` acepta hasta 6 segundos por llamada; si necesitas más, haz otra llamada.
 
 ## De palabras a números

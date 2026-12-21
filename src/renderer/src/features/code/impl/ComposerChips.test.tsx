@@ -10,8 +10,9 @@ import { DEFAULT_SETTINGS } from '@shared/types'
 import { useLang } from '../../../lib/i18n'
 import { useProviders } from '../../../stores/providers'
 import { useSettings } from '../../../stores/settings'
-import { useExtrasPrefs } from '../../settings/impl/extras'
-import { AgentChip, ModelControls, PermissionChip } from './ComposerControls'
+import { useExtrasPrefs } from '../../settings/preferences'
+import { AgentChip, ModelControls, PermissionChip, useCodeAiGate } from './ComposerControls'
+import { NoAiBanner } from '../../../components/NoAiBanner'
 import { useCode } from './store'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -100,6 +101,19 @@ describe('AgentChip (Build / Plan)', () => {
     expect(onAgent).toHaveBeenCalledWith('plan')
   })
 
+  it('muestra el atajo que se configuró y quita la pista al desactivarlo', () => {
+    const prefs = useExtrasPrefs.getState().prefs
+    try {
+      render(createElement(AgentChip, { agent: 'plan', onChange: onAgent }))
+      act(() => useExtrasPrefs.setState({ prefs: { ...prefs, keybindings: { 'code.togglePlanBuild': 'Mod+Alt+B' } } }))
+      expect(trigger().title).toBe('Modo de trabajo: Planear (⌘⌥B)')
+      act(() => useExtrasPrefs.setState({ prefs: { ...prefs, keybindings: { 'code.togglePlanBuild': null } } }))
+      expect(trigger().title).toBe('Modo de trabajo: Planear')
+    } finally {
+      act(() => useExtrasPrefs.setState({ prefs }))
+    }
+  })
+
   it('en Plan el chip se destaca con el acento', () => {
     render(createElement(AgentChip, { agent: 'plan', onChange: onAgent }))
     expect(trigger().className).toContain('text-accent')
@@ -117,6 +131,42 @@ describe('AgentChip (Build / Plan)', () => {
 })
 
 describe('ModelControls (Code)', () => {
+  it('si falta el modelo de un paso se ve el aviso y se puede elegir otro en el selector', () => {
+    const conversation = { providerID: 'p', modelID: 'm' }
+    const missing = { providerID: 'opencode', modelID: 'retirado' }
+    const model = { id: 'm', name: 'Modelo disponible', capabilities: {}, cost: { input: 1, output: 1 } }
+    useProviders.setState({
+      providers: [{ id: 'p', name: 'Proveedor', models: { m: model } }] as unknown as Provider[],
+      loaded: true,
+      client: null
+    })
+    useCode.setState({ activeSessionID: null, model: conversation, agent: 'build', roleModels: { '': { exec: missing } } })
+    function Controls(): React.JSX.Element {
+      const { gate, wanted, free } = useCodeAiGate()
+      return (
+        <div>
+          <NoAiBanner gate={gate} wanted={wanted} freeModel={free} onUseFree={vi.fn()} />
+          <ModelControls />
+        </div>
+      )
+    }
+    render(<Controls />)
+    expect(host.querySelector('[data-testid="model-unavailable-notice"]')?.textContent).toContain('retirado')
+    const picker = host.querySelector<HTMLButtonElement>('[data-model-picker]')!
+    expect(picker.disabled).toBe(false)
+    const scroll = HTMLElement.prototype.scrollIntoView
+    HTMLElement.prototype.scrollIntoView = vi.fn()
+    try {
+      act(() => picker.click())
+      const option = document.querySelector<HTMLButtonElement>('[role="option"]')!
+      act(() => option.click())
+      expect(host.querySelector('[data-testid="model-unavailable-notice"]')).toBeNull()
+      expect(picker.textContent).toContain(model.name)
+      expect(useCode.getState().roleModels['']?.exec).toEqual(conversation)
+    } finally {
+      HTMLElement.prototype.scrollIntoView = scroll
+    }
+  })
   it.each(['Claude Haiku 5.5', 'DeepSeek V4.1 Flash 1017'])(
     'reserva espacio para %s y conserva Estándar hasta después de Hacer/Planear',
     (name) => {

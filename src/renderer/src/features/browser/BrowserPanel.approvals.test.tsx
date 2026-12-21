@@ -5,12 +5,12 @@ import { mount, type Mounted } from '../../../../test/dom-render'
 import type { BrowserOwnerState } from '@shared/ipc-browser'
 const mock = vi.hoisted(() => ({
   state: {} as BrowserOwnerState,
-  listeners: new Map<string, Set<(payload: any) => void>>(),
+  listeners: new Map<string, Set<(payload: unknown) => void>>(),
   br: vi.fn()
 }))
 vi.mock('./bridge', () => ({
   br: mock.br,
-  onBrowser: (channel: string, fn: (payload: any) => void) => {
+  onBrowser: (channel: string, fn: (payload: unknown) => void) => {
     const listeners = mock.listeners.get(channel) ?? new Set()
     mock.listeners.set(channel, listeners)
     listeners.add(fn)
@@ -29,7 +29,7 @@ afterEach(() => {
   mock.br.mockReset()
   useBrowserUi.setState({ approvals: {} })
 })
-const emit = (channel: string, payload: any) =>
+const emit = (channel: string, payload: unknown) =>
   act(() => {
     mock.listeners.get(channel)?.forEach((fn) => fn(payload))
   })

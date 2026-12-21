@@ -1,3 +1,4 @@
+import { VideoWarnings } from '../../components/artifacts/VideoWarnings'
 import { getVideoInfo, nextVideoInfoRequest, publishVideoInfo, subscribeVideoInfo } from '../../lib/chatVideoInfo'
 import { VideoThumbnail } from '../../components/artifacts/VideoThumbnail'
 import { PptxFileActions } from '../../components/artifacts/PptxFileActions'
@@ -124,6 +125,7 @@ function FileCard({ file: original }: { file: ChatFileInfo }): React.JSX.Element
           {file.name}
         </span>
         <div className="truncate text-meta text-muted">{meta}</div>
+        <VideoWarnings warnings={file.video?.warnings} />
         {file.kind === 'blocked' && <div className="text-meta text-muted">{t('chat.file.blocked')}</div>}
         <div className="mt-0.5 flex flex-wrap items-center gap-2">
           {file.canView && (

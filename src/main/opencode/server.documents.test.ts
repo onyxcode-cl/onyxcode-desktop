@@ -94,7 +94,12 @@ const fakeBlock = async (): Promise<Record<string, unknown>> => {
   return { type: 'remote', url: 'http://127.0.0.1:5555/mcp', headers: { Authorization: `Bearer tok-${state.tokens}` }, enabled: true }
 }
 
-const inline = (): Record<string, any> => JSON.parse(state.spawnEnv!.OPENCODE_CONFIG_CONTENT)
+const inline = (): {
+  mcp: Record<string, { headers: { Authorization: string } }>
+  instructions: string[]
+  permission: Record<string, string>
+  agent: { chat: { permission: Record<string, string> } }
+} => JSON.parse(state.spawnEnv!.OPENCODE_CONFIG_CONTENT)
 
 describe('sidecar principal: documentos en Code', () => {
   const prevBin = process.env.OPENCODE_BIN

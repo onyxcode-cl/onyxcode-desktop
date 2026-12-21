@@ -14,12 +14,13 @@ import type { CodeMessage } from './types'
 
 vi.mock('../../../lib/notify', () => ({ sendNotification: vi.fn(), setAttentionCount: vi.fn() }))
 let useCode: (typeof import('./store'))['useCode']
-let useExtrasPrefs: (typeof import('../../settings/impl/extras'))['useExtrasPrefs']
+let useExtrasPrefs: (typeof import('../../settings/preferences'))['useExtrasPrefs']
 let useSettings: (typeof import('../../../stores/settings'))['useSettings']
 const D = '/work/code'
 const old = { providerID: 'p', modelID: 'old' }
 const next = { providerID: 'p', modelID: 'new' }
 const promptAsync = vi.fn(async (_args: unknown) => ({ data: {} }))
+const command = vi.fn(async (_args: unknown) => ({ data: {} }))
 const messages = vi.fn(async (_args: unknown): Promise<{ data: CodeMessage[] }> => ({ data: [] }))
 const payload = (sessionID = 's1') => ({ sessionID, anterior: old, nuevo: { ...next, variant: 'high' }, motivo: 'Lo pidió la persona' })
 const event = (properties: unknown): OcEvent => ({ id: nextEventId(), type: 'session.modelo.cambiado', properties }) as unknown as OcEvent
@@ -39,7 +40,7 @@ beforeEach(async () => {
   localStorage.clear()
   resetEventIds()
   ;({ useCode } = await import('./store'))
-  ;({ useExtrasPrefs } = await import('../../settings/impl/extras'))
+  ;({ useExtrasPrefs } = await import('../../settings/preferences'))
   ;({ useSettings } = await import('../../../stores/settings'))
   const { useServer } = await import('../../../stores/server')
   const { useProviders } = await import('../../../stores/providers')
@@ -55,6 +56,7 @@ beforeEach(async () => {
       session: {
         messages,
         promptAsync,
+        command,
         create: async () => ({ data: makeSession('new-session', D) }),
         update: async ({ sessionID }: { sessionID: string }) => ({ data: { id: sessionID } }),
         todo: async () => ({ data: [] })
@@ -73,6 +75,30 @@ beforeEach(async () => {
 })
 
 describe('cambio de modelo pedido con palabras en Código', () => {
+  it('bloquea un cobro sobrevenido y conserva el modelo gratuito frente al rol de ejecución', async () => {
+    const { useProviders } = await import('../../../stores/providers')
+    const { useServer } = await import('../../../stores/server')
+    const catalog = (output: number) => [
+      { id: 'p', models: { old: { cost: { input: 0, output } }, new: { cost: { input: 1, output: 2 } } } }
+    ]
+    useProviders.setState({ providers: catalog(0) as never })
+    const providers = vi
+      .fn()
+      .mockResolvedValueOnce({ data: { providers: catalog(1) } })
+      .mockResolvedValue({ data: { providers: catalog(0) } })
+    useServer.setState({ client: { ...useServer.getState().client, config: { providers } } as never })
+    useCode.setState({ model: { ...old, freeOnly: true }, agent: 'build' })
+    useExtrasPrefs.setState({ prefs: { ...useExtrasPrefs.getState().prefs, planExecModels: { exec: next } } })
+    expect(await useCode.getState().send('genera un video')).toBe(false)
+    expect(promptAsync).not.toHaveBeenCalled()
+    expect(useCode.getState().runState.s1).toBe('idle')
+    expect(await useCode.getState().send('genera un video')).toBe(true)
+    expect(providers).toHaveBeenCalledWith({ directory: D })
+    expect(promptAsync.mock.calls[0][0]).toMatchObject({
+      model: old,
+      parts: [{ type: 'text', text: 'genera un video', metadata: { lazunox_free_only: true } }]
+    })
+  })
   it('actualiza solo esa conversación sin tocar ajustes y sin requerir modo plan', async () => {
     const prefs = useExtrasPrefs.getState().prefs
     const settings = useSettings.getState().settings
@@ -130,6 +156,17 @@ describe('cambio de modelo pedido con palabras en Código', () => {
     await useCode.getState().send('continúa', [])
     expect(promptAsync).toHaveBeenCalledWith(expect.objectContaining({ model: next, variant: 'high' }))
   })
+  it('recupera el esfuerzo guardado dentro de model por el motor y lo reenvía al nivel del pedido', async () => {
+    messages.mockResolvedValue({
+      data: [{ info: userMessage('m1', 's1', { model: { ...next, variant: 'high' } }), parts: [] }]
+    })
+    useCode.setState({ activeSessionID: null, model: null, variant: null })
+    await useCode.getState().selectSession('s1')
+    expect(useCode.getState().variant).toBe('high')
+    expect(useCode.getState().model).toEqual(next)
+    await useCode.getState().send('continúa', [])
+    expect(promptAsync).toHaveBeenCalledWith(expect.objectContaining({ model: next, variant: 'high' }))
+  })
   it('al reabrir sustituye una elección antigua en memoria por el último usuario del motor', async () => {
     useCode.getState().setModel(old, false)
     await useCode.getState().selectSession('s2')
@@ -166,6 +203,65 @@ describe('cambio de modelo pedido con palabras en Código', () => {
     useCode.setState({ activeSessionID: null, model: next, variant: 'high' })
     await useCode.getState().send('hola', [])
     expect(promptAsync).toHaveBeenCalledWith(expect.objectContaining({ sessionID: 'new-session', model: next, variant: 'high' }))
+  })
+  it.each([
+    { providerID: 'openai', modelID: 'gpt-6-astra', source: 'api' },
+    { providerID: 'opencode', modelID: 'free', source: 'custom' }
+  ])('permite elegir solo el esfuerzo de $modelID antes del primer envío', async ({ providerID, modelID, source }) => {
+    const model = { providerID, modelID }
+    const { useProviders } = await import('../../../stores/providers')
+    useProviders.setState({
+      providers: [{ id: providerID, source, models: { [modelID]: { id: modelID, variants: { high: {} } } } }] as never
+    })
+    useExtrasPrefs.setState({ prefs: { ...useExtrasPrefs.getState().prefs, modelsByMode: { code: model } } })
+    useCode.setState({ activeSessionID: null, model: null, variant: null })
+    const prefs = useExtrasPrefs.getState().prefs
+    useCode.getState().setVariant('high')
+    // El compositor fija el modelo efectivo al enviar si aún no hay una elección local.
+    if (!useCode.getState().model) useCode.getState().setModel(model, false)
+    await useCode.getState().send('hola', [])
+    expect(promptAsync).toHaveBeenCalledWith(expect.objectContaining({ sessionID: 'new-session', model, variant: 'high' }))
+    expect(useExtrasPrefs.getState().prefs).toBe(prefs)
+  })
+  it('conserva el esfuerzo al volver a elegir el mismo modelo y lo limpia al cambiarlo', () => {
+    useCode.getState().setModel({ ...old }, false)
+    expect(useCode.getState().variant).toBe('low')
+    useCode.getState().setModel(next, false)
+    expect(useCode.getState().variant).toBeNull()
+    expect(useCode.getState().sessionModels.s1.variant).toBeNull()
+  })
+  it('si el modelo solicitado desaparece, su esfuerzo no se envía al sustituto gratuito verificado', async () => {
+    const { useProviders } = await import('../../../stores/providers')
+    useProviders.setState({ providers: [{ id: 'p', models: { old: { cost: { input: 0, output: 0 } } } }] as never })
+    useCode.setState({ model: { providerID: 'gone', modelID: 'old' }, variant: 'high' })
+    await useCode.getState().send('sigue', [])
+    expect(promptAsync).toHaveBeenCalledWith(expect.objectContaining({ model: old, variant: undefined }))
+  })
+  it('si desaparece un modelo gratuito, espera una elección explícita antes de usar otro de coste desconocido', async () => {
+    useCode.setState({ model: { providerID: 'opencode', modelID: 'retirado' }, variant: 'high' })
+    expect(await useCode.getState().send('sigue', [])).toBe(false)
+    expect(promptAsync).not.toHaveBeenCalled()
+    expect(useCode.getState().errors.s1).toContain('retirado')
+    useCode.getState().setModel(next, false)
+    expect(await useCode.getState().send('sigue', [])).toBe(true)
+    expect(promptAsync).toHaveBeenCalledWith(expect.objectContaining({ model: next, variant: undefined }))
+  })
+  it('envía el esfuerzo también para comandos que usan el modelo de la conversación', async () => {
+    await useCode.getState().runCommand('revisar', 'cambios', {})
+    expect(command).toHaveBeenCalledWith(expect.objectContaining({ command: 'revisar', model: 'p/old', variant: 'low' }))
+  })
+  it('los comandos respetan el modelo del paso y no eligen otro de pago cuando falta', async () => {
+    useCode.getState().setRoleModel('exec', { providerID: 'opencode', modelID: 'retirado' })
+    await useCode.getState().runCommand('revisar', 'cambios', {})
+    expect(command).not.toHaveBeenCalled()
+    useCode.getState().setRoleModel('exec', next)
+    await useCode.getState().runCommand('revisar', 'cambios', {})
+    expect(command).toHaveBeenCalledWith(expect.objectContaining({ model: 'p/new' }))
+    expect(command.mock.calls[0][0]).not.toHaveProperty('variant')
+  })
+  it.each([{ agent: 'especial' }, { model: 'p/new' }])('omite el esfuerzo para comandos con otra configuración (%j)', async (config) => {
+    await useCode.getState().runCommand('revisar', 'cambios', config)
+    expect(command.mock.calls[0][0]).not.toHaveProperty('variant')
   })
   it('cerrar el proyecto purga modelos y avisos por sesión', () => {
     apply()

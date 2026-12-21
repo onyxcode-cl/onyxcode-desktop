@@ -24,7 +24,7 @@ import type { OpencodeConnection, ServerStatus } from '@shared/types'
 import { buildInlineConfig } from './config'
 import { modelFallbackKey } from '@shared/model-fallback'
 import { bearerOf } from '../util/loopback-mcp'
-import { CODE_BINDING_FOLDER, DOCUMENTS_SERVER, documentsConfigPermission } from '@shared/documents-permissions'
+import { CHAT_PHOTOS_SERVER, CODE_BINDING_FOLDER, DOCUMENTS_SERVER, documentsConfigPermission } from '@shared/documents-permissions'
 import { codeDocsInstructions } from './code-docs-instructions'
 import { cachedCliVersion, pickOpencode, warmCliVersion, type ResolvedOpencode } from './binary'
 import { killPids, killTree, trackPid, untrackPid } from './pids'
@@ -161,7 +161,8 @@ export class OpencodeServer extends EventEmitter<ServerEvents> {
       // `documentos` (Word/Excel/PowerPoint/PDF): `documentos_crear` pregunta (como escribir un archivo) y `documentos_renderizar` pasa; no es
       // «interno» (eso sería `allow` total). El bloque de modo de cada sesión de Code lo ajusta (`documentsSessionRules`).
       fixed: { ...bgshellConfigPermission(), ...documentsConfigPermission(), ...videoConfigPermission() },
-      fixedServers: [SHELL_BG_SERVER, DOCUMENTS_SERVER, VIDEO_SERVER]
+      // chat_fotos ya tiene reglas fijas en documentsConfigPermission. Descubrirlo no debe reordenarlas y forzar un reinicio.
+      fixedServers: [SHELL_BG_SERVER, DOCUMENTS_SERVER, CHAT_PHOTOS_SERVER, VIDEO_SERVER]
     })
   }
 
@@ -400,14 +401,14 @@ export class OpencodeServer extends EventEmitter<ServerEvents> {
       // Con un binario indicado por entorno (OPENCODE_BIN, pruebas con el motor falso) no hay catálogo que esperar.
       if (!process.env.OPENCODE_BIN && !process.env[TEST_BUNDLED_ENV]) {
         const catalog = await waitForCatalog(catalogFile(childEnv))
-        if (catalog !== 'present') console.log(`[opencode] catálogo de modelos: ${catalog}`)
+        if (catalog !== 'present') console.log(`[Lazunox Motor] catálogo de modelos: ${catalog}`)
       }
       if (this.child !== child) throw new Error(t('merr.engine.stoppedAtStart'))
 
       // Confianza obligatoria (lazunox.16): la lista de carpetas confiables del motor es de memoria y nace vacía. ANTES de decir «listo» (nadie
       // le pide nada hasta entonces) se vuelven a declarar la carpeta del Chat y las que la app ya tenía como confiables.
       const notDeclared = await engineTrust.declareAll({ baseUrl, authorization }, [this.options.chatDirectory])
-      if (notDeclared.length) console.warn(`[opencode] confianza: no se pudo declarar ${notDeclared.length} carpeta(s) al arrancar`)
+      if (notDeclared.length) console.warn(`[Lazunox Motor] confianza: no se pudo declarar ${notDeclared.length} carpeta(s) al arrancar`)
       if (this.child !== child) throw new Error(t('merr.engine.stoppedAtStart'))
 
       const connection: OpencodeConnection = {
@@ -418,7 +419,9 @@ export class OpencodeServer extends EventEmitter<ServerEvents> {
         version
       }
       this.connection = connection
-      console.log(`[opencode] listo en ${baseUrl} (v${version ?? '?'}) pid=${child.pid}${launch.disclaimed ? ' (TCC desvinculado)' : ''}`)
+      console.log(
+        `[Lazunox Motor] listo en ${baseUrl} (v${version ?? '?'}) pid=${child.pid}${launch.disclaimed ? ' (TCC desvinculado)' : ''}`
+      )
       this.setStatus({ state: 'ready', error: undefined, version })
       if (shellBg) {
         this.startShellBgWake(shellBg.eventsFile, connection)
@@ -430,7 +433,7 @@ export class OpencodeServer extends EventEmitter<ServerEvents> {
       const message = err instanceof Error ? err.message : String(err)
       const tail = this.logRing.tail(5).trim()
       const error = tail ? `${message}\n${tail}` : message
-      console.error('[opencode] fallo al arrancar:', error)
+      console.error('[Lazunox Motor] fallo al arrancar:', error)
       const child = this.child
       this.child = null
       if (child) killTree(child.pid, 'SIGKILL')
@@ -446,7 +449,7 @@ export class OpencodeServer extends EventEmitter<ServerEvents> {
     const wake = new ShellBgWake({
       eventsFile,
       engine: createSdkWakeEngine(conn),
-      onError: (err) => console.warn('[opencode] bgshell: aviso de fin no entregado:', err instanceof Error ? err.message : err)
+      onError: (err) => console.warn('[Lazunox Motor] bgshell: aviso de fin no entregado:', err instanceof Error ? err.message : err)
     })
     wake.start()
     this.shellBgWake = wake
@@ -466,7 +469,7 @@ export class OpencodeServer extends EventEmitter<ServerEvents> {
       this.documentsToken = bearerOf(block)
       return block
     } catch (err) {
-      console.warn('[opencode] documentos no disponible:', err instanceof Error ? err.message : err)
+      console.warn('[Lazunox Motor] documentos no disponible:', err instanceof Error ? err.message : err)
       return null
     }
   }
@@ -483,7 +486,7 @@ export class OpencodeServer extends EventEmitter<ServerEvents> {
       this.chatPhotosToken = bearerOf(block)
       return block
     } catch (err) {
-      console.warn('[opencode] fotos de Chat no disponibles:', err instanceof Error ? err.message : err)
+      console.warn('[Lazunox Motor] fotos de Chat no disponibles:', err instanceof Error ? err.message : err)
       return null
     }
   }
@@ -511,7 +514,7 @@ export class OpencodeServer extends EventEmitter<ServerEvents> {
       this.videoToken = bearerOf(block)
       return block
     } catch (error) {
-      console.warn('[opencode] video no disponible:', error instanceof Error ? error.message : error)
+      console.warn('[Lazunox Motor] video no disponible:', error instanceof Error ? error.message : error)
       return null
     }
   }
@@ -532,7 +535,7 @@ export class OpencodeServer extends EventEmitter<ServerEvents> {
   }
 
   private onExit(child: ChildProcess, code: number | null, signal: NodeJS.Signals | null, spawnedAt: number): void {
-    console.log(`[opencode] proceso terminó code=${code} signal=${signal}`)
+    console.log(`[Lazunox Motor] proceso terminó code=${code} signal=${signal}`)
     if (this.child !== child) return // ya reemplazado o detenido intencionalmente
     this.stopShellBgWake()
     this.revokeDocumentsToken()
@@ -572,7 +575,7 @@ export class OpencodeServer extends EventEmitter<ServerEvents> {
   }
 
   private log(chunk: string): void {
-    if (process.env.OPENCODE_SIDECAR_LOG) process.stdout.write(`[opencode] ${chunk}`)
+    if (process.env.OPENCODE_SIDECAR_LOG) process.stdout.write(`[Lazunox Motor] ${chunk}`)
     this.logRing.push(chunk)
   }
 }
@@ -612,7 +615,7 @@ function prepareMainShellBg(): { block: Record<string, unknown>; eventsFile: str
     })
     return block ? { block, eventsFile: paths.eventsFile } : null
   } catch (err) {
-    console.warn('[opencode] bgshell no disponible:', err instanceof Error ? err.message : err)
+    console.warn('[Lazunox Motor] bgshell no disponible:', err instanceof Error ? err.message : err)
     return null
   }
 }
@@ -626,10 +629,11 @@ function isExecutable(path: string): boolean {
   }
 }
 
-/** Binario elegido en el asistente (`settings.opencodeBin`); '' si no hay o los ajustes no están disponibles. */
-function configuredBinary(): string {
+/** Ruta del asistente, cadena vacía para detección automática o null para usar el incluido. */
+function configuredBinary(): string | null {
   try {
-    return settingsStore.get().opencodeBin
+    const settings = settingsStore.get()
+    return settings.preferBundledEngine ? null : settings.opencodeBin
   } catch {
     return ''
   }
@@ -726,13 +730,13 @@ function findCliBinary(): string | null {
  * → CLI compatible → embebido → CLI incompatible. Sin embebido nunca mide versiones.
  */
 export function resolveOpencode(
-  configured: string = configuredBinary(),
+  configured: string | null = configuredBinary(),
   bundled: string | null = bundledOpencodePath()
 ): ResolvedOpencode | null {
   return pickOpencode({
     env: process.env.OPENCODE_BIN,
-    configured,
-    cli: findCliBinary(),
+    configured: configured ?? undefined,
+    cli: configured === null ? null : findCliBinary(),
     bundled,
     isExecutable,
     cliVersion: cachedCliVersion
@@ -740,9 +744,9 @@ export function resolveOpencode(
 }
 
 /** Igual que `resolveOpencode`, pero midiendo antes (async, con timeout y cacheado por ruta+mtime) la versión del CLI si hace falta. */
-export async function resolveOpencodeAsync(configured: string = configuredBinary()): Promise<ResolvedOpencode | null> {
+export async function resolveOpencodeAsync(configured: string | null = configuredBinary()): Promise<ResolvedOpencode | null> {
   const bundled = bundledOpencodePath()
-  if (bundled) {
+  if (bundled && configured !== null) {
     const env = process.env.OPENCODE_BIN
     const decided = (env && isExecutable(env)) || (configured && isExecutable(configured))
     const cli = decided ? null : findCliBinary()
@@ -752,6 +756,6 @@ export async function resolveOpencodeAsync(configured: string = configuredBinary
 }
 
 /** Ruta del binario según `resolveOpencode` (firma histórica; sin medir versiones). */
-export function findOpencodeBinary(configured: string = configuredBinary()): string | null {
+export function findOpencodeBinary(configured: string | null = configuredBinary()): string | null {
   return resolveOpencode(configured)?.path ?? null
 }

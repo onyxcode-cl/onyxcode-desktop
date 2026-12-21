@@ -191,3 +191,98 @@
   padding-bottom: 32px;
   margin-bottom: -32px;
 }
+
+/* El cuadro de escritura conserva los menús y las zonas clicables. El material se pinta
+   una vez por superficie, sin desenfocar la transcripción que va cambiando detrás. */
+:root[data-shell='desktop'] [data-effort-scope] div:has(> textarea[data-kb-composer]) {
+  --composer-edge: color-mix(in srgb, var(--fg) 10%, transparent);
+  --composer-shadow: inset 0 1px var(--glass-edge, var(--composer-edge)), var(--shadow-md);
+  border-radius: var(--radius-xl);
+  border-color: var(--composer-edge);
+  background-color: var(--bg-elevated);
+  box-shadow: var(--composer-shadow);
+  transition-property: background-color, border-color, box-shadow;
+  transition-duration: var(--dur-base);
+  transition-timing-function: var(--ease-out);
+}
+:root[data-shell='desktop'][data-glass] [data-effort-scope] div:has(> textarea[data-kb-composer]) {
+  background-image: linear-gradient(135deg, color-mix(in srgb, var(--accent) 3%, transparent), transparent 40%);
+}
+:root[data-shell='desktop'] [data-effort-scope] div:has(> textarea[data-kb-composer]):focus-within {
+  border-color: color-mix(in srgb, var(--accent) 54%, transparent);
+  box-shadow:
+    var(--composer-shadow),
+    0 0 0 3px color-mix(in srgb, var(--accent) 13%, transparent);
+}
+:root[data-shell='desktop'] [data-chat-box] {
+  container: chat-input / inline-size;
+}
+:root[data-shell='desktop'] [data-chat-box='home'] {
+  padding-bottom: 0;
+}
+:root[data-shell='desktop'] [data-chat-box='home'] > div:has(> textarea) {
+  border-radius: 24px;
+}
+:root[data-shell='desktop'] [data-chat-actions] [data-model-picker] {
+  color: var(--fg);
+}
+:root[data-shell='desktop'] [data-chat-send]:disabled {
+  color: color-mix(in srgb, var(--accent-fg) 85%, transparent);
+  background-color: color-mix(in srgb, var(--accent) 66%, var(--bg-elevated));
+}
+:root[data-shell='desktop'] [data-chat-send]:enabled {
+  box-shadow:
+    inset 0 1px color-mix(in srgb, white 35%, transparent),
+    var(--shadow-sm);
+}
+@container chat-input (min-width: 34rem) {
+  :root[data-shell='desktop'] [data-chat-actions] {
+    padding-inline: 12px;
+    padding-bottom: 12px;
+  }
+  :root[data-shell='desktop'] [data-chat-box] textarea[data-kb-composer] {
+    font-size: 1rem;
+    padding-inline: 20px;
+    padding-top: 18px;
+    min-height: 56px;
+  }
+  :root[data-shell='desktop'] [data-chat-box='home'] textarea[data-kb-composer] {
+    min-height: 80px;
+  }
+  :root[data-shell='desktop'] [data-chat-actions] > button:last-child {
+    width: 36px;
+    height: 36px;
+  }
+  :root[data-shell='desktop'] [data-chat-actions] > button:not(:last-child) > svg {
+    width: 18px;
+    height: 18px;
+  }
+}
+@container chat-input (min-width: 40rem) {
+  /* El hueco libre va ANTES del modelo, nunca entre el modelo y el esfuerzo. */
+  :root[data-shell='desktop'] [data-chat-actions] div:has(> [data-model-picker]) {
+    margin-inline-start: auto;
+  }
+  :root[data-shell='desktop'] [data-chat-actions] div:has(> [data-model-picker]) ~ .ml-auto {
+    margin-inline-start: 0;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-shell='desktop'] [data-chat-send] > svg {
+    transition: translate var(--dur-fast) var(--ease-out);
+  }
+  :root[data-shell='desktop'] [data-chat-send]:enabled:is(:hover, :focus-visible) > svg {
+    translate: 0 -2px;
+  }
+  :root[data-shell='desktop'] [data-chat-send]:enabled:active > svg {
+    translate: 0 0;
+  }
+}
+@media (forced-colors: active) {
+  :root[data-shell='desktop'] [data-effort-scope] div:has(> textarea[data-kb-composer]) {
+    border-color: CanvasText;
+  }
+  :root[data-shell='desktop'] [data-effort-scope] div:has(> textarea[data-kb-composer]):focus-within {
+    outline: 2px solid Highlight;
+  }
+}

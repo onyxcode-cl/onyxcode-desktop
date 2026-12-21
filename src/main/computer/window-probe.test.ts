@@ -13,6 +13,7 @@ import { inflateSync } from 'node:zlib'
 import { posixOnly } from '../../test/platform'
 import {
   ActionLog,
+  earlyTextDelay,
   compareElement,
   computeValueVerdict,
   computeCoverage,
@@ -240,6 +241,61 @@ describe('firma y diferencia', () => {
 describe('pollProbe', () => {
   const sigA = probeSignature(solid(64, 48, 240))!
   const sigB = probeSignature(solid(64, 48, 20))!
+
+  it('una primera lectura lenta con candidato no salta a la espera ordinaria de 500 ms', () => {
+    expect(earlyTextDelay(60, true)).toBe(60)
+    expect(earlyTextDelay(120, true)).toBe(0)
+    expect(earlyTextDelay(165, true)).toBe(0)
+    expect(earlyTextDelay(165, false)).toBeUndefined()
+    expect(earlyTextDelay(40, false)).toBe(80)
+  })
+
+  async function schedule(values: Array<typeof sigA | null>, duration = 0, remote = false, early = true) {
+    let time = 0
+    const samples: number[] = []
+    const probe = await pollProbe({
+      before: sigA,
+      takeProbe: async () => {
+        samples.push(time)
+        time += duration
+        return values[Math.min(samples.length - 1, values.length - 1)]
+      },
+      remote,
+      early,
+      sleep: async (ms) => void (time += ms),
+      now: () => time
+    })
+    return { samples, probe, time }
+  }
+
+  it('cambio visual temprano: adelanta la respuesta sin confirmar el resultado de la acción', async () => {
+    const { samples, probe } = await schedule([sigB])
+    expect(samples).toEqual([120])
+    expect(
+      computeVerdict({ action: 'left_click', probe, windowsBefore: 1, windowsAfter: 1, frontBefore: 'App', frontAfter: 'App' })?.effect
+    ).toBe('unverifiable')
+  })
+
+  it('la lectura adicional no desplaza las habituales y un fallo transitorio no impide ver el cambio posterior', async () => {
+    expect((await schedule([sigA, sigA, sigB], 70)).samples).toEqual([120, 400, 800])
+    const { samples, probe } = await schedule([null, sigB], 70)
+    expect(samples).toEqual([120, 400])
+    expect(probe.kind === 'diff' && hasChanged(probe.diff)).toBe(true)
+  })
+
+  it('la espera local no acumula el coste de las sondas ni recupera lecturas atrasadas en ráfaga', async () => {
+    const fast = await schedule([sigA], 55)
+    expect(fast.time).toBe(1500)
+    expect(fast.samples.length).toBeLessThanOrEqual(5)
+    const slow = await schedule([sigA], 450)
+    expect(slow.samples).toEqual([120, 800])
+    expect(slow.time).toBe(1500)
+  })
+
+  it('la lectura de un campo conserva el primer margen de 400 ms y las sesiones remotas su cadencia completa', async () => {
+    expect((await schedule([sigB], 0, false, false)).samples).toEqual([400])
+    expect((await schedule([sigA, sigA, sigB], 35, true)).samples).toEqual([400, 835, 1270])
+  })
 
   it('devuelve en cuanto algo cambia', async () => {
     let t = 0
@@ -672,6 +728,19 @@ describe('computeValueVerdict / compareElement (escritura por accesibilidad)', (
     expect(computeValueVerdict({ kind: 'insert', written: 'fin', before: ok('el fin'), after: ok('el fin') }).effect).toBe('suspected_noop')
     expect(computeValueVerdict({ kind: 'insert', written: '  ', before: ok('Hola'), after: ok('Hola') }).effect).toBe('unverifiable')
   })
+  it('insert exige conservar el campo anterior y agregar solo el texto pedido', () => {
+    const insert = (before: string, after: string) =>
+      computeValueVerdict({ kind: 'insert', written: 'abc', before: ok(before), after: ok(after) }).effect
+    expect(insert('abc', 'abcabc')).toBe('confirmed')
+    expect(insert('nota\n', 'nota\nabc')).toBe('confirmed')
+    expect(insert('', 'abcabc')).toBe('unverifiable')
+    expect(insert('', 'abcX')).toBe('unverifiable')
+    expect(insert('nota', 'otraabc')).toBe('unverifiable')
+    expect(insert('notaabc', 'abc')).toBe('unverifiable')
+    const long = 'n'.repeat(196)
+    expect(insert(long, long + 'abcX')).toBe('unverifiable')
+  })
+
   it('la segunda suspected_noop sobre el mismo objetivo escala a «no repitas» (set e insert)', () => {
     const rep = { noopCount: 1, recentConfirmed: false }
     const s = computeValueVerdict({ kind: 'set', written: 'n', before: ok('v'), after: ok('v'), repeat: rep })

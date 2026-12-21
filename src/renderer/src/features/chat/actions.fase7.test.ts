@@ -21,6 +21,7 @@ let S: Sessions
 let A: typeof import('./actions')
 let server: typeof import('../../stores/server')
 const D = '/chat'
+const connection = { baseUrl: 'http://127.0.0.1:1', authorization: 'x', username: 'test', chatDirectory: D }
 
 beforeEach(async () => {
   vi.resetModules()
@@ -40,7 +41,7 @@ function installServer(over: {
       list: over.list ?? (() => Promise.resolve({ data: [] }))
     }
   }
-  server.useServer.setState({ client: client as never, connection: { chatDirectory: D } as never })
+  server.useServer.setState({ client: client as never, connection })
 }
 const st = (): ReturnType<Sessions['useSessions']['getState']> => S.useSessions.getState()
 
@@ -55,10 +56,13 @@ describe('F7-B10: syncChatRunStatus limpia entradas busy huérfanas', () => {
     expect(st().status['s1']).toBe('idle')
   })
 
-  it('una entrada huérfana que el servidor sigue reportando busy se conserva', async () => {
+  it('una entrada huérfana que el servidor sigue reportando busy se conserva', async ({ onTestFinished }) => {
+    const request = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ estado: 'inactiva' }))
+    onTestFinished(() => request.mockRestore())
     installServer({ status: () => Promise.resolve({ data: { s1: { type: 'busy' } } }) })
     st().setStatus('s1', 'busy')
     await A.syncChatRunStatus()
+    expect(request).toHaveBeenCalledWith(connection.baseUrl + '/experimental/session/s1/compactacion?directory=%2Fchat', expect.anything())
     expect(st().status['s1']).toBe('busy')
   })
 
@@ -107,7 +111,7 @@ describe('F7-B14: al reconectar el stream, loaded=false salvo la conversación a
     server.useServer.getState().init()
     const calls = fakeApi.on.mock.calls as unknown as [string, (c: unknown) => void][]
     const onConn = calls.find((c) => c[0] === 'opencode:connection')?.[1] as (c: unknown) => void
-    onConn({ baseUrl: 'http://127.0.0.1:1', authorization: 'x', chatDirectory: D })
+    onConn(connection)
     streamOpts.onOpen?.()
     expect(st().loaded).toEqual({ a: false, b: true, c: true })
   })

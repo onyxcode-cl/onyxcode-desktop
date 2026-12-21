@@ -374,11 +374,14 @@ test('credenciales: OPENCODE_AUTH_CONTENT sustituye al auth.json, PUT /auth escr
   const { tmpdir } = await import('node:os')
   const xdg = mkdtempSync(join(tmpdir(), 'fake-auth-'))
   const file = join(xdg, 'opencode', 'auth.json')
+  let current
   const start = async (extra) => {
+    await current?.close()
     const f = createFakeServer({ env: { OPENCODE_SERVER_USERNAME: 'user', OPENCODE_SERVER_PASSWORD: 'secret', FAKE_OPENCODE_HEARTBEAT_MS: '0', XDG_DATA_HOME: xdg, ...extra }, cors: [] })
+    current = f
     const a = await f.listen(0, '127.0.0.1')
     const get = async (path) => (await fetch(`http://127.0.0.1:${a.port}${path}`, { headers: { authorization: AUTH } })).json()
-    return { f, a, get }
+    return { a, get }
   }
   try {
     // 1) sin fichero ni contenido: nada
@@ -391,11 +394,9 @@ test('credenciales: OPENCODE_AUTH_CONTENT sustituye al auth.json, PUT /auth escr
     const put = await fetch(`http://127.0.0.1:${s.a.port}/auth/opencode-go`, { method: 'PUT', headers: { authorization: AUTH, 'content-type': 'application/json' }, body: JSON.stringify({ type: 'api', key: 'k-real' }) })
     assert.equal(put.status, 200)
     assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { 'opencode-go': { type: 'api', key: 'k-real' } })
-    await s.f.close()
     // 3) al arrancar lee el fichero
     s = await start({})
     assert.deepEqual((await s.get('/__e2e/status')).authProviders, ['opencode-go'])
-    await s.f.close()
     // 4) AUTH_CONTENT sustituye (no mezcla) y /__e2e/env no revela la clave
     s = await start({ OPENCODE_AUTH_CONTENT: JSON.stringify({ anthropic: { type: 'api', key: 'sandboxed-placeholder-abc' } }) })
     assert.deepEqual((await s.get('/__e2e/status')).authProviders, ['anthropic'])
@@ -403,21 +404,20 @@ test('credenciales: OPENCODE_AUTH_CONTENT sustituye al auth.json, PUT /auth escr
     assert.deepEqual(env1, {
       xdgDataHome: xdg,
       authContent: { providers: ['anthropic'], allPlaceholder: true },
-      flags: { codeMode: false, backgroundSubagents: false }
+      flags: { codeMode: false, backgroundSubagents: false, mcpElicitation: false }
     })
     assert.ok(!JSON.stringify(env1).includes('abc'))
-    await s.f.close()
     s = await start({ OPENCODE_AUTH_CONTENT: JSON.stringify({ anthropic: { type: 'api', key: 'real-secret' } }) })
     assert.equal((await s.get('/__e2e/env')).authContent.allPlaceholder, false)
-    await s.f.close()
     // 5) banderas experimentales del motor: solo 'true' exacto enciende; cada una por separado
     s = await start({ OPENCODE_EXPERIMENTAL_CODE_MODE: 'true' })
-    assert.deepEqual((await s.get('/__e2e/env')).flags, { codeMode: true, backgroundSubagents: false })
-    await s.f.close()
+    assert.deepEqual((await s.get('/__e2e/env')).flags, { codeMode: true, backgroundSubagents: false, mcpElicitation: false })
     s = await start({ OPENCODE_EXPERIMENTAL_BACKGROUND_SUBAGENTS: 'true', OPENCODE_EXPERIMENTAL_CODE_MODE: '1' })
-    assert.deepEqual((await s.get('/__e2e/env')).flags, { codeMode: false, backgroundSubagents: true })
-    await s.f.close()
+    assert.deepEqual((await s.get('/__e2e/env')).flags, { codeMode: false, backgroundSubagents: true, mcpElicitation: false })
+    s = await start({ LAZUNOX_MCP_ELICITATION: '1' })
+    assert.deepEqual((await s.get('/__e2e/env')).flags, { codeMode: false, backgroundSubagents: false, mcpElicitation: true })
   } finally {
+    await current?.close()
     rmSync(xdg, { recursive: true, force: true })
   }
 })
@@ -464,6 +464,12 @@ test('paso fs: escribe y borra archivos reales dentro del directorio de la sesiÃ
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
+})
+
+test('consultar permisos persistentes devuelve el contrato del motor sin persistencia', async () => {
+  const res = await call('GET', `/permission/siempre?${q()}`)
+  assert.equal(res.status, 200)
+  assert.deepEqual(res.data, { activo: false, reglas: [] })
 })
 
 test('las respuestas de permiso con indicaciones quedan en /__e2e/requests', async () => {

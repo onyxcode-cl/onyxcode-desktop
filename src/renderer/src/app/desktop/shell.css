@@ -1,7 +1,7 @@
 /* Dueño: ESTRUCTURA (barra lateral, cabeceras, paleta, cromo de la ventana).
  * Reglas: todo selector bajo :root[data-shell='desktop']; sin colores nuevos; tokens de ./tokens.css. */
 
-/* ---- Barra lateral «riel + lista» (maqueta B): riel de 56 px (`w-14` en Sidebar.tsx) + lista de 236 px (esta variable), separados por borde ---- */
+/* ---- Barra lateral «riel + lista» (maqueta B): riel por plataforma + lista de 236 px (esta variable), separados por borde ---- */
 :root[data-shell='desktop'] {
   --sidebar-width: 236px;
 }
@@ -13,4 +13,50 @@
 }
 :root[data-shell='desktop'][data-theme='light'] .sb-card {
   background-color: var(--bg-elevated);
+}
+
+/* El sistema ya difumina el escritorio. Solo la bienvenida deja pasar una sombra del fondo.
+   Una vez abierto el chat se vuelve al panel sólido, también al reducir transparencias. */
+@media (forced-colors: none) {
+  :root[data-shell='desktop'][data-glass] [data-app-main]:has(.chat-home) {
+    background: color-mix(in srgb, var(--bg) 94%, transparent);
+  }
+  :root[data-shell='desktop'][data-glass='soft'] [data-app-main]:has(.chat-home) {
+    background: color-mix(in srgb, var(--bg) 98%, transparent);
+  }
+}
+
+/* Nada se desliza debajo de los controles nativos. Una única entrada al cambiar de modo,
+   sin transformar la vista ni crear referencias nuevas para popovers de posición fija. */
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-shell='desktop'] [data-app-main] > div > .animate-fade-in {
+    animation-duration: var(--dur-exit);
+  }
+  :root[data-shell='desktop'] [data-app-main] header button:not(:disabled) {
+    transition-property: background-color, color, box-shadow;
+    transition-duration: var(--dur-fast);
+    transition-timing-function: var(--ease-out);
+  }
+  :root[data-shell='desktop'] [data-app-main] header button:not(:disabled):active > svg:only-child {
+    scale: 0.94;
+  }
+  :root[data-shell='desktop'] [data-app-main] header button > svg:only-child {
+    transition: scale var(--dur-fast) var(--ease-out);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  /* Conservar el nombre evita repetir la entrada de los mensajes antiguos al cambiar esta preferencia. */
+  :root[data-shell='desktop'] [data-app-root] :is(.animate-rise-in, .animate-fade-in, .animate-pop-in, [data-reply-start]) {
+    animation-duration: 0s !important;
+    animation-delay: 0s !important;
+  }
+}
+
+/* Al alejar el zoom, la banda nativa puede superar los 48 px CSS de las cabeceras.
+   El contenido desplazable del panel derecho empieza debajo de esa banda. */
+:root[data-shell='desktop'][data-platform='win32'] [data-app-main] :is(header, div.shrink-0)[class*='--controls-inset'] {
+  min-height: var(--controls-band, 0px);
+}
+:root[data-shell='desktop'][data-platform='win32'] .chat-home > .drag {
+  min-height: var(--controls-band, 0px);
 }

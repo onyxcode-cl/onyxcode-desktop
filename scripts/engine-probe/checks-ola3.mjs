@@ -5,6 +5,7 @@
 //   PROBE_ONLY=ganchos2       ganchos ampliados (3D): SessionStart, UserPromptSubmit, Stop (tope 5), PreToolUse `updatedInput`.
 //   PROBE_ONLY=monitor        `avisar_si` en shells de fondo (3E).
 //   PROBE_ONLY=objetivo       modo objetivo (3A): rutas GET/POST/DELETE, juez, verificar, tope, presupuesto.
+//   PROBE_ONLY=objetivo-reinicio  recuperación tras cerrar el motor de pruebas, con un motor que admita persistencia.
 //   PROBE_ONLY=revisor        agentes `revisor` y `verificador` de solo lectura y `/review` (3C).
 //   PROBE_ONLY=skills         skills completas (4A): `allowed-tools` solo restringe, `fork`, `paths`, `disable-model-invocation`.
 //   PROBE_ONLY=lsp            LSP estable (4B) con `LAZUNOX_LSP=1` y un servidor falso.
@@ -815,6 +816,35 @@ export function registrarOla3({ bin, checkRun: registrar, runEngine }) {
     exige(!r.http.error, 'el mensaje siguiente al objetivo terminado dio error (el prompt armado con la parte marcada no es válido)', r.http.error)
     return true
   })
+  // El motor distribuido anterior no tiene recuperación. El escenario reinicia solo el hijo temporal del arnés.
+  if (process.env.PROBE_ONLY === 'objetivo-reinicio') {
+    checkRun('objetivo-reinicio con pausa, reanudación explícita, cierre y eliminación', async () => {
+      const verificar = `"${process.execPath}" -e "require('fs').writeFileSync('verificado.txt','ok')"`
+      await objetivoMotor({
+        objetivo: { condicion: 'crear marca', verificar, tope: 2 },
+        extra: { skipFirst: true },
+        http: async ({ o, restart, proj, prompt, bodies }) => {
+          const marca = join(proj, 'verificado.txt')
+          exige((await o.get()).body?.objetivo?.estado === 'activo', 'el objetivo no se creó')
+          await restart()
+          const guardado = (await o.get()).body?.objetivo
+          exige(guardado?.estado === 'pausado' && guardado.verificar === verificar, 'no se recuperó el comando en pausa')
+          exige(!existsSync(marca) && bodies.length === 0, 'reiniciar o consultar ejecutó trabajo')
+          exige((await prompt('un mensaje independiente')) === 200, 'falló el mensaje normal')
+          exige(!existsSync(marca) && (await o.get()).body?.objetivo?.estado === 'pausado', 'escribir reactivó el objetivo')
+          exige((await o.crear({ reanudar: true })).body?.objetivo?.estado === 'activo', 'no se pudo reanudar')
+          exige(!existsSync(marca), 'reanudar inició una orden sin un turno')
+          exige((await prompt('continúa')) === 200 && existsSync(marca), 'el comando no corrió tras reanudar y enviar')
+          await restart()
+          exige((await o.get()).body?.objetivo?.estado === 'cumplido', 'se perdió el cierre al reiniciar')
+          exige((await o.quitar()).body?.ok, 'no se pudo quitar el objetivo guardado')
+          await restart()
+          exige((await o.get()).body?.objetivo === null, 'el objetivo eliminado reapareció')
+        }
+      })
+      return true
+    })
+  }
   // ═══ revisor (3C): agentes de solo lectura y `/review` ═══════════════════════════════════════════════════════════
   const hijas = async (q, sessionID) => (await J(await q(`/session/${sessionID}/children`))).body ?? []
   const comando = (q, post, sessionID, cmd, args = '') =>
@@ -1263,9 +1293,18 @@ export function registrarOla3({ bin, checkRun: registrar, runEngine }) {
       const cf = r.http.cf
       exige(cf.status === 200 && cf.body?.aproximado === true, 'GET contexto-fijo no devolvió aproximado:true', cf)
       exige(cf.body.reglasPorRuta === 2, `reglasPorRuta debe ser 2 y es ${cf.body.reglasPorRuta}`, cf.body)
-      const suma = Object.values(cf.body.partes ?? {}).reduce((a, b) => a + b, 0)
-      exige(cf.body.tokens === suma, `tokens (${cf.body.tokens}) no es la suma de partes (${suma})`, cf.body)
-      exige(['agentes', 'skills', 'mcp', 'instrucciones'].every((k) => typeof cf.body.partes?.[k] === 'number'), 'faltan partes (agentes, skills, mcp, instrucciones)', cf.body)
+      // «partes» queda por compatibilidad. En motores con «desglose», el total incluye también sistema y herramientas.
+      const { partes, desglose, tokens } = cf.body
+      const cuenta = (valor) => Number.isSafeInteger(valor) && valor >= 0
+      exige(['agentes', 'skills', 'mcp', 'instrucciones'].every((k) => cuenta(partes?.[k])), 'partes del contexto incompletas o inválidas', cf.body)
+      if (desglose !== undefined) {
+        const campos = ['sistema', 'herramientas', 'mcpInstrucciones', 'mcpHerramientas', 'skills', 'memoria', 'agentes']
+        exige(campos.every((k) => cuenta(desglose?.[k])), 'desglose del contexto incompleto o inválido', cf.body)
+        exige(partes.mcp === desglose.mcpInstrucciones + desglose.mcpHerramientas, 'el total MCP difiere del desglose', cf.body)
+        exige(partes.skills === desglose.skills && partes.instrucciones === desglose.memoria, 'las habilidades o la memoria difieren del desglose', cf.body)
+      }
+      const suma = Object.values(desglose ?? partes).reduce((a, b) => a + b, 0)
+      exige(cuenta(tokens) && tokens === suma, `el total de tokens (${tokens}) difiere de la suma del contexto (${suma})`, cf.body)
       exige(r.http.cf404 === 404, 'contexto-fijo de una sesión inexistente no da 404', r.http.cf404)
       return true
     })

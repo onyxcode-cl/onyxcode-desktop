@@ -49,7 +49,7 @@ export function registerOnboardingHandlers(ipcMain: IpcMain): void {
     if (picked.canceled || picked.filePaths.length === 0) return { status: 'canceled' as const }
     const check = await validateOpencodeBin(picked.filePaths[0])
     if (!check.ok) return { status: 'invalid' as const, error: check.error }
-    settingsStore.set({ opencodeBin: check.path })
+    settingsStore.set({ opencodeBin: check.path, preferBundledEngine: false })
     return {
       status: 'ok' as const,
       info: await resolveOpencodeAsync().then((resolved) => getOpencodeInfo(() => resolved, bundledOpencodePath() !== null))
@@ -61,7 +61,7 @@ export function registerOnboardingHandlers(ipcMain: IpcMain): void {
       bundled: bundledOpencodePath,
       envBin: () => process.env.OPENCODE_BIN,
       isExecutable: isExecutableFile,
-      clearConfigured: () => settingsStore.set({ opencodeBin: '' }),
+      selectBundled: () => settingsStore.set({ opencodeBin: '', preferBundledEngine: true }),
       resolve: () => resolveOpencodeAsync(),
       describe: (resolved) => getOpencodeInfo(() => resolved, true)
     })

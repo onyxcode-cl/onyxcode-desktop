@@ -15,7 +15,8 @@ export const FONT_FAMILIES =
   'Inter, Montserrat, Outfit, Nunito, Oswald, League Gothic, Archivo Black, Space Mono, IBM Plex Mono, JetBrains Mono, EB Garamond, Playfair Display, Source Code Pro, Noto Sans JP, Roboto, Open Sans, Lato, Poppins'
 
 export function projectPath(raw: unknown): string {
-  if (typeof raw !== 'string' || raw.includes('\\') || raw.split('/').some((s) => s === '' || s === '.' || s === '..'))
+  if (typeof raw === 'string' && raw.includes('\\')) throw Error('Separa las carpetas con / (no con \\), en una ruta relativa normal.')
+  if (typeof raw !== 'string' || raw.split('/').some((s) => s === '' || s === '.' || s === '..'))
     throw Error('Usa una ruta relativa normal, sin .. ni rutas absolutas.')
   return relativeInputPath(raw).join('/')
 }
@@ -114,7 +115,34 @@ export function validatePhoto(bytes: Buffer): void {
   if (!info || bytes.length > MAX_MEDIA_FILE || info.width * info.height > MAX_IMAGE_PIXELS || isFreeImagePreview(bytes))
     throw Error('La foto debe ser PNG, JPEG, WebP o GIF, hasta 32 MiB y 40 megapíxeles; no una vista previa.')
 }
-/** Descriptor sin enlaces, lectura acotada y doble recorrido de identidades, también en Windows. */
+/** Solo el HTML de la composición privada del Chat. Todos los cambios se validan antes de escribir. */
+export async function reviseChatHtml(root: string, composition: string, changes: unknown, signal: AbortSignal): Promise<string> {
+  if (!/^\.lazunox\/trabajo\/video\/composicion-[a-f0-9-]+\/index\.html$/.test(composition))
+    throw Error('Usa la composicion devuelta por cuadros en esta conversación.')
+  if (!Array.isArray(changes) || changes.length < 1 || changes.length > 12) throw Error('Usa de 1 a 12 cambios.')
+  const bytes = await readProjectInput(root, relativeInputPath(composition), MAX_TEXT_FILE, signal)
+  let html = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
+  for (const [i, change] of changes.entries()) {
+    if (
+      !change ||
+      typeof change.antes !== 'string' ||
+      typeof change.despues !== 'string' ||
+      Object.keys(change).some((k) => k !== 'antes' && k !== 'despues') ||
+      !change.antes.trim() ||
+      change.antes === change.despues ||
+      change.antes.length > 8192 ||
+      change.despues.length > 8192
+    )
+      throw Error('Cada cambio requiere antes y despues distintos de hasta 8192 caracteres.')
+    const at = html.indexOf(change.antes)
+    if (at < 0 || html.indexOf(change.antes, at + 1) !== -1)
+      throw Error(`Cambio ${i + 1}: antes debe coincidir exactamente una vez. Incluye más contexto. No se guardó ningún cambio.`)
+    html = html.slice(0, at) + change.despues + html.slice(at + change.antes.length)
+  }
+  if (!html.trim()) throw Error('Los cambios dejan el HTML vacío.')
+  return html
+}
+
 export async function readMedia(
   root: string,
   raw: string,
@@ -126,6 +154,13 @@ export async function readMedia(
   const parts = relativeInputPath(raw, [root, anchor, ...agentRoots])
   if (!(kind === 'photo' ? /\.(png|jpe?g|webp|gif)$/i : /\.(mp3|m4a|wav|aac|ogg)$/i).test(parts.at(-1)!))
     throw Error('Formato de recurso no admitido.')
+  const result = await readProjectInput(anchor, parts, MAX_MEDIA_FILE, signal)
+  if (kind === 'photo') validatePhoto(result)
+  return result
+}
+
+/** Descriptor sin enlaces, lectura acotada y doble recorrido de identidades, también en Windows. */
+async function readProjectInput(anchor: string, parts: string[], limit: number, signal: AbortSignal): Promise<Buffer> {
   const walk = async () => {
     let p = anchor
     const ids: string[] = []
@@ -145,8 +180,8 @@ export async function readMedia(
   )
   try {
     const st = await fh.stat()
-    if (!st.isFile() || st.nlink !== 1 || st.size > MAX_MEDIA_FILE || !first.ids.endsWith(`${st.dev}:${st.ino}`))
-      throw Error('El recurso cambió o supera 32 MiB.')
+    if (!st.isFile() || st.nlink !== 1 || st.size > limit || first.ids.split('|').at(-1) !== `${st.dev}:${st.ino}`)
+      throw Error(`El recurso cambió o supera ${limit === MAX_TEXT_FILE ? '512 KiB' : '32 MiB'}.`)
     const bytes = Buffer.alloc(st.size + 1)
     let n = 0
     while (n < bytes.length) {
@@ -165,9 +200,7 @@ export async function readMedia(
       (await realpath(dirname(first.path))) !== dirname(first.path)
     )
       throw Error('El recurso cambió durante la lectura.')
-    const result = bytes.subarray(0, n)
-    if (kind === 'photo') validatePhoto(result)
-    return result
+    return bytes.subarray(0, n)
   } finally {
     await fh.close()
   }

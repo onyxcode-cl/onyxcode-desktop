@@ -2,6 +2,8 @@ import type { Messages } from '../index'
 import type { models as es } from '../es/models'
 
 export const models = {
+  'models.freeOnly.label': 'Use only while free',
+  'models.freeOnly.aria': '{model} · Use only while free',
   'models.mode.chat.description': 'General conversations. Same model as the Chat picker.',
   'models.mode.code.description': 'Coding agent working on a folder. Same model as the Code picker.',
   'models.mode.tasks.description': 'Autonomous tasks on documents. Same model as the Overdrive picker.',
@@ -17,10 +19,18 @@ export const models = {
   'models.useDefault': 'Use the default',
   'models.useDefaultNamed': 'Default: {model}',
   'models.fallback.title': 'Fallback model',
-  'models.fallback.label': 'If the free model runs out of quota',
+  'models.fallback.enabled.label': 'Switch to another free model automatically',
+  'models.fallback.enabled.description':
+    'On by default. If the free model runs out of quota, its service fails or it does not start replying within 4 minutes, the turn continues with another free model and you will see which one replied. It never switches to or from a paid model.',
+  'models.fallback.label': 'Fallback models',
   'models.fallback.description':
-    'Lazunox continues with another free model from this list (up to {max}), in the order you pick them. Only free models are offered.',
-  'models.fallback.none': 'None chosen: the fallback is off.',
+    'Lazunox tries up to {max} free models in order. It only switches if the model fails before a reply or tool call.',
+  'models.fallback.auto':
+    'Automatic: if a free model fails, other free models from the same service are tried in this order. You can choose them yourself below.',
+  'models.fallback.auto.none': 'Automatic: with your current models there is no other free model from the same service to fall back to.',
+  'models.fallback.auto.for': 'If {model} fails:',
+  'models.fallback.suggestions.connected': 'Free models from your connected services',
+  'models.fallback.activate.connected': 'Use these fallbacks',
   'models.fallback.add.aria': 'Add a fallback model',
   'models.fallback.remove': 'Remove {model} from the fallback',
   'models.fallback.other.label': 'Also allow models from another service',
@@ -134,6 +144,6 @@ export const models = {
   'code.planExec.role.exec': 'Execute',
   'code.planExec.picker.title': 'Model for {role} (this conversation only)',
   'code.planExec.fallback':
-    'The model for {role} ({wanted}) is no longer available or has no key. The conversation model ({used}) was used. You can pick another in the selector or check Settings › Models.',
+    'The model for {role} ({wanted}) is no longer available or has no key. The free model {used} was used. You can pick another in the selector or check Settings › Models.',
   'code.planExec.fallback.dismiss': 'Got it'
 } as const satisfies Messages<typeof es>

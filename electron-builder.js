@@ -12,6 +12,8 @@
 const selfSigned = process.env.LAZUNOX_SELF_SIGNED === '1'
 // Python propio de macOS: la arquitectura del paquete es arm64 (ver mac.target); LAZUNOX_PYTHON_ARCH=x64 elige el de Intel.
 const pythonMacDir = `resources/python-bin/mac-${process.env.LAZUNOX_PYTHON_ARCH === 'x64' ? 'x64' : 'arm64'}/python`
+// Los extraResources no heredan las exclusiones de files. Excluir también aquí la caché de compilaciones anteriores.
+const pythonFilter = ['**/*', '!**/__pycache__', '!**/__pycache__/**', '!**/*.pyc']
 if (selfSigned && !process.env.CSC_NAME) {
   throw new Error('LAZUNOX_SELF_SIGNED=1 requiere CSC_NAME con el nombre del certificado de firma de código (docs/DISTRIBUCION.md §10).')
 }
@@ -83,6 +85,8 @@ module.exports = {
     '!build/*',
     // Nada generado por OpenCode ni fuentes del helper dentro del paquete (AUDIT.md P1).
     '!resources/opencode/{node_modules,node_modules/**,package.json,package-lock.json,bun.lock,.gitignore}',
+    // Las pruebas de las skills se ejecutan desde el repositorio. No deben copiarse al perfil de cada usuario.
+    '!resources/opencode/skills/**/tests/**',
     '!resources/computer-use/{helper.swift,keys.swift,build.sh,bin,bin/**,win,win/**}',
     // El agente de Windows vive FUERA de `agents/` (esa carpeta se copia entera a userData y su contenido está vigilado) y nunca va en el .asar ni en el paquete de macOS: con la función activa viaja por win.extraResources.
     '!resources/opencode/agents-win/**',
@@ -222,7 +226,7 @@ module.exports = {
       { from: 'resources/ripgrep-bin/bin', to: 'ripgrep', filter: ['rg'] },
       // Python propio con las librerías de oficina (scripts/fetch-python.mjs, solo macOS) → Contents/Resources/python/bin/python3,
       // para que las skills de oficina no dependan del Python del Mac del usuario. Solo si se descargó (en desarrollo no existe).
-      ...(require('node:fs').existsSync(pythonMacDir) ? [{ from: pythonMacDir, to: 'python' }] : [])
+      ...(require('node:fs').existsSync(pythonMacDir) ? [{ from: pythonMacDir, to: 'python', filter: pythonFilter }] : [])
     ],
     // Icono generado desde build/icon.svg (node build/render-icon.mjs vía electron)
     icon: 'build/icon.icns',
@@ -298,7 +302,7 @@ module.exports = {
       {
         from: 'resources/python-bin/win-x64',
         to: 'python-bin/win-x64',
-        filter: ['**/*', '!**/__pycache__', '!**/__pycache__/**', '!**/*.pyc']
+        filter: pythonFilter
       },
       // Tareas en Windows (beta opcional, solo con `wslBundlePack`): lanzador y carga de WSL → resources\\wsl, el pin → resources\\wsl\\pin.json
       // y las dos imágenes → resources\\wsl\\images (de ahí `setup()` las COPIA a la caché y las verifica; nunca se usan en el sitio).

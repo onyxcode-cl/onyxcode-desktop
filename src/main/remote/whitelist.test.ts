@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { OpencodeClient } from '@opencode-ai/sdk/v2/client'
 import { parseClientFrame, type RequestFrame } from '@shared/remote/protocol'
-import { RemoteError, SidecarBackend, dispatch, type RemoteBackend } from './whitelist'
+import { RemoteError, SidecarBackend, dispatch, type RemoteBackend, type SidecarBackendDeps } from './whitelist'
 import {
   EventBridge,
   fitMessage,
@@ -68,6 +68,7 @@ const mkSession = (id: string, directory: string, extra: Partial<Session> = {}):
 function fakeClient(opts: { sessions: Record<string, Session[]>; perms?: Record<string, PermissionRequest[]> }) {
   const calls: Array<{ fn: string; args: unknown }> = []
   const client = {
+    config: { providers: vi.fn() },
     session: {
       list: vi.fn(async ({ directory }: { directory: string }) => ({ data: opts.sessions[directory] ?? [] })),
       status: vi.fn(async () => ({ data: {} })),
@@ -85,13 +86,17 @@ function fakeClient(opts: { sessions: Record<string, Session[]>; perms?: Record<
   return { client: client as unknown as OpencodeClient, calls, raw: client }
 }
 
-function backendWith(c: ReturnType<typeof fakeClient>, folders: string[] = [PROJ]): SidecarBackend {
+function backendWith(
+  c: ReturnType<typeof fakeClient>,
+  folders: string[] = [PROJ],
+  modelFor?: SidecarBackendDeps['modelFor']
+): SidecarBackend {
   let t = 0
   return new SidecarBackend({
     getClient: async () => c.client,
     chatDirectory: CHAT,
     getRecentFolders: () => folders,
-    modelFor: (k) => (k === 'chat' ? { providerID: 'p', modelID: 'chat-model' } : undefined),
+    modelFor: modelFor ?? ((k) => (k === 'chat' ? { providerID: 'p', modelID: 'chat-model' } : undefined)),
     dirExists: () => true,
     now: () => (t += 5000)
   })
@@ -132,7 +137,32 @@ describe('SidecarBackend: ámbito', () => {
     expect(chat).toMatchObject({ sessionID: 'ses_1', directory: CHAT, agent: 'chat', model: { providerID: 'p', modelID: 'chat-model' } })
     expect(code).toMatchObject({ sessionID: 'ses_3', directory: PROJ, agent: 'build' })
     expect(code.parts).toEqual([{ type: 'text', text: 'edita' }])
+    expect(c.raw.config.providers).not.toHaveBeenCalled()
   })
+
+  it.each([CHAT, PROJ])(
+    'comprueba la tarifa en %s antes de enviar un turno gratuito y no confía en una consulta anterior',
+    async (directory) => {
+      const c = fakeClient({ sessions: { [directory]: [mkSession('ses_1', directory)] } })
+      const ids = { providerID: 'opencode', modelID: 'gratuito' }
+      const backend = backendWith(c, [PROJ], () => ({ ...ids, freeOnly: true }))
+      const rates = (output: number) => ({
+        data: { providers: [{ id: ids.providerID, models: { gratuito: { cost: { input: 0, output } } } }] }
+      })
+      c.raw.config.providers
+        .mockResolvedValueOnce(rates(0))
+        .mockResolvedValueOnce(rates(1))
+        .mockRejectedValueOnce(new Error('Sin catálogo'))
+      await backend.prompt('ses_1', 'hola')
+      expect(c.raw.config.providers).toHaveBeenCalledWith({ directory })
+      expect(c.raw.session.promptAsync).toHaveBeenCalledWith(
+        expect.objectContaining({ model: ids, parts: [{ type: 'text', text: 'hola', metadata: { lazunox_free_only: true } }] })
+      )
+      await expect(backend.prompt('ses_1', 'cobro')).rejects.toThrow()
+      await expect(backend.prompt('ses_1', 'sin catálogo')).rejects.toThrow()
+      expect(c.raw.session.promptAsync).toHaveBeenCalledTimes(1)
+    }
+  )
 
   it('permisos: solo se aprueban los accionables y de sesiones del ámbito', async () => {
     const perm = (id: string, sessionID: string, permission: string): PermissionRequest =>

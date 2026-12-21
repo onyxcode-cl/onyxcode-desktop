@@ -121,6 +121,12 @@ describe('cobertura 100 %', () => {
 })
 
 describe('denegar por defecto', () => {
+  it('el control de la compactación de una sesión queda reservado al escritorio', () => {
+    const route = 'POST /experimental/session/{sessionID}/compactacion'
+    expect(ROUTES).toContain(route)
+    expect(CELULAR_HTTP_POLICY[route]).toBe('X')
+    expect(cls(http('POST', '/experimental/session/ses_1/compactacion', dq, {}))).toBe('deny:forbidden')
+  })
   it('canal desconocido, prototipo y formas raras', () => {
     expect(cls(ipc('nope:nada'))).toBe('deny:unknown-channel')
     expect(cls(ipc('__proto__'))).toBe('deny:unknown-channel')
@@ -575,6 +581,15 @@ describe('prompts', () => {
     expect(prompt({ agent: 'chat', parts: [{ type: 'file', mime: 'a/b', filename: 'a', url: `file://${P}/x` }] })).toBe(
       'deny:file-url-chat'
     )
+  })
+  it('solo admite la marca restrictiva de coste cero, sin otros metadatos ni texto sintético', () => {
+    const send = (part: object) => prompt({ agent: 'build', parts: [{ type: 'text', text: 'hola', ...part }] })
+    const metadata = { lazunox_free_only: true }
+    expect(send({ metadata })).toBe('M')
+    expect(send({ metadata, text: '', synthetic: true, ignored: true })).toBe('M')
+    expect(send({ metadata, synthetic: true, ignored: true })).toBe('deny:parts-invalid')
+    expect(send({ metadata: { lazunox_free_only: false } })).toBe('deny:parts-invalid')
+    expect(send({ metadata: { ...metadata, permissionReviewExclude: true } })).toBe('deny:parts-invalid')
   })
   it('esquemas de URL y tipos de parte no permitidos', () => {
     const f = (url: string): string => prompt({ agent: 'build', parts: [{ type: 'file', mime: 'a/b', url }] })

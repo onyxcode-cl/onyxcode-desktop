@@ -1,7 +1,7 @@
 /** Estado del modo Rutinas (lista, historial, edición). */
 import { create } from 'zustand'
 import type { RoutineInboxAction, RoutineInboxItem, RoutineInput, RoutineRunRecord, ScheduledRoutine } from '@shared/ipc-tasks'
-import { cw, hasTasksBridge, onTasks } from '../../tasks/impl/bridge'
+import { cw, hasTasksBridge, onTasks } from '../../tasks/bridge'
 
 interface RoutinesState {
   routines: ScheduledRoutine[]

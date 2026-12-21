@@ -6,7 +6,9 @@ import { describe, expect, it, vi } from 'vitest'
 import type { PptxSpec } from '@shared/chat-doc-spec'
 
 vi.mock('../extras/artifact-window', () => ({ renderHtmlToPdf: vi.fn() }))
-vi.mock('../office/craft/service', () => ({ craftService: () => ({ status: () => ({ state: 'missing', bins: {} }) }) }))
+vi.mock('../office/craft/service', () => ({
+  craftService: () => ({ status: () => ({ state: 'missing', bins: {} }), installNow: async () => ({ ok: false }) })
+}))
 vi.mock('../office/craft/craft-problems', () => ({ recordCraftProblem: () => undefined }))
 
 import { renderBytes } from './engine'

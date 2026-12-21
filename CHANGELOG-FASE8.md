@@ -1,5 +1,649 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B450 — Permisos al instalar y actualización 1.9.0
+
+El primer arranque incorpora las lecturas tardías del ayudante y descarta respuestas de una revisión anterior. Ajustes, Diagnóstico y Overdrive distinguen una lectura fallida de un permiso que falta. El paquete de producción fija Lazunox Motor .41 y comprueba la identidad antes de empaquetar Windows.
+
+Pruebas en `mac-status.test.ts`, `FirstRunGate.test.tsx`, `qa-permisos-mac.e2e.ts`, `wsl-real-pin.test.ts` y `verify-release.test.mjs`.
+
+## F8-B449 — Ajustes muestra a qué modelo gratuito se cambiaría cada modo
+
+Con el respaldo automático encendido, Ajustes calculaba la lista «Automático» solo con el modelo predeterminado: si ese era de pago decía que no había otro modelo gratuito, aunque Chat, Code u Overdrive usaran uno gratuito que sí tiene respaldo. Ahora la lista se muestra por cada modelo elegido («Si falla {modelo}:»), en el orden que usa el motor y sin modelos de pago. El botón «Activar respaldo gratuito» desaparece porque el respaldo ya viene encendido; la lista manual y el consentimiento para otro servicio siguen igual. `ModelFallbackBlock.tsx`, `src/shared/types.ts` (`ModelFallback.enabled` opcional, como ya lo aceptaba el esquema IPC).
+
+Pruebas en `ModelFallbackBlock.test.tsx` y `e2e/specs/model-por-modo.e2e.ts`.
+
+## F8-B448 — Avisos leves de texto demasiado pequeño y de textos que se cruzan
+
+La vista previa de video avisa, sin bloquear la exportación, cuando un texto asentado queda por debajo del 2,6 % del lado corto (dice cuál, cuánto mide y a cuánto subirlo) y cuando dos textos distintos se ven a la vez en el mismo sitio durante al menos 0,1 s. Calibrado con el worker real sobre 28 videos entregados: 6 reciben algún aviso nuevo, ninguno grave, y los avisos anteriores no cambian. No se añadieron avisos de primer cuadro ni de huecos de fondo, que saltarían en cerca del 40 % de los videos. `resources/video/inspect-frame.mjs` y `render-worker.mjs`.
+
+Pruebas en `src/main/video/text-legibility.test.ts`.
+
+## F8-B447 — La guía de video pide primer cuadro legible y textos que no se crucen
+
+La skill de video indica que el cuadro 0 es la miniatura y debe leerse el primer titular, que el texto que sale se vaya antes de que entre otro en su zona y que ningún texto quede bajo el mínimo. Sin superar el límite de tamaño de la guía. Sin probar todavía con un modelo real.
+
+Pruebas en `src/main/video/skill.test.ts`.
+
+## F8-B446 — La miniatura de la tarjeta de video elige un cuadro con contenido
+
+Antes tomaba siempre el 40 % de la duración (2 de 34 videos reales salían con solo el fondo). Ahora compara 6 candidatos entre el 25 y el 75 % y se queda con el de más contenido, con un límite de 5 s y vuelta al 40 % si no llega. `src/main/video/preview.ts`.
+
+Pruebas en `src/main/video/preview.test.ts` y `preview-process.test.ts`.
+
+## F8-B445 — El visor de video muestra un póster con contenido
+
+El visor mostraba el cuadro 0, que estaba liso en 14 de 34 videos reales. Ahora usa como póster el mismo cuadro elegido para la miniatura, sin cambiar la CSP ni el esquema del visor. El MP4 no se altera: su primer cuadro sigue siendo el que escribió el modelo. `src/viewer/video/VideoViewer.tsx` y `src/viewer/video/poster.ts`.
+
+Pruebas en `src/viewer/video/poster.test.ts` y `VideoViewer.test.tsx`.
+
+## F8-B444 — El banco no cuenta como fallo del producto un equipo congelado
+
+Si la ventana vigilada de un ensayo de video dura más que su plazo en más de 120 s sin que la suspensión medida lo explique, el banco lo clasifica como falla propia. Además cada resultado guarda la duración de pared por fases (preparación, ventana vigilada y evaluación) y deja una advertencia cuando una fase externa supera 600 s (el máximo normal observado en 36 ensayos reales fue 3,9 s), sin cambiar la clasificación ni afirmar la causa. Vale para `scripts/video/banco/` y `scripts/video/banco-app/`.
+
+Pruebas en `scripts/video/banco/supervisor.test.mjs`, `clasificar.test.mjs` y `fases.test.mjs`.
+
+## F8-B443 — El primer arranque ya no instala nada con npm
+
+En un perfil nuevo el motor instalaba `@opencode-ai/plugin` con npm en dos carpetas (la de configuración de la app y la global del motor) y `/provider`, la creación de sesión y la de terminal esperaban a que terminara: entre 95 y 311 s con red y 71 s sin acceso al registro, con picos de 4,7 a 7 GB de memoria. Lo disparaban los complementos que genera la propia app, su carpeta `plugins/` y su sello de versión, ninguno de los cuales importa un paquete. Ahora solo se instala si algo puede necesitarlo (código que importa un paquete, un `package.json`, un complemento npm o externo, o cualquier duda): un perfil sin complementos de la persona sirve esas rutas en unos 1,5 s, con o sin red, sin descargas y con unos 775 MB de pico medido desde fuentes. Con complementos o herramientas de la persona se instala como antes. Cambia `src/config/config.ts` y añade `src/config/dependencias.ts` en el motor: exige recompilar. Pendiente: en el primer arranque, una herramienta de la persona con dependencias no resuelve el paquete hasta reiniciar (ya pasaba en la .37).
+
+Pruebas en `test/config/dependencias.test.ts` (14) y `test/config/config.test.ts` del motor, y el banco de `Revision-Lazunox/continuacion-2026-12-18/motor-primer-arranque/`.
+
+## F8-B442 — El aviso de cuota dice lo que pasó
+
+El aviso de cuota agotada pedía «activar el respaldo en Ajustes › Modelos» aunque ya estuviera activo. Ahora dice si se probó el respaldo gratuito y tampoco respondió (con los modelos probados), si no había otro modelo gratuito del mismo servicio, o el texto general.
+
+Pruebas en `src/shared/ai-errors.test.ts`.
+
+## F8-B441 — Orden de modelos gratuitos según lo que entregan
+
+`FREE_MODEL_PREFERENCE` ponía primero un modelo retirado del catálogo (`ling`) y otro con 0 entregas de 2 (`mimo`), así que «Probar gratis» elegía mal. El orden pasa a `muse-ember-1.1`, `hy4-flash`, `deepseek-v4.1-flash` y `flint-v1.1`, según las entregas de video medidas con los motores .36 y .37 hasta el 2026-12-20 (muestras pequeñas: 11/14, 8/11, 3/6 y 2/4). Un modelo que no esté en el catálogo no se elige.
+
+Pruebas en `src/shared/ai-availability.test.ts`.
+
+## F8-B440 — Un modelo que no empieza a responder cede el turno
+
+Un proveedor que solo enviaba señales de mantenimiento dejaba el turno en «Pensando…» sin fin, y un flujo sin bytes se cortaba a los 300 s para reintentar el mismo modelo. Con respaldo disponible, un intento sin ninguna señal (texto, razonamiento o inicio de herramienta) en 240 s, o cortado por falta de cabeceras o de bytes, pasa al modelo de respaldo sin reintentar el mismo. Solo vigila hasta la primera señal del paso: una herramienta o un render largos no se cortan. Sin respaldo nada cambia. Cambia `src/session/processor.ts` del motor: exige recompilar.
+
+Pruebas en `test/lazunox/respaldo-modelo.test.ts` del motor y las sondas de `Revision-Lazunox/continuacion-2026-12-18/motor-respaldo/`.
+
+## F8-B439 — Respaldo a otro modelo gratuito encendido por defecto
+
+El respaldo existía pero había que activarlo y elegir la lista en Ajustes › Modelos. Ahora viene encendido: si el modelo gratuito se queda sin cuota o cae, el turno sigue con otro modelo gratuito del mismo servicio, que el motor elige de su catálogo (tarifa cero verificada, con herramientas) en el orden de preferencia de la app, hasta tres. Nunca cambia a un modelo de pago ni desde uno, ni sale del servicio sin consentimiento; la conversación muestra qué modelo respondió. Hay un interruptor para apagarlo y una lista guardada por la persona sigue mandando. Un respaldo que tampoco responde deja paso al siguiente. Cambia `src/session/respaldo.ts` del motor: exige recompilar. Con proveedor real no se pudo ver un respaldo que respondiera: todos los modelos estaban sin cuota.
+
+Pruebas en `src/shared/model-fallback.test.ts`, `ModelFallbackBlock.test.tsx`, `inline-config.test.ts` y `test/lazunox/respaldo-modelo.test.ts` del motor (39).
+
+## F8-B438 — Un paso que falló y se corrigió ya no parece un fallo
+
+En la vista resumida de Chat y Code, un paso de herramienta con error se sacaba del plegado con franja roja aunque el modelo lo hubiera corregido después y el trabajo se hubiera entregado: se leía como «el video falló». Ahora, si la misma herramienta terminó bien en una llamada posterior, el paso queda en la lista con icono neutro y el texto «Este paso falló y se corrigió en un reintento». No se aplica a comandos, ediciones ni permisos rechazados, y un error sin corregir se ve como antes.
+
+Pruebas en `src/renderer/src/lib/conversation/recovered.test.ts` y `e2e/specs/interfaz-resumen-y-pasos.e2e.ts`.
+
+## F8-B437 — El compositor de Overdrive no se solapa con la fila estrecha
+
+Con el panel derecho abierto, el botón de enviar se montaba sobre el selector de esfuerzo y el chip de carpeta sobre «Manual» (reproducido a 1024 px; a 1280 px quedaban 6 px de margen). Los controles ya no se desbordan: esfuerzo y «Manual» colapsan a icono según el ancho de la fila. Además queda una prueba que mide el reproductor de video de Overdrive con un MP4 real: se ve y se reproduce; el aspecto vacío de las capturas se debe a que el visor es una vista nativa que la captura de la página no incluye.
+
+Pruebas en `e2e/specs/interfaz-compositor-overdrive.e2e.ts` (1024, 1280 y 1440 px, panel abierto y cerrado) y `e2e/specs/video-visor-overdrive.e2e.ts`.
+
+## F8-B436 — El resumen automático de emergencia se explica
+
+Cuando el motor guarda un resumen determinista porque el modelo no pudo resumir (F8-B434), Chat, Code y Overdrive muestran junto al resumen la nota «El modelo no pudo resumir esta conversación; Lazunox guardó un resumen automático con tu objetivo y los últimos pasos». Sin la marca del motor nada cambia.
+
+Pruebas en `src/shared/engine-notes.test.ts` y `e2e/specs/interfaz-resumen-y-pasos.e2e.ts`.
+
+## F8-B435 — La app insiste una vez si el video queda a medias
+
+El recordatorio de video no salía en cuanto el turno había usado alguna herramienta de video, y cualquier «?» final se tomaba por una aclaración. En cinco ensayos reales el modelo dejó la exportación bloqueada por avisos o una vista previa sin exportar y cerró pidiendo permiso para seguir. Ahora la app lee el estado de las herramientas del turno y, si no hay MP4 y el trabajo quedó a medias, envía un único recordatorio que dice qué falta: corregir los avisos y exportar, exportar la versión revisada, o exportar tal cual la que la app ordenó entregar. No insiste si la IA pregunta un dato que la persona no dio ni ante fallos que el modelo no puede resolver (instalación, disco, error interno). Las garantías del recordatorio no cambian. Cubre cuatro de esos cinco casos y dos más del banco; el quinto era un defecto del banco.
+
+Pruebas en `src/shared/video-intent.test.ts` (con los turnos reales en `video-intent.fixtures.json`), `src/main/video/refinement-ciclo.test.ts` y `e2e/specs/video-recordatorio-medias.e2e.ts`.
+
+## F8-B434 — Una conversación larga no se atasca si el modelo no resume
+
+Con `hy4-flash-free`, la compactación automática devolvió un resumen vacío tres veces seguidas y la conversación quedó atascada: cada mensaje nuevo volvía a desbordar y a fallar. Ahora el motor reintenta una vez con la variante de menor razonamiento que declare el modelo y, si sigue vacío, guarda un resumen determinista con el objetivo, el primer pedido, los pedidos intermedios, las tareas, las últimas respuestas y los archivos tocados, marcado como `degradado`, y la conversación continúa. La compactación manual sigue terminando en error. Como mucho una petición más por compactación. Cambia `src/session/compaction.ts` y añade `src/session/resumen-degradado.ts` en el motor: exige recompilar el binario. La causa con el proveedor real no quedó medida (cuota agotada); lo demostrado es unitario y simulado.
+
+Pruebas en `test/session/compaction-resumen-vacio.test.ts` del motor (11) y la sonda `scripts/engine-probe/sesion-real-reinicios.mjs --resumenes-vacios`.
+
+## F8-B433 — Ensayos de video lanzados desde la app real
+
+El banco de ensayos habla con el motor directamente y no ejercita la interfaz ni el recordatorio de la app. `scripts/video/banco-app/` abre la app compilada con un perfil aislado, el motor candidato inyectado y verificado por huella y un modelo gratuito comprobado en el catálogo; escribe el pedido en Chat, Code u Overdrive como una persona, pulsa solo los permisos puntuales y recoge el MP4, capturas de la ventana, turnos, coste, recordatorio, aprobaciones y la huella de la compilación, con el mismo formato de resultados que el banco.
+
+Pruebas en `scripts/video/banco-app/registro.test.mjs` (8).
+
+## F8-B455 — Confirmar el avance en la ventana correcta
+
+Las esperas de texto comprueban que la etiqueta pertenece a la ventana observada en macOS y Windows. Si dos ventanas se superponen en el punto de la coincidencia, el control pide una observación más clara. Al introducir datos, el motor distingue campos verificados sin usar su contenido como identidad. Al consultar el estado sin historial vigente o presentar un cursor anterior tras reiniciar, la reanudación del lote requiere una captura explícita de la misma sesión y modo. Si la primera lectura ya consumió el intervalo de confirmación, la segunda se solicita sin esperar otro medio segundo.
+
+Pruebas en `mcp-screen-elements.test.ts`, `mcp-bridge-effect.test.ts`, `field-proof.test.ts` y `batch-progress.test.ts`. Los casos de ambos sistemas usan ayudantes simulados.
+
+## F8-B454 — Corregir una instrucción antes del primer clic
+
+En Mac y Windows, Control de pantalla comprueba todos los pasos antes de empezar. Si encuentra un argumento inválido, indica qué corregir y conserva el cursor. Un valor omitido ya no puede vaciar un campo y el título de un control se comprueba aunque no se indique el rol.
+
+Pruebas con ambos ayudantes simulados en `mcp-screen-elements.test.ts` y `mcp-expect-app.test.ts`.
+
+## F8-B453 — Decidir y retomar el control de una aplicación
+
+En Mac y Windows se prioriza el rótulo exacto sobre coincidencias parciales. Si hay varios controles iguales o falta el destino, se indica qué comprobar. Si el control se reconoce en la captura de la sesión se devuelve su referencia vigente. La búsqueda de accesibilidad comparte un plazo entre intentos y puede consultar la imagen autorizada.
+
+La primera lectura de una edición exacta evita esperar una animación en campos locales. Las esperas inválidas se rechazan antes de iniciar un lote. Las guías de ambos modos conservan el objetivo y los hitos para retomar los pasos pendientes. Se incluye una señal de escritura comprobada para motores compatibles.
+
+Pruebas en `mcp-screen-elements.test.ts`, `mcp-bridge-effect.test.ts`, `mcp-bridge-readback.test.ts`, `mcp-expect-app.test.ts` y `agent-prompts.test.ts`.
+
+## F8-B452 — Recuperación de lectura en el control del ordenador
+
+Si se agota el plazo de reconocimiento del Mac, el agente prueba la misma imagen con el lector rápido en español e inglés y lo conserva durante dos minutos. En ambas plataformas, tras dos intentos agotados se evita pedir otra captura en bucle. La búsqueda por accesibilidad sigue disponible. Pasados 30 segundos se permite una lectura de prueba.
+
+Pruebas en `screen-read-recovery.test.ts`, `screen-text.test.ts` y `mcp-screen-elements.test.ts`.
+
+## F8-B451 — Retiro del panel flotante de conversación
+
+Se retiraron la ventana flotante, la observación continua, el envío al detectar cambios, la escucha manos libres y sus canales de comunicación. El dictado de mensajes, los archivos adjuntos y el control del ordenador durante una tarea siguen disponibles. El control conserva la verificación de foco, permisos y resultados, así como la orden de detener.
+
+Pruebas en `Sidebar.render.test.tsx`, `mcp-screen-elements.test.ts` y `control-total.e2e.ts`.
+
+## F8-B450 — Control de pantalla verifica el destino y espera resultados en Mac y Windows
+
+Las capturas pueden ofrecer controles numerados también en Windows. El agente comprueba que el control siga habilitado y en la misma posición antes del clic. Las capturas quedan ligadas a la sesión y las coordenadas se calculan por eje. La escritura vigila los cambios de aplicación y de campo cuando hay una referencia accesible. Comprueba el resultado antes de seguir y distingue los documentos de los campos de edición. Un texto parcial o no verificado interrumpe las acciones restantes del lote. Control total permite esperar texto o un cambio en una ventana autorizada y detiene la secuencia si vence el plazo. Los fallos de captura en Mac distinguen el permiso denegado de un fallo con permiso concedido cuando el sistema puede comprobarlo.
+
+Cuando la accesibilidad no ofrece candidatos, `find_element` busca una etiqueta completa en la captura vigente mediante el lector local del sistema. Una etiqueta repetida no genera coordenadas. Los clics por número agrupan consultas independientes. Una secuencia de clic y espera visual toma una referencia antes de actuar, vuelve a comprobar las autorizaciones y pide observar de nuevo si la interfaz cambia antes del siguiente paso.
+
+Para continuar tras compactar, el agente consulta el último lote de su sesión. Un cursor de un solo uso protege los lotes de reenvíos. La espera puede exigir una etiqueta exacta y estable. Las lecturas de referencia admiten un reintento ante fallos transitorios. La escritura en modo de apps comprueba el campo y se detiene antes de la siguiente entrada si faltan pruebas o se retiró el permiso.
+
+Pruebas en `src/main/computer/batch-progress.test.ts`, `mcp-screen-elements.test.ts`, `mcp-bridge-effect.test.ts`, `screen-text.test.ts` y `mcp-expect-app.test.ts`.
+
+## F8-B432 — Las rutas con barra invertida explican qué usar
+
+Una ruta de composición escrita con `\` se rechazaba sin decir por qué. El mensaje indica ahora separar las carpetas con `/`.
+
+Prueba en `src/main/video/project-input.test.ts`.
+
+## F8-B431 — El historial de revisiones siempre cabe
+
+Si el historial de intentos de un video superaba 16 KiB no se escribía y en disco quedaba la versión anterior; tras reiniciar, «volver al mejor intento» podía apuntar a una versión vieja. Ahora se recortan las claves por etapas conservando todos los intentos y, si ni así cabe, se borra el archivo.
+
+Pruebas en `src/main/video/review-store.test.ts`.
+
+## F8-B430 — Lienzo vacío con el mismo criterio en todos los formatos
+
+El aviso de lienzo vacío solo estaba calibrado con videos verticales: un plano centrado en cuadrado u horizontal se marcaba como grave. El criterio se expresa ahora en proporciones del cuadro y es el mismo para todos los formatos; en vertical da los mismos resultados que antes. Calibrado con 24 MP4 reales del banco (13 verticales, 3 cuadrados y 8 horizontales): los cuadros realmente vacíos siguen avisando.
+
+Pruebas en `src/main/video/design-diagnosis.test.ts` y `content-review.test.ts`.
+
+## F8-B429 — La vista previa y el MP4 llevan los mismos retoques
+
+Los retoques automáticos de ritmo y acercamiento se decidían según si esa llamada llevaba audio, así que el MP4 podía salir distinto de la vista previa revisada, y un turno de corrección los perdía todos. Ahora se deciden por la intención del pedido y la exportación de la versión revisada reutiliza los de su vista previa. Con narración el ritmo no se toca.
+
+Pruebas en `src/main/video/refinement.test.ts` y `mcp-server.test.ts`.
+
+## F8-B428 — Las cifras escritas con palabras son datos de la persona
+
+«Tres pasos» en el pedido y «3 pasos» en pantalla, «cincuenta por ciento» y «50%» o «6 de la tarde» y «18:00» se marcaban como dato que la persona no dio. La evidencia incluye ahora cardinales en español e inglés, porcentajes y horas con mañana, tarde, noche o am/pm. Una cifra que la persona no dio se sigue marcando.
+
+Pruebas en `src/main/video/content-review.test.ts`.
+
+## F8-B427 — «Un video hablando de…» no obliga a poner voz
+
+«Hablando de», «hablando sobre» y «talking about» se trataban como pedido de video hablado y un MP4 sin audio se rechazaba siempre. Ahora solo sugieren locución en la vista previa; el rechazo queda para pedidos inequívocos de narración o voz.
+
+Pruebas en `src/shared/video-intent.test.ts` y `src/main/video/mcp-server.test.ts`.
+
+## F8-B426 — La app ya no bloquea su propia orden de entregar
+
+Al llegar al tope de intentos la app ordena entregar la mejor versión, pero después rechazaba esa exportación por sus avisos. Ahora esa versión exacta, identificada por su huella, se exporta con los avisos pendientes y una nota que los explica a la persona; otra versión u otro pedido siguen bloqueados. En Chat, un HTML nuevo sin `composicion` ya no cuenta siempre como primer intento.
+
+Pruebas en `src/main/video/mcp-server.test.ts`.
+
+## F8-B425 — El recordatorio de video no sustituye al pedido
+
+El recordatorio automático se envía como mensaje y la app lo tomaba por el pedido de la persona: un «video narrado» dejaba de exigir voz, los retoques se decidían con el texto del recordatorio y se reiniciaban el contador de intentos y el historial de revisión. Ahora se descarta por su marca y por su cabecera.
+
+Prueba en `src/main/video/request.test.ts`.
+
+## F8-B424 — Los recorridos ya no dan por bueno lo que no corrió
+
+`scripts/e2e-tandas.mjs` contaba como aprobado un spec con cero pruebas ejecutadas, y `--specs` con un nombre sin extensión seleccionaba cero specs y terminaba con éxito; el `TOTAL` de `scripts/vitest-tandas.mjs` ignoraba las tandas agotadas o caídas. Ahora un spec sin pruebas falla, una selección vacía o inexistente termina con error y las tandas caídas cuentan como fallo. El spec del visor en blanco exige que exista la captura y el de Overdrive afirma el motivo `detenido`.
+
+Pruebas en `scripts/tandas-lib.test.mjs`.
+
+## F8-B423 — El recordatorio de video nunca gasta dinero
+
+El recordatorio automático salía con el modelo del pedido aunque fuera de pago, y gastaba un turno que la persona no pidió. Ahora solo se envía si el catálogo del motor de destino declara coste cero en todas las tarifas del modelo del pedido, lleve o no la marca de elección gratuita; si es de pago, o el precio no se puede verificar, no se envía. La puerta de IA se evalúa sobre el modelo del pedido, también en Code. `REMINDER_PAID_MODELS` en `src/renderer/src/lib/video-reminder.ts` permite cambiarlo. Con modelo de pago todavía no se muestra ninguna nota a la persona.
+
+Pruebas en `src/renderer/src/lib/video-reminder.test.ts`, `src/shared/free-request.test.ts` y los casos de pago de `e2e/specs/video-recordatorio.e2e.ts` y `video-recordatorio-overdrive.e2e.ts`.
+
+## F8-B422 — Un recordatorio rechazado no deja la conversación ocupada
+
+En Chat y Code, si el motor rechazaba el recordatorio de video (modelo no disponible, proveedor desconectado, red caída), la conversación quedaba «ocupada» para siempre. Ahora vuelve a reposo sin aviso de error, como en Overdrive. Además, en Overdrive el recordatorio se cancela si la persona empieza a escribir mientras se prepara, y la anotación de «ya recordado» es atómica entre dos detectores que comparten almacenamiento.
+
+Pruebas en `src/renderer/src/lib/video-reminder.test.ts` y `src/renderer/src/features/tasks/impl/video-reminder-tasks.test.ts`.
+
+## F8-B421 — El recordatorio no consulta al motor equivocado
+
+Al retirar Control total, o cambiar de carpeta, en el segundo y medio posterior al fin de un turno, el recordatorio de video pedía el historial de la sesión al motor recién conectado y recibía un 404; el recorrido `control-total` fallaba dos de cada tres veces. Cada modo declara ahora si el motor conectado es el que guarda la sesión (`serves`) y se comprueba antes de leer el historial.
+
+Pruebas en `src/renderer/src/lib/video-reminder.test.ts`; `e2e/specs/control-total.e2e.ts` pasa tres de tres.
+
+## F8-B420 — El recordatorio automático de video llega a Overdrive
+
+Cuando un modelo cerraba el turno sin crear el video, Overdrive solo mostraba la nota; ahora también envía el recordatorio, una vez por pedido. Sale por el mismo camino que un mensaje de la persona (`sendToTaskNow`), así que pasa por el proveedor del entorno aislado, la parada del control, la memoria al día, el punto de restauración, la tarifa cero y la compactación; si algo lo bloquea no sale nada, no queda error y la tarea vuelve a reposo. Solo aplica al agente aislado en tareas raíz de la carpeta conectada, nunca con Control total, y no cambia agente, modelo, tarifa ni permisos. Queda un punto de restauración con su etiqueta si la conversación cambia después de crearlo, igual que en un envío normal.
+
+Pruebas en `src/renderer/src/features/tasks/impl/video-reminder-tasks.test.ts`, `src/renderer/src/lib/video-reminder.test.ts` y `e2e/specs/video-recordatorio-overdrive.e2e.ts`.
+
+## F8-B419 — Sonda de sesión larga con reinicios
+
+`scripts/engine-probe/sesion-real-reinicios.mjs` fija un objetivo por la vía del producto y lo comprueba tras cada compactación y cada reinicio, reinicia el motor dos veces (cierre ordenado entre turnos y SIGKILL a mitad de turno) sobre los mismos datos, busca mensajes perdidos, duplicados o sin pedir y procesos huérfanos, y separa en el veredicto fallo del motor, fallo del modelo y proveedor sin cuota. Tiene un modo simulado para depurar sin gastar cuota.
+
+## F8-B418 — Las pruebas de captura ya no usan la pantalla real
+
+Dos pruebas de control del puente de pantalla llamaban al `screencapture` real de macOS: fallaban sin permiso de Grabación de pantalla en quien las lanza y, con permiso, fotografiaban la pantalla de verdad. El hueco venía de que el doble de pruebas solo existía en Linux. `COMPUTER_TEST_SCREENCAPTURE` sustituye únicamente a ese binario en pruebas; la app arma el entorno del proceso con una lista cerrada y nunca la reenvía, y una prueba lo vigila con la app empaquetada y sin empaquetar. Sin cambios de comportamiento en producción.
+
+Pruebas en `src/main/computer/service-bridge-round2.test.ts` y `mcp-bridge-origin.test.ts`.
+
+## F8-B417 — El recordatorio de video solo vale para el turno recién cerrado
+
+Si el motor volvía a anunciar en reposo una conversación antigua (al reconectar o al abrirla), la app podía enviar el recordatorio automático a un pedido de hace horas. Ahora se descarta cuando el turno cerró hace más de dos minutos.
+
+Pruebas en `src/renderer/src/lib/video-reminder.test.ts`.
+
+## F8-B416 — Un día con su hora no es un horario
+
+El revisor de datos leía «sábado 14 a las 18:00» como un horario de 14 a 18 y marcaba «18:00» como dato que la persona no dio. En un ensayo real el modelo gastó catorce ediciones intentando esquivarlo. Tras un día de la semana el número se trata como fecha. Además, un rango seguido de texto («de 9 a 18 y sábados…») perdía su cierre porque la normalización se tragaba el espacio final. Las horas inventadas siguen marcándose.
+
+Pruebas en `src/main/video/content-review.test.ts`.
+
+## F8-B415 — Pedidos nuevos en el banco de video
+
+Cuatro pedidos más, escritos como los escribe la gente: tutorial infantil, invitación vecinal, resultado de una encuesta y aviso de mascota perdida. El banco suma trece.
+
+## F8-B414 — Guía de video: ocupar el lienzo y gráficas para datos
+
+La guía inicial pide no dejar franjas vacías de un quinto del lienzo y presenta los componentes de datos. Se reconoce como pedido de video «quiero mostrar … en un video …» cuando no es una pregunta.
+
+Pruebas en `src/shared/video-intent.test.ts`.
+
+## F8-B413 — Recordatorio automático cuando un pedido de video termina sin video
+
+Algunos modelos gratuitos cierran el turno escribiendo el HTML como texto o citando un MP4 que no existe, sin llamar a las herramientas de video. En Chat y en Code la app envía entonces un único recordatorio por pedido, con el mismo agente, modelo y tarifa cero verificada, y lo muestra como una nota plegable («La app le recordó a la IA que creara el video»), no como texto de la persona. No se envía si la persona detuvo el turno, si hubo un error, si hay permisos, preguntas o formularios pendientes, si la sesión compacta o está en pausa, si la persona ya escribió otra cosa o si el asistente hizo una pregunta de aclaración. En Overdrive la nota se pinta, pero el envío no está enganchado.
+
+Pruebas en `src/shared/video-intent.test.ts`, `src/renderer/src/lib/video-reminder.test.ts` y `e2e/specs/video-recordatorio.e2e.ts`.
+
+## F8-B412 — Componentes gráficos que llenan el formato vertical
+
+En vertical el arte de `grafica` llega a cerca del 91 % del alto y la forma de onda se dibuja de pie. El arte sigue moviéndose, tenue, detrás de los gráficos de datos.
+
+## F8-B411 — Componente de datos en `grafica`
+
+Barras, línea o cifra grande con uno a ocho valores, en los tres formatos. Los rótulos se muestran tal como los dio la persona: sin contadores animados, sin redondeos y sin datos inventados. Barras y línea exigen al menos dos valores.
+
+Pruebas en `src/main/video/graphics/data.test.ts`.
+
+## F8-B410 — Franja del lienzo vacía, medida en la imagen
+
+El revisor mide la ocupación por franjas sobre las miniaturas del render y avisa, con tramo, zona y porcentajes, cuando una franja grande queda sin contenido tres segundos o más. El umbral depende del formato. Es grave si cubre al menos el 35 % del clip; si no, queda como sugerencia. El consejo de corrección es de composición, no de tiempos. Calibrado con los MP4 de los ensayos: salta en las piezas verticales con la mitad inferior vacía y no en las que llenan el alto.
+
+Pruebas en `src/main/video/design-diagnosis.test.ts` y `src/main/video/refinement.test.ts`.
+
+## F8-B409 — «Detener» con un formulario de conector abierto
+
+Al detener una respuesta, la interfaz ya no responde `cancel` a los formularios de conectores que el motor cerró al abortar. Antes de cancelar consulta cuáles siguen pendientes y retira localmente los demás. La respuesta tardía daba un 404 visible como error de red. Igual en Code y en Chat.
+
+Pruebas en `src/renderer/src/features/code/impl/store.elicitation.test.ts`, `src/renderer/src/features/chat/actions.formularios.test.ts`, `src/shared/mcp-elicitation.test.ts` y `e2e/specs/formularios-conector.e2e.ts`.
+
+## F8-B408 — Vista web de documentos con la app lanzada desde `out/main`
+
+El pin de `resources/craft/pin.json` se resuelve probando la ruta de la app y la raíz deducida del módulo, como ya hace video. La app empaquetada y `npm run dev` no cambian. Los E2E fijan `LAZUNOX_CRAFT_AUTOINSTALL=0` para no depender de la red.
+
+Pruebas en `src/main/office/craft/craft-install.test.ts` y `e2e/specs/visor-web-blanco.e2e.ts`.
+
+## F8-B407 — Procedimiento de la candidata local 1.9.0-rc.2
+
+Scripts reproducibles para construir el DMG de Mac y el kit de Windows desde una misma copia aislada de las fuentes, con el motor local lazunox.37 y sin tocar el árbol de trabajo ni el pin de producción. El ensayo de Mac pasa los 40 controles del paquete y la verificación de publicación sigue rechazando la candidata local. Sin cambios de código.
+
+Scripts y registros en `Revision-Lazunox/continuacion-2026-12-18/candidata-rc2/`.
+
+## F8-B406 — Sugerencia de componentes gráficos tras intentos sin avance
+
+Cuando una pieza en HTML libre acumula intentos sin mejorar, la acción del ciclo de corrección recuerda que puede rehacerse con `grafica` en `video_cuadros`. No se sugiere si la pieza ya viene de `grafica` ni al exportar. Un aviso de «escala, no visibilidad» recibe un consejo de diseño (tipografía y formas grandes) en lugar del de opacidades.
+
+Pruebas en `src/main/video/refinement-ciclo.test.ts` y `src/main/video/refinement.test.ts`.
+
+## F8-B405 — Errores de las herramientas de video con su causa real
+
+Tres mensajes que confundían a los modelos gratuitos en ensayos reales: pasar `duracion` a `video_cuadros` explica ahora dónde va la duración; exportar una ruta de composición que no existe la nombra y pide usar la devuelta por la última vista previa; y una llamada que llega sin composición (suele ser un turno cortado por el límite de salida) deja de responder «usa una ruta relativa normal».
+
+Pruebas en `src/main/video/mcp-server.test.ts`.
+
+## F8-B404 — Motor local lazunox.37 (candidata)
+
+Candidata local `v1.19.0-lazunox.37` para macOS arm64, Windows x64 y Linux x64 con los arreglos de F8-B386 y F8-B387. Cada destino se compiló dos veces con resultado idéntico. En Mac pasa los 10 escenarios de continuidad (la .36 pasaba 8) y la batería completa con 261 correctos, 0 fallos y 1 omitido (migración desde una base del motor .10). Los binarios de Windows y Linux no se han ejecutado todavía. El pin de producción no cambia.
+
+Evidencia y huellas en `Revision-Lazunox/continuacion-2026-12-18/motor37/`.
+
+## F8-B403 — Banco de video: límite de tiempo, clase «sin respuesta» y resumen de tasas
+
+`--limite-seg` se hace cumplir con un supervisor propio: lanza el ensayo en su grupo de procesos, lo cierra al vencer el plazo sin tocar procesos ajenos y anota en `resultado.json` la causa del cierre y el tiempo que el equipo estuvo suspendido. Un ensayo de 900 segundos había durado 1654 porque el Mac se durmió a mitad. La clasificación separa «sin respuesta del proveedor» de la falla de generación y del bloqueo por cuota, los turnos se registran aunque el ensayo se corte y `scripts/video/banco/resumen.mjs` calcula la tasa estricta, la tasa sobre ensayos con respuesta y el desglose por modelo y modo.
+
+Pruebas en `scripts/video/banco/supervisor.test.mjs`, `resumen.test.mjs` y `clasificar.test.mjs`.
+
+## F8-B402 — Motor falso y apertura de proyecto en los E2E
+
+El motor falso responde a la ruta de control de compactación, como el real. En producción, la apertura de un proyecto de Code espera al diálogo de confianza de la carpeta antes de darlo por abierto.
+
+Cambios en `e2e/fake-opencode/server.mjs` y `e2e/lib/fase6.ts`.
+
+## F8-B401 — Specs E2E puestos al día
+
+`arrastrar-carpeta` comprueba que soltar un archivo lo adjunta, `own-auth` pasa la bienvenida antes del asistente y `code-trust-cancel` se omite en producción porque usa ganchos de desarrollo. Ninguno comprueba menos que antes.
+
+Cambios en `e2e/specs/`.
+
+## F8-B400 — Recorridos E2E completos por tandas
+
+`scripts/e2e-tandas.mjs` ejecuta un proceso por spec con límite propio, resumen reanudable y cerrojo, tras una sola compilación. Los dos recorridos completos terminan por primera vez: 67 specs en unos 20 minutos en desarrollo y 7 en producción.
+
+Registros en `Revision-Lazunox/continuacion-2026-12-18/distribucion/`.
+
+## F8-B399 — Banco y evaluador con pedidos variados
+
+El banco de ensayos deja de asumir un video vertical de 15 segundos. `scripts/video/banco/pedidos.json` reúne nueve pedidos distintos en tema, formato y duración, uno sin formato ni duración; `--pedido-id` elige uno. El evaluador acepta formato y duración «libres» siempre que video, contenedor y cuadros sean coherentes a 30 fps, la hoja de contacto respeta el aspecto, la ruta del MP4 se conserva al redactar registros y una llamada que el motor no ejecutó por el límite de salida no exige operación archivada.
+
+Pruebas en `scripts/video/evaluate-run.test.mjs` y `scripts/video/banco/clasificar.test.mjs`.
+
+## F8-B398 — Detalle legible en los componentes gráficos
+
+El texto de detalle de `grafica` pasa de 38 a 56 px en vertical y de 42 a 48 px en cuadrado y horizontal, medido sobre 1080 px de lado corto.
+
+## F8-B397 — Pedidos de video escritos de manera informal
+
+La detección de pedidos de video reconoce diminutivos, faltas y frases sin verbo («videito», «vidio», «video horizontal de 20 s…»). Las preguntas sobre video siguen siendo conversación normal. Una prueba exige que todos los pedidos del banco activen el flujo.
+
+Pruebas en `src/shared/video-intent.test.ts`.
+
+## F8-B396 — Guía inicial de video proporcional al formato
+
+La guía que recibe el modelo da mínimos tipográficos según el formato, escenas de 3 a 6 segundos con una visible cada vez y tiempos absolutos, y presenta `grafica` como alternativa general. Cabe en el tope de 5000 caracteres.
+
+## F8-B395 — Línea de tiempo más larga que el video y raíz mal ubicada
+
+El revisor avisa cuando la animación dura más que el clip, con selector, segundo y arreglo, y explica la causa cuando la raíz de la composición está en `<html>` o `<body>`.
+
+## F8-B394 — Cuadro casi vacío con cifras medidas
+
+El aviso de cuadro casi vacío incluye lo que midió el render (tamaño del texto en píxeles y porcentaje del ancho, porcentaje del lienzo ocupado, número de textos y formas, color de fondo) y distingue un problema de escala de uno de visibilidad.
+
+Pruebas en `src/main/video/design-diagnosis.test.ts`.
+
+## F8-B393 — Suite completa del motor puesta al día
+
+La suite entera del motor (6611 pruebas en 389 archivos) no se había corrido completa. Fallaban pruebas y snapshots que no siguieron cambios intencionados del fork de octubre y noviembre: el texto de la petición de título en el proveedor falso, el tope de salida de dos grabaciones, el recuento de eventos públicos, la ruta `/status` retirada, el rechazo de permisos que ahora devuelve el motivo al modelo, la descripción de `task.modelo` y la ayuda de `run`. Solo cambian archivos de `test/` y una fila de `MAPA-DE-CAMBIOS.md`; el binario lazunox.37 no cambia. Hay que correrla con Bun y Node en el PATH.
+
+Resultado: 6580 aprobadas, 29 omitidas y 1 fallada intermitente en `test/server/httpapi-v2-pty.test.ts`, que pasa al repetirla sola.
+
+## F8-B392 — Ciclo de corrección de video ajustado con un ensayo real
+
+Cada aviso del plan de prioridades lleva la corrección que le corresponde; antes un cuadro vacío podía recibir el consejo del área segura. En Chat, volver a la mejor versión indica reutilizar su ruta con `composicion` y `cambios`, porque el modelo no puede leer la carpeta. Exportar una composición ya revisada no cuenta como intento ni se compara con las vistas previas. Una vista previa sin bloqueos indica exportar aunque el historial tenga intentos peores. El consejo para un cuadro que no llega a verse explica cómo mostrar una escena oculta por CSS.
+
+Pruebas en `src/main/video/refinement-ciclo.test.ts`, `src/main/video/refinement.test.ts` y `src/main/video/mcp-server.test.ts`.
+
+## F8-B389 — Sesión larga con un modelo gratuito real
+
+`scripts/engine-probe/sesion-real.mjs` lanza una sesión prolongada con un proveedor gratuito real, perfil aislado, contexto reducido y comprobación de coste cero, y hace preguntas de control después de cada compactación. La cuota gratuita anónima se agotó en minutos (HTTP 429): lo máximo medido fue 1,6 minutos y una compactación real, sin duplicados. La medición de horas queda pendiente de cuota.
+
+Evidencia en `Revision-Lazunox/continuacion-2026-12-18/motor/`.
+
+## F8-B388 — Sondas de continuidad del motor
+
+Nueva familia `PROBE_ONLY=continuidad` con 10 escenarios: compactaciones múltiples con reinicios bruscos, permiso pendiente con reinicio, pausa con 409 y envío único, cancelación con el resumen en curso, cortes de red, sesiones concurrentes, cuota agotada en el resumen, bucle sin progreso e historial de 40 pedidos. El arnés admite cortar la conexión a mitad de la respuesta y retenerla.
+
+Código en `scripts/engine-probe/checks-continuidad.mjs` y `scripts/engine-probe/harness.mjs`.
+
+## F8-B387 — El primer pedido sobrevive a los resúmenes
+
+Cuando el resumen deja fuera el primer pedido, el motor lo reinyecta como `pedido_inicial` junto al pedido vigente. El resumidor recibe además las dependencias de las tareas. Antes el objetivo y las decisiones se perdían en las cinco compactaciones del escenario de prueba; ahora se conservan en las cinco.
+
+Cambios en `lazunox-motor/packages/opencode/src/session/continuidad.ts`, `prompt.ts` y `compaction.ts`. Pruebas en `test/session/prompt.test.ts` y `test/session/compaction.test.ts`.
+
+## F8-B386 — Compactación automática sin progreso
+
+Si después de un resumen el modelo repite las mismas herramientas y el contexto vuelve a llenarse, el motor detiene el turno con un aviso en lugar de compactar sin fin. Con la .36 se midieron 112 resúmenes y 112 ejecuciones repetidas en 30 segundos; con el arreglo, 1 resumen, 2 ejecuciones y el aviso.
+
+Cambio en `lazunox-motor/packages/opencode/src/session/prompt.ts`. Prueba en `test/session/prompt.test.ts` y escenario (h) de la sonda de continuidad.
+
+## F8-B385 — Catálogo de modelos gratuitos y clasificación de ensayos
+
+El banco comprueba en el catálogo del proveedor que el modelo tiene precio cero y admite herramientas antes de usarlo, y clasifica cada ensayo (entrega autónoma, falla de generación, bloqueo por cuota) con FFprobe, el evaluador del proyecto y la hoja de contacto. Un agregador compara tandas.
+
+Código en `scripts/video/banco/clasificar.mjs` y `scripts/video/banco/agregar.mjs`. Pruebas en `scripts/video/banco/clasificar.test.mjs`.
+
+## F8-B384 — Banco reproducible de ensayos de video
+
+`scripts/video/banco/banco.mjs` ejecuta un pedido de video real contra un modelo gratuito remoto con el motor verificado y un perfil aislado, y guarda la conversación, las vistas previas, los intentos de exportación y el MP4. Cubre Chat y Code; Overdrive solo en modo diagnóstico, porque el aislamiento vive en el proceso principal.
+
+Uso y límites en `scripts/video/banco/README.md`.
+
+## F8-B383 — Progreso entre intentos en las herramientas de video
+
+Las respuestas de `video_cuadros` y `video_render` incluyen el progreso respecto del intento anterior: avisos resueltos, nuevos y pendientes, la mejor versión hasta el momento y la siguiente acción.
+
+Pruebas en `src/main/video/mcp-server.test.ts`.
+
+## F8-B382 — Comparación de intentos de un mismo video
+
+El revisor guarda el historial de intentos de cada pedido, reconoce si una versión mejora, empeora o repite la anterior y, cuando el modelo retrocede o se estanca, manda volver a la mejor versión y corregir un solo punto.
+
+Código en `src/main/video/refinement.ts` y `src/main/video/review-store.ts`. Pruebas en `src/main/video/refinement-ciclo.test.ts` y `src/main/video/review-store.test.ts`.
+
+## F8-B381 — Avisos de video ordenados por gravedad
+
+Los avisos se clasifican por categoría (ejecución, visibilidad, tiempos, contenido) y se entregan ordenados, con un plan que empieza por el que impide ver el video.
+
+Pruebas en `src/main/video/refinement-ciclo.test.ts`.
+
+## F8-B380 — Pasos numerados repartidos entre escenas
+
+Los índices de una secuencia de pasos (1, 2, 3) repartidos entre escenas ya no se confunden con cifras que la persona no dio. En los ensayos guardados los avisos de dato inventado bajan de 11 a 6 y se conservan los reales.
+
+Pruebas en `src/main/video/content-review-secuencias.test.ts`.
+
+## F8-B379 — Supuestos del render explicados al modelo
+
+La guía de video y las instrucciones del pedido explican cómo debe registrarse la línea de tiempo y cómo hacer visible una escena, que eran los supuestos con los que chocaban las composiciones de los modelos gratuitos.
+
+Cambios en `resources/opencode/skills/video/SKILL.md` y `src/shared/video-intent.ts`. Pruebas en `src/shared/video-intent.test.ts` y `scripts/check-video-bundle.test.mjs`.
+
+## F8-B378 — Errores de composición con corrección concreta
+
+Un error de sintaxis o el uso de una función que no existe en la línea de tiempo devuelve la causa y la corrección, sin reemplazar la composición por un esqueleto.
+
+Pruebas en `src/main/video/render-errors.test.ts`.
+
+## F8-B377 — Línea de tiempo mal registrada
+
+El render adopta la línea de tiempo de la composición aunque no esté registrada en `window.__timelines` o se haya creado dentro de `DOMContentLoaded`. No hace falta `paused: false`.
+
+Código en `resources/video/auto-timeline.mjs`. Pruebas en `src/main/video/render-timeline.test.ts`.
+
+## F8-B376 — Escenas que nunca se hacían visibles
+
+Una entrada `tl.from(..., {opacity: 0})` sobre un elemento que el CSS ya deja en `opacity: 0` animaba de 0 a 0 y la escena no aparecía. El render repara esas entradas cuando comprueba que el elemento sigue invisible, y avisa de ello.
+
+Código en `resources/video/render-worker.mjs`. Pruebas en `src/main/video/render-timeline.test.ts`.
+
+## F8-B375 — Empaquetado de las herramientas de oficina
+
+El instalador excluye las carpetas de pruebas de las herramientas de oficina. Los archivos de prueba de Python hacían fallar la verificación del paquete de Windows. Se mantienen las instrucciones, las plantillas y los scripts que usa la aplicación.
+
+Prueba en `scripts/check-win-bundle.test.mjs` y verificación del archivo generado con `scripts/check-win-bundle.mjs --asar`.
+
+## F8-B374 — Vista previa automática de video
+
+Si el modelo entrega una composición sin indicar planos ni segundos, el navegador elige hasta cuatro cuadros distintos desde el inicio hasta el cierre según la duración real. La herramienta confirma los tiempos y los adjuntos devueltos. Las listas vacías explícitas, los tiempos fuera de rango y la combinación de dos selecciones siguen siendo errores.
+
+Pruebas en `src/main/video/mcp-server.test.ts` y `src/main/video/inspect-frame.test.ts`, incluidos clips de un solo fotograma.
+
+## F8-B373 — Revisión de tutoriales animados
+
+La revisión visual reconoce el índice de un paso y la insignia que lo repite. Sigue comprobando los datos del título, el cuerpo y la narración. Los fondos de color con alfa cero dejan de marcarse como obstáculos durante toda una secuencia. El inspector conserva los avisos si el fondo se vuelve opaco o hay un elemento visible por encima.
+
+Pruebas en `src/main/video/content-review.test.ts` y `src/main/video/inspect-frame.test.ts`.
+
+## F8-B372 — Pruebas del motor con perfiles temporales
+
+Las pruebas de habilidades admiten rutas de Node con espacios, como las de macOS. Los perfiles de prueba usan npm sin conexión para evitar descargas repetidas al cargar los plugins locales. El cálculo del contexto fijo comprueba el desglose completo y mantiene la validación de las cuatro categorías de las versiones anteriores.
+
+Las pruebas comprueban que una clave ficticia queda oculta por defecto en el comando guardado, en la salida y en lo que ve el modelo. También prueban la activación explícita y los interruptores de cada nivel.
+
+También se comprueba que alcanzar el límite de contexto al terminar una respuesta deja el turno cerrado. El motor corregido espera la siguiente instrucción para resumir. Las pruebas detectan turnos duplicados y esperas agotadas aunque el primer resumen haya salido en el momento correcto.
+
+Pruebas en `scripts/engine-probe/run.mjs` con `PROBE_ONLY` para `skills`, `permission.ask`, `reglas`, `o7-sanitizar` y `umbral`.
+
+## F8-B371 — Revisión de video y empaquetado local del motor
+
+Si se pide el último instante de un video, la vista previa muestra el último fotograma y devuelve el tiempo realmente revisado. Los instantes posteriores siguen siendo inválidos. Si el disco se llena, el agente conserva el diseño y pide liberar espacio. Al exportar, Chat reconoce el nombre corto de la composición que acaba de previsualizar solo si coinciden la conversación, el pedido, el formato y la huella del contenido. Pruebas en `src/main/video` para el muestreo, los errores del proceso y la respuesta de Chat.
+
+La copia de ensayo incorpora los binarios locales verificados sin cambiar el pin de producción. El flujo de publicación mantiene la identidad instalada y bloquea la marca de ensayo incluso en Windows. Antes de subir el motor se comprueban la etiqueta, los tamaños y las huellas de los paquetes. Las consultas de versión del DMG usan directorios temporales con límite de tiempo.
+
+Pruebas en `scripts/preparar-candidata.test.mjs`, `scripts/verificar-motor.test.mjs`, `scripts/verify-release.test.mjs`, `scripts/release-build.test.mjs` y `npm run verify:bundled`.
+
+## F8-B370 — Conservar la elección gratuita y verificarla al enviar
+
+«Probar un modelo gratuito» conserva la elección al reiniciar. Antes de enviar, Lazunox consulta las tarifas que conoce el motor de destino. Si el modelo desaparece, tiene coste o falta la tarifa, pide elegir otro o reintentar. En Code, los ajustes para planear y ejecutar respetan la elección gratuita de la conversación. Es posible cambiar de modelo manualmente.
+
+En Ajustes → Modelos se puede permitir un segundo servicio para los respaldos. Si se ha conectado OpenRouter, se consideran sus rutas gratuitas compatibles con herramientas. El panel muestra las alternativas antes de activar la lista. Overdrive renueva la conexión al cambiar la configuración de respaldo y deja terminar las tareas en curso.
+
+Los historiales anteriores sin marca conservan la elección original. Para las elecciones existentes de OpenCode con tarifa cero, en Ajustes → Modelos se puede marcar «Usar solo si sigue gratis» en el modelo predeterminado o el de cada modo. El control en los pasos internos requiere el motor actualizado.
+
+## F8-B369 — Modelos gratuitos y revisión de animaciones
+
+«Probar gratis» prioriza los modelos vigentes de OpenCode con coste cero verificado, herramientas y entrada de imágenes. Con un modelo gratuito de OpenCode elegido globalmente o por modo, Ajustes → Modelos permite revisar y activar hasta tres alternativas del mismo servicio. Se conservan las listas manuales. El motor actualizado prueba el siguiente respaldo si el anterior agota su cuota antes de responder o iniciar una herramienta. Cuando el proveedor indica cuánto esperar, omite ese respaldo durante el plazo indicado en la misma sesión.
+
+Chat, Code y Overdrive reciben las reglas esenciales para animar desde cero sin tener que leer dos manuales completos. Las guías siguen disponibles para integrar recursos y resolver dudas. El motor de video mide cuánto sobresale el texto por borde e intervalo. Si se solicitan más de seis instantes válidos, admite hasta 60 y devuelve una muestra de hasta seis con sus tiempos reales. Los modelos sin visión pueden trabajar con las mediciones y deben explicar el alcance de la revisión.
+
+Si el proveedor indica la espera en segundos al agotar la cuota gratuita, la app la expresa en minutos y ofrece elegir otro modelo gratuito. El aviso omite datos de cuenta y publicidad.
+
+Pruebas en `ai-availability.test.ts`, `ai-errors.test.ts`, `ModelFallbackBlock.test.tsx`, `model-por-modo.e2e.ts`, `video-intent.test.ts`, `inspect-frame.test.ts`, `offline-tools.test.ts`, `refinement.test.ts` y `mcp-server.test.ts`. En el motor, `respaldo-modelo.test.ts`, `mcp-binarios.test.ts` y `message-v2.test.ts`.
+
+## F8-B368 — Diseño original y revisión de escenas de video
+
+Chat, Code y Overdrive priorizan composiciones propias con HTML, CSS y JavaScript. Las plantillas y el montaje fotográfico siguen disponibles. Para las demostraciones de software, la guía distingue las capturas aportadas de las que se pueden buscar en fuentes oficiales y pide mostrar la acción y su resultado. Los documentos de trabajo se guardan junto a la carpeta de composición para mantenerlos fuera de la exportación.
+
+En `video_cuadros`, el agente puede indicar `planos` con inicio y fin en lugar de elegir los `segundos` a mano. La herramienta devuelve los instantes elegidos. El análisis reutiliza las miniaturas del movimiento para sugerir una revisión de encuadres repetidos. Es un aviso orientativo. Los cierres tipográficos cuentan por la superficie de sus renglones y los índices de sección se distinguen de las cifras del contenido.
+
+Pruebas en `video-intent.test.ts`, `config.test.ts`, `scene-review.test.ts`, `inspect-frame.test.ts`, `content-review.test.ts`, `mcp-server.test.ts` y `skill.test.ts`.
+
+## F8-B367 — Gráfica animada y voz local para los videos
+
+Chat, Code y Overdrive permiten al modelo componer escenas con texto, paletas, capas, movimiento y transiciones mediante `video_cuadros.grafica`. El montaje de fotos y el diseño en HTML siguen disponibles. El exportador `video_render` acepta frases con tiempos en español o inglés, usa una voz local instalada y comprueba que el MP4 tenga audio. Si una frase no cabe devuelve un error que identifica cuál debe acortarse.
+
+El motor compatible puede omitir el manual de documentos en los pedidos de Chat exclusivamente audiovisuales. Se mantienen las instrucciones de la conversación y los permisos. En pedidos mixtos se conserva el manual.
+
+Pruebas en `motion-graphics.test.ts`, `graphics/art.test.ts`, `narration.test.ts`, `mcp-server.test.ts`, `skill.test.ts`, `config.test.ts` y `video-intent.test.ts`. El motor tiene cobertura adicional en `video-chat.test.ts`.
+
+## F8-B366 — Recuperación de conversaciones largas de Overdrive
+
+Al volver a conectar se consulta solo el último mensaje de cada una de hasta doce tareas recientes, con un máximo de tres lecturas simultáneas. La búsqueda descarta resultados que quedaron desactualizados y permite repetir las lecturas fallidas en la siguiente sincronización. Las tareas con solicitudes pendientes o ayudantes activos conservan su estado. La comprobación no reanuda trabajos ni concede permisos.
+
+Pruebas de regresión en `interrupted.test.ts` y `actions.directory.test.ts`.
+
+## F8-B357 — Diagnóstico mantiene íntegra la firma de macOS
+
+Al abrir Diagnóstico, Python podía escribir cachés dentro de Lazunox.app. Eso invalidaba la comprobación de firma en la siguiente actualización. El instalador excluye esas cachés y las ejecuciones aisladas de Python en Diagnóstico, la revisión de hojas y los comandos internos de tareas desactivan su escritura.
+
+Pruebas en `doctor.test.ts`, `own-delete-runtime-files.test.ts` y `npm run verify:bundled`, que comprueba la ausencia de cachés y vuelve a validar la firma tras ejecutar las herramientas.
+
+## F8-B355 — Reparar permisos de una firma anterior en el Mac
+
+La ayuda se muestra desde el primer diagnóstico pendiente. Si los interruptores siguen activos para una versión anterior, puedes revisar y restablecer solo los permisos pendientes desde Lazunox, con confirmación local. El flujo de firma local compara cada paquete con la app instalada de forma predeterminada. La primera migración desde una firma ad hoc requiere una opción explícita.
+
+Pruebas con permisos simulados en `repair-perms.test.ts`, `FirstRunGate.test.tsx` y referencias de firma en `scripts/sign-local-build.test.mjs`.
+
+## F8-B354 — Permisos de macOS y firma local entre versiones
+
+La preparación y Diagnóstico revisan un permiso por clic. Al volver desde Ajustes, consultan el estado sin solicitar acceso otra vez. Si discrepan el proceso principal y el ayudante que controla el equipo, se indica qué permiso sigue faltando al ayudante. Una comprobación fallida queda pendiente de revisión. El permiso de pantalla puede solicitarse directamente aunque Accesibilidad ya esté activa.
+
+El [flujo de firma local](docs/DISTRIBUCION.md#103-permisos-de-macos-y-firma-de-desarrollo) reutiliza una identidad del llavero y permite comparar los requisitos de firma de dos compilaciones. El instalador respeta el destino explícito al desinstalar. Las pruebas de desinstalación simulan el borrado dentro de su directorio temporal.
+
+## F8-B350 — Revisión de resultados y elección de modelo
+
+Code detecta cambios de contenido aunque coincidan las cantidades de archivos y líneas. Chat y Overdrive explican qué se pudo comprobar en los documentos y qué queda por revisar visualmente. El diálogo de objetivo avisa de la posible conservación local del comando y de los permisos.
+
+Al faltar una elección guardada, Code, Overdrive y las rutinas solo admiten un reemplazo automático de coste cero verificado. La revisión se ofrece con los modelos gratuitos y los de pago. El motor con recuperación de objetivos y comprobación de pruebas se distribuye por separado. La bienvenida y el aviso de IA gratuita explican los límites del proveedor sin atribuir una calidad fija al precio.
+
+## F8-B349 — Esfuerzo de razonamiento por conversación
+
+Code y Overdrive recuperan el nivel elegido al abrir la conversación y al volver a elegir el mismo modelo. El primer envío conserva la elección aunque se use el modelo predeterminado. Cuando cambia el modelo o proveedor, los modos evitan arrastrar un nivel de razonamiento ajeno. Chat comprueba el nivel de la conversación a la que envía. Los comandos de Code que usan el modelo de la conversación y carecen de agente propio también reciben el nivel seleccionado.
+
+Las pruebas de `store.model-change.test.ts` en ambos modos y las de `actions.effort.test.ts` y `ComposerEffort.test.tsx` en Chat cubren la selección, recarga y envío. `scripts/engine-bench.test.mjs` comprueba que el informe de una comparación explicite las diferencias de modelo, protocolo y esfuerzo solicitado.
+
+## F8-B348 — Apertura de Chat y cambio de modo
+
+El escritorio abre Chat sin cargar las vistas de Code, Overdrive, Rutinas, Galería ni Ajustes. Los controles siguen disponibles durante la carga. Si falla una lista, se puede reintentar o cambiar de modo. En Code, ⌘K o Ctrl+K abre la paleta si la lista está plegada o cargando. El celular sigue entrando por `remote/boot.tsx`. Se retiraron el montaje móvil duplicado del escritorio y siete sustituciones sin uso.
+
+`startup.test.ts` y `swaps.test.ts` comprueban las entradas. `defer-view.test.tsx` cubre un fallo seguido de un reintento. `dispatch.test.ts` cubre los atajos en ambas plataformas. `boot.e2e.ts` recorre los modos y secciones habilitados en cada equipo, y `startup.perf.ts` espera a que el cuadro de Chat acepte texto.
+
+Al regresar a Code desde Ajustes, una recarga de la misma carpeta y sesión podía deshacer el cambio de Plan a Build o viceversa. `store.multiproject.test.ts` cubre la recarga y el cambio de proyecto. El botón y la ayuda del compositor respetan la combinación elegida o desactivada, con pruebas en `ComposerChips.test.tsx` y `atajos.e2e.ts`.
+
+## F8-B347 — Organización por flujo y limpieza de código
+
+La guía de trabajo cabe en el límite de instrucciones del motor. El [mapa de cambios](docs/MAPA-DE-CAMBIOS.md) identifica el archivo de entrada y una prueba para cada flujo. Hay verificaciones para detectar rutas obsoletas o una guía demasiado larga.
+
+Code concentra la selección de proyectos y sesiones en un módulo propio. Chat, Code y Overdrive comparten el recorrido de padres con los límites que ya tenía cada modo. Overdrive separa la conexión, el estado del modo unificado y la presentación de permisos. El servicio del navegador identifica la pestaña de origen de una descarga. Los consumidores de preferencias y del puente de tareas usan dos puntos de entrada sin cargar vistas.
+
+Se retiraron código sin referencias y el panel de entorno sustituido en la cabecera de Overdrive. El menú de descarga compartido conserva la opción HTML y el botón de menciones del celular reutiliza la acción del escritorio.
+
+## F8-B346 — Vidrio, movimiento y lectura en el escritorio
+
+El inicio de Chat reúne el saludo, el cuadro de escritura y cuatro sugerencias que se adaptan al espacio disponible. La barra lateral muestra nombres bajo los iconos y mantiene los accesos a la vista al plegarse. En macOS reserva la esquina izquierda para los tres botones de ventana. En Windows consulta el área disponible de la barra de título para proteger los botones de la derecha. Ambas reservas responden a los cambios de tamaño y zoom.
+
+Las respuestas identifican a Lazunox, agrupan los pasos y distinguen títulos, tablas y bloques de código. Se puede copiar una tabla para pegarla en una planilla o ajustar las líneas largas de código. La copia avisa si el portapapeles falla. Las entradas breves de la bienvenida y de los mensajes respetan la preferencia de movimiento reducido.
+
+`ChatWelcome.test.tsx`, `ChatMessageList.lectura.test.tsx` y `Sidebar.render.test.tsx` cubren la interacción con la bienvenida, la lectura y la navegación. `vidrio-escritorio.e2e.ts` comprueba en Electron los temas claro y oscuro, texto grande, barra sólida y de vidrio, zoom al 75 %, 100 % y 125 %, lista superpuesta y controles nativos con una conversación simulada.
+
+## F8-B345 — Archivos mencionados en Code
+
+Code codifica por separado los componentes de las rutas al enviar una mención al motor. Un archivo llamado `prueba#1.ts` conserva el nombre completo al abrirse. También se conservan porcentajes, signos de pregunta, espacios y caracteres Unicode, sin cambiar el texto que escribió la persona ni la selección que se muestra.
+
+Las seis pruebas de `store.attachments.test.ts` recorren el envío de la mención y convierten la URL con la misma función que usa el motor. Cubren rutas POSIX, unidades Windows y recursos UNC. Las reglas de acceso a los archivos siguen vigentes.
+
+El escenario de Electron de Code y Overdrive en la misma carpeta simula una demora antes de iniciar el trabajo. Espera que el motor confirme el estado de la sesión exacta aunque la vista ya la muestre ocupada.
+
+## F8-B344 — Arranque, reconexión y modelos gratuitos
+
+El primer inicio conserva el orden de las reglas de `chat_fotos` al descubrir los conectores. Así evita reiniciar el motor en plena configuración. Una conexión cerrada vuelve a intentarse con espera progresiva. Al cambiar de motor se cancelan los reintentos anteriores y se descartan eventos y respuestas tardías.
+
+La lista de respaldos, el selector gratuito, la traducción de PDF y la vista de uso revisan también el precio de la caché y los tramos de contexto. Una tarifa marcada como desconocida por el motor queda fuera de los respaldos gratuitos. Se conserva la compatibilidad del selector con fichas antiguas sin precio del proveedor incluido.
+
+El banco de tareas informa por separado cuántas corridas resolvió el modelo entre las que pudieron ejecutarse y cuántas resolvió el servicio contando los bloqueos por cuota. Lee los resultados anteriores sin modificarlos. Se añadieron pruebas del cálculo, del orden de los permisos, de los cambios de conexión y de los precios. Los recorridos de Electron comprueban el asistente inicial, la restauración de una carpeta aprobada y la selección del modelo por modo.
+
+El binario del motor sigue en `v1.19.0-lazunox.34`. Los cambios del motor en la rama local requieren el proceso de distribución documentado en [Mantenimiento del motor](docs/MANTENIMIENTO-MOTOR.md).
+
+## F8-B343 — Rutas de Git y pruebas de escritorio en Windows
+
+Code reconoce los árboles de trabajo directos de la app cuando Git devuelve rutas de Windows con barras inclinadas. Al declarar y revocar la confianza conserva la ruta original. La prueba de regresión cubre separadores mixtos y descarta un directorio anidado con `..`. La búsqueda con ripgrep usa las carpetas de la plataforma solicitada al construir el PATH.
+
+En el diálogo de confianza de Code se oculta el valor de una opción aunque parezca una ruta relativa, por ejemplo si el código de `node -e` contiene una barra. La prueba de Electron comprueba el texto, la cancelación y las declaraciones de confianza recibidas por el motor simulado.
+
+Las pruebas de video, documentos, Git y Tareas usan directorios temporales y distinguen las rutas de Windows de las que recibe el motor en WSL. El banco de documentos espera a Python de manera asíncrona para mantener la comunicación con Vitest durante pruebas largas. La preparación de las imágenes usa la API de archivos de Node en las pruebas. El recorrido de arranque usa el motor de prueba correspondiente a cada sistema y cierra el árbol de procesos que abrió. La prueba del paquete crea ajustes temporales antes de abrir la app para evitar migrar perfiles anteriores.
+
+## F8-B342 — Envíos, recuperación y arranque en el celular
+
+Chat conserva el destino original cuando se preparan archivos o se reintenta un mensaje. Overdrive vincula la edición a la tarea y la carpeta originales, y conserva los adjuntos y el borrador hasta que se acepta el envío. Entrada rápida entrega los mensajes en orden, incluso si la ventana sigue cargando. Un fallo de guardado conserva la configuración confirmada. El botón del motor incluido guarda esa preferencia y comprueba el origen al reiniciar.
+
+Rutinas revierte el inicio si no puede guardar, cancela el primer temporizador al detenerse y conserva las decisiones pendientes. La bandeja muestra «500+» sin perder la fecha de la última ejecución omitida. Al corregir documentos o videos se comprueba la huella del archivo anterior en bloques de 64 KiB. Los botones y comandos de descarga usan el mismo manifiesto que las huellas.
+
+La PWA carga Code, Overdrive, paneles y recursos de traducción por demanda. El arranque medido ocupa 280,5 KB gzip y 701,5 KB de JavaScript minificado. Se mantienen los límites de `pwa/budget.json`. Al actualizar PDF.js hay que verificar las divisiones de `remote/pdf-chunks.ts` y probar lectura y renderizado.
+
+Las pruebas cubren cambios de sesión, desconexión, escrituras rechazadas, montaje de Entrada rápida, historial, huellas y manifiestos inválidos. Se verificaron `test:smoke`, `test:transform`, `size:pwa`, los escenarios móviles con datos ficticios y las pruebas dirigidas de Electron para envío, ajustes, video y traducción.
+
+## F8-B341 — V37: validar cada traducción y hacer visible todo lo pendiente
+
+Se valida cada texto de Word, Excel y PDF antes de aceptarlo: ausencia/vacío, original sin traducir (con excepciones explícitas para identidades, cifras, siglas y direcciones), palabras frecuentes del idioma de origen, cifras normalizadas, etiquetas/marcadores y largo razonable. Los rechazados se reintentan con el motivo concreto en tandas menores y finalmente uno por petición; los párrafos de más de 1.500 caracteres van solos. El motor puro compartido vive en `src/shared/translate-document.ts`, con la entrada anterior del renderer conservada.
+
+Se elimina la entrega automática con hasta 30 % pendiente. Un solo texto deja la tarjeta pendiente con cantidad y primeros ids/textos, «Reintentar lo pendiente» (conserva traducciones y extracción) y «Entregar igual» (conserva originales pendientes, nunca respuestas inválidas). Los rechazos al aplicar de Python también detienen el estado terminado. Se conservan las vías de guardado preservado/limpio, comparación por niveles, recuperación de escritura y versión limpia del PDF.
+
+Word usa `⟦N⟧` para XML no textual y `<gN>…</gN>` para el formato exacto: imagen, campo simple/complejo, referencia a nota, salto, control de contenido y formato mezclado. Traduce además notas al pie/finales, comentarios y cuadros de texto. Los cambios controlados y el texto que ya contiene la sintaxis reservada se conservan como pendientes explícitos. No se añaden ramas de producción por plataforma; mismo flujo Mac/Windows. Gráficos y SmartArt de Word siguen sin reescribirse: sus textos detectados también se cuentan como pendientes, nunca como traducción completa.
+
+Pruebas: `translation-quality.test.ts`, `translate-pdf.test.ts`, `features/translate-pdf/{translate,jobs}.test.ts`, `TranslateJobs.render.test.tsx` (Mac/Windows inyectados), `translate-pdf/service.test.ts`, `complete.python.test.ts` y banco Python. El banco nuevo inventado incluye 350 párrafos legales, 30 de más de 1.000 caracteres, tablas, encabezado, notas, comentarios, campos, imagen, saltos, formato mixto y cuadro; modelo doble que omite/devuelve español en 5 %: Word/Excel/PDF completos tras reintentar. Negativa persistente: ids/textos exactos pendientes y ninguna entrega. Detalle de verificaciones y límites en el informe externo V37-TRADUCCION-COMPLETA-INFORME.
+
 ## F8-B340 — Documentos robustos: copia limpia, niveles grave/aviso, motivo real y «Reintentar» (V32)
 
 Traducir y editar Word, Excel, PowerPoint y PDF ya no falla por rarezas internas del archivo (papelera `[trash]` de Word, partes huérfanas, ZIP con entradas repetidas o con otras mayúsculas, nombres con `\`, entradas vacías, relaciones rotas, JavaScript en un PDF). Antes de trabajar, `_shared/normalizar_paquete.py` arma una copia limpia (solo partes alcanzables por relaciones y ZIP reescrito; PDF reabierto y guardado con PyMuPDF sin objetos huérfanos ni JavaScript; plantillas y macros pasan a documento normal en Word/PowerPoint) y `translate_docx/xlsx/pdf.py` y `edit_docx/xlsx/pptx.py` trabajan y comparan sobre ella; el original no se toca. `comparar_estructura.py` revisa por niveles: grave (texto, tablas, imágenes, estilos usados, fórmulas, celdas → no se entrega) y aviso (metadatos, miniaturas, partes no usadas → se entrega igual); los tipos de contenido y las relaciones se comparan por su significado, no por cómo se escribieron.
@@ -9,6 +653,16 @@ En la app, un fallo al escribir ya no borra el trabajo ni calla el motivo: la ta
 Pruebas: `skills/_shared/tests/test_banco.py` (banco fabricado con código en `banco_documentos.py`: Word de Mac, Google, LibreOffice, WPS, comentarios, cambios, OLE, macros, ZIP raros, tablas dinámicas, medios y PDF dañados; corre traducir y editar sobre todo el banco) vía `src/main/translate-pdf/banco.python.test.ts` (Mac y Windows), `motivos.test.ts`, `service.test.ts`, `translate.test.ts`, `jobs.test.ts` y `TranslateJobs.render.test.tsx`.
 
 ## F8-B338 — Imágenes web y música para video (V32, paso 7)
+
+V37, ajustes tras la prueba Mac: la evidencia humana se lee con paginación adaptativa (las imágenes base64 de las herramientas podían superar el tope de 2 MiB y hacer perder el pedido). Una evidencia vacía o desconocida ya no genera acusaciones de datos inventados, y un ID de mensaje nunca se usa como texto del pedido. La nota de Chat y Overdrive conserva texto y tiempos sin selectores CSS; Overdrive muestra «Listo con avisos» en ámbar y recupera el título normal tras un render limpio. La cobertura incluye el 50 % durante más de 2 s; hasta el 70 % también avisa si no hay un sujeto visual suficiente en la mitad inferior. Mide las figuras SVG y subcomposiciones, sin confundir viewports transparentes, rellenos tenues o trazos sin superficie con contenido. La skill exige acciones para horario, apertura, dirección y producto, con ejemplo completo; `dorar` cambia más el color de la foto y `servir` recorre una trayectoria más larga durante 2 s por defecto.
+
+Pruebas V37: `video/{request,content-review,mcp-server,inspect-frame,skill}.test.ts`, `tasks/manager.warmup.test.ts` con la atadura real del gestor y respuestas voluminosas simuladas, `ChatFiles.test.tsx` y `Deliverables.viewer-open.test.tsx` (ambas plataformas). Calibración real con `render-smoke.mjs --review-projects`; `--render-reviewed` permite conservar MP4 y cuadros de las fotos y del ejemplo. Resultados y límites del entorno en el informe V37 solicitado fuera del repositorio.
+
+V36, puerta de calidad: el primer `video_render` con avisos graves no publica el MP4 y exige corregir. El segundo intento con errores persistentes, o `aceptar_avisos: true` cuando la persona pide entregarlo igual, publica con una nota de la app («Avisos sin corregir»). La nota queda en un registro privado de main, aparece en las tarjetas nuevas y anteriores del Chat y junto al MP4 del resultado de Overdrive; solo un render limpio la borra. El contador comparte la identidad de conversación/composición de la sustitución del MP4.
+
+La revisión contrasta días, horarios, importes, porcentajes, contacto, direcciones y cifras visibles con los mensajes y adjuntos humanos. Una promo o reel sin pista de audio es grave salvo petición de silencio. La cobertura baja continua durante más de dos segundos es grave. Los errores geométricos deben durar más de un segundo: no se unen episodios separados ni se confunden fotos de fondo, bordes huecos, resaltados tipográficos o recortes de un zoom de cámara con texto tapado. Se evita el falso desbordamiento de fuentes con line-height ajustado.
+
+Pruebas V36: `video/{content-review,human-files,request,mcp-server,inspect-frame,offline-tools,preview}.test.ts`, `ChatFiles.test.tsx`, `ResultCard.test.tsx`, `Deliverables.viewer-open.test.tsx`; smoke real `scripts/video/render-smoke.mjs --quality-gate` y calibración de referencias con `--calibrate-root`. El detalle y las limitaciones de ejecución quedan en el informe externo V36-VIDEO-A-OBLIGA.
 
 `fotos` y `audio` de cuadros/render aceptan HTTPS público desde main, también en Chat. Resuelve y comprueba todas las IP; fija la IP autorizada en el socket TLS, conserva Host/certificado, revalida hasta tres redirecciones, limita tiempo y bytes (20 MiB foto, 50 MiB audio) y verifica firmas JPG/PNG/WebP/GIF o MP3/M4A/AAC/WAV/OGG. Rechaza HTML, SVG, red local y credenciales. Copia los recursos web a `assets/` con procedencia JSON y SHA256; la composición permanece sin red. OGG se incluye en los demuxers cerrados del worker.
 
@@ -25,6 +679,10 @@ Pruebas del paso 8: unitarias de música, búsqueda libre, movimiento, transicio
 Correcciones de la prueba 1.8.34 (V32, paso 9): la herramienta actualiza el MP4 por composición/conversación o atadura aunque cambie el nombre; `nueva_version: true` crea una salida aparte. Conserva comprobaciones de hash y enlaces. Chat permite únicamente leer la skill de video, sus referencias y los PNG de las herramientas. El detector admite rutas largas/JSON escapado y excluye `tool-output` del límite de candidatos; una nueva renderización renueva metadatos de la tarjeta. Música de cualquier licencia, con frase exacta y NC explícito sin bloqueo. Audio tiene 90 s de descarga, error de red claro y reutilización de bytes verificados por ámbito (64 entradas/96 MiB); no hay caché de movimiento. La revisión avisa con 2 s quietos fuera del cierre de 1,5 s y toma muestras cada 0,1 s en ±0,5 s de cada corte, incluidas tarjetas sin contenido. Skill con receta breve y ejemplo de movimiento continuo, datos solo aportados, español neutro y fotos sin personas reconocibles en primer plano salvo petición/aportación. La hoja Mac pierde el botón de Return; abortar no se presenta como «Ahora no».
 
 Pruebas del paso 9: regresiones de reemplazo y versión aparte en Chat/Code/Overdrive, caché de medios y error de red, configuración restrictiva de lecturas, imágenes MCP, tarjeta y rutas largas, quietud y tarjeta vacía. Calibración sobre 12 MP4: referencias 23,3/32,5/28,3 % sin aviso; los cuatro Haiku de las pruebas avisan. `render-smoke.mjs` añade mismo nombre dos veces, cambio de nombre, versión aparte, tramo quieto de 3 s y transición con tarjeta vacía. Resultados y límites de ejecución nativa en `V32-VIDEO-PASO9-INFORME.md` externo.
+
+Piezas de animación (V36, encargo B): `assets/vendor/lazunox-piezas.js` sirve una biblioteca propia MIT junto a GSAP, sin descargar ni copiar recursos al proyecto. Trece funciones agregan tweens a la línea dada: dorar, vapor, servir, armar, llenar, sellar, cartelAbierto, reloj, pinMapa, contador, transformarEn, escenaFoto y escenaCierre. Composición adaptable a vertical/cuadrado/horizontal, producto que cambia de estado y transición del objeto al fondo. Skill más corta, tabla de piezas y ejemplo completo de 15 s. Sin cambios a la revisión ni a la puerta de avisos.
+
+Pruebas: `video/piezas.test.ts` (API, tiempos, ausencia de azar/reloj, licencia y rutas POSIX/Windows), `video/skill.test.ts`, tipos y regresión de video. `render-smoke.mjs --pieces-suite` añade hojas de cada pieza, estado GSAP real en búsquedas desordenadas con eventos suprimidos, ambos diseños en tres formatos y tres MP4 H.264 de 15 s con 450 cuadros, decodificación y tiras de todos sus cuadros. Evidencia e informe externos V36; el diagnóstico sin Seatbelt no certifica aislamiento ni Windows nativo.
 
 ## F8-B337 — Fotos de cualquier licencia para video (V32, paso 6)
 
@@ -4832,3 +5490,15 @@ Pruebas: `auto-command.var.test.ts` y fixture `auto-command-var.ts`; `store.perm
 - Fotos genéricas de producto válidas y buscadas antes de componer, tú por defecto con aviso condicional de voseo; ejemplos sin dirección, días, horarios ni antigüedad ficticios. Ejemplo breve de producto que se dora y causa la transición.
 - Consentimiento solo sobre ventanas principales registradas, nunca quick/overlay; tarjetas de un mismo MP4 comparten los metadatos actualizados entre mensajes.
 - Pruebas: `src/main/opencode/config.test.ts`, `src/main/video/{consent,inspect-frame,offline-tools,mcp-server,skill}.test.ts`, `src/renderer/src/features/chat/ChatFiles.test.tsx` y `scripts/video/render-smoke.mjs --quality-step10` (hueco persistente y siete adjuntos ruidosos). Límites y resultados en el informe del paso 10.
+
+## F8-B332 — V32/V36: WSL automático al instalar y actualizar, asistente sin esperar al entorno
+
+La preparación de Windows incluye WSL ausente y WSL antiguo en la instalación automática y en «Aceptar todo e instalar». Solo el instalador hijo pide UAC; Lazunox sigue sin elevar. Primero usa `wsl --install --no-distribution` o `wsl --update` para núcleo/WSL antiguo; si falla, descarga por Electron el MSI oficial 2.6.3.0 para x64/arm64 con SHA-256 fijado. El MSI usa avance visible, `/norestart`, activa VirtualMachinePlatform si falta y vuelve a comprobar su huella desde una copia protegida antes de ejecutarlo. Las políticas de organización, virtualización de BIOS y bloqueo de Lazunox elevado conservan sus puertas.
+
+UAC rechazado permite reintentar y continuar sin Overdrive. Un reinicio necesario queda asociado a LastBootUpTime: «Reiniciar ahora» llama solo a `shutdown /r /t 0`; «Más tarde» permite seguir. Tras reiniciar no repite el instalador si WSL está listo y continúa con la distro habitual. Canales de instalación/reinicio sin payload, solo ventana principal y prohibidos al celular.
+
+El inventario opcional de WSL actualiza por evento sin bloquear el preflight de entrada ni repetir los esenciales. El asistente se muestra a más tardar a 1 s aunque la lista de proveedores o la información adicional del motor sigan cargando. Medición simulada reproducible: informe completo anterior 21.000 ms con WSL colgado; informe de entrada nuevo 0 ms con esenciales inmediatos, aviso opcional a 20.001 ms. No representa una medición de Windows real.
+
+Pruebas: `preflight/wsl-install.test.ts`, `wsl-download.test.ts`, `v32-timing.test.ts`, `FirstRunGate.test.tsx`, `Wizard.progress.test.tsx`, `preflight-run.test.ts`; regresión de preflight, backends, sandbox y elevación. UAC con cuenta estándar/administradora, MSI y reinicio reales pendientes; no se abrió la app.
+
+V36: el mismo flujo se inicia al actualizar o en cualquier arranque de Windows sin intento previo para esa versión, también cuando el inventario WSL llega tarde. Antes del UAC aparece «Lazunox va a instalar WSL para Overdrive. Windows te pedirá permiso». El renderer recuerda la versión antes del IPC: rechazo, fallo o cierre no repiten el aviso UAC al reabrir esa versión; una versión distinta vuelve a intentarlo y «Reintentar» permite hacerlo expresamente. Si el almacenamiento del renderer no está disponible se conserva el reintento manual. Un reinicio pendiente solo muestra su aviso; WSL listo no instala nada. macOS conserva su flujo sin WSL. Regresión de actualización, primer uso, rechazo/fallo con reapertura, siguiente versión, reintento manual, aviso anterior al IPC, informe tardío, políticas/BIOS y reinicio en `FirstRunGate.test.tsx`.

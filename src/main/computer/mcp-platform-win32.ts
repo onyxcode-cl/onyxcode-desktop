@@ -816,7 +816,7 @@ export function createWin32Backend(host: PlatformHost, overrides: Partial<Win32D
   }
 
   /** Sonda: `window-shot --max-long 256` a PNG (solo lo decodifica el MCP y la borra). */
-  async function probeWindow(appKey: string, windowIndex: number, outPath: string): Promise<{ width: number; height: number }> {
+  async function probeWindow(appKey: string, windowIndex: number, outPath: string): Promise<WindowShotResult> {
     const { stdout, code } = await helperExit('window-shot', appKey, outPath, String(windowIndex), '--max-long', '256')
     const fail = (msg: string): never => {
       deps.rm(outPath)
@@ -831,7 +831,8 @@ export function createWin32Backend(host: PlatformHost, overrides: Partial<Win32D
       return fail('respuesta ilegible del helper')
     }
     if (!isPosInt(info.width) || !isPosInt(info.height)) return fail('window-shot no informó del tamaño')
-    return { width: info.width, height: info.height }
+    const frame = isRecord(info.frame) ? rectFrom(info.frame.x, info.frame.y, info.frame.width, info.frame.height) : null
+    return { width: info.width, height: info.height, ...(frame ? { frame } : {}) }
   }
 
   /**

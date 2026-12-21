@@ -8,12 +8,13 @@ import { dirname, join } from 'node:path'
 import type { Locator, Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { useApp } from '../lib/harness'
+import type { FakeClient } from '../lib/fake'
 import { passWelcome } from '../lib/welcome'
 import { MODE, startApp, type E2EApp } from '../lib/launch'
 import { runAxe, SERIOUS, summarize, type AxeViolation } from '../lib/axe'
 import { shot } from '../lib/shots'
 import { expectVisible, expectCount } from '../lib/wait'
-import { connectTasksFolderReady, makeGitRepo, makeHomeFolder, openCodeProject, prepareFakeBin } from '../lib/fase6'
+import { codeProjectOpen, connectTasksFolderReady, makeGitRepo, makeHomeFolder, openCodeProject, prepareFakeBin } from '../lib/fase6'
 import { storeSet } from '../lib/stores'
 import { stubDialog } from '../lib/dialogs'
 import { fakeOutsideUserData } from '../lib/lotes'
@@ -279,6 +280,21 @@ describe.skipIf(MODE === 'prod')(`calidad R2-C: asistente de primer uso (${MODE}
 })
 
 // ───────────────────────── Code y Tareas con datos falsos ─────────────────────────
+async function checkCommandDenial(a: E2EApp, fake: FakeClient, mode: 'code' | 'tareas'): Promise<void> {
+  const card = a.page.getByRole('alertdialog').filter({ hasText: 'echo rc' })
+  await expectVisible(card.getByRole('button', { name: 'Permitir', exact: true }), 30_000)
+  const deny = card.getByRole('button', { name: 'No', exact: true })
+  await expectVisible(deny)
+  const id = (await card.getAttribute('id'))?.replace(/^perm-/, '')
+  expect(id).toBeTruthy()
+  await clean(a.page, mode + ':permiso')
+  await shot(a, SHOTS, mode + '-permiso')
+  await deny.click()
+  const reply = await fake.waitForRequest((r) => r.method === 'POST' && r.path.endsWith('/permission/' + id + '/reply'))
+  expect(reply.body).toMatchObject({ reply: 'reject' })
+  await expectCount(card, 0)
+}
+
 describe.skipIf(MODE === 'prod')(`calidad R2-C: Code y Tareas (${MODE})`, () => {
   const res = {} as { bin: ReturnType<typeof prepareFakeBin>; folder: ReturnType<typeof makeHomeFolder> }
   const env: Record<string, string> = {}
@@ -315,6 +331,8 @@ describe.skipIf(MODE === 'prod')(`calidad R2-C: Code y Tareas (${MODE})`, () => 
     await expectFocusContract(a.page, dlg, opener, false)
     await a.page.getByRole('button', { name: 'Confiar y continuar' }).click()
     await expectCount(dlg, 0)
+    // El diálogo se cierra antes de que Code termine de cargar el repositorio.
+    await expect.poll(() => codeProjectOpen(a, repo), { timeout: 15_000 }).toBe(true)
   })
 
   it('Code: paneles Cambios, Terminal y Archivos sin violaciones', async () => {
@@ -368,14 +386,7 @@ describe.skipIf(MODE === 'prod')(`calidad R2-C: Code y Tareas (${MODE})`, () => 
     const box = a.page.getByRole('combobox', { name: 'Mensaje para el asistente' })
     await box.fill('pide permiso rc')
     await box.press('Enter')
-    const allow = a.page.getByRole('button', { name: /Permitir/ }).first()
-    await expectVisible(allow, 30_000)
-    await clean(a.page, 'code:permiso')
-    await shot(a, SHOTS, 'code-permiso')
-    await a.page
-      .getByRole('button', { name: /Denegar|Rechazar/ })
-      .first()
-      .click()
+    await checkCommandDenial(a, a.fake, 'code')
   })
 
   it.skipIf(IS_WIN)('Tareas: aprobaciones (permiso y pregunta) y escalada sin violaciones', async () => {
@@ -407,12 +418,7 @@ describe.skipIf(MODE === 'prod')(`calidad R2-C: Code y Tareas (${MODE})`, () => 
       ]
     })
     await send('tarea con permiso')
-    const deny = a.page.getByRole('button', { name: 'Rechazar', exact: true }).first()
-    await expectVisible(a.page.getByRole('button', { name: 'Permitir una vez' }).first(), 30_000)
-    await clean(a.page, 'tareas:permiso')
-    await shot(a, SHOTS, 'tareas-permiso')
-    await deny.click()
-    await expectCount(deny, 0)
+    await checkCommandDenial(a, fake, 'tareas')
     // Pregunta
     await fake.script({
       match: 'tarea con pregunta',

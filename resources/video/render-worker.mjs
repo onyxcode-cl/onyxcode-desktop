@@ -4,11 +4,17 @@ import { createRequire } from 'node:module'
 import { createServer } from 'node:http'
 import { readFile, writeFile, lstat, rename, readdir } from 'node:fs/promises'
 import { join, resolve, sep, extname } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { pathToFileURL, fileURLToPath } from 'node:url'
+import { vendorAsset } from './vendor-assets.mjs'
 import { randomBytes } from 'node:crypto'
 import { FONT_NAMES, embeddedFonts, groupWarnings, audioFilter } from './offline-tools.mjs'
 import { once } from 'node:events'
-import { inspectFrame, colorVariation, needsSmallerFrames, measureMotion, transitionSamples, encodedEmptyFrames } from './inspect-frame.mjs'
+import { refineLayout } from './auto-layout.mjs'
+import { refineRhythm } from './auto-rhythm.mjs'
+import { refineFields } from './auto-fields.mjs'
+import { focusQuietPanels } from './auto-focus.mjs'
+import { adoptTimeline, scriptHint, repairHiddenFroms, hiddenTextContainers, explainHidden, stackedScenes, faintText, syncCssAnimations, disableCssTransitions, timelineFindings, timelineOverrun } from './auto-timeline.mjs'
+import { previewAtEnd, applyFrameClock, conflictingIds, inspectFrame, colorVariation, needsSmallerFrames, measureMotion, layoutHint, transitionSamples, encodedEmptyFrames, sparseDesignNote, averageColor, emptyBands, textSamples, cleanTextSamples, smallTextFindings, crossingTextFindings } from './inspect-frame.mjs'
 
 const job = JSON.parse(process.argv[2])
 const { work, paths, width, height } = job
@@ -72,7 +78,7 @@ async function main() {
   const secret = randomBytes(24).toString('hex')
   const prefix = `/${secret}/`
   const inputRoot = resolve(work, 'input')
-  let origin, fonts
+  let origin, fonts, insertedStyle
   server = createServer(async (req, res) => {
     try {
       if (req.headers.host !== new URL(origin).host || !['GET', 'HEAD'].includes(req.method) || !req.url.startsWith(prefix)) { res.writeHead(404).end(); return }
@@ -81,16 +87,21 @@ async function main() {
       if (rel.includes('\\') || rel.includes('\0')) throw Error('path')
       let file = resolve(inputRoot, rel)
       if (!file.startsWith(inputRoot + sep)) throw Error('path')
-      // The only library exposed is the installed GSAP. Nothing else in node_modules is served.
-      if (rel === 'node_modules/gsap/dist/gsap.min.js' || rel === 'composition/node_modules/gsap/dist/gsap.min.js' || rel === 'composition/assets/vendor/gsap.min.js') file = join(modules, 'gsap/dist/gsap.min.js')
+      // Only the two bundled libraries; no arbitrary node_modules or resource paths.
+      file = vendorAsset(rel, modules, fileURLToPath(new URL('.', import.meta.url))) ?? file
       const font = rel.startsWith('_lzx/fonts/') ? fonts.files.get(rel.slice('_lzx/fonts/'.length)) : undefined
       const st = font ? { isFile: () => true, isSymbolicLink: () => false, size: font.length } : await lstat(file)
       if (!st.isFile() || st.isSymbolicLink() || st.size > (/\.(mp3|m4a|wav|aac|ogg)$/i.test(file) ? 50 : 32) * 1024 * 1024) throw Error('file')
       let data = font ?? await readFile(file)
       // Solo añade las fuentes fijadas al documento raíz; el runtime monta escenas en el mismo DOM.
       if (rel === 'composition/index.html') {
-        const html = data.toString('utf8'), style = `<style>${fonts.css}</style>`
-        data = Buffer.from(/<head(?:\s[^>]*)?>/i.test(html) ? html.replace(/<head(?:\s[^>]*)?>/i, (tag) => tag + style) : style + html)
+        const html = data.toString('utf8'), style = `<style>${fonts.css.replace(/[\r\n]+/g, ' ')}</style>`
+        const head = /<head(?:\s[^>]*)?>/i.exec(html)
+        const offset = head ? head.index + head[0].length : 0
+        const before = html.slice(0, offset)
+        const lines = before.split(/\r\n?|\n/)
+        insertedStyle = { line: lines.length, column: lines.at(-1).length + 1, size: style.length }
+        data = Buffer.from(before + style + html.slice(offset))
       }
       res.setHeader('Content-Type', (font ? 'font/woff2' : mime[extname(file)]) ?? 'application/octet-stream')
       res.setHeader('X-Content-Type-Options', 'nosniff')
@@ -115,8 +126,20 @@ async function main() {
   const page = await browser.newPage()
   let firstConsoleError = ''
   const recordError = (text) => { if (!firstConsoleError) firstConsoleError = String(text).replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 240) }
+  // Corrección concreta para el primer error (método inexistente, alcance, selector nulo, sintaxis).
+  const hint = async (text) => {
+    if (!text) return {}
+    const pista = await page.evaluate(scriptHint, String(text).slice(0, 300)).catch(() => undefined)
+    return typeof pista === 'string' && pista ? { pista: pista.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 400) } : {}
+  }
   page.on('pageerror', (error) => recordError(error.message))
   page.on('console', (message) => { if (message.type() === 'error') recordError(message.text()) })
+  // GSAP avisa con console.warn de selectores sin elemento y propiedades inválidas: causas frecuentes de un plano vacío.
+  const gsapWarnings = []
+  page.on('console', (message) => {
+    const text = String(message.text()).replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 160)
+    if (message.type() === 'warn' && /^(?:GSAP|Invalid property)/.test(text) && gsapWarnings.length < 3 && !gsapWarnings.includes(text)) gsapWarnings.push(text)
+  })
   await page.setBypassServiceWorker(true)
   await page.setRequestInterception(true)
   page.on('request', (req) => {
@@ -127,10 +150,24 @@ async function main() {
   browser.on('targetcreated', (target) => { if (target.type() === 'page') void target.page().then((p) => p?.close()).catch(() => {}) })
   page.on('dialog', (dialog) => void dialog.dismiss())
   await page.evaluateOnNewDocument('self.__name = self.__name || ((fn) => fn); window.__timelines = {};')
+  // Los errores de sintaxis de un script inline pueden llegar sin stack a Puppeteer.
+  // Conserva la ubicación en el HTML, sin devolver URLs del servidor ni fragmentos de la fuente.
+  await page.evaluateOnNewDocument(() => {
+    window.addEventListener('error', (event) => {
+      if (!event.isTrusted || event.filename !== location.href || !(event.lineno > 0)) return
+      const error = { line: event.lineno, column: event.colno, message: event.message.slice(0, 240) }
+      if (!window.__lzxScriptError) window.__lzxScriptError = error
+      // Un segundo error distinto (por ejemplo dentro de DOMContentLoaded) se corrige en la misma ronda.
+      else if (!window.__lzxNextError && error.message !== window.__lzxScriptError.message) window.__lzxNextError = error
+    })
+  })
   await page.evaluateOnNewDocument(await readFile(join(modules, 'hyperframes/dist/hyperframe.runtime.iife.js'), 'utf8'))
   // A nesting level preserves the common ../node_modules/gsap URL while all project files remain at the same relative location.
   await page.goto(`${origin}${prefix}composition/index.html`, { waitUntil: 'load', timeout: 15000 })
   await page.addStyleTag({ content: fonts.css })
+  // Una timeline sin registrar como main, registrada con el id de la composición o sin pausar
+  // produce los mismos cuadros: el render salta a cada instante. Se adopta antes del contrato.
+  const adoption = await page.evaluate(adoptTimeline).catch(() => null)
   // Check the author's contract before waiting on runtime readiness: missing markup is not a sandbox failure.
   const metadata = await page.evaluate(() => {
     const el = document.querySelector('[data-composition-id]')
@@ -141,23 +178,89 @@ async function main() {
   if (metadata.width !== width || metadata.height !== height) throw new RenderFailure('formato_no_coincide', { width: metadata.width, height: metadata.height })
   if (!Number.isFinite(metadata.duration) || metadata.duration <= 0 || metadata.duration > 120) throw new RenderFailure('duracion_invalida')
   if (job.seconds !== undefined && Math.abs(metadata.duration - job.seconds) > 1 / 30) throw new RenderFailure('duracion_no_coincide', { duration: metadata.duration })
+  if (job.seconds === undefined) job.times = previewAtEnd(job.times, metadata.duration)
   if (job.times.some((t) => t >= metadata.duration)) throw new RenderFailure('tiempo_fuera', { time: job.times.find((t) => t >= metadata.duration), duration: metadata.duration })
-  if (!metadata.timeline) throw new RenderFailure(firstConsoleError ? 'no_inicializa' : 'falta_timeline', { console: firstConsoleError })
+  if (job.planEnd > metadata.duration) throw new RenderFailure('tiempo_fuera', { time: job.planEnd, duration: metadata.duration })
+  const repeated = await page.evaluate(conflictingIds)
+  const idWarning = repeated.length ? `ID repetido (${repeated.join(', ')}). Usa identificadores únicos y actualiza los selectores y referencias SVG.` : ''
+  // El revisor oficial busca la raíz dentro de <body>: en <html> o <body> la anima igual, pero informa root_missing_* sin decir por qué.
+  const rootOnDocument = await page.evaluate(() => { const el = document.querySelector('[data-composition-id]'); return el === document.documentElement || el === document.body }).catch(() => false)
+  if (!metadata.timeline) {
+    const location = await page.evaluate((style) => {
+      const error = window.__lzxScriptError
+      if (!Number.isSafeInteger(error?.line) || error.line <= 0 || !Number.isSafeInteger(error.column) || error.column < 0 || typeof error.message !== 'string') return
+      const column = style?.line === error.line && error.column >= style.column + style.size ? error.column - style.size : error.column
+      return `index.html, línea ${error.line}, columna ${column}. ${error.message}`.slice(0, 240)
+    }, insertedStyle)
+    const detail = (typeof location === 'string' && location) || firstConsoleError
+    const first = await hint(detail)
+    const next = await page.evaluate(() => {
+      const e = window.__lzxNextError
+      return Number.isSafeInteger(e?.line) && typeof e.message === 'string' ? { line: e.line, message: e.message.slice(0, 160) } : undefined
+    }).catch(() => undefined)
+    const second = next ? await hint(next.message) : {}
+    const pista = [first.pista, next && `Después falla la línea ${next.line}: ${next.message}${second.pista ? ` → ${second.pista}` : ''}`].filter(Boolean).join(' ')
+    throw new RenderFailure(detail ? 'no_inicializa' : 'falta_timeline', { console: [idWarning, detail].filter(Boolean).join(' '), ...(pista && { pista }) })
+  }
   try {
     await page.waitForFunction(() => window.__renderReady === true || typeof window.__hfStartupError === 'string', { timeout: 15000 })
-  } catch { throw new RenderFailure('no_inicializa', { console: firstConsoleError }) }
+  } catch {
+    // Si el runtime no aceptó la timeline adoptada, la corrección es registrarla con su nombre.
+    const adopted = adoption?.adoptada ? { pista: 'Usa data-composition-id="main" y registra la timeline al final del script con window.__timelines={main:tl}.' } : {}
+    throw new RenderFailure('no_inicializa', { console: firstConsoleError, ...adopted, ...await hint(firstConsoleError) })
+  }
   const startupError = await page.evaluate(() => window.__hfStartupError)
-  if (startupError) throw new RenderFailure('no_inicializa', { console: firstConsoleError || String(startupError).slice(0, 240) })
+  if (startupError) throw new RenderFailure('no_inicializa', { console: firstConsoleError || String(startupError).slice(0, 240), ...await hint(firstConsoleError || String(startupError)) })
   await page.evaluate(async () => { await document.fonts.ready; await Promise.all(Array.from(document.images, (img) => img.decode().catch(() => {}))) })
   const fontProof = await page.evaluate(async (families) => Promise.all(families.map(async (name) => {
     const faces = await document.fonts.load(`400 32px "${name}"`, 'Aa ñ')
     return faces.length > 0 && faces.every((face) => face.status === 'loaded')
   })), FONT_NAMES)
   if (!fontProof.every(Boolean)) throw Error('No se cargaron las fuentes incluidas sin conexión.')
-  const seek = (time) => seekCompositionTimeline(page, time, { fallbackToBridgeAndTimelines: true, exactTime: true, animationFrameSettle: 'none', waitForFontsMs: 0 })
+  const clock = await page.evaluate(() => ({
+    js: typeof window.lazunoxFrame !== 'undefined',
+    css: document.querySelector('[data-composition-id]')?.getAttribute('data-lazunox-clock') === 'css'
+  }))
+  const animated = clock.js || clock.css
+  // Sin data-lazunox-clock, las @keyframes siguen al reloj del navegador: se atan al tiempo del video.
+  let cssSynced = clock.css ? 0 : await page.evaluate(syncCssAnimations, 0).catch(() => 0)
+  if (!Number.isSafeInteger(cssSynced) || cssSynced < 0) cssSynced = 0
+  let transitions = await page.evaluate(disableCssTransitions).catch(() => 0)
+  if (!Number.isSafeInteger(transitions) || transitions < 0) transitions = 0
+  const seek = async (time) => {
+    await seekCompositionTimeline(page, time, { fallbackToBridgeAndTimelines: true, exactTime: true, animationFrameSettle: 'none', waitForFontsMs: 0 })
+    if (cssSynced) await page.evaluate(syncCssAnimations, time)
+    if (animated) {
+      try {
+        await page.evaluate(applyFrameClock, { time, ...clock })
+      } catch (error) {
+        throw new RenderFailure('no_inicializa', { time, console: `Animación a ${time.toFixed(3)} s: ${error.message}`.slice(0, 240) })
+      }
+    }
+  }
   const images = []
   await page.setViewport({ width, height, deviceScaleFactor: 0.5 })
+  // La misma preparación precede a las mediciones, la hoja y el MP4. No escribe en el proyecto.
+  let repaired = []
+  const prepare = async () => {
+    const enabled = await page.evaluate(() => document.querySelector('[data-composition-id]')?.dataset.lazunoxRefine !== 'off')
+    if (!enabled) return
+    // Corrección, no estilo: una entrada from() de 0 a 0 nunca muestra nada. Antes de los refinamientos.
+    const names = await page.evaluate(repairHiddenFroms).catch(() => [])
+    repaired = Array.isArray(names) ? names.filter((n) => typeof n === 'string').slice(0, 8) : []
+    if (animated || !job.refinement) return repaired.length ? { entradas: 0, listas: 0, campos: 0, selectores: 0, encuadres: 0, entradasNulas: repaired.length } : undefined
+    const fields = await page.evaluate(refineFields, job.refinement.hidePicker)
+    const layout = await page.evaluate(refineLayout)
+    // main decide el ritmo por la intención del pedido y reutiliza en el MP4 el de la vista previa: no depende del audio de esta llamada.
+    const rhythm = job.refinement.rhythm ? await page.evaluate(refineRhythm) : undefined
+    // La página es contenido no confiable. Solo pasan contadores acotados al informe.
+    const count = (n) => Number.isSafeInteger(n) && n > 0 && n <= 2000 ? n : 0
+    return { encuadres: count(layout), entradas: count(rhythm?.entradas), listas: count(rhythm?.listas), campos: count(fields?.campos), selectores: count(fields?.selectores), ...(repaired.length && { entradasNulas: repaired.length }) }
+  }
+  const ajustes = await prepare()
   const findings = [], cobertura = []
+  if (idWarning) findings.push({ message: idWarning })
+  if (rootOnDocument === true) findings.push({ code: 'raiz-en-documento', message: 'Causa de root_missing_composition_id y root_missing_dimensions: data-composition-id está en <html> o <body>. Muévelo, con data-start, data-duration, data-fps, data-width y data-height, a un <div id="root"> dentro de <body> que envuelva todas las escenas.' })
   let oficial = false, hojaOficial = false
   let audit
   try {
@@ -189,18 +292,49 @@ async function main() {
   const checkTimes = [...new Set([...job.times, ...Array.from({ length: Math.ceil(metadata.duration * 4) }, (_, i) => i / 4), ...sceneTimes.filter((t) => t < metadata.duration), ...Array.from({ length: 8 }, (_, i) => metadata.duration * (i + 1) / 9)])].sort((a, b) => a - b)
   const coverageTimes = new Set([...job.times, ...checkTimes.filter((_, i) => i % Math.max(1, Math.ceil(checkTimes.length / 256)) === 0)])
   const sheetTimes = new Set(checkTimes.length <= 24 ? checkTimes : [...job.times, ...Array.from({ length: 24 - job.times.length }, (_, i) => checkTimes[Math.round(i * (checkTimes.length - 1) / (23 - job.times.length))])])
-  // Uniform thumbnails measure time, independently of the denser geometry checks at transitions.
-  for (let i = 0; i <= Math.ceil(metadata.duration * 4); i++) {
-    await seek(Math.min(i / 4, metadata.duration - 0.0001))
-    await page.screenshot({ path: join(work, `motion-${String(i).padStart(4, '0')}.png`), type: 'png' })
+  // Una segunda medición sólo si se aplicó un acercamiento. El informe y el control
+  // de cuadros corresponden siempre a la composición que finalmente se codifica.
+  const sampleMotion = async () => {
+    for (let i = 0; i <= Math.ceil(metadata.duration * 4); i++) {
+      await seek(Math.min(i / 4, metadata.duration - 0.0001))
+      await page.screenshot({ path: join(work, `motion-${String(i).padStart(4, '0')}.png`), type: 'png',
+        clip: { x: 0, y: 0, width, height, scale: 256 / Math.min(width, height) } })
+    }
+    return run(paths.ffmpeg, ['-v', 'error', '-framerate', '4', '-i', join(work, 'motion-%04d.png'), '-vf', 'scale=64:64', '-pix_fmt', 'gray', '-f', 'rawvideo', '-threads', '1', 'pipe:1'], true, 4 * 1024 * 1024)
   }
-  const motionBytes = await run(paths.ffmpeg, ['-v', 'error', '-framerate', '4', '-i', join(work, 'motion-%04d.png'), '-vf', 'scale=64:64', '-pix_fmt', 'gray', '-f', 'rawvideo', '-threads', '1', 'pipe:1'], true, 4 * 1024 * 1024)
-  const movimiento = measureMotion(motionBytes, metadata.duration)
+  let motionBytes = await sampleMotion()
+  let movimiento = measureMotion(motionBytes, metadata.duration)
+  const quiet = movimiento.tramos
+  if (movimiento.aviso && ajustes?.campos && job.refinement.rhythm) {
+    await seek(0)
+    const n = await page.evaluate(focusQuietPanels, quiet)
+    if (Number.isInteger(n) && n > 0 && n <= 6) {
+      ajustes.acercamientos = n
+      motionBytes = await sampleMotion()
+      movimiento = measureMotion(motionBytes, metadata.duration)
+    }
+  }
   if (movimiento.aviso) findings.push({ message: movimiento.aviso })
+  const huecos = emptyBands(motionBytes, metadata.duration, 0.25, { width, height })
+  if (huecos) findings.push({ code: 'lienzo-franja-vacia', message: huecos.aviso })
+  else {
+    const hint = layoutHint(motionBytes, metadata.duration)
+    if (hint) findings.push({ message: hint })
+  }
+  const hiddenSamples = [], stacked = [], faint = [], designs = [], textos = []
   for (const time of checkTimes) {
     await seek(time)
     const review = await page.evaluate(inspectFrame, { width, height })
+    // Tamaño y opacidad visible de cada texto: texto diminuto y textos que se cruzan (avisos leves).
+    textos.push({ time, items: cleanTextSamples(await page.evaluate(textSamples, { width, height }).catch(() => [])) })
+    designs.push(review.visibleText > 0 && review.design && typeof review.design === 'object' ? { font: Number(review.design.font), area: Number(review.design.area), texts: Number(review.design.texts), shapes: Number(review.design.shapes) } : null)
     for (const issue of review.details) findings.push({ time, ...issue })
+    const hiddenNow = await page.evaluate(hiddenTextContainers)
+    hiddenSamples.push(Array.isArray(hiddenNow) ? hiddenNow.filter((s) => typeof s === 'string').slice(0, 12) : [])
+    const together = await page.evaluate(stackedScenes, { width, height })
+    if (Array.isArray(together) && together.length >= 2) stacked.push({ time, names: together.filter((s) => typeof s === 'string').slice(0, 6) })
+    const pale = await page.evaluate(faintText)
+    if (Array.isArray(pale)) for (const item of pale.slice(0, 3)) if (typeof item?.text === 'string' && Number.isFinite(item.ratio)) faint.push({ time, text: item.text, ratio: item.ratio })
     if (audit) {
       for (const issue of [...await audit.collectLayout(time, 2), ...await audit.collectOverlap(time)].slice(0, 40)) {
         findings.push({ time, code: issue.code, selector: issue.selector, message: `Revisión oficial (${issue.code}): ${issue.message}` })
@@ -212,14 +346,34 @@ async function main() {
       sheetFrames.push(file)
     }
     // La geometría se revisa en todos los instantes; el informe resume hasta 256 coberturas.
-    if (coverageTimes.has(time)) cobertura.push({ segundo: time, proporcion: review.coverage })
+    if (coverageTimes.has(time)) cobertura.push({
+      segundo: time, proporcion: review.coverage,
+      inferior: width < height ? review.lowerCoverage : undefined,
+      textoInferior: width < height ? Math.round(review.lowerText * 1000) / 1000 : undefined
+    })
     // Los textos DOM pueden estar detrás de una cortina o un clip-path: no son prueba de píxeles visibles.
     await page.screenshot({ path: join(work, `audit-${String(checkTimes.indexOf(time)).padStart(4, '0')}.png`), type: 'png', clip: { x: 0, y: 0, width, height, scale: 16 / width } })
   }
+  // La causa de un plano vacío o mezclado, junto a los avisos que la detectan.
+  const never = hiddenSamples.length ? hiddenSamples.reduce((acc, list) => acc.filter((s) => list.includes(s))) : []
+  const explanations = never.length ? await page.evaluate(explainHidden, never.slice(0, 6)) : []
+  const rawOverrun = await page.evaluate(timelineOverrun, metadata.duration).catch(() => null)
+  const overrun = rawOverrun && Number.isFinite(rawOverrun.total) && Array.isArray(rawOverrun.late)
+    ? { total: rawOverrun.total, relative: rawOverrun.relative === true, late: rawOverrun.late.filter((l) => typeof l?.sel === 'string').slice(0, 4).map((l) => ({ sel: l.sel.slice(0, 80), start: Number(l.start), end: Number(l.end) })) }
+    : null
+  findings.push(...smallTextFindings(textos, { width, height }), ...crossingTextFindings(textos))
+  findings.push(...timelineFindings({ hidden: hiddenSamples, explanations: Array.isArray(explanations) ? explanations : [], stacked, faint, repaired, adoption, gsapWarnings, cssSynced, transitions, overrun, duration: metadata.duration }))
   const auditPixels = await run(paths.ffmpeg, ['-v', 'error', '-i', join(work, 'audit-%04d.png'), '-vf', 'scale=16:16', '-pix_fmt', 'rgb24', '-f', 'rawvideo', '-threads', '1', 'pipe:1'], true, 8 * 1024 * 1024)
   if (auditPixels.length !== checkTimes.length * 768) throw Error('Revisión visual incompleta')
-  for (let i = 0; i < checkTimes.length; i++) if (colorVariation(auditPixels.subarray(i * 768, (i + 1) * 768)) < 8)
-    findings.push({ time: checkTimes[i], message: 'cuadro casi vacío: poca variación de color en la imagen, aunque el DOM declare texto' })
+  const flat = []
+  for (let i = 0; i < checkTimes.length; i++) {
+    const thumb = auditPixels.subarray(i * 768, (i + 1) * 768)
+    if (colorVariation(thumb) < 8) flat.push({ i, ...(designs[i] ? { ...designs[i], background: averageColor(thumb) } : {}) })
+  }
+  // Con texto declarado la causa es la escala: el mismo texto medido para todo el tramo, con su corrección.
+  const note = sparseDesignNote(flat.filter((f) => designs[f.i]), { width, height })
+  for (const { i } of flat)
+    findings.push({ time: checkTimes[i], message: 'cuadro casi vacío: poca variación de color en la imagen, aunque el DOM declare texto' + (note && designs[i] ? ' ' + note : '') })
 
   let contactSheet
   if (sheetFrames.length) {
@@ -253,9 +407,13 @@ async function main() {
       // Recupera la composición sin perder su contrato ni los recursos locales.
       await page.setViewport({ width, height, deviceScaleFactor: 0.5 })
       await page.goto(`${origin}${prefix}composition/index.html`, { waitUntil: 'load', timeout: 15000 })
+      await page.evaluate(adoptTimeline).catch(() => null)
       await page.waitForFunction(() => window.__renderReady === true, { timeout: 15000 })
+      if (transitions) await page.evaluate(disableCssTransitions)
       await page.addStyleTag({ content: fonts.css })
-      await page.evaluate(async () => { await document.fonts.ready })
+      await page.evaluate(async () => { await document.fonts.ready; await Promise.all([...document.images].map((img) => img.decode().catch(() => {}))) })
+      await prepare()
+      if (ajustes?.acercamientos) await page.evaluate(focusQuietPanels, quiet)
     }
     while ((await lstat(contactSheet)).size > 1024 * 1024) {
       const small = join(work, 'sheet-small.png')
@@ -269,11 +427,15 @@ async function main() {
     await page.screenshot({ path: file, type: 'png' })
     images.push(file)
   }
-  let duration, mp4, audioInfo
+  // Las vistas previas necesitan la duración para evaluar el ritmo antes de exportar.
+  // Al codificar, ffprobe la reemplaza por la duración verificada del MP4.
+  let duration = metadata.duration, mp4, audioInfo
   if (job.seconds !== undefined) {
     await page.setViewport({ width, height, deviceScaleFactor: 1 })
     mp4 = join(work, 'video.mp4')
-    const encoder = childProcess.spawn(paths.ffmpeg, ['-v', 'error', '-y', '-f', 'image2pipe', '-vcodec', 'mjpeg', '-r', '30', '-i', 'pipe:0', '-an', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', '-threads', '4', '-fs', '268435456', mp4], { stdio: ['pipe', 'ignore', 'pipe'] })
+    // Preserve fine strokes, gradients and type until H.264. No intermediate PNGs on disk.
+    const capture = animated ? { type: 'png' } : { type: 'jpeg', quality: 95 }
+    const encoder = childProcess.spawn(paths.ffmpeg, ['-v', 'error', '-y', '-f', 'image2pipe', '-vcodec', animated ? 'png' : 'mjpeg', '-r', '30', '-i', 'pipe:0', '-an', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', '-threads', '4', '-fs', '268435456', mp4], { stdio: ['pipe', 'ignore', 'pipe'] })
     let encoderError = ''
     encoder.stderr.on('data', (b) => { encoderError = (encoderError + b).slice(-4096) })
     encoder.stdin.on('error', () => {})
@@ -288,7 +450,7 @@ async function main() {
         for (const issue of review.details) if (/tapado|recortado|se sale|sin contenido visible/.test(issue.message))
           findings.push({ time: frame / 30, ...issue, message: 'MP4 final: ' + issue.message })
       }
-      const bytes = await page.screenshot({ type: 'jpeg', quality: 95, optimizeForSpeed: true })
+      const bytes = await page.screenshot({ ...capture, optimizeForSpeed: true })
       if (encoder.exitCode !== null || encoder.signalCode !== null) throw Error('Encoder stopped')
       if (!encoder.stdin.write(bytes)) await Promise.race([once(encoder.stdin, 'drain'), finished.then(() => { throw Error('Encoder stopped') })])
     }
@@ -362,7 +524,7 @@ async function main() {
     }
   }
   // Filenames are fixed. Advisory page text is capped by inspectFrame; main never authorizes from these diagnostics.
-  return { duration, mp4, images, imagenesOriginalesBytes, contactSheet, ownedPids, avisos: groupWarnings(findings), cobertura, movimiento, audio: audioInfo, revision: { oficial, hojaOficial, fuentesLocales: fontProof.filter(Boolean).length, alcance: 'Lint y muestreo oficial de geometría y superposiciones, más revisión propia de movimiento y todos los cuadros del MP4 final para vacíos; geometría/texto en los cambios de escena por DOM, no OCR del MP4. No ejecuta el pipeline completo de check (contraste y craft).' } }
+  return { duration, mp4, images, reviewedTimes: job.times, imagenesOriginalesBytes, contactSheet, ownedPids, avisos: groupWarnings(findings), cobertura, movimiento, ajustes, audio: audioInfo, revision: { oficial, hojaOficial, fuentesLocales: fontProof.filter(Boolean).length, alcance: 'Lint y muestreo oficial de geometría y superposiciones, más revisión propia de movimiento y todos los cuadros del MP4 final para vacíos; geometría/texto en los cambios de escena por DOM, no OCR del MP4. No ejecuta el pipeline completo de check (contraste y craft).' } }
 }
 try {
   const output = await main()
@@ -371,7 +533,7 @@ try {
   process.stdout.write(JSON.stringify(output))
 } catch (error) {
   console.error(error.stack ?? error)
-  process.stdout.write(JSON.stringify({ error: { code: error instanceof RenderFailure ? error.code : error.name === 'TimeoutError' ? 'tiempo_agotado' : 'fallo_render', data: error instanceof RenderFailure ? error.data : {} } }))
+  process.stdout.write(JSON.stringify({ error: { code: error instanceof RenderFailure ? error.code : ['ENOSPC', 'EDQUOT'].includes(error.code) ? 'sin_espacio' : error.name === 'TimeoutError' ? 'tiempo_agotado' : 'fallo_render', data: error instanceof RenderFailure ? error.data : {} } }))
   await cleanup()
   process.exitCode = 1
   process.stdin.pause()

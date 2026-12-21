@@ -1,6 +1,6 @@
 // Puntos de restauración de Tareas contra la app real y el OpenCode falso: el guion modifica a.txt, crea b.txt y borra
 // c.txt; el panel lo muestra, «Deshacer» lo revierte (b.txt a la Papelera de pruebas), «Rehacer» lo recupera, y la tarjeta
-// de permisos de edición enseña el diff y deja «Rechazar con indicaciones». Capturas con RESTORE_SHOTS_DIR.
+// de permisos de edición enseña el diff y permite enviar indicaciones al rechazar. Capturas con RESTORE_SHOTS_DIR.
 import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -103,8 +103,18 @@ describe.skipIf(!DEV)('Puntos de restauración (Tareas)', () => {
     expect(existsSync(join(work.dir, 'c.txt'))).toBe(false)
     sessionId = await page.evaluate(() => (window as any).__lazunoxE2E.useTasks.getState().activeTaskId)
     expect(sessionId).toMatch(/^ses_/)
-    // Nada del almacén dentro de la carpeta del usuario.
-    expect(readdirSync(work.dir).sort()).toEqual(['a.txt', 'b.txt', CLOUD_EDIT, CLOUD_KEEP])
+    // Seatbelt crea las carpetas de trabajo al abrir el proyecto. Ningún archivo del almacén puede quedar ahí.
+    const entries = readdirSync(work.dir, { withFileTypes: true, recursive: true })
+    const files = entries.filter((entry) => entry.isFile()).map((entry) => entry.name)
+    expect(files.sort()).toEqual(['a.txt', 'b.txt', CLOUD_EDIT, CLOUD_KEEP])
+    const allowedDirs = ['.lazunox', '.lazunox/trabajo', '.lazunox/trabajo/descargas', '.lazunox/trabajo/grabaciones']
+    for (const entry of entries) {
+      if (entry.isFile()) expect(entry.parentPath).toBe(work.dir)
+      else {
+        expect(entry.isDirectory()).toBe(true)
+        expect(allowedDirs.map((path) => join(work.dir, path))).toContain(join(entry.parentPath, entry.name))
+      }
+    }
   })
 
   it('(3) el panel muestra 4 cambios (uno no restaurable, con su motivo) y se abre el diff', async () => {
@@ -161,7 +171,7 @@ describe.skipIf(!DEV)('Puntos de restauración (Tareas)', () => {
     expect(existsSync(join(work.dir, 'c.txt'))).toBe(false)
   })
 
-  it('(6) permiso de edición: muestra el diff y «Rechazar con indicaciones» llega al servidor', async () => {
+  it('(6) permiso de edición: muestra el diff y «No» envía las indicaciones al servidor', async () => {
     const a = app()
     const { page } = a
     const cw = await tasksFake(page)
@@ -175,19 +185,20 @@ describe.skipIf(!DEV)('Puntos de restauración (Tareas)', () => {
     const box = page.getByPlaceholder('Responde o pide un cambio…')
     await box.fill('Pon «dos» en minúsculas')
     await page.getByRole('button', { name: 'Enviar' }).click()
-    const card = page.locator('[id^="perm-"]')
+    const card = page.locator('[role="alertdialog"][id^="perm-"]')
     await expectVisible(card.getByText('El agente quiere modificar «a.txt»'), 30_000)
-    // La tarjeta es un resumen (archivo y título): el diff va plegado tras «Ver detalles».
-    await card.getByRole('button', { name: 'Ver detalles' }).click()
-    await expectVisible(card.locator('table'))
-    expect(await card.locator('table').innerText()).toContain('dos')
+    // Si la ruta no cabe en el resumen, la tarjeta ya muestra el detalle.
+    const details = card.getByRole('button', { name: /^(Ver|Ocultar) detalles$/ })
+    if ((await details.getAttribute('aria-expanded')) === 'false') await details.click()
+    const table = card.getByRole('table')
+    await expectVisible(table)
+    expect(await table.innerText()).toContain('dos')
     await shot(a, 'permiso')
-    await card.getByRole('button', { name: 'Rechazar con indicaciones' }).click()
-    await card.getByLabel('Indicaciones para el agente').fill('Mejor deja el archivo como está y crea notas.txt')
+    await card.getByRole('textbox', { name: '¿Qué hacer distinto?', exact: true }).fill('Mejor deja el archivo como está y crea notas.txt')
     await shot(a, 'permiso-indicaciones')
-    await card.getByRole('button', { name: 'Rechazar y enviar indicaciones' }).click()
+    await card.getByRole('button', { name: 'No', exact: true }).click()
     const req = await cw.waitForRequest((r) => r.method === 'POST' && r.path.startsWith('/permission/') && r.path.endsWith('/reply'))
     expect(req.body).toEqual({ reply: 'reject', message: 'Mejor deja el archivo como está y crea notas.txt' })
-    await expectCount(page.locator('[id^="perm-"]'), 0)
+    await expectCount(card, 0)
   })
 })

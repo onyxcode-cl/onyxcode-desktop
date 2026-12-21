@@ -99,7 +99,7 @@ Después, la llamada a la acción (un botón real, la web, la dirección o el co
 
 ## Sonido
 
-Solo el audio que entregue la persona; sin música inventada, descargada ni voces generadas. Si la persona dio una pista, la música es el reloj: el desenlace y la marca caen en sus golpes fuertes; entra en el compás más fuerte de la pista, no en una intro callada, y termina en un final de compás con un fundido corto bajo el cierre. Si sabes el BPM (la persona lo dice), cuadros por pulso = fps × 60 / BPM; calcula cada pulso desde su índice y redondea, nunca sumes un pulso redondeado una y otra vez. Corta en el pulso, cambia la composición en el compás. Sin audio entregado, el video va mudo y los títulos grandes y el propio texto del producto cargan las palabras.
+Da prioridad al audio de la persona. Para locución local usa `narracion` en `video_render`. En una promo hablada añade música solo si la piden. Consulta `references/sonido.md`. Si la persona dio una pista, la música es el reloj: el desenlace y la marca caen en sus golpes fuertes; entra en el compás más fuerte de la pista, no en una intro callada, y termina en un final de compás con un fundido corto bajo el cierre. Si sabes el BPM (la persona lo dice), cuadros por pulso = fps × 60 / BPM; calcula cada pulso desde su índice y redondea, nunca sumes un pulso redondeado una y otra vez. Corta en el pulso, cambia la composición en el compás. Cuando pidan silencio, deja que los títulos y el texto del producto lleven el mensaje.
 
 ## Señales de video genérico (no hagas esto)
 

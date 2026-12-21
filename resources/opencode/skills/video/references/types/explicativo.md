@@ -46,7 +46,7 @@ Elige primero la forma y después la imagen, para que frases parecidas tengan im
 
 ## Palabras
 
-- **Con voz** (solo si la persona entregó una grabación; nunca voces generadas): la voz es el reloj. Cada parte aparece cuando la voz la nombra, a lo largo de la segunda mitad de la escena. Una escena lleva unas 19 palabras habladas (≈9 s, a ~2,2 palabras por segundo); como mucho dos escenas llegan a 26 palabras (12 s). Si la voz es más larga que lo visual, lo visual se rellena con deriva vacía: recorta el guion, nunca estires el movimiento. La pantalla nunca repite palabra por palabra lo que dice la voz.
+- **Con voz**, sigue la grabación de la persona o los tiempos de `narracion` en `video_render` si piden locución local. Cada parte aparece cuando la voz la nombra, a lo largo de la segunda mitad de la escena. Una escena lleva unas 19 palabras habladas (≈9 s, a ~2,2 palabras por segundo); como mucho dos escenas llegan a 26 palabras (12 s). Si la voz es más larga que lo visual, lo visual se rellena con deriva vacía: recorta el guion, nunca estires el movimiento. La pantalla nunca repite palabra por palabra lo que dice la voz.
 - **Sin voz** (lo normal): llevan la explicación líneas grandes de hasta unas 10 palabras, cada una sostenida **0,5 s + 0,3 s por palabra**; la última, al menos 2 s.
 - Todo en pantalla en el primer cuarto de la escena y luego congelado se lee como presentación de diapositivas. Revela cada pieza cuando corresponde.
 - Las etiquetas van sobre la parte que nombran, con una línea guía si hace falta, y aparecen junto con ella. Sin leyendas, sin diapositivas de viñetas.

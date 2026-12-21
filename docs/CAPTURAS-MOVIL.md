@@ -17,7 +17,7 @@
   tabla y tarjetas de herramientas; un proyecto de Code con un permiso pendiente). `bloqueo` y `vinculacion` usan la capa ligera
   de `pwa/src/ui.ts` con un cliente de mentira. Se sirve en un puerto libre de 127.0.0.1 y se abre en el Chromium headless que
   Playwright ya tiene en `~/Library/Caches/ms-playwright` (no descarga nada). Transiciones desactivadas y
-  `Emulation.setFocusEmulationEnabled` activo. No toca la app instalada, su `userData` ni el motor OpenCode.
+  `Emulation.setFocusEmulationEnabled` activo. No toca la app instalada, su `userData` ni Lazunox Motor.
 - Seguridad: tope de 240 s en total; al terminar (o con Ctrl+C) cierra el navegador y mata solo los pids hijos de este proceso.
 - Para cambiar datos o añadir un escenario: `scripts/shot-mobile/fixtures.ts` (datos) y `drive()` en `scripts/shot-mobile.mjs`
   (cómo se llega a la pantalla, tocando los controles reales).

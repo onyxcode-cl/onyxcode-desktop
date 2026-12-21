@@ -242,39 +242,6 @@ export function PresentSlidesButton({ html, title, className = '', compact, cont
   )
 }
 
-/** Guarda la misma fuente autónoma y acreditada que usan las vistas y las exportaciones. */
-export function DownloadHtmlButton({ html, title, className = '', compact, context }: Props): React.JSX.Element | null {
-  const t = useT()
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const extras = getExtras()
-  if (!extras) return null
-  const save = async (): Promise<void> => {
-    setBusy(true)
-    setError(null)
-    try {
-      await extras.downloadHtml({ html, title: title ?? guessTitle(html), context: context ?? currentArtifactContext() })
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setBusy(false)
-    }
-  }
-  return (
-    <button
-      type="button"
-      onClick={() => void save()}
-      disabled={busy}
-      title={error ?? t('chat.doc.saveHtml')}
-      aria-label={t('chat.doc.saveHtml')}
-      className={`no-drag inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition disabled:opacity-50 ${error ? 'border-danger/40 text-danger' : 'border-border bg-elevated text-muted hover:bg-hover hover:text-fg'} ${className}`}
-    >
-      {busy ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}
-      {!compact && t(error ? 'chat.doc.card.downloadFailed' : 'chat.doc.saveHtml')}
-    </button>
-  )
-}
-
 /**
  * Un solo «Descargar» con menú (HTML, PDF y, si es presentación, PowerPoint 4K). Antes había un ícono
  * por formato, iguales entre sí y sin texto: no se sabía cuál era cuál.

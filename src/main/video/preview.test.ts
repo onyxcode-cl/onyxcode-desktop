@@ -51,3 +51,29 @@ describe('videoPreview', () => {
     expect(await videoPreview(mp4(), realpathSync, '/inexistente/ffmpeg')).toEqual({ duration: 15 })
   })
 })
+
+it('los avisos de main sobreviven a volver a configurar el registro y solo se borran con una revisión limpia', async () => {
+  const { configureVideoReviews, saveVideoWarnings } = await import('./review-store')
+  const file = mp4()
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'lzx-video-reviews-')))
+  dirs.push(dir)
+  configureVideoReviews(dir)
+  await saveVideoWarnings(file, ['Texto fuera de su caja'])
+  configureVideoReviews(dir)
+  expect(await videoPreview(file, realpathSync)).toEqual({ duration: 15, warnings: ['Texto fuera de su caja'] })
+  await saveVideoWarnings(file, [])
+  expect(await videoPreview(file, realpathSync)).toEqual({ duration: 15 })
+})
+
+describe('posterTime', () => {
+  it('elige el candidato con más contenido y, sin muestras completas o sin contenido, el 40 %', async () => {
+    const { posterTime, POSTER_FRACTIONS } = await import('./preview')
+    const frames = new Uint8Array(POSTER_FRACTIONS.length * 4096).fill(30)
+    expect(posterTime(frames, 20)).toBe(8)
+    expect(posterTime(frames.subarray(0, 4096), 20)).toBe(8)
+    // Rótulo en el segundo candidato (35 % de 20 s) y otro más débil en el quinto.
+    for (let x = 4; x < 60; x += 3) frames[1 * 4096 + 30 * 64 + x] = 220
+    for (let x = 4; x < 20; x += 3) frames[4 * 4096 + 30 * 64 + x] = 220
+    expect(posterTime(frames, 20)).toBe(7)
+  })
+})

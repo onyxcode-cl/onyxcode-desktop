@@ -6,7 +6,7 @@ const m = vi.hoisted(() => ({ state: {} as Record<string, unknown>, full: false,
 vi.mock('./store', () => ({ useTasks: (sel: (s: unknown) => unknown) => sel(m.state) }))
 vi.mock('./ScopePicker', () => ({ useScope: () => ({ full: m.full, canFull: false }) }))
 vi.mock('./unified', () => ({ useUnifiedApps: () => false, isChatFolderForDisplay: () => false }))
-vi.mock('./bridge', () => ({ cw: vi.fn() }))
+vi.mock('../bridge', () => ({ cw: vi.fn() }))
 vi.mock('./actions', () => ({ setDeleteGrantAllowed: m.allow, applyAccessChange: vi.fn(), linkFolder: vi.fn(), unlinkFolder: vi.fn() }))
 vi.mock('../../../lib/api', () => ({ call: async () => ({ name: '', access: 'aislado', vaultNames: [], secure: true, linked: [] }) }))
 import { TasksFichaDialog, TasksProjectCard, TasksProjectSeal } from './TasksProjectCard'

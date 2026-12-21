@@ -29,10 +29,13 @@
  * hay que conceder Accesibilidad y Grabación de pantalla. Los `opencode serve` (y su bash) NO
  * forman parte de esa cadena: se lanzan con `lazunox-disclaim`.
  */
-import { APP_ID } from '@shared/brand'
+import { APP_ID, DISPLAY_NAME } from '@shared/brand'
+import { homedir } from 'node:os'
 import { t } from '@shared/i18n'
 import { app, desktopCapturer, globalShortcut, powerMonitor, shell, systemPreferences } from 'electron'
 import { requestMacPermissions } from './request-perms'
+import { macStatus } from './mac-status'
+import { repairMacPermissions, type RepairScope } from './repair-perms'
 import { execFile, spawn, type ChildProcessByStdio } from 'node:child_process'
 
 /** Directorio de trabajo al cargar el módulo (las pruebas simulan `process.cwd()` después; el helper real del repo vive bajo el de verdad). */
@@ -48,7 +51,7 @@ import { dirname, join } from 'node:path'
 import { isUnifiedAppsEnabled } from '@shared/unified-bridge'
 import { unpacked } from '../util/asar'
 import { runHelper } from '../util/exec'
-import { isAdhocSigned } from './adhoc'
+import { bundleOf, isAdhocSigned } from './adhoc'
 import { recordProblem } from '../diagnostics/problem-log'
 import { classifyAppLocation, permsStallDetail } from '@shared/mac-permissions'
 import {
@@ -60,6 +63,7 @@ import {
   type ComputerActionEvent,
   type ComputerKillState,
   type ComputerStatus,
+  type MacRepairResult,
   type ComputerWinConsentAction,
   type ComputerWinConsentResult,
   type ComputerWinStatus,
@@ -199,6 +203,21 @@ function locationField(): { location?: 'translocated' | 'volume' } {
   return loc ? { location: loc } : {}
 }
 
+/** La firma es solo una pista. Si codesign tarda, la próxima consulta aprovechará su resultado en caché. */
+async function signatureHint(): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      isAdhocSigned().catch(() => false),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), 400)
+      })
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 /** Cuántas apps de una misma tarjeta se intentan resolver con icono. */
 const MAX_ICON_APPS_PER_CARD = 8
 
@@ -222,6 +241,8 @@ export class ComputerService extends EventEmitter<ServiceEvents> {
    * la protección de contenido no bastara para excluirlo de `screencapture`.
    */
   captureGuard: (() => Promise<void>) | null = null
+  /** Marca efímera y sin entrada. La sesión debe seguir vigente al mostrarla y mientras dure. */
+  showPoint: ((point: { x: number; y: number }, valid: () => boolean) => Promise<boolean>) | null = null
   /** MCP en utilityProcess (se arranca con el primer servidor de acceso total). */
   private readonly mcpHost = new ComputerMcpHost(
     () => this.mcpScriptPath(),
@@ -373,7 +394,9 @@ export class ComputerService extends EventEmitter<ServiceEvents> {
     // En las pruebas (src/test/setup.ts fija la variable) NUNCA se resuelve el helper real compilado dentro del repo: las pruebas que aprueban
     // una tarjeta lo ejecutarían de verdad (`activate <app>`) y traerían apps reales al frente en el equipo de quien las corre.
     const noRepoHelper = process.env.COMPUTER_TEST_NO_REPO_HELPER === '1'
-    return candidates.find((p) => existsSync(p) && !(noRepoHelper && p.startsWith(REPO_CWD))) ?? null
+    // En la app instalada solo corresponde el ayudante de este paquete. El cwd puede pertenecer a otra copia.
+    const paths = app.isPackaged ? (process.resourcesPath ? candidates.slice(0, 1) : []) : candidates
+    return paths.find((p) => existsSync(p) && !(noRepoHelper && p.startsWith(REPO_CWD))) ?? null
   }
 
   /** Ruta de `computer-mcp.js` (junto a out/main/index.js). */
@@ -1241,35 +1264,21 @@ export class ComputerService extends EventEmitter<ServiceEvents> {
     }
   }
 
-  async status(): Promise<ComputerStatus> {
+  async status({ includeScreens = true }: { includeScreens?: boolean } = {}): Promise<ComputerStatus> {
     if (this.platform.ownConsent) return this.winStatus()
-    const bin = this.helperPath()
-    const base: ComputerStatus = {
-      helperOk: false,
-      accessibility: process.platform === 'darwin' ? systemPreferences.isTrustedAccessibilityClient(false) : false,
-      screenRecording: process.platform === 'darwin' ? systemPreferences.getMediaAccessStatus('screen') === 'granted' : false,
-      screens: [],
-      ...locationField()
-    }
-    // Solo en la app empaquetada de macOS (en desarrollo no hay firma de la app que importe).
-    const adhoc = app.isPackaged && process.platform === 'darwin' && (await isAdhocSigned())
-    if (adhoc) base.adhoc = true
-    if (!bin) return base
-    try {
-      const perms = JSON.parse(await runHelper(bin, ['permissions'])) as { accessibility: boolean; screenRecording: boolean }
-      const screens = JSON.parse(await runHelper(bin, ['screens'])) as Array<{ width: number; height: number; scale: number }>
-      return {
-        helperOk: true,
-        accessibility: !!perms.accessibility,
-        screenRecording: !!perms.screenRecording,
-        screens: screens.map((s) => ({ width: s.width, height: s.height, scale: s.scale })),
-        ...locationField(),
-        ...(adhoc ? { adhoc: true } : {})
-      }
-    } catch (err) {
-      console.error('[computer] helper:', err)
-      return base
-    }
+    if (process.platform !== 'darwin') return { helperOk: false, accessibility: false, screenRecording: false, screens: [] }
+    const [status, adhoc] = await Promise.all([
+      macStatus(
+        this.helperPath(),
+        () => ({
+          accessibility: systemPreferences.isTrustedAccessibilityClient(false),
+          screenRecording: systemPreferences.getMediaAccessStatus('screen') === 'granted'
+        }),
+        includeScreens
+      ),
+      app.isPackaged ? signatureHint() : false
+    ])
+    return { ...status, ...locationField(), ...(adhoc ? { adhoc: true } : {}) }
   }
 
   /**
@@ -1279,7 +1288,7 @@ export class ComputerService extends EventEmitter<ServiceEvents> {
   async reportPermsStall(): Promise<void> {
     if (this.platform.ownConsent || process.platform !== 'darwin') return
     try {
-      const st = await this.status()
+      const st = await this.status({ includeScreens: false })
       if (st.helperOk && st.accessibility && st.screenRecording) return
       recordProblem({
         source: 'process',
@@ -1295,7 +1304,7 @@ export class ComputerService extends EventEmitter<ServiceEvents> {
 
   /** Estado resumido para `TasksConnection.computerUse`. */
   async info(): Promise<ComputerUseInfo> {
-    const st = await this.status()
+    const st = await this.status({ includeScreens: false })
     const script = this.mcpScriptPath()
     let available = st.helperOk && !!script
     let reason: string | undefined
@@ -1309,43 +1318,72 @@ export class ComputerService extends EventEmitter<ServiceEvents> {
       else if (!w?.consent) reason = t('merr.computer.noConsentWin')
       available = available && w?.elevated !== true && w?.interactive !== false
     } else if (process.platform !== 'darwin') reason = t('merr.computer.macOnly')
-    else if (!st.helperOk) reason = t('merr.computer.noHelper')
+    else if (!st.helperOk) reason = this.helperPath() ? t('settings.doctor.item.controlHelper.fail') : t('merr.computer.noHelper')
     else if (!script) reason = t('merr.computer.noMcp')
+    else if ((!st.accessibility && st.macClient?.accessibility) || (!st.screenRecording && st.macClient?.screenRecording))
+      reason = t('tasksComputer.perms.unverified')
     else if (!st.accessibility && !st.screenRecording) reason = t('merr.computer.noBoth')
     else if (!st.accessibility) reason = t('merr.computer.noAccessibility')
     else if (!st.screenRecording) reason = t('merr.computer.noScreen')
     return { available, accessibility: st.accessibility, screenRecording: st.screenRecording, reason }
   }
 
-  /** Lanza los prompts del sistema y abre el panel de Ajustes del primer permiso que falte. */
+  private macPermissionRequest: Promise<void> | null = null
+  private repairingPermissions = false
+  private promptedAccessibility = false
+
+  async repairPermissions(active: () => boolean, confirm: (scope: RepairScope) => Promise<boolean>): Promise<MacRepairResult> {
+    if (this.platform.ownConsent || process.platform !== 'darwin' || !app.isPackaged) return 'unavailable'
+    const bundle = bundleOf(process.execPath)
+    const name = DISPLAY_NAME + '.app'
+    if (bundle !== join('/Applications', name) && bundle !== join(homedir(), 'Applications', name)) return 'unavailable'
+    if (this.repairingPermissions || this.macPermissionRequest) return 'busy'
+    this.repairingPermissions = true
+    try {
+      return await repairMacPermissions({
+        status: () => this.status({ includeScreens: false }),
+        screenDecision: () => systemPreferences.getMediaAccessStatus('screen'),
+        active,
+        confirm,
+        run: runHelper
+      })
+    } finally {
+      this.repairingPermissions = false
+    }
+  }
+
+  /** Comparte la petición en curso si dos ventanas intentan pedir el mismo permiso a la vez. */
   async requestPermissions(): Promise<void> {
     if (this.platform.ownConsent) {
       // Windows: no hay prompts del sistema; se rearma la tarjeta de consentimiento de la app (la UI la muestra).
       this.consent.show()
       return
     }
-    if (process.platform !== 'darwin') return
-    // La petición la hace la app principal (no el ayudante hijo): así «Lazunox» aparece sola en las listas de Ajustes.
-    await requestMacPermissions({
-      askAccessibility: () => systemPreferences.isTrustedAccessibilityClient(true),
-      screenGranted: () => systemPreferences.getMediaAccessStatus('screen') === 'granted',
-      triggerScreen: async () => {
-        // macOS 15+ solo añade la app a Grabación de pantalla cuando se INTENTA una captura: se prueban, en orden, la petición
-        // desde la app principal, la del ayudante (que atribuye a la app responsable) y una captura real mínima con ScreenCaptureKit.
-        // Mientras el permiso falte, la captura falla y no se guarda nada; si se concediera al instante, el archivo se borra enseguida.
-        await desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 256, height: 256 } }).catch(() => undefined)
-        const bin = this.helperPath()
-        if (!bin || systemPreferences.getMediaAccessStatus('screen') === 'granted') return
-        await runHelper(bin, ['request-permissions'], 15_000).catch(() => undefined)
-        if (systemPreferences.getMediaAccessStatus('screen') === 'granted') return
-        const shot = join(app.getPath('temp'), `lzx-perm-${process.pid}.png`)
-        await runHelper(bin, ['screenshot-sck', shot], 15_000).catch(() => undefined)
-        rmSync(shot, { force: true })
+    if (process.platform !== 'darwin' || this.repairingPermissions) return
+    if (this.macPermissionRequest) return this.macPermissionRequest
+    this.macPermissionRequest = requestMacPermissions({
+      status: () => this.status({ includeScreens: false }),
+      mainGranted: (permission) =>
+        permission === 'accessibility'
+          ? systemPreferences.isTrustedAccessibilityClient(false)
+          : systemPreferences.getMediaAccessStatus('screen') === 'granted',
+      prompt: async (permission) => {
+        if (permission === 'accessibility') {
+          // El aviso AX es asíncrono. En el siguiente clic explícito, si aún falta, se puede ir al panel.
+          if (this.promptedAccessibility) return
+          systemPreferences.isTrustedAccessibilityClient(true)
+          this.promptedAccessibility = true
+          return 'pending' as const
+        }
+        // Enumerar las pantallas desde la app principal, sin miniaturas ni capturas en disco.
+        await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } })
+        return
       },
-      openPane: async (pane) => {
-        await shell.openExternal(pane === 'accessibility' ? PANE_ACCESSIBILITY : PANE_SCREEN)
-      }
+      openPane: (permission) => shell.openExternal(permission === 'accessibility' ? PANE_ACCESSIBILITY : PANE_SCREEN)
+    }).finally(() => {
+      this.macPermissionRequest = null
     })
+    return this.macPermissionRequest
   }
 
   /**
@@ -1615,8 +1653,7 @@ export class ComputerService extends EventEmitter<ServiceEvents> {
           return
         }
         if (req.method === 'POST' && req.url === `${path}/teach-step`) {
-          // Teach mode (Lote C): `{session, text, title?, step?, total?, x?, y?}` → ESPERA la
-          // respuesta del usuario ("Siguiente"/"Salir de la guía"), sin límite de tiempo.
+          // La guía interactiva espera a la persona. pointOnly solo espera confirmación de la ventana.
           let body = ''
           req.setEncoding('utf8')
           req.on('data', (c: string) => {
@@ -1641,6 +1678,34 @@ export class ComputerService extends EventEmitter<ServiceEvents> {
               return
             }
             const sess = typeof o.session === 'string' ? o.session : ''
+            if (o.pointOnly === true) {
+              const bundle = typeof o.bundleId === 'string' ? o.bundleId : ''
+              const owner = this.sessionOwner.get(sess)
+              const valid = (): boolean =>
+                !!owner && this.sessionOwner.get(sess) === owner && !this.stopped && !!this.effectiveTier(sess, bundle, '', true)
+              const finish = (shown: boolean): void => {
+                const ok = shown && valid()
+                res.statusCode = ok ? 200 : 409
+                res.setHeader('content-type', 'application/json')
+                res.setHeader('cache-control', 'no-store')
+                res.end(JSON.stringify({ action: ok ? 'point' : 'exit' }))
+              }
+              if (
+                !this.showPoint ||
+                !SESSION_RE.test(sess) ||
+                !bundle ||
+                !valid() ||
+                typeof o.x !== 'number' ||
+                typeof o.y !== 'number' ||
+                !Number.isFinite(o.x) ||
+                !Number.isFinite(o.y)
+              ) {
+                finish(false)
+                return
+              }
+              void this.showPoint({ x: o.x, y: o.y }, valid).then(finish, () => finish(false))
+              return
+            }
             const step: Omit<TeachStep, 'id'> = { text, sessionId: SESSION_RE.test(sess) ? sess : undefined }
             if (typeof o.title === 'string') step.title = o.title.slice(0, 200)
             if (typeof o.step === 'number') step.step = o.step

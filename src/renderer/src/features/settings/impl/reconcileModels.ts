@@ -1,3 +1,4 @@
+import { providerLabel } from '../../../lib/provider-label'
 import { reconcileChoices, type ModelChoices, type ProviderLike } from '@shared/ai-availability'
 import { t } from '@shared/i18n'
 import type { OpencodeClient } from '../../../lib/opencode'
@@ -56,7 +57,7 @@ export async function reconcileAfterProviderChange(client: OpencodeClient, previ
     await applyChoices(out.choices)
     const target = out.switchedTo
     if (!target) return null
-    const name = providers.find((p) => p.id === target.providerID)?.name ?? target.providerID
+    const name = providerLabel(target.providerID, providers.find((p) => p.id === target.providerID)?.name)
     return { text: t('models.switched.now', { name }), undo: () => applyChoices(out.previous) }
   } catch {
     return null

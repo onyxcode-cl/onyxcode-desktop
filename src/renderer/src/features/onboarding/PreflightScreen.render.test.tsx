@@ -133,28 +133,67 @@ describe('avisos no esenciales', () => {
       c('perms', { ok: false, reason: 'both' }),
       c('location', { ok: false, reason: 'translocated' })
     ])
-  it('salen como «Pendiente» con su acción y se puede dejar para «Más tarde»', () => {
+  it('una copia translocada no pide permisos y permite «Más tarde»', () => {
     const html = render(optional())
     expect(html).toMatch(/data-testid="preflight-row-perms" data-state="pending"/)
     expect(html).toMatch(/data-testid="preflight-row-location" data-state="pending"/)
-    expect(html).toContain('Dar permisos')
+    expect(html).not.toContain('Dar permisos')
     expect(html).toContain('Más tarde')
     expect(html).not.toContain('Instalar lo marcado')
     expect(html).not.toContain('No se puede omitir')
   })
   it('reutiliza el aviso de app translocada y el de reinicio por Grabación de pantalla', () => {
     expect(render(optional())).toContain('App Translocation')
-    const r = report([c('engine'), c('craft'), c('perms', { ok: false, reason: 'restart' })])
+    const r = report([c('engine'), c('craft'), c('perms', { ok: false, reason: 'screen' })])
     const html = render(r)
-    expect(html).toContain('Falta un reinicio para Grabación de pantalla')
-    expect(html).not.toContain('Dar permisos')
+    expect(html).toContain('¿Ya activaste Grabación de pantalla?')
+    expect(html).toContain('Dar permisos')
     // Con Accesibilidad dada y Pantalla pendiente, la fila sigue ofreciendo abrir el panel de Grabación de pantalla (y el reinicio).
     expect(html).toContain('Mostrar Lazunox')
-    expect(html).toContain('Arrastra Lazunox a la lista')
+    expect(html).toContain('Si Lazunox no aparece en la lista')
     expect(html).toContain('Reiniciar')
   })
+  it('distingue una firma nueva, una discrepancia del ayudante y un estado sin confirmar', () => {
+    const view = (reason: string) => render(report([c('engine'), c('perms', { ok: false, reason })]))
+    const both = view('both-adhoc')
+    expect(both).toContain('firma local')
+    expect(both).not.toContain('Mostrar Lazunox')
+    expect(both).not.toContain('ya está copiada')
+    expect(view('screen-helper')).toContain('ayudante')
+    expect(view('accessibility-helper')).not.toContain('Mostrar Lazunox')
+    expect(view('unknown')).not.toContain('Dar permisos')
+    expect(view('unknown')).toContain('Revisar de nuevo')
+  })
+  it('solo pide permisos realmente pendientes y distingue la discrepancia mixta', () => {
+    const view = (canRequestPermission: boolean) =>
+      render(report([c('engine'), c('perms', { ok: false, reason: 'both-helper', canRequestPermission })]))
+    expect(view(true)).toContain('Dar permisos')
+    expect(view(false)).not.toContain('Dar permisos')
+    expect(view(false)).not.toContain('Falta tu clic')
+    const screen = render(report([c('engine'), c('perms', { ok: false, reason: 'screen-helper' })]))
+    expect(screen).not.toContain('Dar permisos')
+    expect(screen).not.toContain('Mostrar Lazunox')
+    expect(screen).not.toContain('¿Ya activaste Grabación de pantalla?')
+  })
+  it.each(['volume', 'translocated'])('no guía al usuario a autorizar la copia temporal (%s)', (reason) => {
+    const html = render(
+      report([
+        c('engine'),
+        c('location', { ok: false, reason }),
+        c('perms', { ok: false, reason: 'screen' }),
+        c('files', { ok: false, reason: 'denied' })
+      ]),
+      { stage: 'perms' }
+    )
+    expect(html).toContain('Aplicaciones')
+    expect(html).not.toMatch(/Dar permisos|Mostrar Lazunox|Falta tu clic|Los permisos no se activan|Reiniciar Lazunox/)
+    expect(html).toContain('Más tarde')
+  })
   it('permisos que no se activan tras esperar: ayuda de reparación', () => {
-    expect(render(optional(), { permsStalled: true })).toContain('Los permisos no se activan')
+    const r = report([c('engine'), c('perms', { ok: false, reason: 'both' }), c('location', { ok: false, reason: 'elsewhere' })])
+    const html = render(r, { permsStalled: true })
+    expect(html).toContain('Dar permisos')
+    expect(html).toContain('Los permisos no se activan')
   })
   it('con lo esencial pendiente (motor) Y avisos, «Más tarde» NO aparece', () => {
     const r = report([c('engine', { ok: false, reason: 'not-found' }), c('craft'), c('perms', { ok: false, reason: 'both' })])
@@ -287,10 +326,10 @@ describe('texto de arriba según el modo (C1)', () => {
 })
 
 describe('V30: guía existente para WSL y continuación en segundo plano', () => {
-  it('sin WSL ofrece las instrucciones actuales, sin instalar como administrador', () => {
+  it('sin WSL explica el instalador con UAC y mantiene la app sin elevar', () => {
     const html = render(report([c('sandbox', { ok: false, installable: false, reason: 'needsWsl' })]), { automatic: true })
-    expect(html).toContain('terminal de administrador')
-    expect(html).toContain('reinicia')
+    expect(html).toContain('pide permiso de administrador solo para ese instalador')
+    expect(html).toContain('La app sigue funcionando sin elevar')
     expect(html).not.toContain('Instalar lo marcado')
   })
   it('en permisos permite continuar aunque las herramientas sigan instalándose', () => {

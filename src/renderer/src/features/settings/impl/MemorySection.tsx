@@ -12,7 +12,7 @@ import { useT } from '../../../lib/i18n'
 import { useSettings } from '../../../stores/settings'
 import { MAX_ENTRIES, MAX_ENTRY_CHARS } from '@shared/memory-format'
 import type { LearnedMemoryBundle, LearnedMemoryEntry, LearnedMemoryScope, LearnedMemoryType } from '@shared/ipc-tasks'
-import { cw, hasTasksBridge } from '../../tasks/impl/bridge'
+import { cw, hasTasksBridge } from '../../tasks/bridge'
 import { useCode } from '../../code/impl/store'
 import { Card, ErrorText, Row, SectionHeader, Select, SubTitle, Toggle } from './ui'
 

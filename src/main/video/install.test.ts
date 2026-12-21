@@ -2,6 +2,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { posixOnly } from '../../test/platform'
 import { asegurarPiezasVideo, cleanupVideo, installVideo, removeVideo, validateVideoLock, videoPaths, videoStatus } from './install'
 import { videoFixture } from './fixtures/install'
 
@@ -23,7 +24,9 @@ describe('instalación video sin red', () => {
     expect(videoStatus(d).ready).toBe(true)
     expect(asegurarPiezasVideo(d).state).toBe('ready')
     const p = videoPaths(d)!
-    expect(statSync(p.chrome).mode & 0o111).toBeTruthy()
+    const chrome = statSync(p.chrome)
+    expect(chrome.isFile()).toBe(true)
+    if (posixOnly) expect(chrome.mode & 0o111).not.toBe(0)
     expect(readFileSync(join(p.ffmpeg, '../LICENSE.GPL-3.0.txt'), 'utf8')).toContain('GNU GENERAL PUBLIC LICENSE')
     expect(readFileSync(join(p.ffmpeg, '../BUILD-CONFIG.txt'), 'utf8')).toContain('--enable-libx264')
     const npm = vi.mocked(d.run!).mock.calls.find(([, args]) => args.includes('ci'))!

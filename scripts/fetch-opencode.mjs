@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Descarga el binario OFICIAL de OpenCode fijado en resources/opencode-bin/pin.json y lo deja en
+// Descarga el binario OFICIAL de Lazunox Motor fijado en resources/opencode-bin/pin.json y lo deja en
 // resources/opencode-bin/bin/opencode (macOS) u opencode.exe (Windows); lo empaqueta electron-builder
 // vía extraResources. Sin dependencias: `https`/`http` de Node, `crypto` y el descompresor del sistema
 // (`ditto` en macOS, `tar.exe` de System32 en Windows).
@@ -16,6 +16,7 @@ import {
   createReadStream,
   createWriteStream,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -44,7 +45,7 @@ export function platformKey(platform = process.platform, arch = process.arch) {
   return `${platform}-${arch}`
 }
 
-/** Nombre del ejecutable de OpenCode en la plataforma. */
+/** Nombre del ejecutable de Lazunox Motor en la plataforma. */
 export function binaryName(platform = process.platform) {
   return platform === 'win32' ? 'opencode.exe' : 'opencode'
 }
@@ -66,7 +67,7 @@ export function assetFor(pin, key = platformKey()) {
   const asset = pin.assets?.[key]
   if (!validAsset(asset))
     throw new Error(
-      `No hay binario de OpenCode fijado para ${key} (disponibles: ${Object.keys(pin.assets ?? {}).join(', ') || 'ninguno'}).`
+      `No hay binario de Lazunox Motor fijado para ${key} (disponibles: ${Object.keys(pin.assets ?? {}).join(', ') || 'ninguno'}).`
     )
   return asset
 }
@@ -196,6 +197,24 @@ export async function fetchOpencode({
   const name = binaryName(platform)
   const target = join(binDir, name)
   const marker = join(binDir, PIN_MARKER)
+  // Una copia de revisión no puede descargar desde la etiqueta de una versión aún sin publicar.
+  // Comprueba también el ejecutable antes de invocarlo, aunque responda con la misma versión del SDK.
+  if (Object.hasOwn(pin, 'localCandidate')) {
+    const local = pin.localCandidate
+    if (
+      !ifMissing ||
+      local?.platform !== key ||
+      !lstatSync(marker, { throwIfNoEntry: false })?.isFile() ||
+      readFileSync(marker, 'utf8').trim() !== asset.sha256 ||
+      !lstatSync(target, { throwIfNoEntry: false })?.isFile() ||
+      (await sha256File(target)) !== local.binarySha256 ||
+      (await versionOf(target)) !== pin.version
+    ) {
+      throw new Error('Candidata local inválida. Vuelve a preparar la copia sin descargar el motor.')
+    }
+    log(`[fetch-opencode] candidata local verificada en ${key}: ${local.binarySha256}`)
+    return { status: 'present', path: target, version: pin.version }
+  }
   if (ifMissing && existsSync(target)) {
     try {
       const version = await versionOf(target)
@@ -205,7 +224,7 @@ export async function fetchOpencode({
       if (version === pin.version && !sameFile) {
         log(`[fetch-opencode] el binario existente es ${version} pero no es el archivo fijado en el pin: se vuelve a descargar`)
       } else if (version === pin.version) {
-        log(`[fetch-opencode] ya presente: OpenCode ${version} (${target})`)
+        log(`[fetch-opencode] ya presente: Lazunox Motor ${version} (${target})`)
         return { status: 'present', path: target, version }
       }
       log(`[fetch-opencode] hay un binario ${version ?? 'ilegible'} pero el pin es ${pin.version}: se vuelve a descargar`)
@@ -218,7 +237,7 @@ export async function fetchOpencode({
   const work = mkdtempSync(join(dirname(binDir), '.fetch-'))
   try {
     const zip = join(work, 'opencode.zip')
-    log(`[fetch-opencode] descargando OpenCode ${pin.version}…`)
+    log(`[fetch-opencode] descargando Lazunox Motor ${pin.version}…`)
     try {
       await downloadFile(asset.url, zip)
     } catch (err) {
@@ -238,7 +257,7 @@ export async function fetchOpencode({
     mkdirSync(binDir, { recursive: true })
     renameSync(bin, target)
     writeFileSync(marker, asset.sha256 + '\n')
-    log(`[fetch-opencode] OK: OpenCode ${version} → ${target}`)
+    log(`[fetch-opencode] OK: Lazunox Motor ${version} → ${target}`)
     return { status: 'fetched', path: target, version }
   } finally {
     rmSync(work, { recursive: true, force: true }) // borra el zip y cualquier resto

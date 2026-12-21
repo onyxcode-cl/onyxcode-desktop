@@ -20,22 +20,25 @@ import {
   Wand2
 } from 'lucide-react'
 import type { MsgKey } from '@shared/i18n'
+import type { ModelRef } from '@shared/types'
 import { useT } from '../../../lib/i18n'
-import { isRemoteSurface, isWindowsPlatform, platformCaps } from '../../../lib/platform'
+import { hintText, useEffectiveBindings } from '../../../keybindings/bindings'
+import { isRemoteSurface, platformCaps } from '../../../lib/platform'
 import { baseName, tildify } from '../../../lib/paths'
 import { ChipMenu, type ChipMenuOption } from '../../../components/ChipMenu'
 import { ModelPicker } from '../../../components/ModelPicker'
 import { EffortPicker } from '../../../components/EffortPicker'
 import { UsageMeter } from '../../../components/UsageMeter'
 import { useAiGate, type AiGate } from '../../../lib/ai-gate'
-import { useModeModel } from '../../settings/impl/extras'
+import { useModeModel } from '../../settings/preferences'
 import { CompareControls } from '../../compare'
 import { useCode } from './store'
 import { useRoleModels } from './PlanExecStrip'
 import { roleOfAgent } from '@shared/plan-exec-models'
+import { sameModel } from '@shared/model-change'
 import { nativeCode } from './client'
 import { sameDir } from './open-projects'
-import { pickAndOpenFolder } from './ProjectPicker'
+import { pickAndOpenFolder } from './new-code-session'
 import { useVisibleFsVersion } from './useVisibleFsVersion'
 import type { PermissionMode } from './types'
 
@@ -60,10 +63,17 @@ const PERMISSION_MODES: { id: PermissionMode; label: MsgKey; hint: MsgKey; short
 ]
 
 /** Modelo pedido (el elegido en Code o el predeterminado) resuelto contra las IA conectadas. */
-export function useCodeAiGate(): AiGate {
+export function useCodeAiGate(): AiGate & { wanted: ModelRef; roleModel?: ModelRef } {
   const model = useCode((s) => s.model)
   const modeModel = useModeModel('code')
-  return useAiGate(model ?? modeModel)
+  const agent = useCode((s) => s.agent)
+  const sessionID = useCode((s) => s.activeSessionID)
+  const conversation = model ?? modeModel
+  const configured = useRoleModels(sessionID)[roleOfAgent(agent)]
+  const roleModel = conversation.freeOnly ? undefined : configured
+  const wanted = roleModel ?? conversation
+  const gate = useAiGate(wanted, { conversation: roleModel ? conversation : undefined })
+  return { ...gate, wanted, roleModel }
 }
 
 /** Permisos cede el texto antes que Hacer/Planear y esfuerzo; `aria-label`/`title` conservan siempre «ajuste: valor». */
@@ -100,8 +110,14 @@ export function PermissionChip(): React.JSX.Element {
   )
 }
 
-/** Build / Plan del agente: chip con menú (qué hace cada uno) y el atajo ⇧Tab en el `title`. */
+// El título del botón y la ayuda del compositor deben mostrar la misma combinación, incluso si se desactiva.
+export function useAgentShortcut(): string {
+  const bindings = useEffectiveBindings()
+  return isRemoteSurface() ? '' : hintText(bindings['code.togglePlanBuild']).replace('⇥', 'Tab')
+}
+
 export function AgentChip({ agent, onChange }: { agent: 'build' | 'plan'; onChange: (a: 'build' | 'plan') => void }): React.JSX.Element {
+  const shortcut = useAgentShortcut()
   const t = useT()
   return (
     <ChipMenu
@@ -112,7 +128,7 @@ export function AgentChip({ agent, onChange }: { agent: 'build' | 'plan'; onChan
       tone={agent === 'plan' ? 'accent' : undefined}
       collapseClass="inline desk:@max-[36rem]:sr-only"
       chevronClass="block desk:@max-[36rem]:hidden"
-      chipShortcut={isWindowsPlatform() ? 'Shift+Tab' : '⇧Tab'}
+      chipShortcut={shortcut}
       testId="agent-chip"
       options={[
         { id: 'build', label: t('code.agent.build'), hint: t('code.agent.build.hint'), icon: <Hammer size={14} /> },
@@ -200,22 +216,20 @@ export function ProjectChip(): React.JSX.Element | null {
 
 /** Grupo derecho de la barra: modelo · esfuerzo · uso. */
 export function ModelControls(): React.JSX.Element {
-  const model = useCode((s) => s.model)
   const setModel = useCode((s) => s.setModel)
   const activeSessionID = useCode((s) => s.activeSessionID)
   const messages = useCode((s) => (activeSessionID ? s.messages[activeSessionID] : undefined))
   const modeModel = useModeModel('code')
   const gate = useCodeAiGate()
-  const effective = gate.effective ?? model ?? modeModel
+  const effective = gate.effective ?? gate.wanted
   const directory = useCode((s) => s.directory)
-  const variant = useCode((s) => s.variant)
+  const variant = useCode((s) => (sameModel(effective, s.model ?? modeModel) ? s.variant : null))
   const setVariant = useCode((s) => s.setVariant)
   // D2: con modelo propio para planear/ejecutar, el selector muestra y cambia el del paso actual (solo en esta conversación).
   const agent = useCode((s) => s.agent)
   const setRoleModel = useCode((s) => s.setRoleModel)
-  const roles = useRoleModels(activeSessionID)
   const role = roleOfAgent(agent)
-  const roleModel = roles[role]
+  const roleModel = gate.roleModel
   const t = useT()
 
   return (
@@ -236,7 +250,7 @@ export function ModelControls(): React.JSX.Element {
         className="no-drag desk:max-w-[15rem] desk:min-w-[4.5rem] desk:shrink [&_.absolute]:right-0 [&_.absolute]:left-auto [&_.absolute]:origin-bottom-right"
       >
         <ModelPicker
-          value={roleModel ?? effective}
+          value={effective}
           onChange={roleModel ? (m) => setRoleModel(role, m) : setModel}
           placement="top"
           effort={roleModel ? undefined : { variant, onChange: setVariant }}

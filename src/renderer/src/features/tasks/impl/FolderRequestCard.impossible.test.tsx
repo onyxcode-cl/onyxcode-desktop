@@ -6,7 +6,7 @@ import type { PermissionRequest } from '@opencode-ai/sdk/v2/client'
 import { mount as mountEl, type Mounted } from '../../../../../test/dom-render'
 
 const cwMock = vi.hoisted(() => vi.fn())
-vi.mock('./bridge', () => ({ cw: cwMock }))
+vi.mock('../bridge', () => ({ cw: cwMock }))
 const mock = vi.hoisted(() => ({ state: {} as Record<string, unknown> }))
 // La tarjeta y sus dependencias (actions.ts) importan muchas acciones del store real; como no se
 // importa el store real (suscribe a useSessions al cargar), se sustituye por noops + un `useTasks`

@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process'
 import { open, realpath, stat } from 'node:fs/promises'
 import type { FileHandle } from 'node:fs/promises'
 import type { VideoFilePreview } from '@shared/ipc-extras'
+import { readVideoWarnings } from './review-store'
 import { MAX_BYTES, sniffDocKind } from '../viewer/doc-kind'
 
 async function durationOf(file: FileHandle, size: number): Promise<number | null> {
@@ -96,6 +97,101 @@ function contentFrame(file: FileHandle, size: number, ffmpeg: string, seconds: n
   })
 }
 
+/** Instantes candidatos de la miniatura (fracción de la duración), lejos de la entrada y del cierre. */
+export const POSTER_FRACTIONS: readonly number[] = [0.25, 0.35, 0.45, 0.55, 0.65, 0.75]
+const SAMPLE = 64 * 64
+
+/** Energía de bordes de una miniatura gris de 64×64 (misma medida que `emptyBands` del inspector): ~0 en un fondo liso. */
+export function edgeEnergy(gray: Uint8Array, base = 0): number {
+  let energy = 0
+  for (let y = 1; y < 64; y++)
+    for (let x = 1; x < 64; x++) {
+      const p = base + y * 64 + x
+      energy += Math.max(0, Math.abs(gray[p]! - gray[p - 1]!) + Math.abs(gray[p]! - gray[p - 64]!) - 6)
+    }
+  return energy
+}
+
+/**
+ * Elige el instante de la miniatura entre los candidatos: el de más contenido (a igualdad, el primero).
+ * Con muestras incompletas o sin contenido, conserva el 40 % de siempre.
+ */
+export function posterTime(gray: Uint8Array, duration: number): number {
+  const fallback = duration * 0.4
+  if (gray.length !== POSTER_FRACTIONS.length * SAMPLE) return fallback
+  let best = -1,
+    bestEnergy = 0
+  POSTER_FRACTIONS.forEach((_, i) => {
+    const energy = edgeEnergy(gray, i * SAMPLE)
+    if (energy > bestEnergy) {
+      best = i
+      bestEnergy = energy
+    }
+  })
+  return best < 0 ? fallback : duration * POSTER_FRACTIONS[best]!
+}
+
+/** Una pasada por el MP4 (solo pipe) que devuelve las miniaturas grises de los candidatos. */
+function candidateFrames(file: FileHandle, size: number, ffmpeg: string, duration: number): Promise<Uint8Array> {
+  return new Promise((resolve) => {
+    const select = POSTER_FRACTIONS.map((f) => `gte(t\\,${(duration * f).toFixed(3)})*lt(prev_pts*TB\\,${(duration * f).toFixed(3)})`).join(
+      '+'
+    )
+    const child = spawn(
+      ffmpeg,
+      [
+        '-v',
+        'error',
+        '-nostdin',
+        '-protocol_whitelist',
+        'pipe',
+        '-threads',
+        '1',
+        '-f',
+        'mov',
+        '-i',
+        'pipe:0',
+        '-an',
+        '-vf',
+        `select=${select},scale=64:64,format=gray`,
+        '-fps_mode',
+        'passthrough',
+        '-frames:v',
+        String(POSTER_FRACTIONS.length),
+        '-threads',
+        '1',
+        '-f',
+        'rawvideo',
+        'pipe:1'
+      ],
+      { env: {}, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] }
+    )
+    const input = file.createReadStream({ start: 0, end: size - 1, autoClose: false })
+    const chunks: Buffer[] = []
+    let bytes = 0
+    const limit = POSTER_FRACTIONS.length * SAMPLE
+    // Más corto que la extracción: si no llega a tiempo, la miniatura vuelve al 40 % de siempre.
+    const timer = setTimeout(() => child.kill('SIGKILL'), 5000)
+    const finish = (): void => {
+      clearTimeout(timer)
+      input.destroy()
+      resolve(new Uint8Array(Buffer.concat(chunks)))
+    }
+    child.stdout.on('data', (b: Buffer) => {
+      bytes += b.length
+      if (bytes > limit) child.kill('SIGKILL')
+      else chunks.push(b)
+    })
+    child.stdin.on('error', () => {
+      input.destroy()
+    })
+    input.on('error', () => child.kill('SIGKILL'))
+    child.once('error', finish)
+    child.once('close', finish)
+    input.pipe(child.stdin)
+  })
+}
+
 let active = 0
 /** Quien llama valida el ámbito ANTES y DESPUÉS de preparar la miniatura. */
 export async function videoPreview(
@@ -118,9 +214,23 @@ export async function videoPreview(
     if (sniffDocKind(real, head) !== 'mp4') return undefined
     const duration = await durationOf(file, info.size)
     if (duration === null) return undefined
-    const poster = ffmpeg ? await contentFrame(file, info.size, ffmpeg, duration * 0.4) : undefined
+    // Un cuadro con contenido: el 40 % fijo caía a veces en un fundido con solo el fondo (2 de 34 MP4 reales).
+    // Cerrar la lectura de un FileHandle lo cierra: los candidatos usan su propio descriptor, del mismo archivo validado.
+    let time = duration * 0.4
+    if (ffmpeg) {
+      const sampler = await open(real, 'r')
+      try {
+        const same = await sampler.stat()
+        if (same.dev === info.dev && same.ino === info.ino && same.size === info.size)
+          time = posterTime(await candidateFrames(sampler, info.size, ffmpeg, duration), duration)
+      } finally {
+        await sampler.close().catch(() => undefined)
+      }
+    }
+    const poster = ffmpeg ? await contentFrame(file, info.size, ffmpeg, time) : undefined
     if (assertPath(path) !== real) return undefined
-    return { duration, ...(poster ? { poster } : {}) }
+    const warnings = await readVideoWarnings(real)
+    return { duration, ...(poster ? { poster } : {}), ...(warnings.length ? { warnings } : {}) }
   } catch {
     return undefined
   } finally {

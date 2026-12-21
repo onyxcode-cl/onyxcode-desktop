@@ -23,9 +23,29 @@ Este documento es la rutina. Marco general: `docs/PLAN-MOTOR-PROPIO.md` (paso 5)
 1. Compilar en el servidor, tres plataformas, dos veces cada una: `build-targets-vps.sh` (`/opt/lzx-fork/targets.sh darwin-arm64 win32-x64 linux-x64`, dentro de un contenedor `oven/bun:1.3.14`).
 2. `scripts/fork-motor/armar-release.sh vX.Y.Z-lazunox.N <carpeta>`: exige que las dos compilaciones sean idénticas, firma ad-hoc el de macOS y calcula huellas.
 3. `node scripts/engine-probe/run.mjs <carpeta>/d/opencode` (todas las comprobaciones deben pasar) y `node scripts/check-opencode.mjs --bin <carpeta>/d/opencode`.
-4. `scripts/fork-motor/publicar-motor.sh vX.Y.Z-lazunox.N <carpeta>`: crea la release pública, verifica las huellas bajándola de nuevo y apunta `resources/opencode-bin/pin.json`. **Lo corre una persona** (crea algo público).
+4. Antes de subir, ejecutar `node scripts/fork-motor/verificar-motor.mjs vX.Y.Z-lazunox.N <carpeta>`. Trabaja sin red y comprueba la etiqueta, el pin de producción, el manifiesto, los cuatro archivos y `SHA256SUMS`. Tras la aprobación, **una persona** ejecuta `scripts/fork-motor/publicar-motor.sh vX.Y.Z-lazunox.N <carpeta>`. El script repite las comprobaciones, crea la release pública, descarga los archivos y coteja sus huellas con el `SHA256SUMS` local antes de actualizar `resources/opencode-bin/pin.json`.
 5. Actualizar `src/main/tasks/backends/wsl-real-pin.test.ts` (huella y tamaño de Linux), el staging de WSL (`npm run stage:wsl-bundle`; en el PC Windows copiar el `.tar.gz` a `C:\onyx\staging` y `C:\onyx\wt\resources\wsl-images` y borrar `C:\onyx\wt\resources\opencode-bin\bin`), subir la versión de la app y su `CHANGELOG.md`.
 6. Flujo normal de publicación de la app: `scripts/release.sh prepare|mac|win|draft|publish X.Y.Z` (`docs/RELEASE.md`), probando ANTES de publicar.
+
+### Ensayar la integración antes de publicar
+
+Después del paso 3, prepara una copia desechable de la app por plataforma, sin `.git` y con las dependencias de ese sistema. Usa carpetas propias para `resources`, `node_modules`, `out` y `dist`. Conserva al compilar la huella SHA-256 de `release.json` y compárala en destino, especialmente si trasladas el motor a otro equipo.
+
+Desde la raíz de la copia en **macOS arm64** ejecuta los dos comandos en orden.
+
+```sh
+node scripts/fork-motor/preparar-candidata.mjs --project . --from /ruta/motor --sha256 HUELLA_DEL_MANIFIESTO
+npm run package:mac:local
+```
+
+En **Windows x64** incluye la imagen base de WSL fijada en la app. El motor Linux se toma del mismo directorio que el de Windows.
+
+```powershell
+node scripts/fork-motor/preparar-candidata.mjs --project . --from C:\motor --sha256 HUELLA_DEL_MANIFIESTO --rootfs C:\staging\lazunox-rootfs-2026.11.12-x64.tar.gz
+npm run package:win -- --publish never
+```
+
+Sustituye las rutas y la huella. Si falla la preparación, detente y crea otra copia. El script verifica el manifiesto, los archivos que necesita para la plataforma y la versión del ejecutable sin descargar el motor. El empaquetado puede requerir otras dependencias. El pin de la copia lleva `localCandidate` y `verify:release` lo rechaza. Descarta la copia después de probar y vuelve al árbol de desarrollo para el flujo normal.
 
 ## 3 bis. Banco de tareas del motor (`scripts/engine-bench/`, plan maestro 1A)
 
@@ -35,7 +55,8 @@ Mide «el motor mejoró» antes/después con el modelo gratuito: 23 tareas peque
   `docker run --rm --cpus=4 --memory=8g -e BENCH_EN_CONTENEDOR=1 -v /opt/lzx-b1app:/app -v <binario>:/motor:ro -v <salida>:/out -v /opt/lzx-fork/src/node_modules/typescript:/ts:ro -w /app node:22-bookworm node scripts/engine-bench/run.mjs --motor /motor --repeticiones 3 --typescript /ts --salida /out`
 - Cada corrida: carpeta temporal con `git init` y un commit; el motor con `HOME` y `XDG_*` temporales, permisos acotados (`external_directory`, `webfetch`, `websearch` y `question` denegados) y `run --format json --permisos ninguno --max-steps 60 --presupuesto-tokens 400000`, con el pedido por stdin y tope de 15 min. T09 encadena 8 pedidos en la misma sesión (`--session`); T12 levanta un conector MCP propio de 40 herramientas (`mcp-bench.mjs`); T07 necesita `--typescript <carpeta>` (sin ella se omite y no cuenta como fallo).
 - Salida: `bench-<fecha>.json` y una tabla (éxito k/n, mediana de tokens enviados `input + cache.read`, tokens de salida, % de caché, pasos, llamadas, minutos, tokens por éxito; agregados: tasa de éxito, mediana de tokens por éxito, p90 de minutos). Cuota gratuita agotada («Free usage limit reached»): reintenta una vez tras esperar y la marca `cuota` (no cuenta como fallo).
-- `--comparar antes.json despues.json` imprime el antes/después y aplica el criterio de ola (el éxito total no baja más de 1 tarea; ninguna pasa de estable a 0).
+- Desde F8-B344, la tabla y `--comparar` separan el éxito sin bloqueos de cuota (`tasa_exito`) de la resolución sobre todos los intentos registrados (`tasa_resolucion`). Esta última incluye los `bloqueos_cuota` en el denominador y excluye tareas omitidas. Con cero intentos vale `null`. Cada repetición guardada es un intento. Las esperas internas y las repeticiones reemplazadas al reanudar quedan fuera. Los JSON antiguos se recalculan en memoria a partir de sus corridas.
+- `--comparar antes.json despues.json` imprime el antes/después y aplica el criterio de ola al éxito sin bloqueos de cuota (el éxito total no baja más de 1 tarea y ninguna pasa de estable a 0). Comprueba además que la resolución no empeore antes de decidir una distribución.
 - Sin red ni modelo: `--proveedor-falso` (servidor local compatible con OpenAI, determinista, con guiones que resuelven las tareas con las herramientas reales del motor; `--sin-guion T05` deja una sin guion para ver que el banco distingue el fallo). `--autoprueba` comprueba, sin motor, que cada verificador falla en la carpeta inicial y pasa con el guion.
 - **Tareas duras T19-T23** (el banco original quedó saturado: 54/54 con `opencode-go/deepseek-v4.1-flash` en lazunox.9 y .11): T19 sesión de 20 pedidos que se refieren a decisiones de los pedidos 2 y 5 (nombre de clase `Bodeguero`, separador `;`; presupuesto propio de 1,5 M de tokens); T20 edición de frases con «», “” y — (el verificador exige el texto final exacto, byte a byte); T21 migración de 5 pasos donde `comprobar.js N` se niega si no quedó comprobado el N-1 (y exige `migracion.log` en orden); T22 pruebas con ~20 000 líneas de salida y un solo fallo (caso 5000 g); T23 un proceso de fondo (lanzado por el propio pedido, `sleep` de 6 s en `sync.js`) cambia `precios.csv` a mitad de la sesión y el modelo debe releer antes de escribir (si el ejecutor cortó el proceso antes de que acabara, el verificador termina la sincronización él mismo, siempre dentro de la carpeta temporal). Cada una trae `preparar`, `verificar` determinista y `guion` para el proveedor falso; `--autoprueba` las cubre.
 - **Métricas nuevas**: `tokens_por_paso` (mediana y p90 de lo enviado en cada paso del modelo, `input + cache.read`) por corrida y en el resumen (mediana de las medianas / de los p90).

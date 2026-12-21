@@ -1,14 +1,16 @@
 #!/usr/bin/env node
 // Verifica la distribución YA EMPAQUETADA (no empaqueta nada ni usa la red): firma, identificadores, Gatekeeper y ticket grapado.
 //
-//   node scripts/verify-signed.mjs --expect adhoc|self|devid [--app dist/mac-arm64/Lazunox.app] [--dmg dist/x.dmg] [--team ABCDE12345] [--dry-run]
+//   node scripts/verify-signed.mjs --expect adhoc|self|devid [--app ruta.app] [--baseline anterior.app] [--dmg ruta.dmg] [--team ID] [--dry-run]
 //
 // Modos (lo que se espera de la firma):
 //   adhoc : `Signature=adhoc`, sin autoridad ni equipo (build local de `npm run package`).
-//   self  : certificado autofirmado (LAZUNOX_SELF_SIGNED=1): con autoridad que NO es Developer ID y sin equipo.
+//   self  : mismo certificado local en la app y los auxiliares, sin Developer ID ni equipo. No cambia la confianza del sistema.
 //   devid : Developer ID Application + TeamIdentifier + hardened runtime; además `spctl` del .app y del .dmg
 //           («accepted, source=Notarized Developer ID») y `stapler validate` de ambos.
 // En los tres: `codesign --verify --deep --strict`, Identifier del .app = APP_ID y de los helpers = HELPER_ID / DISCLAIM_ID (brand.ts).
+// `--baseline` comprueba que ambas versiones cumplen los requisitos de firma de la otra y que Keybox conserva su CDHash.
+// Esto no consulta permisos TCC ni sustituye la comprobación del certificado fijado en sign-release-mac.sh.
 // `--dry-run` imprime los comandos que ejecutaría y no ejecuta ninguno.
 import { spawnSync } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
@@ -48,29 +50,79 @@ export function parseCodesignInfo(text) {
     authorities: [...text.matchAll(/^Authority=(.*)$/gm)].map((m) => m[1].trim()),
     team: team && team !== 'not set' ? team : undefined,
     runtime: flags.split(',').includes('runtime'),
-    adhoc: /^Signature=adhoc$/m.test(text)
+    adhoc: /^Signature=adhoc$/m.test(text) || flags.split(',').includes('adhoc')
   }
 }
 
+const keysRel = 'Contents/Resources/computer-use/bin/cu-keys'
+const keyboxRel = 'Contents/Resources/keybox/lazunox-keybox'
+const motorRel = 'Contents/Resources/opencode/Lazunox Motor.app'
+
+function helpers(app, baseline, ids) {
+  const present = (rel) => existsSync(join(app, rel)) || (baseline && existsSync(join(baseline, rel)))
+  return [
+    ['Contents/Resources/computer-use/bin/cu-helper', ids.helperId],
+    // cu-keys solo es opcional cuando falta en ambos paquetes (por ejemplo, sin Xcode).
+    ...(present(keysRel) ? [[keysRel, ids.keysId ?? ids.helperId.replace(/cu-helper$/, 'cu-keys')]] : []),
+    ['Contents/Resources/launcher/lazunox-disclaim', ids.disclaimId],
+    // Para acreditar continuidad de Motor y Keybox hacen falta las dos copias.
+    ...(baseline || present(motorRel) ? [[motorRel, ids.motorId ?? `${ids.appId}.motor`]] : []),
+    ...(baseline || present(keyboxRel) ? [[keyboxRel, ids.keyboxId ?? `${ids.appId}.keybox`]] : [])
+  ]
+}
+
+const codesign = '/usr/bin/codesign'
+const text = (r) => `${r.stderr}\n${r.stdout}`
+const displayArgs = (extended) => (extended ? ['-dvvv', '-r-'] : ['-dvv'])
+
+function signature(run, path, extended) {
+  const r = run(codesign, [...displayArgs(extended), path])
+  const raw = r.code === 0 ? text(r) : ''
+  return {
+    path,
+    ...parseCodesignInfo(raw),
+    // Una firma ad hoc puede llevar «# designated =>» y varios cdhash unidos por «or».
+    requirement: /^(?:#[ \t]*)?designated =>[ \t]*(.+)$/m.exec(raw)?.[1].trim(),
+    cdhash: /^CDHash=([0-9a-f]{40,64})$/im.exec(raw)?.[1].toLowerCase()
+  }
+}
+
+function satisfies(run, target, requirement) {
+  return Boolean(requirement) && run(codesign, ['--verify', '--strict', `-R=${requirement}`, target.path]).code === 0
+}
+
+// Un certificado local sin confianza puede no mostrar Authority. Comprobar el certificado de la firma real (incluso si
+// el requisito declarado fuera demasiado amplio) sin instalarlo y sin aceptar el nombre de la autoridad como prueba.
+function sameLocalSigner(run, target, leaf) {
+  return (
+    Boolean(leaf) &&
+    !target.adhoc &&
+    !target.team &&
+    !target.authorities[0]?.startsWith('Developer ID Application:') &&
+    satisfies(run, target, `certificate leaf = H"${leaf}"`)
+  )
+}
+
 /** Ejecuta las comprobaciones y devuelve [{name, ok, detail}] (ok === null: omitida). */
-export function verifySigned({ app, dmg, expect, team, ids, run = defaultRun }) {
+export function verifySigned({ app, baseline, dmg, expect, team, ids, run = defaultRun }) {
   if (!MODES.includes(expect)) throw new Error(`--expect debe ser uno de ${MODES.join(', ')}`)
   const out = []
   const add = (name, ok, detail = '') => out.push({ name, ok, detail })
-  const text = (r) => `${r.stderr}\n${r.stdout}`
-
-  const v = run('/usr/bin/codesign', ['--verify', '--deep', '--strict', '--verbose=2', app])
-  add('codesign --verify --deep --strict', v.code === 0, v.code === 0 ? '' : text(v).trim())
-
-  const info = parseCodesignInfo(text(run('/usr/bin/codesign', ['-dvv', app])))
+  for (const path of baseline ? [app, baseline] : [app]) {
+    const v = run(codesign, ['--verify', '--deep', '--strict', '--verbose=2', path])
+    add(`codesign --verify --deep --strict${path === app ? '' : ' (anterior)'}`, v.code === 0, v.code === 0 ? '' : text(v).trim())
+  }
+  const extended = Boolean(baseline) || expect === 'self'
+  const info = signature(run, app, extended)
+  const leaf = /\bcertificate leaf\s*=\s*H"([0-9a-fA-F]{40})"/.exec(info.requirement ?? '')?.[1]
   add(`Identifier del .app = ${ids.appId}`, info.identifier === ids.appId, `es «${info.identifier}»`)
   const devAuthority = info.authorities[0]?.startsWith('Developer ID Application:') ?? false
   if (expect === 'adhoc') {
     add('firma ad-hoc', info.adhoc && info.authorities.length === 0, info.adhoc ? '' : 'no es ad-hoc')
   } else if (expect === 'self') {
     add(
-      'certificado autofirmado (autoridad que no es Developer ID, sin equipo)',
-      !info.adhoc && info.authorities.length > 0 && !devAuthority && !info.team,
+      'certificado local de Lazunox (sin Developer ID ni equipo)',
+      sameLocalSigner(run, info, leaf),
       `autoridad: ${info.authorities[0] ?? 'ninguna'}, equipo: ${info.team ?? 'ninguno'}`
     )
   } else {
@@ -83,22 +135,23 @@ export function verifySigned({ app, dmg, expect, team, ids, run = defaultRun }) 
     add('hardened runtime (flags: runtime)', info.runtime, info.runtime ? '' : 'falta runtime')
   }
 
-  const keysRel = 'Contents/Resources/computer-use/bin/cu-keys'
-  const keyboxRel = 'Contents/Resources/keybox/lazunox-keybox'
-  const motorRel = 'Contents/Resources/opencode/Lazunox Motor.app'
-  for (const [rel, id] of [
-    ['Contents/Resources/computer-use/bin/cu-helper', ids.helperId],
-    // cu-keys solo se comprueba si viaja en el paquete (se compila con swiftc: puede faltar en un build sin Xcode).
-    ...(existsSync(join(app, keysRel)) ? [[keysRel, ids.keysId ?? ids.helperId.replace(/cu-helper$/, 'cu-keys')]] : []),
-    ['Contents/Resources/launcher/lazunox-disclaim', ids.disclaimId],
-    // Mini-app del motor (macOS): si viaja, su Identifier es la identidad que TCC recuerda para el motor.
-    ...(existsSync(join(app, motorRel)) ? [[motorRel, ids.motorId ?? `${ids.appId}.motor`]] : []),
-    // El auxiliar del Llavero (resources/keybox) viaja en el paquete; su identificador fijo es su identidad ante el Llavero.
-    ...(existsSync(join(app, keyboxRel)) ? [[keyboxRel, ids.keyboxId ?? `${ids.appId}.keybox`]] : [])
-  ]) {
-    const h = parseCodesignInfo(text(run('/usr/bin/codesign', ['-dvv', join(app, rel)])))
-    add(`Identifier de ${rel.split('/').pop()} = ${id}`, h.identifier === id, `es «${h.identifier}»`)
-    if (expect === 'devid') add(`${rel.split('/').pop()} con hardened runtime`, h.runtime, h.runtime ? '' : 'falta runtime')
+  for (const [rel, id] of [['', ids.appId], ...helpers(app, baseline, ids)]) {
+    const label = rel.split('/').pop() || 'Lazunox.app'
+    const current = rel ? signature(run, join(app, rel), extended) : info
+    if (rel) {
+      add(`Identifier de ${label} = ${id}`, current.identifier === id, `es «${current.identifier}»`)
+      if (expect === 'devid') add(`${label} con hardened runtime`, current.runtime, current.runtime ? '' : 'falta runtime')
+      if (expect === 'self') add(`${label} firmado por el mismo certificado local`, sameLocalSigner(run, current, leaf))
+    }
+    if (!baseline) continue
+    const prior = signature(run, join(baseline, rel), true)
+    add(`Identifier anterior de ${label} = ${id}`, prior.identifier === id, `es «${prior.identifier}»`)
+    if (expect === 'self') add(`${label} anterior firmado por el mismo certificado local`, sameLocalSigner(run, prior, leaf))
+    // Comparar el texto no basta: un requisito puede admitir varios certificados o arquitecturas.
+    add(`${label} cumple el requisito de la versión anterior`, satisfies(run, current, prior.requirement))
+    add(`${label} anterior cumple el requisito de la versión nueva`, satisfies(run, prior, current.requirement))
+    if (rel === keyboxRel)
+      add('CDHash de Keybox sin cambios', Boolean(prior.cdhash) && prior.cdhash === current.cdhash, 'El Llavero podría volver a preguntar.')
   }
 
   if (expect === 'devid') {
@@ -132,13 +185,20 @@ function arg(argv, name) {
 }
 
 /** Imprime los comandos sin ejecutar nada (--dry-run). */
-export function plannedCommands({ app, dmg, expect }) {
-  const cmds = [
-    ['codesign', '--verify', '--deep', '--strict', '--verbose=2', app],
-    ['codesign', '-dvv', app],
-    ['codesign', '-dvv', join(app, 'Contents/Resources/computer-use/bin/cu-helper')],
-    ['codesign', '-dvv', join(app, 'Contents/Resources/launcher/lazunox-disclaim')]
-  ]
+export function plannedCommands({ app, baseline, dmg, expect }) {
+  const cmds = [['codesign', '--verify', '--deep', '--strict', '--verbose=2', app]]
+  if (baseline) cmds.push(['codesign', '--verify', '--deep', '--strict', '--verbose=2', baseline])
+  for (const rel of ['', ...helpers(app, baseline, idsFromBrand()).map(([path]) => path)]) {
+    const current = join(app, rel)
+    cmds.push(['codesign', ...displayArgs(Boolean(baseline) || expect === 'self'), current])
+    if (expect === 'self') cmds.push(['codesign', '--verify', '--strict', '-R=<certificado local>', current])
+    if (!baseline) continue
+    const prior = join(baseline, rel)
+    cmds.push(['codesign', ...displayArgs(true), prior])
+    if (expect === 'self') cmds.push(['codesign', '--verify', '--strict', '-R=<certificado local>', prior])
+    cmds.push(['codesign', '--verify', '--strict', '-R=<requisito anterior>', current])
+    cmds.push(['codesign', '--verify', '--strict', '-R=<requisito nuevo>', prior])
+  }
   if (expect === 'devid') {
     cmds.push(['spctl', '-a', '-vvv', '-t', 'exec', app], ['xcrun', 'stapler', 'validate', app])
     if (dmg)
@@ -149,11 +209,15 @@ export function plannedCommands({ app, dmg, expect }) {
 
 export function main(argv = process.argv.slice(2), { run = defaultRun, root = defaultRoot, log = console.log, err = console.error } = {}) {
   const expect = arg(argv, '--expect')
-  if (!MODES.includes(expect)) {
-    err('Uso: node scripts/verify-signed.mjs --expect adhoc|self|devid [--app ruta.app] [--dmg ruta.dmg] [--team ID] [--dry-run]')
+  const previous = arg(argv, '--baseline')
+  if (!MODES.includes(expect) || (argv.includes('--baseline') && (!previous || previous.startsWith('--')))) {
+    err(
+      'Uso: node scripts/verify-signed.mjs --expect adhoc|self|devid [--app ruta.app] [--baseline anterior.app] [--dmg ruta.dmg] [--team ID] [--dry-run]'
+    )
     return 2
   }
   const app = resolve(arg(argv, '--app') ?? join(root, 'dist/mac-arm64/Lazunox.app'))
+  const baseline = previous && resolve(previous)
   let dmg = arg(argv, '--dmg')
   if (!dmg && existsSync(join(root, 'dist'))) {
     const f = readdirSync(join(root, 'dist')).filter((n) => n.endsWith('.dmg'))
@@ -162,14 +226,26 @@ export function main(argv = process.argv.slice(2), { run = defaultRun, root = de
   if (dmg) dmg = resolve(dmg)
   if (argv.includes('--dry-run')) {
     log(`verify-signed (simulación, no ejecuta nada) — esperado: ${expect}`)
-    for (const c of plannedCommands({ app, dmg, expect })) log(`  ${c}`)
+    for (const c of plannedCommands({ app, baseline, dmg, expect })) log(`  ${c}`)
     return 0
   }
   if (!existsSync(app)) {
     err(`verify:signed FALLÓ: no existe ${app} (ejecuta antes \`npm run package\`).`)
     return 1
   }
-  const results = verifySigned({ app, dmg, expect, team: arg(argv, '--team') ?? process.env.APPLE_TEAM_ID, ids: idsFromBrand(root), run })
+  if (baseline && !existsSync(baseline)) {
+    err(`verify:signed FALLÓ: no existe la versión anterior ${baseline}.`)
+    return 1
+  }
+  const results = verifySigned({
+    app,
+    baseline,
+    dmg,
+    expect,
+    team: arg(argv, '--team') ?? process.env.APPLE_TEAM_ID,
+    ids: idsFromBrand(root),
+    run
+  })
   for (const r of results)
     log(
       `  ${r.ok === null ? 'omitida' : r.ok ? 'OK     ' : 'FALLA  '} ${r.name}${r.ok === false && r.detail ? `\n           ${r.detail.split('\n').join('\n           ')}` : ''}`

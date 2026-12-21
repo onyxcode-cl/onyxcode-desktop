@@ -11,12 +11,12 @@ vi.mock('../../../lib/platform', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../lib/platform')>()),
   platformCaps: () => ({ tasks: caps.tasks })
 }))
-vi.mock('../../tasks/impl/bridge', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../tasks/impl/bridge')>()),
+vi.mock('../../tasks/bridge', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../tasks/bridge')>()),
   cw: bridge.cw,
   hasTasksBridge: () => true
 }))
-vi.mock('../../settings/impl/extras', () => ({ resolveModelForMode: () => ({ providerID: 'p', modelID: 'm' }) }))
+vi.mock('../../settings/preferences', () => ({ resolveModelForMode: () => ({ providerID: 'p', modelID: 'm' }) }))
 
 import { RecipesDialog } from './RecipesDialog'
 import { useRoutines } from './store'

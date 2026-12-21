@@ -9,7 +9,7 @@ import type { CraftInstallResult, CraftUiSnapshot } from '@shared/craft'
 import { Button } from '../../../components/Button'
 import { confirmDialog } from '../../../components/ConfirmDialog'
 import { useT } from '../../../lib/i18n'
-import { cw } from '../../tasks/impl/bridge'
+import { cw } from '../../tasks/bridge'
 import { officeController, officeErrorKey, officeMb, type InstallOutcome } from './component-install'
 import { Card, Row, SubTitle } from './ui'
 

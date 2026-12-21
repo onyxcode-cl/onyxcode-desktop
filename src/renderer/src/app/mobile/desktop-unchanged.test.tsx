@@ -9,7 +9,7 @@ import { ConfirmDialogHost, confirmDialog, promptDialog } from '../../components
 import { PopoverPanel } from '../../components/PopoverPanel'
 import { ChatSessionList } from '../../features/chat/ChatSessionList'
 import { SheetAction } from '../../features/code/impl/SheetAction'
-import { isRemote, useIsRemote } from '../../lib/platform'
+import { isRemoteSurface } from '../../lib/platform'
 import { isSubmitKey } from '../../lib/textarea'
 import { selectors } from '../../../../test/css-selectors'
 import { stripDesk } from '../../../../test/strip-desk'
@@ -17,8 +17,7 @@ import { stripDesk } from '../../../../test/strip-desk'
 /** En Mac y Windows (superficie no remota) la interfaz móvil no actúa: mismo marcado, mismas teclas, mismas capacidades. */
 describe('fuera de la superficie remota no cambia nada', () => {
   it('no se detecta superficie remota', () => {
-    expect(isRemote()).toBe(false)
-    expect(useIsRemote()).toBe(false)
+    expect(isRemoteSurface()).toBe(false)
     expect(capsFor('darwin').terminal).toBe(true)
     expect(capsFor('win32').nativeDialogs).toBe(true)
   })

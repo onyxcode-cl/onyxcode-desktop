@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // Comprobaciones SOLO para releases (no forma parte de `npm run verify`):
-// falla si la identidad sigue siendo provisional o si la licencia está pendiente.
+// La identidad ya instalada debe conservarse en cada actualización.
 import { createPublicKey } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { checkLicenseCoherence } from './license-check.mjs'
@@ -11,10 +12,25 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const errors = []
 
 const brand = readFileSync(resolve(root, 'src/shared/brand.ts'), 'utf8')
-const alias = /export const AUTHOR_ALIAS = '([^']*)'/.exec(brand)?.[1]
+const pkg = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'))
+const cfg = createRequire(import.meta.url)(resolve(root, 'electron-builder.js'))
+// Mismo contrato que identity-freeze.test.ts. Un cambio coordinado de alias y paquete
+// también requiere una migración de las instalaciones existentes.
+const installedId = 'cl.bentec.lazunox'
+const alias = /^export const AUTHOR_ALIAS = '([^'\r\n]*)'$/m.exec(brand)?.[1]
+const appId = /^export const APP_ID = `([^`\r\n]*)`$/m.exec(brand)?.[1]
 if (!alias) errors.push('No se encontró AUTHOR_ALIAS en src/shared/brand.ts')
-else if (alias === 'aliaspendiente' || alias === 'bentec')
-  errors.push(`AUTHOR_ALIAS sigue siendo provisional («${alias}»): definí el alias público`)
+else if (`cl.${alias}.lazunox` !== installedId)
+  errors.push(`AUTHOR_ALIAS debe conservar la identidad instalada ${installedId}. Un cambio requiere migración.`)
+else if (appId?.replace('${AUTHOR_ALIAS}', alias) !== installedId)
+  errors.push(`APP_ID en src/shared/brand.ts debe corresponder a ${installedId}`)
+if (pkg.author !== alias) errors.push('El autor de package.json debe coincidir con AUTHOR_ALIAS')
+if (cfg.appId !== installedId || [cfg.mac, cfg.win].some((p) => p?.appId !== undefined && p.appId !== installedId))
+  errors.push(`El appId de electron-builder.js para Mac y Windows debe ser ${installedId}`)
+
+const pin = JSON.parse(readFileSync(resolve(root, 'resources/opencode-bin/pin.json'), 'utf8'))
+if (Object.hasOwn(pin, 'localCandidate'))
+  errors.push('El motor localCandidate es solo de prueba. Usa el pin de una publicación verificada del motor.')
 
 // Misma regla que isValidRepo de src/shared/update-check.ts (este script no importa TS).
 const repo = /export const RELEASES_REPO = '([^']*)'/.exec(brand)?.[1] ?? ''
@@ -43,8 +59,6 @@ else if (!validUpdateKey(updateKey)) errors.push('UPDATE_PUBLIC_KEY no decodific
 // El script de reemplazo del actualizador debe viajar sellado dentro del .app (extraResources).
 if (!existsSync(resolve(root, 'resources/updater/swap.sh'))) errors.push('Falta resources/updater/swap.sh')
 else {
-  const { createRequire } = await import('node:module')
-  const cfg = createRequire(import.meta.url)(resolve(root, 'electron-builder.js'))
   // swap.sh va en mac.extraResources (solo macOS); se aceptan también las comunes.
   const has = [...(cfg.extraResources ?? []), ...(cfg.mac?.extraResources ?? [])].some(
     (r) => r && r.from === 'resources/updater' && r.to === 'updater' && (r.filter ?? []).includes('swap.sh')

@@ -6,6 +6,7 @@
  * `TASKS_AGENT_ID`/`COMPUTER_AGENT_ID` y que ninguna clave de agente quede sin agente definido.
  */
 import { readdirSync } from 'node:fs'
+import { FREE_MODEL_PREFERENCE } from '@shared/model-fallback'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -326,7 +327,16 @@ describe('modelo de respaldo en Tareas', () => {
 
   it('sin respaldo: la config queda igual que hoy', () => {
     expect(buildInlineConfig({ ...empty })).toEqual(buildInlineConfig({ ...empty, modelFallback: undefined, credentialProviderIds: ids }))
-    expect('respaldo' in buildInlineConfig({ ...empty, modelFallback: { models: [], otherProvider: false } })).toBe(false)
+    expect(
+      'respaldo' in
+        buildInlineConfig({ ...empty, modelFallback: { enabled: false, models: ['opencode/big-pickle'], otherProvider: false } })
+    ).toBe(false)
+  })
+  it('sin lista propia: modo automático (mismo servicio que el modelo de la tarea, que ya es alcanzable) en sandbox y con control total', () => {
+    for (const fullAccess of [false, true]) {
+      const c = buildInlineConfig({ ...empty, fullAccess, modelFallback: { models: [], otherProvider: true }, credentialProviderIds: [] })
+      expect(c.respaldo).toEqual({ automatico: true, preferencia: [...FREE_MODEL_PREFERENCE] })
+    }
   })
   it('sandbox: deja solo opencode y servicios de la tabla fija con credencial; el resto se omite', () => {
     const c = buildInlineConfig({ ...empty, modelFallback: fb, credentialProviderIds: ids })

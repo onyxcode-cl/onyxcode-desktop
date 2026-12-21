@@ -23,11 +23,11 @@ import { resolveOpencodeAsync } from '../opencode/server'
 import type { ComputerService } from '../computer/service'
 import { detectFullDiskAccess } from './full-disk'
 import { trustCertificate, trustState, untrustCertificate, type RunResult, type TrustDeps, type TrustOutcome } from './trust'
-import { failureDetail, placementOf, runPreflightChecks, skippedReport, type PreflightDeps } from './service'
+import { failureDetail, placementOf, runPreflightChecks, runResponsivePreflight, skippedReport, type PreflightDeps } from './service'
 
 export interface PreflightSources {
   /** Ausente si esta plataforma no ofrece Control del PC. */
-  computer?: ComputerService
+  computer?: Pick<ComputerService, 'status' | 'helperPath'>
   /** Estado del entorno aislado; ausente si no aplica (solo Windows con WSL). */
   sandboxStatus?: (force?: boolean) => Promise<TasksSandboxStatus>
 }
@@ -35,6 +35,7 @@ export interface PreflightSources {
 let sources: PreflightSources = {}
 let last: PreflightReport | null = null
 let lastBlockingKey = ''
+let generation = 0
 
 /** Lo llama el cableado de Tareas cuando ya conoce el servicio de Control del PC y del entorno aislado. */
 export function configurePreflight(s: PreflightSources): void {
@@ -142,7 +143,7 @@ function realDeps(): PreflightDeps {
     fullDisk: process.platform === 'darwin' ? () => detectFullDiskAccess() : undefined,
     mac: mac
       ? {
-          status: () => computer.status(),
+          status: () => computer.status({ includeScreens: false }),
           placement: () =>
             placementOf({
               execPath: process.execPath,
@@ -198,14 +199,22 @@ function testDeps(kind: string): PreflightDeps {
 }
 
 /** Corre la revisión. En las pruebas automáticas (modo E2E sin pantalla, nunca en producción) se omite. */
-export async function runPreflight(): Promise<PreflightReport> {
+export async function runPreflight(update: (r: PreflightReport) => void = () => undefined): Promise<PreflightReport> {
+  const currentGeneration = ++generation
   const deps = realDeps()
   const testKind = E2E_HEADLESS ? process.env.LAZUNOX_TEST_PREFLIGHT : undefined
   const report = testKind
     ? await runPreflightChecks(testDeps(testKind))
     : E2E_HEADLESS
       ? skippedReport(deps)
-      : await runPreflightChecks(deps)
+      : await runResponsivePreflight(deps, (r) => {
+          if (generation === currentGeneration) {
+            last = r
+            update(r)
+          }
+        })
+  // Una revisión iniciada antes de volver de Ajustes puede terminar después de la nueva.
+  if (generation !== currentGeneration) return report
   last = report
   // Una nota en el registro de problemas cuando falta algo esencial (una vez por combinación, no en cada «Revisar de nuevo»).
   const block = blocking(report)

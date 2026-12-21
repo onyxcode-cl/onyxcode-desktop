@@ -14,6 +14,7 @@ import { VIDEO_RESPONSE_TIMEOUT_MS } from '../video/mcp-server'
  * servidor sandbox (`restartSandbox`). `applied` compara la firma con la que arrancó.
  */
 import { t } from '@shared/i18n'
+import { modelFallbackKey } from '@shared/model-fallback'
 import { app } from 'electron'
 import { EventEmitter } from 'node:events'
 import { execFileSync } from 'node:child_process'
@@ -203,6 +204,9 @@ interface Entry {
   lastStartCallAt?: number
   /** Firma (carpetas extra + borrado) con la que arrancó el servidor sandbox. */
   signature?: string
+  /** Lista de respaldo y autorización de otro servicio que se leyeron al armar la config inline. */
+  fallbackKey?: string
+  stoppingForFallback?: Promise<void>
 }
 
 /** Servidor vivo con sus credenciales y marcas de tiempo (monitor de ciclo de vida). */
@@ -215,6 +219,7 @@ export interface LiveServer {
   authorization: string
   startedAt: number
   lastStartCallAt: number
+  fallbackKey?: string
 }
 
 interface ManagerEvents {
@@ -605,6 +610,20 @@ export class TasksManager extends EventEmitter<ManagerEvents> {
     return true
   }
 
+  /** Un sondeo antiguo nunca debe reiniciar el servidor que reemplazó al que se consultó. */
+  async restartForFallback(server: Pick<LiveServer, 'folder' | 'fullAccess' | 'baseUrl' | 'authorization'>): Promise<boolean> {
+    const entry = this.servers.get(serverKey(server.folder, server.fullAccess))
+    if (!entry?.handle || entry.handle.baseUrl !== server.baseUrl || entry.handle.authorization !== server.authorization) return false
+    if (!this.fallbackChanged(entry)) return false
+    // El arranque habitual vuelve a validar políticas y consentimiento, también para Control total.
+    await this.startServer(server.folder, server.fullAccess)
+    return true
+  }
+
+  private fallbackChanged(entry: Entry): boolean {
+    return entry.fallbackKey !== undefined && entry.fallbackKey !== modelFallbackKey(this.opts.modelFallback?.())
+  }
+
   private save(): void {
     const file = this.file
     mkdirSync(dirname(file), { recursive: true })
@@ -971,7 +990,7 @@ export class TasksManager extends EventEmitter<ManagerEvents> {
       })
       if (!res.ok) return false
       const body = (await res.json()) as Record<string, { type?: string }> | null
-      return !!body && typeof body === 'object' && Object.values(body).every((v) => v?.type === 'idle')
+      return !!body && typeof body === 'object' && !Array.isArray(body) && Object.values(body).every((v) => v?.type === 'idle')
     } catch {
       return false
     }
@@ -1273,6 +1292,7 @@ export class TasksManager extends EventEmitter<ManagerEvents> {
         baseUrl: e.handle.baseUrl,
         authorization: e.handle.authorization,
         startedAt,
+        fallbackKey: e.fallbackKey,
         lastStartCallAt: e.lastStartCallAt ?? startedAt
       })
     }
@@ -1352,9 +1372,30 @@ export class TasksManager extends EventEmitter<ManagerEvents> {
     }
     mark('manager.folder-validation')
     const key = serverKey(f, fullAccess)
+    // Nunca devolver una conexión que conserve una lista anterior o el permiso revocado para otro servicio.
+    // Dos solicitudes simultáneas esperan la misma parada. La tarea que sigue en curso conserva su proceso.
+    const live = this.servers.get(key)
+    if (live?.stoppingForFallback) {
+      await live.stoppingForFallback
+      return this.startServer(folder, fullAccess, warmupGeneration, foregroundGeneration)
+    }
+    if (live?.handle && live.info.state === 'ready' && this.fallbackChanged(live)) {
+      const handle = live.handle
+      const idle = await this.serverIdle(handle, f)
+      checkWarmup()
+      if (this.servers.get(key) === live && live.handle === handle && this.fallbackChanged(live)) {
+        if (!idle) throw new Error(t('merr.engine.fallback.pending'))
+        live.stoppingForFallback = this.stopOne(f, fullAccess)
+        try {
+          await live.stoppingForFallback
+        } finally {
+          live.stoppingForFallback = undefined
+        }
+      }
+      return this.startServer(folder, fullAccess, warmupGeneration, foregroundGeneration)
+    }
     // El sandbox lee las credenciales una sola vez: si se conectó (o quitó) un proveedor después de arrancar, un servidor ocioso se
     // reinicia para que lo vea (OpenCode Go aún no llegaba al entorno aislado). Uno ocupado no se toca: `applied` queda en false.
-    const live = this.servers.get(key)
     if (!fullAccess && live?.handle && live.info.state === 'ready' && this.credentialsChanged(live.signature)) {
       if (await this.serverIdle(live.handle, f)) await this.restartSandbox(f)
     }
@@ -1377,6 +1418,9 @@ export class TasksManager extends EventEmitter<ManagerEvents> {
     if (warmupGeneration === undefined) this.touch(f)
     mark(reused ? 'manager.reused' : 'manager.ready', true)
     const computerUse = fullAccess && this.opts.computer ? await this.opts.computer.info() : noComputer()
+    // También puede haber cambiado mientras se preparaba un arranque o una precarga.
+    if (this.servers.get(key)?.handle !== handle) throw new Error(t('merr.engine.closed'))
+    if (used && this.fallbackChanged(used)) return this.startServer(folder, fullAccess, warmupGeneration, foregroundGeneration)
     return {
       folder: f,
       baseUrl: handle.baseUrl,
@@ -1690,6 +1734,9 @@ export class TasksManager extends EventEmitter<ManagerEvents> {
         sandboxPermissionDir(join(app.getPath('userData'), 'tasks-sandbox', sandboxKey(folder)))
       )
     }
+    const modelFallback = this.opts.modelFallback?.()
+    const entry = this.servers.get(key)
+    if (entry) entry.fallbackKey = modelFallbackKey(modelFallback)
     const config = buildInlineConfig({
       fullAccess,
       allowDelete: this.hasDeleteGrant(folder),
@@ -1708,7 +1755,7 @@ export class TasksManager extends EventEmitter<ManagerEvents> {
       mcpContribution: c,
       rulesPermission: rulesPermissionConfig(tasksRules.list(folder), { fullAccess }),
       skills: skillsInlineConfig(),
-      modelFallback: this.opts.modelFallback?.(),
+      modelFallback,
       credentialProviderIds: fullAccess ? undefined : this.credentialIds(),
       // H5: el motor con jaula ignora la config de la carpeta (`projectCodeEnv`); lo que es texto (instrucciones, skills) se le da aquí.
       projectText: fullAccess ? undefined : sandboxProjectText(folder, getOpencodeConfigDir()),

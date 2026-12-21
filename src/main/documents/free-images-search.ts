@@ -139,6 +139,49 @@ export function matchesOrientation(width: number, height: number, orientation?: 
   return value === 'landscape' ? width > height : value === 'portrait' ? height > width : value === 'square' ? width === height : true
 }
 
+// La etiqueta del catálogo se obtiene solo de la primera palabra. No puede reemplazar
+// un nombre compuesto, una referencia entre comillas o un identificador de modelo.
+function videoIdentity(subject: string, terms: string[], originals: readonly string[], category?: RegExp): string | undefined {
+  const phrase = subject
+    .normalize('NFKC')
+    .trim()
+    .replace(/^(?:(?:una?|a)\s+)?(?:fotos?|fotografías?|imágenes|imagen|photos?|images?)\s+(?:de\s+|of\s+)?/iu, '')
+    .replace(/\s+/g, ' ')
+  if (/["“«].+["”»]|\p{N}/u.test(phrase)) return phrase
+  if (terms.length < 2) return undefined
+  const [first, ...rest] = terms
+  const named = rest.some((word) => /\p{Lu}/u.test(word))
+  // Ejemplos con el nombre delante del sustantivo o escrito en minúsculas.
+  const prefix = category && !category.test(fold(first)) && /\p{Lu}/u.test(first)
+  const compound = /^(?:(?:el|la|los|las|the)\s+)?[\p{L}-]+\s+(?:de|del|en|of|in)\s+/iu.test(phrase)
+  const repeated = originals.length >= 2 && originals.every((q) => fold(q).includes(fold(phrase)))
+  if (named || prefix || compound || repeated) return phrase
+  return undefined
+}
+
+/** En video, priorizar un nombre repetido en el título y un detalle del encuadre.
+ * Un lugar citado solo en la descripción puede ser donde se fotografió otro sujeto. */
+export function videoTitleQueries(r: FreeImageRequirements, originals: readonly string[]): string[] {
+  const repeated = [...r.required, r.subject]
+    .map((s) => s.trim())
+    .filter(
+      (s) =>
+        s.length <= 90 && /^[\p{L}\p{N}-]+(?: +[\p{L}\p{N}-]+)+$/u.test(s) && originals.filter((q) => fold(q).includes(fold(s))).length >= 2
+    )
+  const name = repeated.sort((a, b) => b.length - a.length)[0]
+  if (!name) return []
+  const cues = [...r.required, ...r.subject.split(/[^\p{L}]+/u)].filter(
+    (w) =>
+      /^(?:lakes?|lagos?|mountains?|montañas?|rivers?|ríos?|costa|coast|interior|exterior|playa|beach|sunset|atardecer|sunrise|amanecer)$/iu.test(
+        w
+      ) &&
+      !fold(name).includes(fold(w)) &&
+      !r.excluded.some((e) => fold(e) === fold(w))
+  )
+  if (!cues.length) return []
+  return [...new Set(cues)].slice(0, 2).map((word) => 'intitle:"' + name + '" ' + word)
+}
+
 /** Short bilingual discovery queries for video; mandatory identity/place constraints remain intact. */
 export function videoSubjectQueries(r: FreeImageRequirements, originals: readonly string[], english?: string): string[] {
   const subject = fold(r.subject)
@@ -165,13 +208,13 @@ export function videoSubjectQueries(r: FreeImageRequirements, originals: readonl
   )
   const constraints = [...new Set([r.action, r.place, ...r.required].filter((s): s is string => !!s?.trim()))]
   const seen = new Set(originals.map(fold))
-  return (
-    concept
+  const identity = videoIdentity(r.subject, meaningful, originals, concept?.[0])
+  const variants = identity
+    ? [identity, identity + ' photo']
+    : concept
       ? [concept[1], concept[2]]
-      : english
-        ? [english, meaningful.slice(0, 2).join(' '), meaningful[0] ?? '']
-        : [meaningful.slice(0, 2).join(' '), meaningful[0] ?? '']
-  )
+      : [english ?? '', meaningful.slice(0, 2).join(' '), meaningful[0] ?? '']
+  return variants
     .filter(Boolean)
     .map((q) => [q, ...constraints.filter((c) => !fold(q).includes(fold(c)))].join(' '))
     .filter((q) => {

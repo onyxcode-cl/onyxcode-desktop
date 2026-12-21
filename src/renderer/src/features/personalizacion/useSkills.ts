@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { SkillFolderPreview, SkillsState } from '@shared/ipc-extras'
 import { errorMessage } from '../../lib/opencode'
-import { getExtras, requireExtras } from '../settings/impl/extras'
+import { getExtras, requireExtras } from '../../lib/extrasApi'
 
 export interface SkillsApi {
   state: SkillsState | null

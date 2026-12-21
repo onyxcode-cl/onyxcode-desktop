@@ -17,7 +17,7 @@ import { Button } from '../../../components/Button'
 import { useT } from '../../../lib/i18n'
 import { errorMessage } from '../../../lib/opencode'
 import { sendToTask } from './actions'
-import { cw, onTasks } from './bridge'
+import { cw, onTasks } from '../bridge'
 import { useTasks } from './store'
 
 /** Descripción (en el idioma activo) de un paso registrado (solo para mostrar; `text` se omite si `includeTyped` es falso). */

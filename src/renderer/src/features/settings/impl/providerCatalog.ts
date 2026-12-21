@@ -1,3 +1,4 @@
+import { providerLabel } from '../../../lib/provider-label'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Provider, ProviderAuthAuthorization, ProviderAuthMethod } from '@opencode-ai/sdk/v2/client'
 import { localeTag, t } from '@shared/i18n'
@@ -56,12 +57,12 @@ export function useProviderCatalog(client: OpencodeClient | null): {
 export function unconnectedProviders(catalog: ProviderCatalog, exclude: string[] = []): Provider[] {
   return catalog.all
     .filter((p) => !catalog.connected.includes(p.id) && !exclude.includes(p.id))
-    .sort((a, b) => a.name.localeCompare(b.name, localeTag()))
+    .sort((a, b) => providerLabel(a.id, a.name).localeCompare(providerLabel(b.id, b.name), localeTag()))
 }
 
 /** Nombre visible de un proveedor según el catálogo (o su id si no está). */
 export function providerName(catalog: Pick<ProviderCatalog, 'all'>, id: string): string {
-  return catalog.all.find((p) => p.id === id)?.name ?? id
+  return providerLabel(id, catalog.all.find((p) => p.id === id)?.name)
 }
 
 export interface AuthOptions {

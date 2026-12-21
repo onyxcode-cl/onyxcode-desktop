@@ -32,14 +32,15 @@ import { focusNeutral, hasKeyboardFocus, newSessionHere } from './new-session-pl
 import { dayBucket } from './day-bucket'
 import type { MsgKey } from '@shared/i18n'
 import { useT } from '../../../lib/i18n'
-import { baseName, NewWorktreeDialog, pickAndOpenFolder } from './ProjectPicker'
+import { baseName, NewWorktreeDialog } from './ProjectPicker'
+import { pickAndOpenFolder } from './new-code-session'
 import { sameDir } from './open-projects'
 import { openProjectTrusted } from './trust'
 import { rootSessionID, selectCodeBackgroundBusyRoots, selectProjectIsLive, selectProjectSessions, useCode } from './store'
 import { withBackgroundBusy } from './child-sessions'
 import { timeAgo } from './ui'
 import { waitingRoots } from './code-home'
-import { deriveSessionState, legacyBaseline, sessionNeedsReview, summarySignature } from './review-logic'
+import { deriveSessionState, legacyBaseline, sessionNeedsReview, summarySignature, type SessionSummaryLike } from './review-logic'
 import { registerAction } from '../../../keybindings/registry'
 import { useUi } from '../../../stores/ui'
 import { LoadMoreSessions } from '../../../components/LoadMoreSessions'
@@ -83,7 +84,7 @@ export function SessionRow({
   failed = false,
   pinned
 }: {
-  session: { id: string; title: string; time: { updated: number }; summary?: { additions: number; deletions: number; files: number } }
+  session: { id: string; title: string; time: { updated: number }; summary?: SessionSummaryLike }
   /** Proyecto al que pertenece (del grupo donde se pinta): si no tiene el foco, abrirla primero le da el foco. */
   directory: string
   active: boolean
@@ -100,6 +101,7 @@ export function SessionRow({
   const tree = useSidebarTree()
   const state: SessionState | null = deriveSessionState({ waiting, busy, unread, needsReview, failed })
   const [deskMenu, setDeskMenu] = useState(false)
+  const reviewSig = needsReview && deskMenu ? summarySignature(session.summary, session.time.updated) : null
   // El menú sale en un portal con posición fija: la lista de sesiones tiene scroll y recortaba las opciones de abajo.
   const [menuPos, setMenuPos] = useState<{ top?: number; bottom?: number; right: number } | null>(null)
   const openDeskMenu = (): void => {
@@ -400,10 +402,10 @@ export function SessionRow({
                 style={menuPos}
                 className="fixed z-50 w-52 rounded-card bg-elevated p-1 shadow-pop"
               >
-                {needsReview &&
+                {reviewSig !== null &&
                   menuItem(<CheckCheck size={14} strokeWidth={1.75} />, t('code.sessions.markReviewed'), () =>
                     // Solo estado de interfaz: no toca archivos ni git (como «Aceptar todo» del panel Cambios).
-                    acceptSession(session.id, summarySignature(session.summary), {})
+                    acceptSession(session.id, reviewSig, {})
                   )}
                 {menuItem(<Pin size={14} strokeWidth={1.75} />, pinned ? t('code.sessions.unpin') : t('code.sessions.pin'), () =>
                   togglePin(session.id)
@@ -613,7 +615,7 @@ function ProjectGroup({
     [list, pinnedIds]
   )
   // Migración del registro de revisión: las sesiones anteriores a él se fijan como revisadas al verlas por primera vez
-  // (solo cambiarán a «por revisar» si el agente vuelve a editar archivos).
+  // (si no hay parches completos, la marca vale hasta la siguiente actualización).
   useEffect(() => {
     const base = legacyBaseline(list, useCode.getState().reviewed, reviewedSince)
     if (Object.keys(base).length) useCode.getState().baselineReviewed(base)

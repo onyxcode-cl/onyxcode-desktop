@@ -30,7 +30,7 @@
  *   GET  env        { xdgDataHome, authContent:{ providers:[ids], allPlaceholder }, flags:{ codeMode, backgroundSubagents, mcpElicitation } }: NUNCA devuelve valores secretos;
  *                   allPlaceholder = todas las claves de OPENCODE_AUTH_CONTENT son centinelas (sandboxed-placeholder-*)
  *   POST set        { failPrompt: N|-1|0 (prompt_async corta la conexión N veces / siempre / nunca), sessionStatus:{id:'idle'|'busy'}, mcp:{name:{status,error?}}, config:{...}, todos:{sessionID:[...]}, fileStatus:{dir:[...]},
- *                     commands:[...], connectedProviders:[ids] }
+ *                     commands:[...], connectedProviders:[ids], paidModels:['proveedor/modelo'] (el catálogo les declara tarifa de pago) }
  *   POST log        { stream?:'stdout'|'stderr', text }: escribe `text` (tal cual, más salto de línea) en la salida del proceso,
  *                   que la app recoge como registro del motor (prueba de Diagnóstico)
  *   GET  access-responses  respuestas que recibió el paso de guion `request-access` (tarjeta de plan/acceso de Control total)
@@ -72,7 +72,7 @@
 import http from 'node:http'
 import { timingSafeEqual } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { dirname, extname, join, relative, resolve, sep } from 'node:path'
+import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 /** Credenciales de arranque: OPENCODE_AUTH_CONTENT (sustituye) o $XDG_DATA_HOME/opencode/auth.json. */
@@ -174,9 +174,11 @@ export function createFakeServer(options = {}) {
       authProviders: { ...startupAuth },
       // `connected.json` junto al falso (lista de ids; el sidecar no hereda variables de entorno ajenas) fija los proveedores conectados desde el arranque.
       connectedOverride: initialConnected(),
+      paidModels: [], // 'proveedor/modelo' que el catálogo declara de PAGO (cost > 0); por defecto todo cuesta cero
       fileStatus: {},
       commands: null,
       requests: [],
+      trustedFolders: new Set(),
       unknownRoutes: new Map(),
       permissionReplies: [],
       questionReplies: [],
@@ -289,7 +291,17 @@ export function createFakeServer(options = {}) {
     options: {},
     models: Object.fromEntries(models.map((m) => [m.id, m]))
   })
-  const catalog = () => [
+  const catalog = () =>
+    baseCatalog().map((p) => ({
+      ...p,
+      models: Object.fromEntries(
+        Object.entries(p.models).map(([id, m]) => [
+          id,
+          state.paidModels.includes(`${p.id}/${id}`) ? { ...m, cost: { input: 1, output: 1, cache: { read: 0, write: 0 } } } : m
+        ])
+      )
+    }))
+  const baseCatalog = () => [
     provider('fake', 'Fake (E2E)', [
       model('fake', 'fake-model', 'Fake Model'),
       model('fake', 'fake-reasoner', 'Fake Reasoner', { variants: { low: { reasoningEffort: 'low' }, high: { reasoningEffort: 'high' } } })
@@ -433,7 +445,10 @@ export function createFakeServer(options = {}) {
         providerID: reqModel.providerID ?? m.providerID,
         modelID: reqModel.modelID ?? m.modelID,
         ...(body.variant ? { variant: body.variant } : {})
-      }
+      },
+      // Como el real: el `system` y las `tools` del pedido se guardan con el mensaje de la persona.
+      ...(typeof body.system === 'string' ? { system: body.system } : {}),
+      ...(body.tools && typeof body.tools === 'object' ? { tools: body.tools } : {})
     }
     const userMsg = { info: userInfo, parts: [] }
     s.messages.push(userMsg)
@@ -1226,6 +1241,20 @@ export function createFakeServer(options = {}) {
   }
 
   // --- global ---
+  // Doble del contrato de confianza. Registra la declaración sin cargar la configuración del proyecto.
+  const required = env.LAZUNOX_TRUST_REQUIRED === '1'
+  route('GET', '/lazunox/trust', (c) => json(c.res, { required, directories: [...state.trustedFolders] }))
+  for (const method of ['POST', 'DELETE']) {
+    route(method, '/lazunox/trust', (c) => {
+      const { directory, preload } = c.body ?? {}
+      if (typeof directory !== 'string' || !isAbsolute(directory) || (preload !== undefined && typeof preload !== 'boolean'))
+        return badRequest(c.res, 'Se esperaba una ruta absoluta y una precarga opcional de tipo booleano')
+      const trusted = method === 'POST'
+      const changed = trusted ? !state.trustedFolders.has(directory) : state.trustedFolders.delete(directory)
+      if (trusted) state.trustedFolders.add(directory)
+      json(c.res, { directory, trusted, changed, required })
+    })
+  }
   route('GET', '/global/health', (c) => json(c.res, { healthy: true, version: FAKE_VERSION, fake: true }))
   route('GET', '/global/event', (c) => openSse(c, false))
   route('GET', '/event', (c) => openSse(c, true))
@@ -1378,6 +1407,10 @@ export function createFakeServer(options = {}) {
     }
     json(c.res, any)
   })
+  // Control de compactación (ruta del motor real): el falso nunca compacta por su cuenta, así que siempre responde «inactiva».
+  route('POST', '/experimental/session/{sessionID}/compactacion', (c) => {
+    if (getSession(c)) json(c.res, { estado: 'inactiva' })
+  })
   route('GET', '/session/{sessionID}/todo', (c) => {
     const s = getSession(c)
     if (s) json(c.res, state.todos.get(s.info.id) ?? [])
@@ -1516,6 +1549,8 @@ export function createFakeServer(options = {}) {
   // --- permisos / preguntas ---
   const pending = (map, dir) => [...map.values()].map((e) => e.req).filter((r) => state.sessions.get(r.sessionID)?.info.directory === dir)
   route('GET', '/permission', (c) => json(c.res, pending(state.permissions, c.directory)))
+  // El falso conserva los permisos de la sesión en memoria. Como el motor sin persistencia, no tiene reglas en disco.
+  route('GET', '/permission/siempre', (c) => json(c.res, { activo: false, reglas: [] }))
   route('POST', '/permission/{requestID}/reply', (c) => {
     const e = state.permissions.get(c.params.requestID)
     if (!e) return notFound(c.res, `Permission not found: ${c.params.requestID}`)
@@ -1888,6 +1923,7 @@ export function createFakeServer(options = {}) {
       if (b.fileStatus) Object.assign(state.fileStatus, b.fileStatus)
       if (b.commands) state.commands = b.commands
       if (b.connectedProviders) state.connectedOverride = b.connectedProviders
+      if (b.paidModels) state.paidModels = b.paidModels
       if (b.failPrompt !== undefined) state.failPrompt = Number(b.failPrompt)
       // sessionStatus:{id:'idle'|'busy'} fuerza el estado que ve GET /session/status (simula un motor reiniciado: la ejecución se perdió pero el mensaje quedó a medias).
       if (b.sessionStatus)

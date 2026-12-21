@@ -16,6 +16,7 @@
  *                     stdin o SIGTERM la corta con salida 3, como el helper real) | `{ "writeImage": true, … }` (copia
  *                     `FAKE_CU_IMAGE` —o un JPEG mínimo— al argumento de salida del comando antes de responder).
  *   FAKE_CU_LOG       archivo `calls.jsonl`: `{ "cmd", "args", "flags" }` por llamada y `{ "event": "stop"|"sigterm" }` al parar.
+ *   FAKE_CU_TIMING    si vale 1, agrega el instante de recepción al registro de comandos para medir el puente en pruebas.
  *   FAKE_CU_IMAGE     imagen que copian los comandos que escriben una captura (`screenshot`, `window-shot`, `screenshot-sck`).
  *
  * Sin guion: respuestas por defecto razonables (ver DEFAULTS). Nunca sale con 0 si el comando no existe: sale con 1 y stderr.
@@ -110,7 +111,7 @@ while (argv.length) {
 }
 const cmd = argv.shift() ?? ''
 const args = argv
-log({ cmd, args, flags })
+log({ cmd, args, flags, ...(process.env.FAKE_CU_TIMING === '1' ? { at: Date.now() } : {}) })
 
 const def = lookup(cmd)
 if (!def) fail(1, `Comando desconocido o no disponible en ${platform}: ${cmd || '(vacío)'}`)

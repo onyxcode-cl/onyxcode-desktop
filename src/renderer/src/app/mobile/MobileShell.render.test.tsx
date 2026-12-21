@@ -3,41 +3,19 @@
  * viven en la pila del armazón. Render estático con la superficie `remote` simulada (el módulo `lib/platform` la lee en cada llamada).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { renderToStaticMarkup } from 'react-dom/server'
-import { createElement } from 'react'
+import { count, renderScreen, restoreAll, seed } from '../../../../test/mobile-shell'
 import { useCode } from '../../features/code/impl/store'
 import { CODE_ACTIONS, CODE_CHANGES, CODE_FILES, DETAIL_SCREEN, initialNav, useMobileNavStore } from './nav'
-import { popScreen } from './MobileShell'
-import { MobileShell } from './MobileShell'
+import { MobileShell, popScreen } from './MobileShell'
 
 vi.mock('../../lib/notify', () => ({ sendNotification: vi.fn(), setAttentionCount: vi.fn() }))
 
 const g = globalThis as unknown as { window?: { api?: { platform?: string } } }
-const count = (html: string, re: RegExp): number => (html.match(re) ?? []).length
-const render = (): string => renderToStaticMarkup(createElement(MobileShell))
 
-/**
- * `renderToStaticMarkup` lee `getInitialState()` de zustand (instantánea de servidor): para ver el estado de la prueba se
- * actualiza también ese objeto y se restaura al terminar.
- */
-type AnyStore = { setState: (p: object) => void; getInitialState: () => object }
-const originals = new Map<AnyStore, object>()
-function seed(store: AnyStore, patch: object): void {
-  if (!originals.has(store)) originals.set(store, { ...store.getInitialState() })
-  store.setState(patch)
-  Object.assign(store.getInitialState(), patch)
-}
-function restoreAll(): void {
-  for (const [store, orig] of originals) {
-    store.setState(orig)
-    Object.assign(store.getInitialState(), orig)
-  }
-  originals.clear()
-}
 /** Pone la pila de Code en `screens` (el store de navegación se siembra entero). */
 function codeStack(...screens: string[]): void {
   const base = initialNav('code')
-  seed(useMobileNavStore as unknown as AnyStore, { tab: 'code', stacks: { ...base.stacks, code: ['root', ...screens] } })
+  seed(useMobileNavStore, { tab: 'code', stacks: { ...base.stacks, code: ['root', ...screens] } })
 }
 
 const SESSION = { id: 'ses_1', title: 'Arreglar login', time: { created: 1, updated: 2 } }
@@ -45,7 +23,7 @@ const SESSION = { id: 'ses_1', title: 'Arreglar login', time: { created: 1, upda
 beforeEach(() => {
   g.window = { api: { platform: 'remote' } }
   codeStack()
-  seed(useCode as unknown as AnyStore, {
+  seed(useCode, {
     directory: '/Users/ana/proy',
     activeSessionID: null,
     sessions: { ses_1: SESSION as never },
@@ -59,18 +37,18 @@ afterEach(() => {
 })
 
 describe('Code en el armazón del celular', () => {
-  it('lista: una sola cabecera, una sola lista de sesiones y «+» en la barra única', () => {
-    const html = render()
+  it('lista: una sola cabecera, una sola lista de sesiones y «+» en la barra única', async () => {
+    const html = await renderScreen(MobileShell)
     expect(count(html, /<header/g)).toBe(1)
     expect(count(html, /<h1/g)).toBe(1)
     expect(count(html, />Arreglar login</g)).toBe(1)
     expect(count(html, /<nav /g)).toBe(1) // barra inferior
   })
 
-  it('conversación: una sola cabecera con Cambios, Archivos y «⋯» de 44 px; sin lista de sesiones ni segunda barra', () => {
-    seed(useCode as unknown as AnyStore, { activeSessionID: 'ses_1' })
+  it('conversación: una sola cabecera con Cambios, Archivos y «⋯» de 44 px; sin lista de sesiones ni segunda barra', async () => {
+    seed(useCode, { activeSessionID: 'ses_1' })
     codeStack(DETAIL_SCREEN)
-    const html = render()
+    const html = await renderScreen(MobileShell)
     expect(count(html, /<header/g)).toBe(1)
     expect(count(html, /<h1/g)).toBe(1)
     expect(html).toContain('Cambios')
@@ -81,14 +59,14 @@ describe('Code en el armazón del celular', () => {
     expect(html).not.toContain('<nav ') // en una pantalla apilada no hay barra inferior
   })
 
-  it('Cambios y Archivos son pantallas de la pila con su propio título (siguen siendo UNA cabecera)', () => {
-    seed(useCode as unknown as AnyStore, { activeSessionID: 'ses_1' })
+  it('Cambios y Archivos son pantallas de la pila con su propio título (siguen siendo UNA cabecera)', async () => {
+    seed(useCode, { activeSessionID: 'ses_1' })
     codeStack(DETAIL_SCREEN, CODE_CHANGES)
-    let html = render()
+    let html = await renderScreen(MobileShell)
     expect(count(html, /<header/g)).toBe(1)
     expect(html).toContain(`data-code-panel="${CODE_CHANGES}"`)
     codeStack(DETAIL_SCREEN, CODE_FILES)
-    html = render()
+    html = await renderScreen(MobileShell)
     expect(count(html, /<header/g)).toBe(1)
     expect(html).toContain(`data-code-panel="${CODE_FILES}"`)
   })
@@ -134,9 +112,9 @@ describe('Code en el armazón del celular', () => {
     expect(st.getState().stacks.code).toEqual(['root'])
   })
 
-  it('sin carpeta abierta: «Proyectos» sin cabecera propia (una sola, la del armazón)', () => {
-    seed(useCode as unknown as AnyStore, { directory: null })
-    const html = render()
+  it('sin carpeta abierta: «Proyectos» sin cabecera propia (una sola, la del armazón)', async () => {
+    seed(useCode, { directory: null })
+    const html = await renderScreen(MobileShell)
     expect(count(html, /<header/g)).toBe(1)
     expect(count(html, /<h1/g)).toBe(1)
   })

@@ -26,6 +26,60 @@ afterEach(() => {
 const LUNA = { providerID: 'opencode-go', modelID: 'gpt-5.6-luna' }
 
 describe('settings: defaultModel (modelo de Chat)', () => {
+  it('recuerda la elección gratuita global y de cada modo al reiniciar sin convertir elecciones manuales del mismo modelo', async () => {
+    const dir = userData()
+    const model = { providerID: 'opencode', modelID: 'modelo' }
+    const free = { ...model, freeOnly: true } as const
+    const store = await openStore(dir)
+    const { extrasPrefs } = await import('./extras/prefs')
+    store.set({ defaultModel: free })
+    store.set({ theme: 'light' })
+    const modelsByMode = { chat: model, code: free, tasks: free }
+    extrasPrefs.set({ modelsByMode })
+    extrasPrefs.set({ soundEnabled: false })
+    const reopened = await openStore(dir)
+    expect(reopened.get().defaultModel).toEqual(free)
+    expect((await import('./extras/prefs')).extrasPrefs.get().modelsByMode).toEqual(modelsByMode)
+    reopened.set({ defaultModel: model })
+    expect((await openStore(dir)).get().defaultModel).toEqual(model)
+  })
+
+  it('solo conserva la marca true exacta en ajustes y extras', async () => {
+    const dir = userData()
+    const model = { providerID: 'opencode', modelID: 'modelo' }
+    const raw = { ...model, freeOnly: 'true', extra: 'ignorar' }
+    writeFileSync(join(dir, 'settings.json'), JSON.stringify({ defaultModel: raw }))
+    writeFileSync(join(dir, 'extras.json'), JSON.stringify({ modelsByMode: { code: raw } }))
+    expect((await openStore(dir)).get().defaultModel).toEqual(model)
+    expect((await import('./extras/prefs')).extrasPrefs.get().modelsByMode).toEqual({ code: model })
+  })
+
+  it('si falla el disco, ni la caché ni un cambio posterior conservan el valor rechazado', async () => {
+    const dir = userData()
+    const store = await openStore(dir)
+    store.set({ theme: 'light' })
+    const listener = vi.fn()
+    store.onChange(listener)
+    const tmp = join(dir, 'settings.json.tmp')
+    mkdirSync(tmp)
+    expect(() => store.set({ theme: 'dark' })).toThrow()
+    expect(store.get().theme).toBe('light')
+    expect(listener).not.toHaveBeenCalled()
+    rmSync(tmp, { recursive: true })
+    store.set({ language: 'es' })
+    expect((await openStore(dir)).get().theme).toBe('light')
+  })
+
+  it('recuerda el motor incluido tras reiniciar y permite volver a una ruta elegida', async () => {
+    const dir = userData()
+    const store = await openStore(dir)
+    store.set({ opencodeBin: '', preferBundledEngine: true })
+    const reopened = await openStore(dir)
+    expect(reopened.get().preferBundledEngine).toBe(true)
+    reopened.set({ opencodeBin: join(dir, 'otro') })
+    expect((await openStore(dir)).get().preferBundledEngine).toBe(false)
+  })
+
   it('se guarda tal cual aunque no sea el predeterminado de fábrica ni esté en ninguna lista', async () => {
     const dir = userData()
     const store = await openStore(dir)

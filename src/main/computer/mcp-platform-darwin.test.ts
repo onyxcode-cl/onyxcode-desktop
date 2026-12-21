@@ -11,13 +11,14 @@ import type { PlatformHost } from './mcp-platform'
 import { createDarwinBackend, type DarwinDeps } from './mcp-platform-darwin'
 
 type Reply = { stdout?: string; stderr?: string; code?: number; delayMs?: number }
+type ExecLimits = { timeout?: number; killSignal?: string }
 interface Call {
   cmd: string
   args: string[]
 }
 
 function rig(
-  reply: (cmd: string, args: string[]) => Reply,
+  reply: (cmd: string, args: string[], limits: ExecLimits) => Reply,
   cfg: Partial<PlatformHost['config']> = {},
   tiers: Record<string, 'view' | 'click' | 'full' | null> = {},
   files: Set<string> = new Set(['/h/cu-helper']),
@@ -28,9 +29,9 @@ function rig(
   const kills: Array<{ pid: number; sig: string }> = []
   const logs: string[] = []
   let pid = 10
-  const execFile = ((cmd: string, args: string[], _o: unknown, cb: (e: unknown, so: string, se: string) => void) => {
+  const execFile = ((cmd: string, args: string[], limits: ExecLimits, cb: (e: unknown, so: string, se: string) => void) => {
     calls.push({ cmd, args })
-    const r = reply(cmd, args)
+    const r = reply(cmd, args, limits)
     const child = Object.assign(new EventEmitter(), {
       pid: ++pid,
       exitCode: null as number | null,
@@ -313,20 +314,59 @@ describe('macOS: capturas (comandos exactos)', () => {
     expect(b.calls.map((c) => c.args[0] ?? c.cmd)).toEqual(['running-apps', '-x', '-Z', '-g'])
   })
 
-  it('screencapture falla: el mensaje pide el permiso de Grabación de pantalla', async () => {
-    const { backend } = rig((cmd) => (cmd === '/usr/sbin/screencapture' ? { code: 1, stderr: 'denegado' } : { stdout: '[]' }), {
-      eventsUrl: ''
-    })
-    await expect(backend.captureScreen({ raw: '/s/r.png', out: '/s/o.jpg' })).rejects.toThrow(
-      'No se pudo capturar la pantalla (denegado). Falta el permiso de Grabación de pantalla para Lazunox (aparece como Lazunox en Ajustes del Sistema).'
+  it.each([
+    ['denegado', { stdout: '{"screenRecording":false}' }, 'macOS no concede Grabación de pantalla'],
+    ['activo', { stdout: '{"screenRecording":true}' }, 'El permiso está activo'],
+    ['inválido', { stdout: '{"screenRecording":"false"}' }, 'No se pudo verificar el permiso'],
+    ['ilegible', { stdout: 'no es JSON' }, 'No se pudo verificar el permiso'],
+    ['agotado', { code: 1, stderr: 'timeout' }, 'No se pudo verificar el permiso']
+  ] as const)('si falla la captura, distingue el permiso según el helper (%s) sin abrir diálogos', async (_case, status, expected) => {
+    let probe: ExecLimits | undefined
+    const { backend, calls } = rig(
+      (_cmd, args, limits) => {
+        if (args[0] !== 'permissions') return { code: 1, stderr: 'could not create image from display /ruta/privada' }
+        probe = limits
+        return status
+      },
+      { eventsUrl: '' }
     )
+    const outcome = backend.captureScreen({ raw: '/s/r.png', out: '/s/o.jpg' })
+    await expect(outcome).rejects.toThrow(expected)
+    await expect(outcome).rejects.not.toThrow('/ruta/privada')
+    expect(calls.map((c) => c.args[0])).toEqual(['-x', 'permissions'])
+    expect(probe).toMatchObject({ timeout: 1500, killSignal: 'SIGKILL' })
   })
 
-  it('screencapture «funciona» pero no deja archivo', async () => {
-    const { backend } = rig(() => ({}), { eventsUrl: '' })
-    await expect(backend.captureScreen({ raw: '/s/r.png', out: '/s/o.jpg' })).rejects.toThrow(
-      'No se pudo capturar la pantalla (¿permiso de Grabación de pantalla?)'
-    )
+  it('si screencapture no deja archivo, comprueba el permiso antes de atribuirle la causa', async () => {
+    const { backend, calls } = rig((_cmd, [a]) => (a === 'permissions' ? { stdout: '{"screenRecording":true}' } : {}), { eventsUrl: '' })
+    await expect(backend.captureScreen({ raw: '/s/r.png', out: '/s/o.jpg' })).rejects.toThrow('El permiso está activo')
+    expect(calls.map((c) => c.args[0])).toEqual(['-x', 'permissions'])
+  })
+
+  it('si falta el helper, conserva el error de captura sin afirmar que falte un permiso', async () => {
+    const { backend, calls } = rig(() => ({ code: 1 }), { eventsUrl: '', helper: '' })
+    await expect(backend.captureScreen({ raw: '/s/r.png', out: '/s/o.jpg' })).rejects.toThrow('No se pudo verificar el permiso')
+    expect(calls.map((c) => c.args[0])).toEqual(['-x'])
+  })
+
+  it.each(['screenshot-sck', '-x', 'permissions'])('Detener durante %s impide seguir con la captura o su diagnóstico', async (step) => {
+    vi.useFakeTimers()
+    try {
+      const { backend, calls, kills } = rig((_cmd, [action]) => {
+        if (action === 'running-apps') return { stdout: step === 'screenshot-sck' ? '[{"bundleId":"com.b.Sin"}]' : '[]' }
+        return { code: 1, delayMs: action === step ? 50 : 0 }
+      })
+      const failure = expect(backend.captureScreen({ raw: '/s/r.png', out: '/s/o.jpg' })).rejects.toThrow('Captura detenida.')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(calls.at(-1)?.args[0]).toBe(step)
+      backend.killChildren()
+      await vi.advanceTimersByTimeAsync(50)
+      await failure
+      expect(kills.map((k) => k.sig)).toEqual(['SIGTERM'])
+      expect(calls.at(-1)?.args[0]).toBe(step)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('captura de ventana: window-shot con el PNG intermedio y luego sips; los códigos se traducen', async () => {
@@ -531,6 +571,30 @@ describe('macOS: ubicar la ventana capturada (locateWindowShot / windowFrames)',
   /** Helper falso: `windows-of` con las ventanas dadas y sips que mide el JPEG final. */
   const mk = (wins: unknown, jpeg = 'pixelWidth: 1366\n  pixelHeight: 768\n') =>
     rig((cmd, args) => (cmd === '/usr/bin/sips' ? { stdout: jpeg } : args[0] === 'windows-of' ? { stdout: JSON.stringify(wins) } : {}))
+
+  it('las dimensiones del JPEG en memoria ahorran sips, sin omitir la validación de geometría', async () => {
+    const frame = win(-1920, 30, 800, 600)
+    const { backend, calls } = mk([frame])
+    const png = { width: 1600, height: 1200 }
+    const jpeg = { width: 1366, height: 1024 }
+    expect(await backend.locateWindowShot('com.a.A', 0, png, '/s/o.jpg', jpeg)).toMatchObject({
+      frame,
+      imageWidth: 1366,
+      imageHeight: 1024
+    })
+    expect(calls).toEqual([{ cmd: '/h/cu-helper', args: ['windows-of', 'com.a.A'] }])
+    const small = mk([win(0, 0, 400, 300)])
+    await small.backend.locateWindowShot('com.a.A', 0, { width: 800, height: 600 }, '/s/o.jpg', jpeg)
+    expect(small.calls).toHaveLength(1)
+    expect(await backend.locateWindowShot('com.a.A', 0, { width: 100, height: 500 }, '/s/o.jpg', jpeg)).toBeNull()
+    expect(await mk([frame, frame]).backend.locateWindowShot('com.a.A', 0, png, '/s/o.jpg', jpeg)).toBeNull()
+  })
+
+  it('una medida incoherente con el PNG usa sips y sin dimensiones fiables la captura solo sirve para mirar', async () => {
+    const { backend, calls } = mk([win(0, 0, 800, 600)], 'sin dimensiones')
+    expect(await backend.locateWindowShot('com.a.A', 0, { width: 1600, height: 1200 }, '/s/o.jpg', { width: 40, height: 20 })).toBeNull()
+    expect(calls.at(-1)?.cmd).toBe('/usr/bin/sips')
+  })
 
   it('elige la ventana por área (de mayor a menor) e índice, y mide el JPEG real con sips', async () => {
     const { backend, calls } = mk([win(0, 0, 100, 100), win(10, 20, 1400, 800), win(5, 5, 300, 200)])

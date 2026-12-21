@@ -104,6 +104,9 @@ export function ChatDocPanel({
     (problem.reason === 'json' || problem.reason === 'schema' || problem.reason === 'invalid' || problem.reason === 'photo-missing') &&
     canAskAboutChatDoc()
   const noCraft = problem?.reason === 'no-craft'
+  const officePreview = file
+    ? file.status === 'ready' && /\.(docx|xlsx|pptx)$/i.test(file.info.name)
+    : doc && doc.kind !== 'html' && !creating && !problem
 
   return (
     <div className="flex h-full min-h-0 flex-col border-l border-border">
@@ -151,6 +154,7 @@ export function ChatDocPanel({
           <X size={14} />
         </button>
       </div>
+      {officePreview && <p className="shrink-0 border-b border-border px-3 py-1.5 text-meta text-muted">{t('chat.doc.officePreview')}</p>}
       <div className="relative min-h-0 flex-1">
         <div ref={hostRef} className="absolute inset-0" style={{ visibility: shouldShowNative ? 'visible' : 'hidden' }} />
         {problem && doc && (

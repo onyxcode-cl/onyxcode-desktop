@@ -10,7 +10,8 @@
 import { noteWork } from '../code/work-registry'
 import { existsSync } from 'node:fs'
 import type { OpencodeClient, Session } from '@opencode-ai/sdk/v2/client'
-import { CHAT_AGENT } from '@shared/types'
+import { CHAT_AGENT, type ModelRef } from '@shared/types'
+import { freeRequestParts, verifyFreeRequest } from '@shared/free-request'
 import { LIMITS, utf8Length } from '@shared/remote/protocol'
 import type {
   HostFrame,
@@ -81,7 +82,7 @@ export interface SidecarBackendDeps {
   /** Carpetas recientes de Code (más reciente primero). */
   getRecentFolders: () => string[]
   /** Modelo elegido para el modo (o `undefined` = el predeterminado del motor). */
-  modelFor: (kind: 'chat' | 'code') => { providerID: string; modelID: string } | undefined
+  modelFor: (kind: 'chat' | 'code') => ModelRef | undefined
   dirExists?: (p: string) => boolean
   now?: () => number
 }
@@ -228,13 +229,14 @@ export class SidecarBackend implements RemoteBackend, EventSource {
     const client = await this.d.getClient()
     const agent = e.kind === 'chat' ? CHAT_AGENT : e.agent === 'plan' ? 'plan' : 'build'
     const model = this.d.modelFor(e.kind)
+    if (model?.freeOnly) await verifyFreeRequest(client, e.directory, model)
     noteWork(e.directory)
     const res = await client.session.promptAsync({
       sessionID: sessionId,
       directory: e.directory,
       agent,
       model: model ? { providerID: model.providerID, modelID: model.modelID } : undefined,
-      parts: [{ type: 'text', text }]
+      parts: freeRequestParts(model, [{ type: 'text', text }])
     })
     if ((res as { error?: unknown }).error) throw new RemoteError('failed')
   }

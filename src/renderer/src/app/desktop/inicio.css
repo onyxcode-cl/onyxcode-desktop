@@ -1,0 +1,204 @@
+/* Inicio de Chat. Se mide la columna disponible después de abrir la barra o un documento. */
+:root[data-shell='desktop'] .chat-home-scroll {
+  container: chat-home / inline-size;
+  padding-block: 1rem;
+  --gem-size: 76px;
+  --greeting-size: 2.25rem;
+  --greeting-gap: 34px;
+}
+
+:root[data-shell='desktop'] .chat-home-scroll > * {
+  flex-shrink: 0;
+}
+
+/* Compensa el área de arrastre superior y eleva el conjunto. Si crece el borrador o hay
+ * conversaciones, cede primero este espacio y después se puede desplazar la columna. */
+:root[data-shell='desktop'] .chat-home-scroll::after {
+  content: '';
+  flex: 0 1 calc(3rem + 43px);
+}
+
+:root[data-shell='desktop'] .chat-home-block {
+  width: 100%;
+  max-width: calc(var(--measure-prose) + 48px);
+  margin-inline: auto;
+  padding-inline: 1.5rem;
+}
+
+:root[data-shell='desktop'] .chat-home-greeting {
+  margin-bottom: var(--greeting-gap);
+}
+
+:root[data-shell='desktop'] .chat-home-gem {
+  position: relative;
+  isolation: isolate;
+  margin-bottom: 10px;
+  width: var(--gem-size);
+}
+
+:root[data-shell='desktop'] .chat-home-gem::before {
+  content: '';
+  position: absolute;
+  inset: -80% -140%;
+  z-index: -1;
+  pointer-events: none;
+  background: radial-gradient(closest-side, #6588fd19, transparent);
+}
+
+:root[data-shell='desktop'] .chat-home-gem svg {
+  width: 100%;
+  height: auto;
+  filter: drop-shadow(0 7px 10px #334fe040);
+}
+
+:root[data-shell='desktop'] .chat-home-greeting h1 {
+  font: 585 var(--greeting-size) / 1.18 var(--font-title);
+  letter-spacing: -0.024em;
+}
+
+:root[data-shell='desktop'] .chat-home-greeting p {
+  margin-top: 8px;
+  font-size: 1.0625rem;
+  line-height: 1.25;
+  letter-spacing: -0.015em;
+}
+
+:root[data-shell='desktop'] .chat-home-ideas {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+
+:root[data-shell='desktop'] .chat-home-idea {
+  --idea-color: light-dark(var(--accent), var(--accent-hover));
+  flex-direction: column;
+  gap: 13px;
+  padding: 16px 14px 15px 17px;
+  border-radius: 17px;
+  border: 1px solid light-dark(#ffffff9a, #ffffff20);
+  background: linear-gradient(130deg, #ffffff09, #ffffff02) light-dark(#ffffff75, transparent);
+  box-shadow:
+    inset 0 1px light-dark(white, #ffffff08),
+    0 0 0 1px light-dark(hsl(var(--shadow-color) / 0.06), transparent),
+    0 2px 10px light-dark(hsl(var(--shadow-color) / 0.03), transparent);
+  overflow-wrap: anywhere;
+}
+
+:root[data-shell='desktop'] .chat-home-idea:nth-child(2) {
+  --idea-color: light-dark(#8c5506, #f2ca76);
+}
+
+:root[data-shell='desktop'] .chat-home-idea:nth-child(3) {
+  --idea-color: light-dark(#6e4cce, #baafff);
+}
+
+:root[data-shell='desktop'] .chat-home-idea:nth-child(4) {
+  --idea-color: light-dark(#116e56, #7ae1b4);
+}
+
+:root[data-shell='desktop'] .chat-home-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 11px;
+  color: var(--idea-color);
+  background: color-mix(in srgb, currentColor 13%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 8%, transparent);
+}
+
+:root[data-shell='desktop'] .chat-home-label {
+  font-size: 0.9375rem;
+  line-height: 1.2;
+  letter-spacing: -0.015em;
+  font-weight: 530;
+}
+
+:root[data-shell='desktop'] .chat-home-description {
+  margin-top: 4px;
+  font-size: max(var(--text-meta), 0.8125rem);
+  line-height: 1.36;
+}
+
+:root[data-shell='desktop'] .chat-home-idea:enabled:is(:hover, :focus-visible) {
+  border-color: color-mix(in srgb, var(--idea-color) 36%, transparent);
+  background-color: light-dark(#ffffffbd, #ffffff0c);
+}
+
+/* Las ideas pasan a dos columnas con icono lateral cuando el panel se estrecha. */
+@container chat-home (width < 41rem) {
+  :root[data-shell='desktop'] .chat-home-ideas {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  :root[data-shell='desktop'] .chat-home-idea {
+    flex-direction: row;
+    gap: 10px;
+    padding: var(--space-3);
+  }
+}
+
+@container chat-home (width < 26rem) {
+  :root[data-shell='desktop'] .chat-home-ideas {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+:root[data-shell='desktop'] .chat-home-scroll[data-history] {
+  --gem-size: 56px;
+  --greeting-size: 1.875rem;
+  --greeting-gap: 20px;
+}
+
+@media (height < 40rem) {
+  :root[data-shell='desktop'] .chat-home .chat-home-scroll {
+    --gem-size: 44px;
+    --greeting-size: 1.75rem;
+    --greeting-gap: 12px;
+    padding-block: 8px;
+  }
+
+  :root[data-shell='desktop'] .chat-home-gem {
+    margin-bottom: 4px;
+  }
+
+  :root[data-shell='desktop'] .chat-home-greeting p {
+    margin-top: 4px;
+    font-size: 0.9375rem;
+  }
+}
+
+@keyframes chat-home-gem-in {
+  from {
+    opacity: 0;
+    transform: translateY(5px) rotate(-6deg) scale(0.84);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-shell='desktop'] .chat-home-gem {
+    animation: chat-home-gem-in var(--dur-slow) var(--ease-out) backwards;
+  }
+
+  :root[data-shell='desktop'] .chat-home-greeting :is(h1, p) {
+    animation: rise-in 240ms var(--ease-out) 24ms backwards;
+  }
+
+  :root[data-shell='desktop'] .chat-home-input {
+    animation: fade-in var(--dur-enter) var(--ease-out) 48ms backwards;
+  }
+
+  :root[data-shell='desktop'] .chat-home-idea {
+    animation: rise-in 240ms var(--ease-out) 84ms backwards;
+    transition:
+      translate var(--dur-base) var(--ease-out),
+      background-color var(--dur-fast),
+      border-color var(--dur-fast);
+  }
+
+  :root[data-shell='desktop'] .chat-home-idea:enabled:hover:not(:active) {
+    translate: 0 -2px;
+  }
+}

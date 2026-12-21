@@ -46,7 +46,14 @@ const routine = (over: Partial<ScheduledRoutine> = {}): ScheduledRoutine =>
     updatedAt: 0,
     ...over
   }) as ScheduledRoutine
-const record = (): RoutineRunRecord => ({ id: 'run-1', routineId: 'r1', routineName: 'Rutina', trigger: 'manual', status: 'running', startedAt: Date.now() })
+const record = (): RoutineRunRecord => ({
+  id: 'run-1',
+  routineId: 'r1',
+  routineName: 'Rutina',
+  trigger: 'manual',
+  status: 'running',
+  startedAt: Date.now()
+})
 const noTasks: RoutineTasksPort = {
   isApproved: () => true,
   canStartFullAccess: () => false,

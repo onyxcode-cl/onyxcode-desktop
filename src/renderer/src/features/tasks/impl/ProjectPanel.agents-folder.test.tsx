@@ -8,7 +8,7 @@ vi.hoisted(() => vi.unstubAllGlobals())
 vi.mock('../../../lib/notify', () => ({ sendNotification: vi.fn(), setAttentionCount: vi.fn() }))
 
 const calls = vi.hoisted(() => ({ log: [] as Array<{ ch: string; req: Record<string, unknown> }>, failFor: '' }))
-vi.mock('./bridge', () => ({
+vi.mock('../bridge', () => ({
   hasTasksBridge: () => true,
   onTasks: () => () => undefined,
   cw: vi.fn(async (ch: string, req: Record<string, unknown>) => {
@@ -35,7 +35,8 @@ const flush = async (): Promise<void> => {
     await Promise.resolve()
   })
 }
-const agentsTab = (): HTMLButtonElement => [...host.querySelectorAll('button')].find((b) => b.textContent?.includes('AGENTS.md')) as HTMLButtonElement
+const agentsTab = (): HTMLButtonElement =>
+  [...host.querySelectorAll('button')].find((b) => b.textContent?.includes('AGENTS.md')) as HTMLButtonElement
 const saveBtn = (): HTMLButtonElement => [...host.querySelectorAll('footer button')].pop() as HTMLButtonElement
 
 beforeEach(() => {

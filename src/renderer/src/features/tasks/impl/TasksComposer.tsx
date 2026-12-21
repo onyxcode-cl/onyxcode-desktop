@@ -11,11 +11,13 @@ import { requestViewerOpen } from './store'
  * al resto de la interfaz.
  */
 import { liveShellCount } from '@shared/engine-notes'
+import { sameModel } from '@shared/model-change'
 import { NoAiBanner } from '../../../components/NoAiBanner'
 import { useAiGate } from '../../../lib/ai-gate'
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import { ArrowUp, FileText, FolderPlus, Image as ImageIcon, Loader2, Paperclip, ShieldAlert, Square, X } from 'lucide-react'
 import { VoiceDictationButton } from '../../../components/VoiceDictationButton'
+import { useComposerCompaction } from '../../../components/conversation/CompactionComposer'
 import { sandboxModelNotice } from '@shared/sandbox-providers'
 import { useT } from '../../../lib/i18n'
 import { isRemoteSurface, platformCaps } from '../../../lib/platform'
@@ -26,7 +28,7 @@ import { UsageMeter } from '../../../components/UsageMeter'
 import { errorMessage } from '../../../lib/opencode'
 import { isSubmitKey, useAutosizeTextarea } from '../../../lib/textarea'
 import { useSessions, type MessageEntry } from '../../../stores/sessions'
-import { adoptFreeModel, useModeModel } from '../../settings/impl/extras'
+import { adoptFreeModel, useModeModel } from '../../settings/preferences'
 import { handlePaste, pasteRejectedMessages } from '../../../lib/paste-attachments'
 import { attachFiles, pasteFromClipboard, removeAttachment, removeElement, setElementInclude, unlinkFolder } from './actions'
 import { ElementChipRow } from '../../browser/ElementChip'
@@ -60,7 +62,7 @@ export interface TasksComposerHandle {
 }
 
 export const TasksComposer = forwardRef<TasksComposerHandle, Props>(function TasksComposer(
-  { onSend, onAbort, busy, disabled, placeholder, autoFocusKey, hero, extra, hideModelNotice },
+  { onSend, onAbort, busy: working, disabled, placeholder, autoFocusKey, hero, extra, hideModelNotice },
   forwardedRef
 ) {
   const t = useT()
@@ -69,6 +71,8 @@ export const TasksComposer = forwardRef<TasksComposerHandle, Props>(function Tas
   const elements = useTasks((s) => s.elements)
   const folder = useTasks((s) => s.folder)
   const activeTaskId = useTasks((s) => s.activeTaskId)
+  const { locked, paused, notice } = useComposerCompaction(activeTaskId, text)
+  const busy = working && !paused
   const retrying = useSessions((s) => !!activeTaskId && s.status[activeTaskId] === 'retry')
   const saving = useTasks((s) => s.restoreSaving)
   const sending = useTasks((s) => s.sending)
@@ -82,7 +86,7 @@ export const TasksComposer = forwardRef<TasksComposerHandle, Props>(function Tas
   const wantedModel = currentTasksModel()
   const aiGate = useAiGate(wantedModel)
   const model = aiGate.effective ?? wantedModel
-  const variant = currentTasksVariant()
+  const variant = sameModel(model, wantedModel) ? currentTasksVariant() : undefined
   const conn = useTasks((s) => s.conn)
   const requestedFull = useTasks((s) => s.fullAccess)
   const sandboxed = conn ? conn.sandboxed && !conn.fullAccess : !requestedFull
@@ -113,10 +117,10 @@ export const TasksComposer = forwardRef<TasksComposerHandle, Props>(function Tas
     ref.current?.focus()
   }, [autoFocusKey])
 
-  useAutosizeTextarea(ref, text, { max: hero ? 320 : 240 })
+  useAutosizeTextarea(ref, text, { max: hero ? 320 : 240, deps: [locked] })
 
   const blocked = aiGate.gate.blocked
-  const canSend = !disabled && !blocked && (!busy || retrying) && !saving && !sending && text.trim().length > 0
+  const canSend = !locked && !disabled && !blocked && (!busy || retrying) && !saving && !sending && text.trim().length > 0
 
   const submit = (): void => {
     if (!canSend) return
@@ -134,13 +138,15 @@ export const TasksComposer = forwardRef<TasksComposerHandle, Props>(function Tas
       })
   }
 
+  const width = `mx-auto w-full max-w-3xl px-6 desk:max-w-[calc(var(--measure-prose)+48px)] ${hero ? '' : 'pb-4'}`
+  if (locked) return <div className={width}>{notice}</div>
+
   return (
-    <div
-      data-effort-scope=""
-      className={`mx-auto w-full max-w-3xl px-6 desk:max-w-[calc(var(--measure-prose)+48px)] ${hero ? '' : 'pb-4'}`}
-    >
+    <div data-effort-scope="" className={width}>
+      {notice}
       <NoAiBanner
         gate={aiGate.gate}
+        wanted={wantedModel}
         freeModel={aiGate.free}
         onUseFree={(m) => {
           const apply = (): void => {
@@ -226,7 +232,13 @@ export const TasksComposer = forwardRef<TasksComposerHandle, Props>(function Tas
           value={text}
           rows={hero ? 3 : 1}
           disabled={disabled || blocked || sending}
-          placeholder={blocked ? t('tasks.comp.phNoAi') : (placeholder ?? t('tasks.comp.phMessage'))}
+          placeholder={
+            blocked
+              ? t(aiGate.unavailable ? 'chat.placeholder.modelUnavailable' : 'tasks.comp.phNoAi')
+              : paused
+                ? t('tasks.ws.phReply')
+                : (placeholder ?? t('tasks.comp.phMessage'))
+          }
           onChange={(e) => setText(e.target.value)}
           onPaste={(e) => {
             // Sin carpeta no hay dónde guardar el adjunto: se deja el pegado normal (texto).
@@ -268,12 +280,12 @@ export const TasksComposer = forwardRef<TasksComposerHandle, Props>(function Tas
                 onClick={attach}
                 disabled={!folder || attaching}
                 title={folder ? t('tasks.comp.attach') : t('tasks.comp.pickFolder')}
-                className="flex h-7 w-7 items-center justify-center rounded-lg text-muted transition hover:bg-hover hover:text-fg disabled:opacity-40"
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-muted transition hover:bg-hover hover:text-fg disabled:opacity-40"
               >
                 {attaching ? <Loader2 size={15} className="animate-spin" /> : <Paperclip size={15} />}
               </button>
             )}
-            <VoiceDictationButton onText={insertDictated} size={15} className="h-7 w-7 rounded-lg" />
+            <VoiceDictationButton onText={insertDictated} size={15} className="h-7 w-7 shrink-0 rounded-lg" />
             {/* En el inicio (hero) carpeta, alcance y Manual/Automático van juntos en el ScopePicker de Home. */}
             {hero ? null : (
               <>
@@ -283,7 +295,14 @@ export const TasksComposer = forwardRef<TasksComposerHandle, Props>(function Tas
             )}
             {extra}
             <ModelPicker value={model} onChange={setTaskModel} effort={{ variant, onChange: setTaskVariant }} />
-            <EffortPicker model={model} variant={variant} onChange={setTaskVariant} />
+            {/* Con la fila angosta (panel derecho abierto, ventana pequeña) el esfuerzo queda en su ícono: así el botón de enviar nunca lo pisa. */}
+            <EffortPicker
+              model={model}
+              variant={variant}
+              onChange={setTaskVariant}
+              collapseClass="inline desk:@max-[40rem]:sr-only"
+              chevronClass="block desk:@max-[40rem]:hidden"
+            />
           </div>
           <UsageMeter messages={entries} model={model} />
           {sending ? (

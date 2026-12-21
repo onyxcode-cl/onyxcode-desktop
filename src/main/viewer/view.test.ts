@@ -6,7 +6,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-type Handlers = Record<string, (...args: any[]) => void>
+type Handlers = Record<string, (...args: unknown[]) => void>
 const state = vi.hoisted(() => ({
   handlers: {} as Handlers,
   windowOpenHandler: null as null | (() => { action: string }),
@@ -21,7 +21,7 @@ vi.mock('electron', () => {
   class WebContentsView {
     webContents = {
       setWindowOpenHandler: (h: () => { action: string }) => (state.windowOpenHandler = h),
-      on: (event: string, cb: (...args: any[]) => void) => (state.handlers[event] = cb),
+      on: (event: string, cb: (...args: unknown[]) => void) => (state.handlers[event] = cb),
       getZoomFactor: () => 1,
       isDestroyed: () => false,
       close: () => undefined,
@@ -42,10 +42,10 @@ vi.mock('./session', () => ({ viewerSession: () => ({}) }))
 
 import { attach, closeView, detach, onViewerEvent, openDoc, viewerSurfaceState } from './view'
 
-function fakeWindow(): any {
+function fakeWindow() {
   const removed: unknown[] = []
   const added: unknown[] = []
-  return {
+  const window = {
     isDestroyed: () => false,
     webContents: { getZoomFactor: () => 1 },
     contentView: {
@@ -56,6 +56,7 @@ function fakeWindow(): any {
     _removed: removed,
     _added: added
   }
+  return window as typeof window & import('electron').BrowserWindow
 }
 
 describe('view.ts: contención de la WebContentsView del visor', () => {

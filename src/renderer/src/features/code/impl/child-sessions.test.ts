@@ -1,3 +1,4 @@
+import { rootOf } from '../../../lib/session-root'
 import { describe, expect, it } from 'vitest'
 import type { Part } from '@opencode-ai/sdk/v2/client'
 import {
@@ -5,7 +6,6 @@ import {
   effectiveRun,
   isChildRequest,
   liveBackgroundChildIds,
-  rootOf,
   subagentNameOf,
   withBackgroundBusy
 } from './child-sessions'
@@ -35,6 +35,16 @@ describe('sesiones hijas: quién pide y cómo se llama', () => {
   it('rootOf sube por parentID hasta la raíz', () => {
     expect(rootOf(sessions, 'grand')).toBe('root')
     expect(rootOf(sessions, 'root')).toBe('root')
+  })
+
+  it('conserva el último padre conocido y acota las cadenas cíclicas según el modo', () => {
+    expect(rootOf({ hijo: { parentID: 'ausente' } }, 'hijo')).toBe('ausente')
+    const ciclo = { a: { parentID: 'b' }, b: { parentID: 'c' }, c: { parentID: 'a' } }
+    expect(rootOf(ciclo, 'a')).toBe('c')
+    expect(rootOf(ciclo, 'a', 1)).toBe('b')
+    const cadena = Object.fromEntries(Array.from({ length: 25 }, (_, i) => [String(i), { parentID: String(i + 1) }]))
+    expect(rootOf(cadena, '0')).toBe('20')
+    expect(rootOf(cadena, '0', 5)).toBe('5')
   })
 
   it('isChildRequest: hija conocida sí, raíz conocida no, desconocida solo si hay otra conversación abierta', () => {

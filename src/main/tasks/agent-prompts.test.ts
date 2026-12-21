@@ -126,6 +126,25 @@ describe('prompts de agente', () => {
     expect(t).toContain('NO escales')
   })
 
+  it.each(['computer', 'computer.win', 'apps'])('%s conserva el objetivo y distingue un rechazo previo de un lote interrumpido', (name) => {
+    const guide = (name === 'apps' ? UNIFIED_APPS_PROMPT : read(name)).replace(/\s+/g, ' ')
+    expect(guide).toContain('primer hito pendiente')
+    expect(guide).toContain('Avanza en pasos independientes')
+    expect(guide).not.toContain('Verifica siempre con una captura después de actuar')
+    expect(guide).not.toContain('haz una captura final')
+    if (name === 'apps') {
+      expect(guide).toContain('por app y por nivel, sin `plan`')
+      expect(guide).toContain('`ref` vigente')
+      expect(guide).toContain('`computer_find_element` los devuelve explícitamente')
+    } else expect(guide).toContain('explícitamente `element: N`')
+    expect(guide).toContain('no elijas por orden')
+    expect(guide).toContain('focus-stolen')
+    expect(guide).toContain('stable_text: true')
+    expect(guide).toContain('computer_batch({status:true})')
+    expect(guide).toContain('«No se ejecutó ningún paso», corrige el argumento y conserva el cursor válido')
+    expect(guide).toContain('«Lote detenido en el paso N» durante la ejecución')
+  })
+
   it('el flujo Plan → Aprobar sigue en computer.md con sus 10 pasos y sin ser contradictorio', () => {
     const s = read('computer')
     for (let i = 1; i <= 10; i++) expect(s).toContain(`\n${i}. `)
@@ -263,6 +282,24 @@ describe('instrucción de apps del modo unificado', () => {
     )
   })
 
+  it.each(['computer', 'computer.win', 'apps'])(
+    '%s usa evidencia existente y evita repetir una acción dudosa o un lote parcialmente ejecutado',
+    (name) => {
+      const text = (name === 'apps' ? UNIFIED_APPS_PROMPT : read(name)).replace(/\s+/g, ' ')
+      expect(text).toContain('captura adjunta')
+      expect(text).toContain('sin pedir otra captura')
+      expect(text).not.toContain('Cada acción devuelve automáticamente una captura')
+      expect(text).toContain('Si no sabes si se ejecutó, no repitas la acción')
+      expect(text).toContain('corrige solo el fragmento identificado')
+      expect(text).toContain('computer_batch')
+      expect(text).toContain('autorizados, reversibles y sin decisiones intermedias')
+      expect(text).toContain('Lote detenido en el paso N')
+      expect(text).toContain('No repitas el lote')
+      expect(text).toContain('retoma solo lo pendiente')
+      if (name !== 'apps') expect(text).toContain('**2 veces seguidas**')
+    }
+  )
+
   it('la guía de tanda 2: zoom sobre la captura, veredicto «efecto:», element con capture, wait con condición y códigos de rechazo', () => {
     const t = UNIFIED_APPS_PROMPT
     // Nombres reales de las herramientas (prefijo computer_ y el nombre del MCP).
@@ -270,17 +307,20 @@ describe('instrucción de apps del modo unificado', () => {
     expect(t).toContain('Sirve solo para mirar: sus coordenadas no valen para clicar')
     expect(t).toContain('Lee la primera línea `efecto:` de cada acción')
     expect(t).toContain('`confirmed`, sigue')
-    expect(t).toContain('`unverifiable`, comprueba con una captura fresca')
+    expect(t).toContain('`unverifiable`, comprueba primero la respuesta que ya tienes')
+    expect(t).toContain('busca el resultado con `computer_app_find`')
     expect(t).toContain('`suspected_noop`, no repitas la misma acción igual')
     expect(t).toContain('`siguiente:`')
-    expect(t).toContain('No repitas una acción que ya devolvió `confirmed`')
-    expect(t).toContain('El veredicto es una pista, no una prueba')
+    expect(t).toContain('Un cambio visual no demuestra que se haya guardado o enviado algo')
     expect(t).toContain('`element: N` junto con `capture: <número de la captura>`')
     expect(t).toContain('`[rechazo: stale]`')
     expect(t).toContain('no adivines un número')
     expect(t).toContain('`computer_wait` con `until_text` o `until_change`')
     expect(t).toContain('en vez de una pausa fija')
     expect(t).toContain('Usa `screenshot: true` solo si necesitas ver el resultado')
+    expect(t).toContain('`wait` con `until_text` al final')
+    expect(t).toContain('Pide `screenshot: true` en el lote')
+    expect(t).toContain('Si vence el plazo, comprueba el estado actual')
     expect(t).toContain('deje la ventana a la vista')
     expect(t).toContain('`[rechazo: …]` como señales estables')
     expect(t).toContain('`focus-stolen`, revisa ambas apps')

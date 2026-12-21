@@ -8,7 +8,7 @@
  */
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { ToolPart } from '@opencode-ai/sdk/v2/client'
-import { ChevronRight, Loader2 } from 'lucide-react'
+import { ChevronRight, ListChecks, Loader2 } from 'lucide-react'
 import { useLocale, useT } from '../../../lib/i18n'
 import { countSteps, workDoneAnnouncement, workDurationMs, workTitle, type TimedFacts } from '../../../lib/conversation/work'
 import type { ReadingMode } from '../../../lib/reading-mode'
@@ -27,6 +27,8 @@ function useNow(active: boolean): number {
 }
 
 export interface WorkFoldProps {
+  /** Firma opcional, cuando el primer tramo abre la respuesta en Chat. */
+  author?: ReactNode
   /** Todas las partes del tramo (herramientas, razonamiento, texto): sirven para medir el tiempo. */
   parts: readonly TimedFacts[]
   /** Intervalo de la respuesta completa, incluida la generación del documento después de las herramientas. */
@@ -47,6 +49,7 @@ export interface WorkFoldProps {
 }
 
 export function WorkFold({
+  author,
   parts,
   timingParts,
   timingLive,
@@ -88,19 +91,31 @@ export function WorkFold({
   const attentionIds = new Set(attention.map((p) => p.id))
   const edits = view === 'normal' ? tools.filter((p) => toolKind(p.tool) === 'edit' && !attentionIds.has(p.id)) : []
 
+  const trigger = (
+    <button
+      type="button"
+      title={author ? title : undefined}
+      onClick={() => setUserOpen(!open)}
+      aria-expanded={open}
+      aria-controls={open ? listId : undefined}
+      className="group/work flex w-full items-center gap-2 rounded-md px-1.5 py-1 text-left text-[13px] text-muted hover:bg-hover hover:text-fg"
+    >
+      {live && <Loader2 size={14} className="shrink-0 animate-spin text-accent" aria-hidden />}
+      {author && !live && <ListChecks size={15} className="shrink-0" aria-hidden />}
+      <span className={`min-w-0 truncate font-medium tabular-nums ${live ? 'text-shimmer' : 'text-fg/90'}`}>{title}</span>
+      <ChevronRight size={13} className={`shrink-0 text-subtle transition-transform ${open ? 'rotate-90' : ''}`} aria-hidden />
+    </button>
+  )
   return (
     <div className="-mx-1.5" data-work-fold="" data-live={live ? 'true' : 'false'}>
-      <button
-        type="button"
-        onClick={() => setUserOpen(!open)}
-        aria-expanded={open}
-        aria-controls={open ? listId : undefined}
-        className="group/work flex w-full items-center gap-2 rounded-md px-1.5 py-1 text-left text-[13px] text-muted hover:bg-hover hover:text-fg"
-      >
-        {live && <Loader2 size={14} className="shrink-0 animate-spin text-accent" aria-hidden />}
-        <span className={`min-w-0 truncate font-medium tabular-nums ${live ? 'text-shimmer' : 'text-fg/90'}`}>{title}</span>
-        <ChevronRight size={13} className={`shrink-0 text-subtle transition-transform ${open ? 'rotate-90' : ''}`} aria-hidden />
-      </button>
+      {author ? (
+        <div className="reply-heading">
+          {author}
+          {trigger}
+        </div>
+      ) : (
+        trigger
+      )}
       {open ? (
         <div id={listId} className="ml-[13px] border-l border-border pl-2">
           {renderList()}

@@ -6,7 +6,7 @@
 import { useMemo } from 'react'
 import { bindingDisplay, effectiveBindings, kbPlatformOf, type KbPlatform, type KeybindingOverrides } from '@shared/keybindings'
 import { t } from '@shared/i18n'
-import { useExtrasPrefs } from '../features/settings/impl/extras'
+import { useExtrasPrefs } from '../features/settings/preferences'
 import { currentPlatform } from '../lib/platform'
 
 export function kbPlatform(): KbPlatform {
@@ -40,12 +40,6 @@ export function displayParts(binding: string): string[] {
 export function hintText(binding: string | null | undefined): string {
   if (!binding) return ''
   return displayParts(binding).join(kbPlatform() === 'mac' ? '' : '+')
-}
-
-/** Pista del atajo de una acción (se actualiza al cambiarlo en Ajustes). */
-export function useBindingHint(actionId: string): string {
-  const eff = useEffectiveBindings()
-  return hintText(eff[actionId])
 }
 
 /** « (⌘K)» o vacío: para añadir al final de un título/tooltip. */

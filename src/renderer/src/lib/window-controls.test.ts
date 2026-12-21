@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { readControlsInset } from './window-controls'
+import { controlsScale, readControlsInset } from './window-controls'
 
 describe('readControlsInset', () => {
   const api = (width: number, visible = true) => ({ visible, getTitlebarAreaRect: () => ({ x: 0, width }) })
@@ -18,5 +18,18 @@ describe('readControlsInset', () => {
       }
     }
     expect(readControlsInset('win32', bad, 1280)).toBe(138)
+  })
+})
+
+describe('tamaño de los controles nativos', () => {
+  it('al alejar el zoom al 75% la reserva de los dos sistemas crece en píxeles CSS', () => {
+    const scale = controlsScale(1600, 1200)
+    expect(Math.ceil(84 * scale)).toBe(112)
+    expect(readControlsInset('win32', null, 1600, scale)).toBe(184)
+    expect(readControlsInset('win32', { visible: true, getTitlebarAreaRect: () => ({ x: 0, width: 1414 }) }, 1600, scale)).toBe(186)
+  })
+  it('mantiene el mínimo al acercarse o con una ventana oculta', () => {
+    expect(controlsScale(800, 1200)).toBe(1)
+    expect(controlsScale(800, 0)).toBe(1)
   })
 })

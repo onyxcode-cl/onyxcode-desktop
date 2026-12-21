@@ -118,17 +118,22 @@ function pick(body: unknown, key: string): unknown {
 /** `POST /session/{id}/summarize` con modelo explícito y, opcionalmente, `upTo`. Nunca lanza: devuelve el resultado. */
 export async function postSummarize(
   conn: SummarizeConn,
-  req: { sessionID: string; providerID: string; modelID: string; upTo?: string; directory?: string },
+  req: { sessionID: string; providerID: string; modelID: string; upTo?: string; directory?: string; enCurso?: () => boolean },
   fetchImpl: FetchLike = fetch
 ): Promise<SummarizeOutcome> {
   const q = req.directory ? `?directory=${encodeURIComponent(req.directory)}` : ''
   const endpoint = `${conn.baseUrl.replace(/\/+$/, '')}/session/${encodeURIComponent(req.sessionID)}/summarize`
+  // Pausar es una espera deliberada. El límite cubre una petición sin actividad confirmada por el motor.
+  const controller = new AbortController()
+  const timer = setInterval(() => {
+    if (!req.enCurso?.()) controller.abort()
+  }, TIMEOUT_MS)
   try {
     const res = await fetchImpl(endpoint + q, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...(conn.authorization ? { Authorization: conn.authorization } : {}) },
       body: JSON.stringify({ providerID: req.providerID, modelID: req.modelID, ...(req.upTo ? { upTo: req.upTo } : {}) }),
-      signal: AbortSignal.timeout(TIMEOUT_MS)
+      signal: controller.signal
     })
     if (res.ok) return { ok: true }
     const body = await res.json().catch(() => null)
@@ -143,5 +148,7 @@ export async function postSummarize(
     return { ok: false, kind: 'error', error: `El motor respondió ${res.status}` }
   } catch (err) {
     return { ok: false, kind: 'error', error: err instanceof Error ? err.message : String(err) }
+  } finally {
+    clearInterval(timer)
   }
 }

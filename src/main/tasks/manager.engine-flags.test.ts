@@ -17,6 +17,9 @@ vi.mock('electron', () => ({
   app: { getPath: () => state.userData, getAppPath: () => '/nonexistent', isPackaged: false, getVersion: () => '0' }
 }))
 vi.mock('../embedded-browser/service', () => ({ embeddedBrowser: {} }))
+vi.mock('../documents', () => ({ documentsMcp: { configFor: async () => null } }))
+vi.mock('../video', () => ({ videoMcpServer: () => ({ configFor: async () => null }) }))
+vi.mock('../host-exec', () => ({ hostExecMcp: { configFor: async () => null } }))
 vi.mock('../embedded-browser/mcp-server', () => ({
   embeddedBrowserMcp: { setApi: () => undefined, configFor: async () => null }
 }))
@@ -71,12 +74,48 @@ beforeEach(() => {
   process.env.HOME = home
 })
 afterEach(() => {
+  vi.unstubAllGlobals()
   if (prevHome === undefined) delete process.env.HOME
   else process.env.HOME = prevHome
   rmSync(root, { recursive: true, force: true })
 })
 
 describe.skipIf(!macOnly)('extraEngineEnv del gestor de Tareas', () => {
+  it.each([false, true])(
+    'Control total %s espera el turno y vuelve a validar un cambio de respaldo antes de reutilizar el servidor',
+    async (fullAccess) => {
+      let fallback = { enabled: true, models: ['otro/a', 'opencode/b'], otherProvider: true }
+      const m = new TasksManager({ modelFallback: () => fallback, credentialIds: () => ['otro'] })
+      const docs = m.approveFolder(join(home, 'Documents')).path
+      if (fullAccess) m.grantFullAccessConsent()
+      await m.start(docs, fullAccess)
+      const config = (n: number) => JSON.parse(started[n].extraEnv!.OPENCODE_CONFIG_CONTENT).respaldo
+      expect(config(0)).toEqual({ modelos: fallback.models, otro_proveedor: true })
+      const status = vi.fn(async () => Response.json({ s1: { type: 'busy' } }))
+      vi.stubGlobal('fetch', status)
+      fallback = { ...fallback, otherProvider: false }
+      await expect(m.start(docs, fullAccess)).rejects.toThrow('respaldo')
+      expect(started).toHaveLength(1)
+      status.mockRejectedValueOnce(new Error('sin conexión'))
+      await expect(m.start(docs, fullAccess)).rejects.toThrow('respaldo')
+      status.mockResolvedValueOnce(Response.json([]))
+      await expect(m.start(docs, fullAccess)).rejects.toThrow('respaldo')
+      expect(started).toHaveLength(1)
+      status.mockImplementation(async () => Response.json({ s1: { type: 'idle' } }))
+      await Promise.all([m.start(docs, fullAccess), m.start(docs, fullAccess)])
+      expect(started).toHaveLength(2)
+      expect(config(1)).toEqual({ modelos: fallback.models, otro_proveedor: false })
+      const [server] = m.liveServers()
+      // Apagado (motor-respaldo): sin `enabled: false` una lista vacía es el modo automático, que también se escribe.
+      fallback = { enabled: false, models: [], otherProvider: false }
+      expect(await m.restartForFallback({ ...server, authorization: 'vieja' })).toBe(false)
+      expect(await m.restartForFallback(server)).toBe(true)
+      expect(config(2)).toBeUndefined()
+      await m.start(docs, fullAccess)
+      expect(started).toHaveLength(3)
+    }
+  )
+
   it.each([false, true])('Mac, Control total %s: añade runtimes al final solo tras instalarlos', async (fullAccess) => {
     const m = new TasksManager({})
     const docs = m.approveFolder(join(home, 'Documents')).path

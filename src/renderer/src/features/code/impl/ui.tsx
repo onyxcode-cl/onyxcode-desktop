@@ -177,9 +177,3 @@ export function timeAgo(ts: number): string {
   if (d < 30) return t('code.time.days', { d })
   return new Date(ts).toLocaleDateString(dateLocale(), { day: 'numeric', month: 'short', year: 'numeric' })
 }
-
-/** ¿El foco está en un campo editable? (para no robar atajos de una sola tecla). */
-export function isEditableTarget(t: EventTarget | null): boolean {
-  if (!(t instanceof HTMLElement)) return false
-  return t.isContentEditable || t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || !!t.closest('.xterm')
-}

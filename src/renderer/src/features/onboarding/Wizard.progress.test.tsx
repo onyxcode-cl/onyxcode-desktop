@@ -3,6 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS } from '@shared/types'
+import type { Provider } from '@opencode-ai/sdk/v2/client'
 import type { OpencodeClient } from '../../lib/opencode'
 
 vi.mock('../../lib/api', () => ({
@@ -51,6 +52,19 @@ afterEach(() => {
 })
 
 describe('Conectar la IA conserva el último paso del recorrido', () => {
+  it('activa el uso gratuito aunque antes se hubiera elegido ese mismo modelo manualmente', async () => {
+    const model = { providerID: 'opencode', modelID: 'modelo' }
+    const provider = { id: model.providerID, source: 'custom', models: { modelo: { cost: { input: 0, output: 0 } } } }
+    useProviders.setState({ providers: [provider as unknown as Provider] })
+    useSettings.setState({ settings: { ...DEFAULT_SETTINGS, defaultModel: model } })
+    await act(async () => root.render(<OnboardingGate total={3} />))
+    await click('Usar el modelo gratuito')
+    const defaultModel = { ...model, freeOnly: true } as const
+    expect(update).toHaveBeenCalledWith({ defaultModel })
+    act(() => useSettings.setState({ settings: { ...DEFAULT_SETTINGS, defaultModel } }))
+    expect(host.textContent).toContain('Modelo gratuito elegido')
+  })
+
   it.each([2, 3, 4])('mantiene Paso %s en cuentas, modelo, modos y cierre, también al volver atrás', async (total) => {
     await act(async () => root.render(<OnboardingGate total={total} />))
     const expectProgress = (): void => {
@@ -74,4 +88,19 @@ describe('Conectar la IA conserva el último paso del recorrido', () => {
     await click('Saltar')
     expect(update).toHaveBeenCalledWith({ onboarded: true })
   })
+})
+
+it('V32: muestra el asistente a 1 s con proveedores o motor informativo lentos', async () => {
+  vi.useFakeTimers()
+  try {
+    useServer.setState({ status: { state: 'starting', restarts: 0 }, client: null })
+    await act(async () => root.render(<OnboardingGate total={3} />))
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000)
+    })
+    expect(host.querySelector('[role="dialog"]')).not.toBeNull()
+    expect(host.textContent).toContain('Conecta tu IA')
+  } finally {
+    vi.useRealTimers()
+  }
 })

@@ -83,6 +83,22 @@ describe('compactBlockReason', () => {
 describe('postSummarize', () => {
   const req = { sessionID: 'ses_1', providerID: 'opencode', modelID: 'm', upTo: 'msg_3', directory: '/a b' }
 
+  it('una pausa larga no cancela el resumen parcial, y al terminar se retira el temporizador', async () => {
+    vi.useFakeTimers()
+    try {
+      const espera = Promise.withResolvers<Response>()
+      const f = vi.fn<typeof fetch>(() => espera.promise)
+      const res = postSummarize(conn, { ...req, enCurso: () => true }, f)
+      await vi.advanceTimersByTimeAsync(120_000)
+      expect(f.mock.calls[0]?.[1]?.signal?.aborted).toBe(false)
+      espera.resolve(Response.json(true))
+      expect(await res).toEqual({ ok: true })
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('manda modelo y upTo con la autorización y la carpeta codificada', async () => {
     const f = vi.fn(async () => json(200, true))
     expect(await postSummarize(conn, req, f as never)).toEqual({ ok: true })

@@ -10,7 +10,8 @@ import { isRemoteSurface, platformCaps } from '../../../lib/platform'
 import { m } from '../../../app/mobile/m'
 import { useSettings } from '../../../stores/settings'
 import type { ProjectScanItem, ProjectScanKind } from '@shared/ipc-code'
-import { errorMessage, nativeCode, requireCode, useClient } from './client'
+import { errorMessage, nativeCode, useClient } from './client'
+import { pickAndOpenFolder } from './new-code-session'
 import { useCode } from './store'
 import { timeAgo } from './ui'
 import { CONFIRM_DELAY_MS, isFolderVerified, openProjectTrusted, resolveTrust, usePendingTrust, type PendingTrust } from './trust'
@@ -326,18 +327,6 @@ function TrustDialog(): React.JSX.Element | null {
       </div>
     </div>
   )
-}
-
-/** Abre el diálogo nativo y, si se elige, abre el proyecto (tras confirmar confianza). */
-export async function pickAndOpenFolder(): Promise<void> {
-  const { directory, setGlobalError } = useCode.getState()
-  try {
-    const dir = await requireCode().dialog.openFolder({ title: t('code.picker.dialogTitle'), defaultPath: directory ?? undefined })
-    // Carpeta recién elegida: queda abierta con un chat nuevo listo para empezar a trabajar.
-    if (dir) await openProjectTrusted(dir, { fresh: true })
-  } catch (err) {
-    setGlobalError(errorMessage(err))
-  }
 }
 
 /** Abre una carpeta ya conocida (tarjeta de recientes), pidiendo confianza si hace falta. */

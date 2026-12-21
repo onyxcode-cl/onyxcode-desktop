@@ -10,7 +10,7 @@ import { DEFAULT_SETTINGS } from '@shared/types'
 import { useLang } from '../../lib/i18n'
 import { useProviders } from '../../stores/providers'
 import { useSettings } from '../../stores/settings'
-import { useExtrasPrefs } from '../settings/impl/extras'
+import { useExtrasPrefs } from '../settings/preferences'
 import { ModelControls } from '../code/impl/ComposerControls'
 import { useCode } from '../code/impl/store'
 import { TasksComposer } from '../tasks/impl/TasksComposer'
@@ -31,7 +31,16 @@ beforeEach(() => {
       {
         id: 'p',
         name: 'Proveedor',
-        models: { m: { id: 'm', name: 'Modelo', status: 'active', variants: { medium: {} }, capabilities: { reasoning: true } } }
+        models: {
+          m: {
+            id: 'm',
+            name: 'Modelo',
+            status: 'active',
+            cost: { input: 0, output: 0, cache: { read: 0, write: 0 } },
+            variants: { medium: {} },
+            capabilities: { reasoning: true }
+          }
+        }
       }
     ] as unknown as Provider[],
     loaded: true,
@@ -75,6 +84,34 @@ describe('esfuerzo junto al modelo en los tres modos', () => {
     expect(effort?.textContent).toBe('Medio')
     const modelContainer = mode === 'Code' ? model.parentElement!.parentElement! : model.parentElement!
     expect(modelContainer.nextElementSibling).toBe(effort.parentElement)
+  })
+
+  it.each(['Code', 'Overdrive'])('%s muestra estándar al sustituir un modelo por otro gratuito verificado', (mode) => {
+    const missing = { providerID: 'gone', modelID: MODEL.modelID }
+    useCode.setState({ model: missing })
+    useTasks.setState({ taskModel: missing })
+    act(() => root.render(mode === 'Code' ? createElement(ModelControls) : createElement(TasksComposer, { onSend: vi.fn(), busy: false })))
+    expect(host.querySelector('[data-testid="effort-picker"]')?.textContent).toBe('Estándar')
+  })
+
+  it.each(['Code', 'Overdrive'])('%s permite elegir modelo sin ofrecer esfuerzo de un sustituto de precio desconocido', (mode) => {
+    const missing = { providerID: 'gone', modelID: MODEL.modelID }
+    const provider = useProviders.getState().providers[0]
+    const model = { ...provider.models.m }
+    Reflect.deleteProperty(model, 'cost')
+    useProviders.setState({ providers: [{ ...provider, models: { m: model } }] })
+    useCode.setState({ model: missing })
+    useTasks.setState({ taskModel: missing })
+    act(() => root.render(mode === 'Code' ? createElement(ModelControls) : createElement(TasksComposer, { onSend: vi.fn(), busy: false })))
+    expect(host.querySelector('[data-model-picker]')).not.toBeNull()
+    expect(host.querySelector('[data-testid="effort-picker"]')).toBeNull()
+  })
+
+  it('Chat valida el nivel con el modelo visible si el de fábrica no está conectado', () => {
+    useSettings.setState({ settings: DEFAULT_SETTINGS })
+    act(() => root.render(createElement(ChatView)))
+    expect(host.querySelector('[data-testid="effort-picker"]')?.textContent).toBe('Medio')
+    expect(useChat.getState().lastVariant).toBe('medium')
   })
 
   it('Code con modelo propio de rol conserva el selector sin esfuerzo', () => {

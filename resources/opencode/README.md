@@ -1,4 +1,4 @@
-Agentes y skills de OpenCode propios de la app (`agents/*.md` → `chat`, `tasks`, `computer`, el subagente de solo lectura `lazunox-helper`
+Agentes y skills de Lazunox Motor propios de la app (`agents/*.md` → `chat`, `tasks`, `computer`, el subagente de solo lectura `lazunox-helper`
 y `lazunox-chat-helper`, el único que puede lanzar el Chat, con sus mismos permisos;
 `skills/<nombre>/SKILL.md` → `docx`, `xlsx`, `pdf` y `pptx`).
 
@@ -6,7 +6,7 @@ Este directorio es SOLO LECTURA (va dentro del bundle firmado). Al arrancar, mai
 `skills/` a `userData/opencode-config/` (sobrescribe si cambia la versión de la app, y borra lo que
 ya no exista en el bundle) junto con los plugins generados `plugins/lazunox-env.js` y
 `plugins/lazunox-plan-gate.js` y `plugins/lazunox-subagent-guard.js`, y es ESE directorio el que se pasa como `OPENCODE_CONFIG_DIR`
-(OpenCode escribe en su config dir: `node_modules`, `bun.lock`…). Ver
+(Lazunox Motor escribe en su config dir: `node_modules`, `bun.lock`…). Ver
 `src/main/tasks/opencode-config.ts`. Se fusiona con ~/.config/opencode del usuario. En el
 empaquetado, `agents/**` y `skills/**` van en `asarUnpack` (`electron-builder.js`).
 
@@ -23,7 +23,7 @@ el «Base directory for this skill» que le devuelve la herramienta `skill`. Ver
 - Herramientas que NO funcionan en el sandbox: `open`, `osascript`, `qlmanage`, `screencapture`.
 - `textutil` no convierte a PDF, aplana las tablas HTML y no incrusta imágenes; `cupsfilter` no
   convierte HTML: el PDF maquetado sale del botón «Guardar como PDF» de Entregables.
-- Colisiones: si el usuario tiene una skill con el mismo nombre en `~/.claude/skills`, OpenCode
+- Colisiones: si el usuario tiene una skill con el mismo nombre en `~/.claude/skills`, Lazunox Motor
   puede quedarse con cualquiera de las dos (el orden no es determinista). `OPENCODE_DISABLE_EXTERNAL_SKILLS=1`
   en el entorno del servidor deja solo las de la app y las del proyecto.
 

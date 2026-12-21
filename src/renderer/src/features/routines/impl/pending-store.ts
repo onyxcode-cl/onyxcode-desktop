@@ -5,7 +5,7 @@
  */
 import { create } from 'zustand'
 import type { LearnedMemoryProposal, PendingLearnedState } from '@shared/ipc-tasks'
-import { cw, onTasks } from '../../tasks/impl/bridge'
+import { cw, onTasks } from '../../tasks/bridge'
 
 const EMPTY: PendingLearnedState = { version: 1, dropped: 0, items: [] }
 

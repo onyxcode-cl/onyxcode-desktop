@@ -10,6 +10,22 @@ describe('contrato IPC', () => {
 })
 
 describe('settings:set', () => {
+  it('conserva la marca de uso gratuito en preferencias y rutinas, sin extenderla a otros campos', () => {
+    const model = { providerID: 'opencode', modelID: 'modelo', freeOnly: true }
+    const modelsByMode = { chat: model, code: model, tasks: model }
+    const routine = { name: 'Prueba', prompt: 'Resume', mode: 'chat', model, schedule: { kind: 'daily', time: '12:00' }, enabled: true }
+    expect(IPC_SCHEMAS['settings:set']({ defaultModel: model })).toEqual({ defaultModel: model })
+    expect(IPC_SCHEMAS['extras:setPrefs']({ modelsByMode })).toEqual({ modelsByMode })
+    expect(IPC_SCHEMAS['routines:save'](routine)).toEqual(routine)
+    expect(() => IPC_SCHEMAS['extras:setPrefs']({ planExecModels: { plan: model } })).toThrow()
+    for (const invalid of [{ freeOnly: false }, { freeOnly: 'true' }, { freeOnly: 1 }, { extra: true }]) {
+      const bad = { ...model, ...invalid }
+      expect(() => IPC_SCHEMAS['settings:set']({ defaultModel: bad })).toThrow()
+      expect(() => IPC_SCHEMAS['extras:setPrefs']({ modelsByMode: { code: bad } })).toThrow()
+      expect(() => IPC_SCHEMAS['routines:save']({ ...routine, model: bad })).toThrow()
+    }
+  })
+
   it('acepta solo modos e ids conocidos en el orden de tarjetas', () => {
     const v = IPC_SCHEMAS['settings:set']
     const summaryCardOrder = { code: ['context', 'project'], tasks: ['changes', 'plan'] }
@@ -17,6 +33,9 @@ describe('settings:set', () => {
     for (const bad of [{ chat: [] }, { code: ['unknown'] }, { code: [7] }, { tasks: Array(6).fill('plan') }]) {
       expect(() => v({ summaryCardOrder: bad })).toThrow()
     }
+  })
+  it('reserva la elección del motor al proceso principal', () => {
+    expect(() => IPC_SCHEMAS['settings:set']({ preferBundledEngine: true })).toThrow()
   })
   it('acepta checkUpdates booleano y rechaza otros tipos', () => {
     const v = IPC_SCHEMAS['settings:set']
@@ -630,8 +649,12 @@ describe('settings:set userHooksEnabled y canales de ganchos', () => {
   it('B6: modelFallback acepta hasta 3 `proveedor/modelo` y un booleano; rechaza el resto', () => {
     const v = IPC_SCHEMAS['settings:set']
     const ok = { models: ['a/b', 'c/d:free'], otherProvider: false }
-    expect(v({ modelFallback: ok })).toEqual({ modelFallback: ok })
-    expect(v({ modelFallback: { models: [], otherProvider: true } })).toEqual({ modelFallback: { models: [], otherProvider: true } })
+    expect(v({ modelFallback: ok })).toEqual({ modelFallback: { ...ok, enabled: true } })
+    expect(v({ modelFallback: { ...ok, enabled: false } })).toEqual({ modelFallback: { ...ok, enabled: false } })
+    expect(v({ modelFallback: { models: [], otherProvider: true } })).toEqual({
+      modelFallback: { enabled: true, models: [], otherProvider: true }
+    })
+    expect(() => v({ modelFallback: { ...ok, enabled: 'false' } })).toThrow()
     for (const bad of [
       { models: ['a/b', 'c/d', 'e/f', 'g/h'], otherProvider: false },
       { models: ['sin-barra'], otherProvider: false },
@@ -689,5 +712,14 @@ describe('tasks:viewer:close diagnóstico', () => {
       })
     expect(() => validate({ openingId: '12345678-1234-1234-1234-123456789abc', reason: 'ruta privada' })).toThrow()
     expect(() => validate({ openingId: '12345678-1234-1234-1234-123456789abc', path: 'C:\\privado\\a.docx' })).toThrow()
+  })
+})
+
+describe('V32: instalador WSL solo con comandos fijos de main', () => {
+  it.each(['preflight:wsl', 'preflight:wsl:restart'] as const)('%s no admite órdenes, rutas ni parámetros', (channel) => {
+    expect(IPC_SCHEMAS[channel](undefined)).toBeUndefined()
+    expect(() => IPC_SCHEMAS[channel]({ command: 'runas' })).toThrow()
+    expect(() => IPC_SCHEMAS[channel]({ path: 'C:\\otro.msi' })).toThrow()
+    expect(Object.values(CHANNEL_ROLES).every((channels) => !channels.has(channel))).toBe(true)
   })
 })

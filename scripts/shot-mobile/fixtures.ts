@@ -334,6 +334,22 @@ export function attachFixtures(link: FakeLink, scenario: string): void {
   link.onCall = (ch, p) => {
     const arg = (p ?? {}) as Json
     switch (ch) {
+      case 'app:info':
+        return Promise.resolve({ hostPlatform: 'darwin' })
+      case 'extras:chatDoc:close':
+        return Promise.resolve(undefined)
+      case 'git:currentBranch':
+        return Promise.resolve('main')
+      case 'project:scan':
+        return Promise.resolve({ complete: true, items: [], instructionFiles: [], huella: '0'.repeat(64) })
+      case 'project:trustEngine':
+        return Promise.resolve({ ok: true })
+      case 'tasks:mem:get':
+        return Promise.resolve({ usuario: [], proyecto: [] })
+      case 'tasks:learn:pending:list':
+        return Promise.resolve({ version: 1, items: [], dropped: 0 })
+      case 'routines:inbox:list':
+        return Promise.resolve([])
       case 'settings:get':
         return Promise.resolve(settings)
       case 'settings:set':

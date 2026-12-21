@@ -17,6 +17,7 @@ describe('guideAppAccess', () => {
       calls,
       d: {
         execPath,
+        platform: 'darwin' as const,
         openPane: async (u: string) => void calls.push(`pane:${u}`),
         reveal: (p: string) => void calls.push(`reveal:${p}`),
         copy: (t: string) => void calls.push(`copy:${t}`)
@@ -37,5 +38,14 @@ describe('guideAppAccess', () => {
     const { calls, d } = mk('/x/electron')
     expect(await guideAppAccess('screen', d)).toEqual({ path: null })
     expect(calls).toEqual([`pane:${GUIDE_PANES.screen}`])
+  })
+  it.each([
+    '/Volumes/Lazunox 1.8.37/Lazunox.app/Contents/MacOS/Lazunox',
+    '/private/var/folders/ab/T/AppTranslocation/XYZ/d/Lazunox.app/Contents/MacOS/Lazunox'
+  ])('bloquea ambas guías sin tocar el portapapeles, Finder ni Ajustes desde %s', async (execPath) => {
+    const { calls, d } = mk(execPath)
+    expect(await guideAppAccess('screen', d)).toEqual({ path: null })
+    expect(await guideAppAccess('allFiles', d)).toEqual({ path: null })
+    expect(calls).toEqual([])
   })
 })

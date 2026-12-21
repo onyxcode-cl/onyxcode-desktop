@@ -87,12 +87,28 @@ async function run(sc: Scenario): Promise<unknown> {
         }
       }
       await new Promise((r) => setTimeout(r, 80)) // los eventos `end` del canal lateral son fire-and-forget
+      const calls = mcp.calls().slice(before)
+      // Solo se normalizan los dos grupos de lecturas simultáneas de controles numerados. El orden del clic y de los permisos sigue siendo exacto.
+      for (let i = 0; i + 2 < calls.length; i++) {
+        const group = calls.slice(i, i + 3)
+        if (
+          calls[i + 3]?.cmd === 'app-at' &&
+          group
+            .map((c) => c.cmd)
+            .sort()
+            .join(',') === 'find-elements,screens,windows-of'
+        ) {
+          if (calls[i - 2]?.cmd === 'app-at' && calls[i - 1]?.cmd === 'frontmost') {
+            calls.splice(i - 2, 2, calls[i - 1], calls[i - 2])
+          }
+          calls.splice(i, 3, ...group.sort((a, b) => a.cmd.localeCompare(b.cmd)))
+          i += 2
+        }
+      }
       out.push({
         step,
         res,
-        helper: mcp
-          .calls()
-          .slice(before)
+        helper: calls
           .map((c) => norm(JSON.stringify(c), dir))
           [
             // Llamadas en paralelo (`Promise.all` al resolver varias apps): el orden de llegada no es determinista.
@@ -235,6 +251,7 @@ const SCENARIOS: Scenario[] = [
     ],
     script: {
       responses: {
+        'windows-of': { out: [{ x: 0, y: 0, width: 800, height: 600 }] },
         'find-elements': {
           out: [
             { role: 'AXButton', title: 'Guardar', enabled: true, x: 10, y: 20, width: 60, height: 20, screenPoint: { x: 40, y: 30 } },

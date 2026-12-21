@@ -53,17 +53,59 @@ describe('deriveSessionState', () => {
 
 describe('revisión de la sesión', () => {
   const summary = { files: 2, additions: 10, deletions: 3 }
+  const first = { file: 'src/a.ts', patch: '+azul', additions: 1, deletions: 0 }
+  const second = { file: 'src/b.ts', patch: '-a\n-b\n-c\n+1\n+2\n+3\n+4\n+5\n+6\n+7\n+8\n+9', additions: 9, deletions: 3 }
+  const complete = { ...summary, diffs: [first, second] }
   it('la huella del resumen es nula sin cambios', () => {
     expect(summarySignature(undefined)).toBeNull()
     expect(summarySignature({ files: 0, additions: 0, deletions: 0 })).toBeNull()
-    expect(summarySignature(summary)).toBe('2:10:3')
-  })
-  it('hay cambios sin revisar hasta aceptar esa misma huella; si el agente edita más, vuelve a pendiente', () => {
-    expect(sessionNeedsReview(summary, undefined)).toBe(true)
-    const rec = acceptSessionIn(undefined, summarySignature(summary))
-    expect(sessionNeedsReview(summary, rec)).toBe(false)
-    expect(sessionNeedsReview({ ...summary, additions: 11 }, rec)).toBe(true)
     expect(sessionNeedsReview(undefined, undefined)).toBe(false)
+  })
+  it('mismos totales y fecha: cambiar el contenido o la ruta exige otra revisión', () => {
+    const time = { updated: 500 }
+    const rec = acceptSessionIn(undefined, summarySignature(complete, time.updated))
+    expect(sessionNeedsReview(complete, undefined, time)).toBe(true)
+    expect(sessionNeedsReview(complete, rec, time)).toBe(false)
+    expect(sessionNeedsReview({ ...complete, additions: 11 }, rec, time)).toBe(true)
+    expect(sessionNeedsReview({ ...summary, diffs: [{ ...first, patch: '+rojo' }, second] }, rec, time)).toBe(true)
+    expect(sessionNeedsReview({ ...summary, diffs: [{ ...first, file: 'src/c.ts' }, second] }, rec, time)).toBe(true)
+    expect(rec.sig).not.toContain(first.patch)
+    expect(rec.sig).not.toContain(first.file)
+  })
+  it('con todos los parches, reordenar o escribir un mensaje sin cambios conserva la revisión', () => {
+    const rec = acceptSessionIn(undefined, summarySignature(complete))
+    expect(sessionNeedsReview({ ...summary, diffs: [second, first] }, rec, { updated: 700 })).toBe(false)
+  })
+  it('sin contenido completo, sólo la misma actualización conserva la marca y se compara lo disponible', () => {
+    for (const diffs of [
+      undefined,
+      [],
+      [first],
+      [first, { ...second, patch: '' }],
+      [first, first],
+      [first, { ...second, file: undefined }]
+    ]) {
+      const partial = { ...summary, diffs }
+      expect(summarySignature(partial)).toBeNull()
+      const rec = acceptSessionIn(undefined, summarySignature(partial, 500))
+      expect(sessionNeedsReview(partial, rec, { updated: 500 })).toBe(false)
+      expect(sessionNeedsReview(partial, rec, { updated: 501 })).toBe(true)
+      expect(sessionNeedsReview(partial, rec)).toBe(true)
+    }
+    const rec = acceptSessionIn(undefined, summarySignature({ ...summary, diffs: [first] }, 500))
+    expect(sessionNeedsReview({ ...summary, diffs: [{ ...first, patch: '+rojo' }] }, rec, { updated: 500 })).toBe(true)
+  })
+  it('un registro antiguo de sólo contadores o un resumen sin fecha válida ni parches no bastan', () => {
+    const old = { sig: '2:10:3', files: {} }
+    expect(sessionNeedsReview(summary, old)).toBe(true)
+    expect(sessionNeedsReview(summary, old, { updated: 700 })).toBe(true)
+    expect(sessionNeedsReview(complete, old, { updated: 700 })).toBe(true)
+    for (const updated of [0, NaN, Infinity]) {
+      expect(summarySignature(summary, updated)).toBeNull()
+      expect(sessionNeedsReview(summary, { files: {} }, { updated })).toBe(true)
+      expect(sessionNeedsReview(summary, undefined, { updated, since: 1_000 })).toBe(true)
+      expect(legacyBaseline([{ id: 'x', time: { updated }, summary: complete }], {}, 1_000)).toEqual({})
+    }
   })
   it('migración: sin registro, lo que no se tocó desde que existe el registro se da por revisado', () => {
     const since = 1_000
@@ -84,7 +126,11 @@ describe('revisión de la sesión', () => {
       { id: 'con-registro', time: { updated: 500 }, summary }
     ]
     const reviewed = { 'con-registro': { sig: 'x', files: {} } }
-    expect(legacyBaseline(sessions, reviewed, 1_000)).toEqual({ vieja: '2:10:3' })
+    const base = legacyBaseline(sessions, reviewed, 1_000)
+    expect(base).toEqual({ vieja: summarySignature(summary, 500) })
+    const rec = withBaseline(reviewed, base).vieja
+    expect(sessionNeedsReview(summary, rec, { updated: 500 })).toBe(false)
+    expect(sessionNeedsReview(summary, rec, { updated: 2_000 })).toBe(true)
     expect(legacyBaseline(sessions, reviewed, null)).toEqual({})
   })
   it('withBaseline no pisa registros y pone los de base al principio (el tope los descarta primero)', () => {

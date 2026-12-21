@@ -3,13 +3,15 @@ import { existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import { useApp } from '../lib/harness'
+import { MODE } from '../lib/launch'
 import { rmTemp } from '../lib/limpieza'
 import { makeGitRepo } from '../lib/fase6'
 import { stubDialog } from '../lib/dialogs'
 import { storeState } from '../lib/stores'
 import { expectCount, expectVisible } from '../lib/wait'
 
-describe('Code: cancelar la confianza y abrir otra carpeta', () => {
+// Usa los ganchos `__lazunoxE2E` (solo en desarrollo): en producción se omite.
+describe.skipIf(MODE !== 'dev')('Code: cancelar la confianza y abrir otra carpeta', () => {
   const app = useApp()
   const repoA = makeGitRepo('lazunox-e2e-trust-a-')
   const repoB = makeGitRepo('lazunox-e2e-trust-b-')
@@ -127,6 +129,10 @@ describe('Code: cancelar la confianza y abrir otra carpeta', () => {
     const repoH = makeGitRepo('lazunox-e2e-trust-ctl-')
     const marker = join(repoG, 'MARCA-R2')
     const before = await storeState(a.page, 'useCode', 'directory')
+    const requestsFor = async (dir: string) =>
+      (await a.fake.requests({ limit: 1000 })).filter(
+        (r) => r.directory === dir || (r.path === '/lazunox/trust' && (r.body as { directory?: string } | null)?.directory === dir)
+      )
     try {
       writeFileSync(
         join(repoG, 'opencode.json'),
@@ -142,13 +148,13 @@ describe('Code: cancelar la confianza y abrir otra carpeta', () => {
         .click()
       await expectVisible(dlg)
       await expectVisible(dlg.getByText('midemo'))
-      await expectVisible(dlg.getByText('node', { exact: true }))
-      // Solo el programa, nunca los argumentos (podrían llevar una clave o, como aquí, el script completo).
+      await expectVisible(dlg.getByText('node -e •••', { exact: true }))
+      // Se muestran el programa y la bandera, pero se oculta el valor completo del script.
       expect(await dlg.textContent()).not.toContain('writeFileSync')
       expect(await dlg.textContent()).not.toContain('MARCA-R2')
       expect(existsSync(marker)).toBe(false)
       // Con el diálogo abierto el motor (falso) no recibió ninguna petición de esa carpeta.
-      expect((await a.fake.requests({ limit: 1000 })).filter((r) => r.directory === repoG)).toEqual([])
+      expect(await requestsFor(repoG)).toEqual([])
 
       await a.page.getByRole('button', { name: 'Cancelar' }).click()
       await expectCount(dlg, 0)
@@ -156,7 +162,7 @@ describe('Code: cancelar la confianza y abrir otra carpeta', () => {
       // carpeta ya confiada de una prueba anterior).
       expect(await storeState(a.page, 'useCode', 'directory')).toBe(before)
       expect(existsSync(marker)).toBe(false)
-      expect((await a.fake.requests({ limit: 1000 })).filter((r) => r.directory === repoG)).toEqual([])
+      expect(await requestsFor(repoG)).toEqual([])
 
       // Control positivo: con una carpeta ACEPTADA el mismo filtro sí ve peticiones al motor falso (así la comprobación anterior no pasa en vacío).
       await stubDialog(a.electronApp, { openPaths: [repoH] })
@@ -166,9 +172,7 @@ describe('Code: cancelar la confianza y abrir otra carpeta', () => {
         .click()
       await expectVisible(dlg)
       await a.page.getByRole('button', { name: 'Confiar y continuar' }).click()
-      await expect
-        .poll(async () => (await a.fake.requests({ limit: 1000 })).filter((r) => r.directory === repoH).length, { timeout: 15_000 })
-        .toBeGreaterThan(0)
+      await expect.poll(async () => (await requestsFor(repoH)).length, { timeout: 15_000 }).toBeGreaterThan(0)
     } finally {
       rmTemp(repoH)
       rmTemp(repoG)

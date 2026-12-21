@@ -4,7 +4,7 @@
  */
 import type { MsgKey } from '@shared/i18n'
 import type { RuntimesInstallResult, RuntimesSnapshot } from '@shared/runtimes'
-import { cw } from '../../tasks/impl/bridge'
+import { cw } from '../../tasks/bridge'
 
 /** Clave del mensaje humano de un fallo de la descarga de Node.js y uv. Nunca devuelve «falló» sin explicación. */
 export function runtimesErrorKey(code: string | undefined): MsgKey {

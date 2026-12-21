@@ -64,6 +64,22 @@ export function useVoiceDictation(onText: (text: string) => void): VoiceDictatio
   const recorderRef = useRef<MediaRecorder | null>(null)
   const chunksRef = useRef<Blob[]>([])
   const streamRef = useRef<MediaStream | null>(null)
+  const generation = useRef(0)
+  const release = useCallback(() => {
+    generation.current++
+    const recorder = recorderRef.current
+    recorderRef.current = null
+    if (recorder) {
+      recorder.onstop = null
+      recorder.ondataavailable = null
+      if (recorder.state !== 'inactive') recorder.stop()
+    }
+    streamRef.current?.getTracks().forEach((track) => track.stop())
+    streamRef.current = null
+    chunksRef.current = []
+  }, [])
+
+  useEffect(() => release, [release])
 
   useEffect(() => {
     const extras = getExtras()
@@ -75,34 +91,43 @@ export function useVoiceDictation(onText: (text: string) => void): VoiceDictatio
 
   const start = useCallback((): void => {
     if (recorderRef.current) return
+    const token = ++generation.current
     setError(null)
     void (async () => {
       try {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+        if (token !== generation.current) {
+          stream.getTracks().forEach((track) => track.stop())
+          return
+        }
         streamRef.current = stream
         chunksRef.current = []
         const recorder = new MediaRecorder(stream)
         recorder.ondataavailable = (e) => {
-          if (e.data.size > 0) chunksRef.current.push(e.data)
+          if (token === generation.current && e.data.size > 0) chunksRef.current.push(e.data)
         }
         recorderRef.current = recorder
         recorder.start()
         setRecording(true)
       } catch (err) {
+        if (token !== generation.current) return
+        release()
         setError(err instanceof Error ? err.message : String(err))
       }
     })()
-  }, [])
+  }, [release])
 
   const stop = useCallback((): void => {
     const recorder = recorderRef.current
     const stream = streamRef.current
     if (!recorder) return
+    const token = generation.current
     recorderRef.current = null
     setRecording(false)
     setBusy(true)
     setDownloadProgress(null)
     recorder.onstop = () => {
+      if (token !== generation.current) return
       void (async () => {
         try {
           stream?.getTracks().forEach((t) => t.stop())
@@ -111,15 +136,18 @@ export function useVoiceDictation(onText: (text: string) => void): VoiceDictatio
           chunksRef.current = []
           if (blob.size === 0) return
           const samples = await blobToSamples(blob)
+          if (token !== generation.current) return
           const extras = getExtras()
           if (!extras) throw new Error('Sin acceso a main')
           const text = await extras.transcribeAudio(samples)
-          if (text.trim()) onText(text.trim())
+          if (token === generation.current && text.trim()) onText(text.trim())
         } catch (err) {
-          setError(err instanceof Error ? err.message : String(err))
+          if (token === generation.current) setError(err instanceof Error ? err.message : String(err))
         } finally {
-          setBusy(false)
-          setDownloadProgress(null)
+          if (token === generation.current) {
+            setBusy(false)
+            setDownloadProgress(null)
+          }
         }
       })()
     }

@@ -1,3 +1,4 @@
+import { providerLabel } from '../../../lib/provider-label'
 import { useEffect, useRef, useState } from 'react'
 import { KeyRound, Loader2 } from 'lucide-react'
 import type { Provider, ProviderAuthAuthorization, ProviderAuthMethod } from '@opencode-ai/sdk/v2/client'
@@ -257,7 +258,7 @@ export function ProviderKeyForm({
               <option value="">{t('models.form.choose')}</option>
               {providers.map((p) => (
                 <option key={p.id} value={p.id}>
-                  {p.name}
+                  {providerLabel(p.id, p.name)}
                 </option>
               ))}
             </Select>
@@ -326,7 +327,9 @@ export function ProviderKeyForm({
         </div>
       )}
 
-      {showTestResult && <KeyTestNotice providerID={lastSaved?.id ?? null} providerName={lastSaved?.name ?? ''} />}
+      {showTestResult && (
+        <KeyTestNotice providerID={lastSaved?.id ?? null} providerName={lastSaved ? providerLabel(lastSaved.id, lastSaved.name) : ''} />
+      )}
 
       <p className="mt-2 text-[11px] desk:text-meta text-muted">
         {target && !supportsApi && oauth.length === 0

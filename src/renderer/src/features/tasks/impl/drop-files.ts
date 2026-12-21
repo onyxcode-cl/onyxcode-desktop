@@ -1,7 +1,7 @@
 import { PASTE_MAX_FILES, PASTE_MAX_FILE_BYTES, PASTE_MAX_TOTAL_BYTES } from '@shared/paste-files'
 import { t } from '@shared/i18n'
 import { errorMessage } from '../../../lib/opencode'
-import { cw } from './bridge'
+import { cw } from '../bridge'
 import { connectFolder, useTasks } from './store'
 import { useUnified } from './unified'
 

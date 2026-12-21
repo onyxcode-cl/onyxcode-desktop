@@ -1,3 +1,4 @@
+import { providerLabel } from '../../lib/provider-label'
 /**
  * Botón «Comparar» del compositor (Code y Chat), su lanzador (2–4 modelos) y el chip «Comparar ×N» con el que se arma la
  * comparación. En el celular no existe (devuelve `null`).
@@ -161,9 +162,16 @@ function Launcher({
     return sortProviders(providers).flatMap((p) =>
       Object.values(p.models)
         .filter((m) => m.status !== 'deprecated')
-        .filter((m) => !q || m.name.toLowerCase().includes(q) || m.id.toLowerCase().includes(q) || p.name.toLowerCase().includes(q))
+        .filter(
+          (m) =>
+            !q ||
+            m.name.toLowerCase().includes(q) ||
+            m.id.toLowerCase().includes(q) ||
+            providerLabel(p.id, p.name).toLowerCase().includes(q) ||
+            p.name.toLowerCase().includes(q)
+        )
         .sort((a, b) => a.name.localeCompare(b.name, 'es'))
-        .map((m) => ({ ref: { providerID: p.id, modelID: m.id }, name: m.name, provider: p.name }))
+        .map((m) => ({ ref: { providerID: p.id, modelID: m.id }, name: m.name, provider: providerLabel(p.id, p.name) }))
     )
   }, [providers, query])
 

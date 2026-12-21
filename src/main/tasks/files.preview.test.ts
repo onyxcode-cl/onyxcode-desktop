@@ -21,12 +21,14 @@ describe('vista previa de .docx en Windows', () => {
     rmSync(dir, { recursive: true, force: true })
   })
 
-  const wrap = (body: string): string =>
-    `<?xml version="1.0"?><w:document xmlns:w="x"><w:body>${body}</w:body></w:document>`
+  const wrap = (body: string): string => `<?xml version="1.0"?><w:document xmlns:w="x"><w:body>${body}</w:body></w:document>`
 
   it('extrae el texto con salto por párrafo', async () => {
     const zip = new JSZip()
-    zip.file('word/document.xml', wrap('<w:p><w:r><w:t>Hola &amp; adiós</w:t></w:r></w:p><w:p><w:r><w:t xml:space="preserve">Segundo</w:t></w:r></w:p>'))
+    zip.file(
+      'word/document.xml',
+      wrap('<w:p><w:r><w:t>Hola &amp; adiós</w:t></w:r></w:p><w:p><w:r><w:t xml:space="preserve">Segundo</w:t></w:r></w:p>')
+    )
     const p = join(dir, 'a.docx')
     writeFileSync(p, await zip.generateAsync({ type: 'nodebuffer' }))
     const r = await previewFile(p)

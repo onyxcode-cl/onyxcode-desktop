@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import type { TasksDeliverable } from '@shared/ipc-tasks'
 import { mount, type Mounted } from '../../../../../test/dom-render'
 const h = vi.hoisted(() => ({ cw: vi.fn(), artifact: vi.fn() }))
-vi.mock('./bridge', () => ({ cw: h.cw, onTasks: () => () => undefined, hasTasksBridge: () => true }))
+vi.mock('../bridge', () => ({ cw: h.cw, onTasks: () => () => undefined, hasTasksBridge: () => true }))
 vi.mock('../../../lib/i18n', () => ({ useT: () => (key: string) => key, dateLocale: () => 'es' }))
 vi.mock('./FileReview', () => ({ FileReview: () => null }))
 vi.mock('../../../components/Markdown', () => ({ Markdown: () => null }))

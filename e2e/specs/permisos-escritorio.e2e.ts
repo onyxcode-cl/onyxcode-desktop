@@ -17,6 +17,11 @@ const SHOTS = process.env.ND_PERM_SHOTS_DIR
 // ⌘↵ en macOS, Ctrl+↵ en Windows (lo resuelve `decidePermKey` con `mac`).
 const CONFIRM = IS_WIN ? 'Control+Enter' : 'Meta+Enter'
 
+// Limitar la búsqueda a la tarjeta y a la acción puntual. La autorización del proyecto comparte el prefijo «Permitir».
+const cards = (a: E2EApp) => a.page.locator('[role="alertdialog"][id^="perm-"]')
+const once = (a: E2EApp) =>
+  cards(a).first().getByRole('button', { name: 'Permitir', exact: true }).and(a.page.locator('[data-perm-act="once"]'))
+
 /** axe sobre la página (claro y oscuro); falla con violaciones serias/críticas/moderadas. */
 async function clean(page: Page, view: string): Promise<void> {
   const v = await runAxe(page)
@@ -51,7 +56,7 @@ describe.skipIf(!DEV)('permisos de escritorio (ND): Code', () => {
   const app = useApp()
   const permissionReplies = repliesCounter(app)
 
-  const card = (a: E2EApp) => a.page.locator('[role="alertdialog"][id^="perm-"]').first()
+  const card = (a: E2EApp) => cards(a).first()
 
   // Aislamiento: una tarjeta que un test deja pendiente (p. ej. «2» no responde) mantiene la sesión ocupada y el
   // mensaje del test siguiente no llegaría al falso. Se rechaza lo que quede (Esc, la vía normal) antes del siguiente.
@@ -63,7 +68,6 @@ describe.skipIf(!DEV)('permisos de escritorio (ND): Code', () => {
       await a.page.waitForTimeout(500)
     }
   })
-  const once = (a: E2EApp) => a.page.getByRole('button', { name: /Permitir una vez/ }).first()
   const box = (a: E2EApp) => a.page.getByPlaceholder(/Pide un cambio en el código/)
 
   async function ask(a: E2EApp, command = 'npm install', match = 'pide permiso nd'): Promise<void> {
@@ -80,7 +84,7 @@ describe.skipIf(!DEV)('permisos de escritorio (ND): Code', () => {
     await expectVisible(once(a), 30_000)
   }
 
-  /** Espera a que «Permitir una vez» esté armado (600 ms de visibilidad continua). */
+  /** Espera a que «Permitir» esté armado (600 ms de visibilidad continua). */
   async function armed(a: E2EApp): Promise<void> {
     await expect.poll(() => once(a).isEnabled(), { timeout: 5_000, message: 'Permitir armado' }).toBe(true)
   }
@@ -105,7 +109,7 @@ describe.skipIf(!DEV)('permisos de escritorio (ND): Code', () => {
     expect(await permissionReplies()).toBe(1)
   })
 
-  it('Enter sobre «Permitir una vez» no permite', async () => {
+  it('Enter sobre «Permitir» no permite', async () => {
     const a = app()
     await ask(a, 'npm install', 'permiso enter no permite')
     await once(a).focus()
@@ -134,9 +138,11 @@ describe.skipIf(!DEV)('permisos de escritorio (ND): Code', () => {
     expect(await permissionReplies()).toBe(0)
   })
 
-  it('doble clic rápido en «Permitir una vez» envía una sola respuesta', async () => {
+  it('doble clic rápido en «Permitir» envía una sola respuesta', async () => {
     const a = app()
     await ask(a, 'npm install', 'permiso doble clic')
+    // Los turnos anteriores pueden dejar el botón fuera del área visible. El armado exige visibilidad antes del clic.
+    await once(a).scrollIntoViewIfNeeded()
     await armed(a)
     await once(a).dblclick()
     await expectCount(card(a), 0)
@@ -178,9 +184,6 @@ describe.skipIf(!DEV || IS_WIN)('permisos de escritorio (ND): Tareas', () => {
   })
   const app = useApp({ env: bin.env })
 
-  const card = (a: E2EApp) => a.page.locator('[role="alertdialog"][id^="perm-"]')
-  const once = (a: E2EApp) => a.page.getByRole('button', { name: /Permitir una vez/ }).first()
-
   async function send(a: E2EApp, text: string): Promise<void> {
     await a.page
       .getByRole('button', { name: /^Nueva tarea/ })
@@ -206,15 +209,15 @@ describe.skipIf(!DEV || IS_WIN)('permisos de escritorio (ND): Tareas', () => {
   it('⌘↵ permite una vez y Esc rechaza', async () => {
     const a = app()
     await ask(a, 'npm test', 'tarea permiso permite')
-    await card(a).first().focus()
+    await cards(a).first().focus()
     await expect.poll(() => once(a).isEnabled(), { timeout: 5_000 }).toBe(true)
     await a.page.keyboard.press(CONFIRM)
-    await expectCount(card(a), 0)
+    await expectCount(cards(a), 0)
 
     await ask(a, 'npm run build', 'tarea permiso rechaza')
-    await card(a).first().focus()
+    await cards(a).first().focus()
     await a.page.keyboard.press('Escape')
-    await expectCount(card(a), 0)
+    await expectCount(cards(a), 0)
   })
 
   it('dos permisos: al resolver el primero el foco queda en el contenedor del segundo (no en un botón)', async () => {
@@ -228,7 +231,7 @@ describe.skipIf(!DEV || IS_WIN)('permisos de escritorio (ND): Tareas', () => {
       ]
     })
     await send(a, 'dos permisos')
-    await expectCount(card(a), 1)
+    await expectCount(cards(a), 1)
     // Una segunda petición llega mientras la primera sigue pendiente: se añade al final (key=id). No es resoluble
     // por el falso (no vive en state.permissions), solo sirve para comprobar el reparto de foco al resolver la primera.
     const status = (await fake.status()) as { pendingPermissions: Array<{ sessionID: string }> }
@@ -246,14 +249,14 @@ describe.skipIf(!DEV || IS_WIN)('permisos de escritorio (ND): Tareas', () => {
         always: []
       }
     })
-    await expectCount(card(a), 2)
+    await expectCount(cards(a), 2)
 
     // Resolver la primera: el foco pasa al contenedor de la segunda, nunca a un botón Permitir.
-    await card(a).first().focus()
+    await cards(a).first().focus()
     await expect.poll(() => once(a).isEnabled(), { timeout: 5_000 }).toBe(true)
     await a.page.keyboard.press(CONFIRM)
-    await expectCount(card(a), 1)
-    const next = card(a).first()
+    await expectCount(cards(a), 1)
+    const next = cards(a).first()
     await expect.poll(() => next.evaluate((el) => el === document.activeElement), { timeout: 5_000 }).toBe(true)
     expect(await next.getAttribute('role')).toBe('alertdialog')
   })

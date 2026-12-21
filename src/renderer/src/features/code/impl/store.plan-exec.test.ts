@@ -8,7 +8,7 @@ type Store = typeof import('./store')
 let useCode: Store['useCode']
 let useServer: (typeof import('../../../stores/server'))['useServer']
 let useProviders: (typeof import('../../../stores/providers'))['useProviders']
-let useExtrasPrefs: (typeof import('../../settings/impl/extras'))['useExtrasPrefs']
+let useExtrasPrefs: (typeof import('../../settings/preferences'))['useExtrasPrefs']
 const D = '/work/code'
 const conv = { providerID: 'openai', modelID: 'gpt-5-mini' }
 const strong = { providerID: 'anthropic', modelID: 'big' }
@@ -23,7 +23,7 @@ beforeEach(async () => {
   ;({ useCode } = await import('./store'))
   ;({ useServer } = await import('../../../stores/server'))
   ;({ useProviders } = await import('../../../stores/providers'))
-  ;({ useExtrasPrefs } = await import('../../settings/impl/extras'))
+  ;({ useExtrasPrefs } = await import('../../settings/preferences'))
   useCode.setState({ directory: D })
   ;(await import('./permission-rules')).setFolderMcp(D, { items: [], complete: true })
   useProviders.setState({
@@ -92,7 +92,23 @@ describe('modelo para planear y para ejecutar en Code', () => {
     expect(useExtrasPrefs.getState().prefs.planExecModels).toEqual({ exec: cheap })
   })
 
-  it('si el elegido ya no existe: se envía con el de la conversación y queda un aviso', async () => {
+  it('si falta el de ejecutar y el de la conversación puede cobrar, espera al cambio en el selector del paso', async () => {
+    useCode.getState().setRoleModel('exec', { providerID: 'opencode', modelID: 'retirado' })
+    expect(await useCode.getState().send('hazlo', [])).toBe(false)
+    expect(sent()).toEqual([])
+    expect(useCode.getState().errors.s1).toContain('retirado')
+    useCode.getState().setRoleModel('exec', strong)
+    expect(await useCode.getState().send('hazlo', [])).toBe(true)
+    expect(sent()[0]!.model).toEqual(strong)
+  })
+  it('el modelo explícito del paso disponible funciona aunque falte el de la conversación', async () => {
+    useCode.setState({ model: { providerID: 'opencode', modelID: 'retirado' } })
+    useCode.getState().setRoleModel('exec', strong)
+    expect(await useCode.getState().send('hazlo', [])).toBe(true)
+    expect(sent()[0]!.model).toEqual(strong)
+  })
+  it('si el elegido ya no existe: se envía con el gratuito de la conversación y queda un aviso', async () => {
+    useProviders.setState({ providers: [{ id: 'openai', models: { 'gpt-5-mini': { cost: { input: 0, output: 0 } } } }] as never })
     useExtrasPrefs.setState({
       prefs: { ...useExtrasPrefs.getState().prefs, planExecModels: { exec: { providerID: 'gone', modelID: 'x' } } }
     })

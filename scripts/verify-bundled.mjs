@@ -8,6 +8,7 @@
 // Nunca usa el HOME ni los XDG reales. Informa el sha256 del binario antes (descargado) y después
 // (dentro del .app, ya vuelto a firmar por electron-builder).
 import { spawn, spawnSync } from 'node:child_process'
+import { binaryVersion } from './fetch-opencode.mjs'
 import { createHash, randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
@@ -87,9 +88,14 @@ async function main() {
   } else {
     const st = statSync(bin)
     record('binario embebido presente y ejecutable', (st.mode & 0o111) !== 0, `${bin} (${st.size} bytes)`)
-    const v = run(bin, ['--version'], { env: { PATH: '/usr/bin:/bin', HOME: mkdtempSync(join(tmpdir(), 'vb-home-')) } })
-    const got = (v.stdout || '').trim()
-    record(`opencode --version == pin.version (${pin.version})`, v.status === 0 && got === pin.version, `obtenido «${got}»`)
+    // El directorio de trabajo también debe quedar aislado. En Documentos macOS
+    // puede detener la lectura de configuración a la espera de un permiso.
+    try {
+      const got = await binaryVersion(bin)
+      record(`opencode --version == pin.version (${pin.version})`, got === pin.version, `obtenido «${got}»`)
+    } catch (error) {
+      record('opencode --version', false, error.message.slice(-240))
+    }
     // sha antes/después de la firma
     const fetched = join(root, 'resources/opencode-bin/bin/opencode')
     const before = existsSync(fetched) ? sha256(fetched) : '(no descargado)'
@@ -149,7 +155,10 @@ async function main() {
   }
   const py = join(res, 'python/bin/python3')
   if (existsSync(py)) {
-    const r = run(py, ['-I', '-c', 'import docx, openpyxl, pptx, pypdf, pdfplumber, reportlab, pypdfium2, lxml, PIL, fitz; print("ok-libs")'])
+    const cache = readdirSync(join(res, 'python'), { recursive: true }).filter((entry) => /(?:^|\/)__pycache__$|\.pyc$/.test(entry))
+    record('Python se distribuye sin cachés de ejecución', cache.length === 0, cache.length + ' elementos')
+    // -I ignora PYTHONDONTWRITEBYTECODE. Sin -B las importaciones añaden .pyc a la app ya firmada.
+    const r = run(py, ['-I', '-B', '-c', 'import docx, openpyxl, pptx, pypdf, pdfplumber, reportlab, pypdfium2, lxml, PIL, fitz; print("ok-libs")'])
     record(
       'Python incluido con las librerías de Word/Excel/PowerPoint/PDF',
       r.status === 0 && /ok-libs/.test(r.stdout || ''),
@@ -163,9 +172,12 @@ async function main() {
   if (existsSync(rg)) {
     const st = statSync(rg)
     record('ripgrep incluido y ejecutable (Contents/Resources/ripgrep/rg)', (st.mode & 0o111) !== 0 && st.size > 0, `${st.size} bytes`)
-    const v = run(rg, ['--version'], { env: { PATH: '/usr/bin:/bin', HOME: mkdtempSync(join(tmpdir(), 'vb-rg-home-')) } })
-    const got = /ripgrep (\d+\.\d+\.\d+)/.exec(v.stdout || '')?.[1]
-    record(`rg --version == pin de ripgrep (${rgPin.version})`, v.status === 0 && got === rgPin.version, `obtenido «${got}»`)
+    try {
+      const got = await binaryVersion(rg)
+      record(`rg --version == pin de ripgrep (${rgPin.version})`, got === rgPin.version, `obtenido «${got}»`)
+    } catch (error) {
+      record('rg --version', false, error.message.slice(-240))
+    }
     const rcs = run('codesign', ['--verify', '--strict', rg])
     record('ripgrep: firma válida', rcs.status === 0, rcs.status === 0 ? sigInfo(rg) : (rcs.stderr || '').trim().slice(-120))
   } else {
@@ -246,6 +258,9 @@ async function main() {
     )
   }
 
+  // Verificar también al salir para detectar escrituras de los propios controles dentro del paquete.
+  const finalSignature = run('codesign', ['--verify', '--deep', '--strict', appPath])
+  record('firma intacta tras las pruebas del paquete', finalSignature.status === 0, finalSignature.status === 0 ? 'válida' : (finalSignature.stderr || '').trim().slice(0, 240))
   const failed = results.filter((r) => !r.ok)
   if (failed.length) {
     console.error(`verify:bundled FALLÓ (${failed.length}/${results.length}): ${failed.map((r) => r.name).join('; ')}`)

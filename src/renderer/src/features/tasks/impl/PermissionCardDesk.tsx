@@ -11,6 +11,7 @@ import { outsideDirectories } from '@shared/auto-review'
 import type { PermissionRequest } from '@opencode-ai/sdk/v2/client'
 import { DiffView, hasDiffChanges } from '../../../components/DiffView'
 import {
+  hasHiddenChars,
   PermActions,
   PermCardFrame,
   PermCommand,
@@ -30,14 +31,13 @@ import { isMacPlatform } from '../../../lib/platform'
 import {
   alwaysHint,
   describePermission,
-  hasHiddenChars,
   useCanAlways,
   usePermissionCommandPolicy,
   useMcpServers,
   useReply,
   useRequestTitle,
   useToolInput
-} from './PermissionPrompt'
+} from './permission-model'
 import { sdkDir, useShowPath } from './conn-paths'
 import { useTasks } from './store'
 

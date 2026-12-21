@@ -20,6 +20,7 @@ export const notices = {
   'notices.update.install': 'Actualizar',
   'notices.update.download': 'Ver descarga',
   'notices.update.actionFailed': 'No se pudo iniciar la descarga. Inténtalo de nuevo.',
+  'notices.engine.external': 'Motor externo',
   'notices.engine.bundled': 'incluido',
   'notices.engine.cli': 'tu CLI',
   'notices.engine.custom': 'ruta elegida',

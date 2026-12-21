@@ -10,7 +10,7 @@ import { useUi } from '../../stores/ui'
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 const invoke = vi.hoisted(() => vi.fn())
-vi.mock('../settings/impl/extras', () => ({
+vi.mock('../../lib/extrasApi', () => ({
   getExtras: () => ({ invoke, on: () => () => undefined }),
   requireExtras: () => ({ invoke, on: () => () => undefined })
 }))

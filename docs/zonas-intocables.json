@@ -357,6 +357,60 @@
       ],
       "nuevos": [],
       "desaparecidos": []
+    },
+    {
+      "fecha": "2026-12-15",
+      "motivo": "F8-B359. Live comprueba en macOS el rol y la descripción accesible de controles SwiftUI sin título antes de pulsarlos, sin alterar ax-press. Revisión independiente de la validación por prueba_local_live.",
+      "cambiados": [
+        "resources/computer-use/helper.swift"
+      ],
+      "nuevos": [],
+      "desaparecidos": []
+    },
+    {
+      "fecha": "2026-12-15",
+      "motivo": "F8-B359. Separar la validación de AXDescription en el contrato nativo de Mac. Revisión independiente confirma que ax-press original permanece intacto.",
+      "cambiados": [
+        "resources/computer-use/helper.swift"
+      ],
+      "nuevos": [],
+      "desaparecidos": []
+    },
+    {
+      "fecha": "2026-12-15",
+      "motivo": "F8-B362. Live modifica y verifica el estado de una ventana local por identidad con Accesibilidad. Revisión independiente de verificacion_rust sobre helper.swift y su contrato, sin teclas ni clics dentro de la ventana.",
+      "cambiados": [
+        "resources/computer-use/helper.swift"
+      ],
+      "nuevos": [],
+      "desaparecidos": []
+    },
+    {
+      "fecha": "2026-12-15",
+      "motivo": "F8-B363. Reconocimiento local de Live en memoria por stdin sin acceso a pantalla, red ni archivos. Revisión independiente de rastro_panel y verificación de límites y limpieza Unicode.",
+      "cambiados": [
+        "resources/computer-use/helper.swift"
+      ],
+      "nuevos": [],
+      "desaparecidos": []
+    },
+    {
+      "fecha": "2026-12-15",
+      "motivo": "F8-B364. Reproducción local solo en el reproductor firmado, con PID, comprobación de pista y menú, sin teclado ni clics globales. Revisión independiente de analiza_multimedia. Se corrigieron la revalidación del destino, el manejo de cancelación y el contrato de Windows.",
+      "cambiados": [
+        "resources/computer-use/helper.swift"
+      ],
+      "nuevos": [],
+      "desaparecidos": []
+    },
+    {
+      "fecha": "2026-12-15",
+      "motivo": "F8-B365. Se retira Live y se restaura el ayudante original de Control del PC. Revisión independiente de retirar_principal sobre los cinco comandos exclusivos y las capturas de Overdrive.",
+      "cambiados": [
+        "resources/computer-use/helper.swift"
+      ],
+      "nuevos": [],
+      "desaparecidos": []
     }
   ]
 }

@@ -48,7 +48,7 @@ reglas comunes de la mejora estética y de rendimiento; los planes detallados es
 
 - `m(name)` (`src/renderer/src/app/mobile/m.ts`): `<div {...m('tool-row')}>` añade `data-m="tool-row"` solo en el celular; el CSS apunta a
   `[data-surface='mobile'] [data-m='tool-row']` (nada de selectores frágiles por clase).
-- `isRemoteSurface()` / `useIsRemote()` para ramas en TSX. Nada de ramas por tamaño de pantalla.
+- El escritorio entra por `src/main.tsx` y el celular monta `MobileShell` desde `remote/boot.tsx`. En componentes compartidos usa `isRemoteSurface()` para ramas en TSX. Nada de ramas por tamaño de pantalla.
 - Tema: el Mac decide (`data-theme`). `watchThemeSync()` (`app/mobile/theme-sync.ts`, llamada en `remote/boot.tsx`) guarda el tema en
   `localStorage['lazunox.theme']` (`src/shared/remote/theme-pref.ts`) y ajusta `theme-color`; la capa ligera lo lee en `pwa/src/theme.ts`
   (`followTheme`, `hostCss`). Aviso al usuario: «Se aplica también en tu Mac». No tocar `useTheme.ts`.

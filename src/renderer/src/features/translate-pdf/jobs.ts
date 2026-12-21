@@ -18,6 +18,7 @@ import {
   applyTranslations,
   translatePdf,
   type PendingApply,
+  type PendingTranslation,
   type TranslateDeps,
   type TranslateOutcome,
   type TranslateProgress
@@ -36,8 +37,9 @@ export type JobState =
   | { kind: 'done'; outcome: TranslateOutcome; saved: boolean }
   | {
       kind: 'error'
-      reason: PdfFailReason | 'model' | 'aborted' | 'tooManyFailures'
+      reason: PdfFailReason | 'model' | 'aborted' | 'tooManyFailures' | 'incomplete'
       detail?: string
+      pending?: PendingTranslation
       /** Falló al escribir el documento: el trabajo sigue en main y las traducciones están aquí (Reintentar sin volver a llamar al modelo). */
       apply?: { level?: 'grave' | 'aviso'; canDeliver: boolean; pending: PendingApply }
     }
@@ -125,6 +127,7 @@ export function startTranslateJob(preset: TranslatePreset, deps: TranslateDeps =
 
 function errorState(e: unknown): JobState {
   if (!(e instanceof TranslateError)) return { kind: 'error', reason: 'failed' }
+  if (e.pending) return { kind: 'error', reason: 'incomplete', pending: e.pending }
   if (e.apply) {
     return {
       kind: 'error',
@@ -154,6 +157,45 @@ export async function retryApplyJob(id: string, deliver = false, deps: Translate
   }
 }
 
+/** Continúa solo lo pendiente, o escribe lo aceptado si la persona elige «Entregar igual». */
+export async function retryPendingJob(
+  id: string,
+  deliver = false,
+  deps: TranslateDeps = realDeps(),
+  vision = chatModelSeesImages()
+): Promise<void> {
+  const job = useTranslateJobs.getState().jobs.find((j) => j.id === id)
+  if (!job || job.state.kind !== 'error' || !job.state.pending) return
+  const pending = job.state.pending
+  const ctrl = new AbortController()
+  controllers.set(id, ctrl)
+  patch(id, { kind: 'running', progress: { phase: deliver ? 'writing' : 'translating', done: 0, total: 0 } })
+  try {
+    // Para la entrega explícita se conservan los originales pendientes; nunca se aplica una respuesta inválida.
+    const outcome = deliver
+      ? await applyTranslations(deps, {
+          ...pending.apply,
+          translations: {
+            ...Object.fromEntries(pending.extraction.segments.filter((s) => pending.issues[s.id]).map((s) => [s.id, s.texto])),
+            ...pending.apply.translations
+          }
+        })
+      : await translatePdf(deps, {
+          ...job.preset,
+          signal: ctrl.signal,
+          onProgress: (progress) => patch(id, { kind: 'running', progress }),
+          resume: pending,
+          vision,
+          clean: true
+        })
+    patch(id, { kind: 'done', outcome, saved: false })
+  } catch (e) {
+    patch(id, errorState(e))
+  } finally {
+    controllers.delete(id)
+  }
+}
+
 /** Cancela un trabajo en curso (`translatePdf` borra lo que haya empezado). */
 export function cancelTranslateJob(id: string): void {
   controllers.get(id)?.abort()
@@ -163,8 +205,10 @@ export function cancelTranslateJob(id: string): void {
 export function dismissTranslateJob(id: string): void {
   const job = useTranslateJobs.getState().jobs.find((j) => j.id === id)
   // un fallo al escribir conserva el trabajo en main para poder reintentar: al quitar la tarjeta ya no hace falta
-  if (job?.state.kind === 'error' && job.state.apply)
-    void call('translate:pdfDiscard', { jobId: job.state.apply.pending.jobId }).catch(() => undefined)
+  if (job?.state.kind === 'error') {
+    const jobId = job.state.apply?.pending.jobId ?? job.state.pending?.apply.jobId
+    if (jobId) void call('translate:pdfDiscard', { jobId }).catch(() => undefined)
+  }
   controllers.get(id)?.abort()
   useTranslateJobs.setState((s) => ({ jobs: s.jobs.filter((j) => j.id !== id) }))
 }

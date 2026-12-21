@@ -22,8 +22,20 @@ const ALL = new Set(owner.keys())
 
 /** Pantallas perezosas que esperan al resto del diccionario (`lazy/with-es-rest.ts`): su código NO cuenta como arranque. */
 const REST_SCREENS = [
-  'src/renderer/src/features/settings/impl/SettingsView.tsx',
+  'src/renderer/src/features/chat/ChatSidebar.tsx',
+  'src/renderer/src/features/chat/ChatMessageList.tsx',
+  'src/renderer/src/features/chat/ChatDocPanel.tsx',
+  'src/renderer/src/features/chat/ChatFilePanel.tsx',
+  'src/renderer/src/features/projects/ProjectView.tsx',
+  'src/renderer/src/features/gallery/impl/GalleryView.tsx',
+
+  'src/renderer/src/features/settings/impl/MobileSettings.tsx',
+  'src/renderer/src/features/code/impl/CodeWorkspace.tsx',
+  'src/renderer/src/features/code/impl/SessionList.tsx',
+  'src/renderer/src/features/code/impl/MobileCode.tsx',
   'src/renderer/src/features/tasks/impl/TasksWorkspace.tsx',
+  'src/renderer/src/features/tasks/impl/ProjectPanel.tsx',
+  'src/renderer/src/features/tasks/impl/SideChat.tsx',
   'src/renderer/src/features/tasks/impl/TasksSidebar.tsx',
   'src/renderer/src/features/tasks/impl/MobileTasksHome.tsx',
   'src/renderer/src/features/routines/impl/RoutinesView.tsx'
@@ -90,9 +102,9 @@ describe('diccionario es partido de la PWA (P2-9)', () => {
     }
   })
 
-  it('las 4 pantallas perezosas esperan al resto del diccionario', () => {
-    for (const f of ['SettingsView', 'TasksWorkspace', 'TasksSidebar', 'RoutinesView']) {
-      expect(readFileSync(resolve(__dirname, 'lazy', `${f}.tsx`), 'utf8'), f).toContain('withEsRest(')
+  it('las vistas de ajustes, tareas y rutinas esperan al resto del diccionario', () => {
+    for (const f of ['SettingsView.tsx', 'TaskViews.ts', 'RoutinesView.tsx']) {
+      expect(readFileSync(resolve(__dirname, 'lazy', f), 'utf8'), f).toContain('withEsRest(')
     }
   })
 

@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const openIndexedChat = vi.hoisted(() => vi.fn())
 const cwMock = vi.hoisted(() => vi.fn())
-vi.mock('../features/tasks/impl/bridge', () => ({ cw: cwMock }))
+vi.mock('../features/tasks/bridge', () => ({ cw: cwMock }))
 vi.mock('../features/tasks/impl/chatIndexOpen', () => ({ openIndexedChat, deleteIndexedChat: vi.fn() }))
 vi.mock('../features/search/search-service', async (orig) => ({
   ...(await orig<typeof import('../features/search/search-service')>()),

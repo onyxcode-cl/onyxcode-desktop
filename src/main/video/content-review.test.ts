@@ -1,0 +1,257 @@
+import { describe, expect, it } from 'vitest'
+import { contentWarnings, coverageWarnings, needsMusic, seriousWarning, unsupportedData, visibleFacts } from './content-review'
+
+it.each(['ABRIMOS CADA DÍA', 'Todos los días de 8:00 a 20:00', 'Lunes a viernes', 'Sábados y domingos'])(
+  'detecta datos no dados: %s',
+  (text) => {
+    expect(unsupportedData(text, 'Una promo para la cafetería en Av. Siempre Viva 742. De 8 a 20 h.')).toBe(true)
+  }
+)
+it.each(['ABRIMOS CADA DÍA', 'Todos los días', 'Diariamente', 'A diario', 'De lunes a domingo'])('normaliza días: %s', (text) => {
+  expect(unsupportedData(text, 'Abrimos todos los días')).toBe(false)
+})
+it.each([
+  ['8:00 a 20:00', 'Horario de 8 a 20 h'],
+  ['LUNES A VIERNES', 'lunes a viernes'],
+  ['Av. Siempre Viva 742', 'Avenida Siempre Viva 742'],
+  ['Calle Mayor 12', 'Calle Mayor 12, Madrid'],
+  ['Calle Mayor', 'En Calle Mayor 12'],
+  ['612 345 678', '612345678'],
+  ['9 1234 5678', '912345678'],
+  ['$2.500', 'Precio: $2.500'],
+  ['12,50 euros', '€12,50'],
+  ['2500 pesos', '$2.500'],
+  ['20 %', 'descuento del 20 %'],
+  ['hola@cafe.cl', 'HOLA@CAFE.CL'],
+  ['+56 9 1234 5678', '+56 9 1234 5678']
+])('acepta datos humanos de Chile y España: %s', (text, evidence) => expect(unsupportedData(text, evidence)).toBe(false))
+it.each([
+  '$3.500',
+  '12,50 euros',
+  '20 %',
+  'hola@cafe.es',
+  '+34 612 345 678',
+  'Av. Siempre Viva 742',
+  'Calle Mayor',
+  '612 345 678',
+  '2 por 1'
+])('detecta montos, contacto y cifras nuevos: %s', (text) => {
+  expect(unsupportedData(text, 'Una cafetería nueva')).toBe(true)
+})
+it.each(['Ven a probarlo', 'Nueva en el barrio', 'El sabor de lo hecho en casa'])('no marca frases comerciales: %s', (text) => {
+  expect(visibleFacts(text)).toEqual([])
+})
+it('sustituye los metadatos internos por avisos de datos con elemento', () => {
+  expect(
+    contentWarnings(['@video-text:"ABRIMOS CADA DÍA" [#dias]', '@video-text:"8:00 a 20:00" [#hora]', 'Otro aviso'], 'de 8 a 20 h')
+  ).toEqual(['Dato que la persona no dio: "ABRIMOS CADA DÍA" [#dias]', 'Otro aviso'])
+})
+it('distingue el índice de un rótulo de los datos del título y de la narración', () => {
+  const evidence = 'Video de presentación'
+  const title = (text: string): string => `@video-text:"${text}" (3–6 s) [#titulo]`
+  expect(contentWarnings([title('01 · CLONA'), title('02 · DISEÑA'), title('03 · Éxito')], evidence)).toEqual([])
+  for (const text of ['01 · AHORRA 20 %', '02 · Desde las 8:00', '01 · 646 idiomas', '01 plaza', '01', '646 idiomas']) {
+    expect(contentWarnings([title(text)], evidence)).toEqual([`Dato que la persona no dio: "${text}" (3–6 s) [#titulo]`])
+  }
+  expect(contentWarnings(['@video-text:"01 · CLONA" en narración (3–6 s)'], evidence)).toHaveLength(1)
+})
+describe('rótulos de pasos en un tutorial', () => {
+  const check = (text: string, scope = '') => contentWarnings(['@video-text:"' + text + '"' + scope + ' (3–6 s) [#step]'], 'Tutorial')
+
+  it('distingue el número de paso del contenido y permite una insignia que repite ese índice', () => {
+    for (const label of ['1 PASO 1', '2 PASO 2', 'Paso 1 · Pide', 'Paso 02 · Revisa', 'Step 3: Review', 'PASO 12']) {
+      expect(check(label)).toEqual([])
+    }
+  })
+
+  it('conserva los avisos de datos adyacentes, números ambiguos y narración', () => {
+    for (const label of [
+      '1 PASO 2',
+      'Paso 1 · Ahorra 20 %',
+      'Paso 1 · Calle Mayor 5',
+      'Paso 1:30',
+      'Paso 1.5',
+      'Paso 2 €',
+      'Paso 3 %',
+      'Paso 2 · 3 huevos',
+      'Paso 2: 3 llamadas',
+      '1 PASO 1 · $500',
+      'Paso 1 · Abierto todos los días'
+    ]) {
+      expect(check(label)).toHaveLength(1)
+    }
+    expect(check('Paso 2', ' en narración')).toHaveLength(1)
+  })
+})
+
+describe('listas visuales revisadas por el motor', () => {
+  const evidence = 'Tutorial de cocina'
+  const first = 'Respuesta 1 · Pon el arroz a cocer.'
+  const full = first + ' 2 · Añade el tomate.'
+  const orders = 'ord=' + first.indexOf('1') + ',' + full.indexOf('2')
+  const complete = `@video-text:"${full}" ${orders} (9–12 s) [#lista]`
+
+  it('aplica la secuencia al mismo bloque mientras aparece y conserva el resto de avisos', () => {
+    const partial = `@video-text:"${first}" (8–9 s) [#lista]`
+    expect(contentWarnings([partial, complete, 'Otro aviso'], evidence)).toEqual(['Otro aviso'])
+    expect(contentWarnings([partial.replace('#lista', '#otro'), complete], evidence)).toEqual([
+      `Dato que la persona no dio: "${first}" (8–9 s) [#otro]`
+    ])
+    expect(contentWarnings([partial.replace('Pon el arroz a cocer.', 'Dato distinto.'), complete], evidence)).toHaveLength(1)
+  })
+
+  it('un importe o una dirección siguen comprobándose aunque el paso esté al lado', () => {
+    const street = '1 · Calle Mayor 2 · Salida'
+    const streetCaption = `@video-text:"${street}" ord=0,${street.indexOf('2')} (8–9 s) [#lista]`
+    expect(contentWarnings([streetCaption], evidence)).toHaveLength(1)
+    expect(contentWarnings([streetCaption], 'Calle Mayor')).toEqual([])
+    expect(contentWarnings(['@video-text:"$ 1. Oferta" ord=2 (8–9 s) [#lista]'], evidence)).toHaveLength(1)
+  })
+
+  it('no elimina cifras no justificadas de un texto parcial, de la narración o del cuerpo de los pasos', () => {
+    expect(contentWarnings([`@video-text:"${first}" en narración (8–8.3 s)`, complete], evidence)).toHaveLength(1)
+    expect(contentWarnings([`@video-text:"${full}" (9–12 s) [#sin-datos-dom]`], evidence)).toHaveLength(1)
+    for (const fact of ['1.5 litros', '1.000 €', '3 huevos', '20 %', 'Calle Mayor 12', '8:30', '2 por 1']) {
+      const warning = `@video-text:"${full} ${fact}" ${orders} (9–12 s) [#lista]`
+      expect(contentWarnings([warning], evidence)).toEqual([`Dato que la persona no dio: "${full} ${fact}" (9–12 s) [#lista]`])
+    }
+  })
+})
+it('la cobertura exige más de dos segundos continuos; no une escenas separadas', () => {
+  const samples = Array.from({ length: 13 }, (_, i) => ({ segundo: i / 4, proporcion: 0.4 }))
+  expect(coverageWarnings(samples)[0]).toContain('0–3 s')
+  expect(coverageWarnings(samples.slice(0, 9))).toEqual([])
+  expect(coverageWarnings(samples.map((s, i) => ({ ...s, proporcion: i === 6 ? 0.8 : 0.4 })))).toEqual([])
+  expect(
+    coverageWarnings([
+      { segundo: 0, proporcion: 0.1 },
+      { segundo: 10, proporcion: 0.1 }
+    ])
+  ).toEqual([])
+})
+it('música solo obligatoria en promos/reels sin petición de silencio', () => {
+  for (const request of ['Una promo', 'Reel para mi panadería', 'Anuncio de una cafetería', 'Un video para anunciar una cafetería'])
+    expect(needsMusic(request)).toBe(true)
+  for (const text of ['sin música', 'sin audio', 'mudo', 'en silencio', 'no pongas sonido'])
+    expect(needsMusic('Una promo ' + text)).toBe(false)
+  expect(needsMusic('Un tutorial')).toBe(false)
+})
+
+it('un porcentaje no se autoriza por coincidir con una hora o con parte de otra cifra', () => {
+  expect(unsupportedData('20 %', 'De 8 a 20 h')).toBe(true)
+  expect(unsupportedData('742', 'Dirección 17420')).toBe(true)
+})
+it('una corrección puede pedir música después de un reel mudo y volver a pedir silencio', () => {
+  expect(needsMusic('Un reel sin música\nAhora que la música sea alegre')).toBe(true)
+  expect(needsMusic('Un reel con música\nMejor déjalo sin audio')).toBe(false)
+  expect(needsMusic('Una promo sin música o audio')).toBe(false)
+  expect(needsMusic('Haz un reel sin voz ni música')).toBe(false)
+  expect(needsMusic('Make a reel without music')).toBe(false)
+})
+
+describe('seriousWarning y la revisión oficial', () => {
+  it('container_overflow oficial no es grave; el texto que se sale sí', async () => {
+    const { seriousWarning } = await import('./content-review')
+    expect(
+      seriousWarning('0–5.47 s: Revisión oficial (container_overflow): Element extends outside a clipping layout container. [#horno]')
+    ).toBe(false)
+    expect(seriousWarning('10.6 s: MP4 final: el texto "Ven" se sale del área segura del lienzo [#fin]')).toBe(true)
+  })
+})
+
+describe('datos que pasan de largo', () => {
+  it('ignora valores intermedios de un reloj y conserva los que se leen', () => {
+    const w = contentWarnings(
+      ['@video-text:"9:07" (4.3–4.3 s) [#reloj]', '@video-text:"Todos los días" (2–5 s) [#t]'],
+      'promo de cafetería'
+    )
+    expect(w).toEqual(['Dato que la persona no dio: "Todos los días" (2–5 s) [#t]'])
+  })
+})
+
+it('sin evidencia no acusa a la persona de omitir datos, y el límite de cobertura incluye la mitad', () => {
+  expect(unsupportedData('Av. Siempre Viva 742. 8:00 a 20:00', '  \n')).toBe(false)
+  expect(contentWarnings(['@video-text:"Todos los días" (5–11 s) [#datos]'], '')).toEqual([])
+  const samples = (value: number) => Array.from({ length: 13 }, (_, i) => ({ segundo: i / 4, proporcion: value }))
+  expect(coverageWarnings(samples(0.45))).toHaveLength(1)
+  expect(coverageWarnings(samples(0.5))).toHaveLength(1)
+  expect(coverageWarnings(samples(0.71))).toEqual([])
+})
+
+it('un cierre tipográfico puede ocupar la mitad inferior, una firma diminuta no', () => {
+  const frames = (proporcion: number, textoInferior: number) =>
+    Array.from({ length: 13 }, (_, i) => ({ segundo: i / 4, proporcion, inferior: 0, textoInferior }))
+  expect(coverageWarnings(frames(0.47, 0.19))).toEqual([])
+  expect(coverageWarnings(frames(0.46, 0.092))).toEqual([])
+  expect(coverageWarnings(frames(0.47, 0.02))).toHaveLength(1)
+  expect(coverageWarnings(frames(0.22, 0.13))).toHaveLength(1)
+})
+
+it('una escena con título y sujeto abajo conserva espacio; texto solo arriba avisa', () => {
+  const samples = (inferior: number) => Array.from({ length: 13 }, (_, i) => ({ segundo: i / 4, proporcion: 0.69, inferior }))
+  expect(coverageWarnings(samples(0.2))).toEqual([])
+  expect(coverageWarnings(samples(0).map(({ segundo, proporcion }) => ({ segundo, proporcion })))).toEqual([])
+  expect(coverageWarnings(samples(0.08))).toHaveLength(1)
+})
+
+it('un día con su hora no se confunde con un horario, y un rango seguido de texto conserva su cierre', () => {
+  // Ensayo real (invitación a la junta de vecinos): «18:00» se marcaba como dato inventado.
+  const invite = 'hazme una invitacion en video para la junta de vecinos: sabado 14 a las 18:00 en la sede social, traer propuestas'
+  for (const shown of ['18:00', 'a las 18:00', 'Sábado 14 a las 18:00', 'Sábado 14'])
+    expect(unsupportedData(shown, invite), shown).toBe(false)
+  for (const invented of ['a las 19:00', '14:00', 'de 14:00 a 18:00']) expect(unsupportedData(invented, invite), invented).toBe(true)
+  const hours = 'Abrimos de lunes a viernes de 9 a 18 y sabados de 10 a 14. Reunion el dia 5 a las 19:30'
+  expect(visibleFacts(hours)).toEqual(expect.arrayContaining(['9:00 a 18:00', '10:00 a 14:00', '19:30']))
+  for (const shown of ['9:00 a 18:00', 'Sábados 10 a 14', 'día 5 a las 19:30']) expect(unsupportedData(shown, hours), shown).toBe(false)
+  for (const invented of ['de 9 a 20', '5:00 a 19:00']) expect(unsupportedData(invented, hours), invented).toBe(true)
+})
+
+describe('cifras que la persona escribió con palabras', () => {
+  it.each([
+    ['3 pasos para ahorrar agua', 'Hazme un video explicando tres pasos para ahorrar agua'],
+    ['5 consejos', 'Crea un reel con cinco consejos para dormir mejor'],
+    ['Top 3', 'Crea un reel con el top tres de lugares'],
+    ['45 años', 'Celebra cuarenta y cinco años de historia'],
+    ['21 days', 'A twenty-one days challenge reel'],
+    ['50% de descuento', 'Haz una promo con cincuenta por ciento de descuento'],
+    ['50% de descuento', 'Haz una promo con 50 por ciento de descuento'],
+    ['20% off', 'Make a promo with twenty percent off'],
+    ['Abrimos a las 18:00', 'Haz una promo: abrimos a las 6 de la tarde'],
+    ['Abrimos a las 6 PM', 'Haz una promo: abrimos a las 6 de la tarde'],
+    ['Hasta las 22:00', 'Cerramos a las diez de la noche'],
+    ['Open 9:00–17:30', 'Promo: open 9 am to 5:30 pm']
+  ])('acepta «%s» si el pedido dice «%s»', (text, evidence) => {
+    expect(unsupportedData(text, evidence)).toBe(false)
+  })
+  it.each([
+    ['4 pasos', 'Hazme un video explicando tres pasos'],
+    ['70% de descuento', 'Haz una promo con cincuenta por ciento de descuento'],
+    ['Abrimos a las 19:00', 'Abrimos a las 6 de la tarde'],
+    ['Open 9:00–18:30', 'Promo: open 9 am to 5:30 pm'],
+    ['1 video', 'Haz un video de una tienda'],
+    ['Desde 1998', 'Hazme un video de mi panadería con veinte años'],
+    ['El 97% del agua es salada', 'Video del ciclo del agua']
+  ])('sigue avisando «%s» si el pedido dice «%s»', (text, evidence) => {
+    expect(unsupportedData(text, evidence)).toBe(true)
+  })
+})
+
+describe('cobertura del lienzo con el mismo criterio en todos los formatos', () => {
+  const frames = (proporcion: number) =>
+    Array.from({ length: 13 }, (_, i) => ({ segundo: i * 0.5, proporcion, inferior: undefined, textoInferior: undefined }))
+  const square = { width: 1080, height: 1080 },
+    landscape = { width: 1920, height: 1080 }
+  it('un plano centrado del 40 % no es un lienzo vacío en cuadrado ni en horizontal, pero sí en vertical', () => {
+    expect(coverageWarnings(frames(0.4), square)).toEqual([])
+    expect(coverageWarnings(frames(0.4), landscape)).toEqual([])
+    expect(coverageWarnings(frames(0.4))).toHaveLength(1)
+    expect(coverageWarnings(frames(0.5), { width: 1080, height: 1920 })).toHaveLength(1)
+  })
+  it('sigue avisando, como grave, de un cuadro casi vacío en cualquier formato', () => {
+    for (const format of [square, landscape]) {
+      const [warning] = coverageWarnings(frames(0.25), format)
+      expect(warning).toContain('lienzo casi vacío en buena parte del alto')
+      expect(seriousWarning(warning!)).toBe(true)
+    }
+  })
+})

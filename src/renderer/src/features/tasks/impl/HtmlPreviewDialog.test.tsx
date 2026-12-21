@@ -3,7 +3,7 @@ import { act } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { click, mount, type Mounted } from '../../../../../test/dom-render'
 const h = vi.hoisted(() => ({ cw: vi.fn(), invoke: vi.fn(), folder: '/project', panel: null as Record<string, unknown> | null }))
-vi.mock('./bridge', () => ({ cw: h.cw }))
+vi.mock('../bridge', () => ({ cw: h.cw }))
 vi.mock('./store', () => ({ useTasks: (select: (s: { folder: string }) => unknown) => select({ folder: h.folder }) }))
 vi.mock('../../../lib/extrasApi', () => ({ getExtras: () => ({ invoke: h.invoke, on: () => () => undefined }) }))
 vi.mock('../../../lib/useAppTheme', () => ({ useAppTheme: () => 'light' }))

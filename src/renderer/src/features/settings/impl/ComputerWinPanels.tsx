@@ -10,7 +10,7 @@ import { Button } from '../../../components/Button'
 import { useT } from '../../../lib/i18n'
 import { errorMessage } from '../../../lib/opencode'
 import { ComputerConsentWin } from '../../tasks/impl/ComputerConsentWin'
-import { cw, hasTasksBridge } from '../../tasks/impl/bridge'
+import { cw, hasTasksBridge } from '../../tasks/bridge'
 import { Badge, Card, ErrorText, Row, SubTitle } from './ui'
 
 type T = ReturnType<typeof useT>

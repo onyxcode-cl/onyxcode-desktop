@@ -174,7 +174,15 @@ describe('Windows: capturas que FALLAN CERRADO', () => {
       // que haya pasado en algún punto temprano, y que el RESTO (sin "frontmost") sea el de siempre.
       const cmds = c.map((x) => x.cmd)
       expect(cmds).toContain('frontmost')
-      expect(cmds.filter((cmd) => cmd !== 'frontmost')).toEqual(['version', 'session', 'list-apps', 'screenshot', 'list-apps', 'screens'])
+      expect(cmds.filter((cmd) => cmd !== 'frontmost')).toEqual([
+        'version',
+        'session',
+        'list-apps',
+        'screenshot',
+        'list-apps',
+        'screens',
+        'find-elements'
+      ])
       expect(cmds.indexOf('frontmost')).toBeGreaterThan(cmds.indexOf('session'))
       expect(cmds.indexOf('frontmost')).toBeLessThan(cmds.indexOf('screenshot'))
       const shot = c.find((x) => x.cmd === 'screenshot')!
@@ -204,7 +212,8 @@ describe('Windows: capturas que FALLAN CERRADO', () => {
       const r = await mcp.call('left_click', { x: 100, y: 50 })
       const ratio = 2560 / 1366
       const px = Math.round(100 * ratio * 100) / 100
-      const py = Math.round(50 * ratio * 100) / 100
+      // 1366×768 redondea las dos dimensiones de 2560×1440 por separado.
+      const py = Math.round(50 * (1440 / 768) * 100) / 100
       expect(textOf(r)).toContain(`→ (${px}, ${py}) pt`)
       expect(mcp.calls().find((x) => x.cmd === 'click')!.args).toEqual([String(px), String(py), 'left', '1'])
     } finally {

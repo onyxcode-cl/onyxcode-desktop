@@ -8,7 +8,7 @@ import { RejectionNotices } from '../../../components/conversation/RejectionNoti
  * Plan, Entregables y Actividad (o la Consulta lateral) a la derecha (colapsable).
  */
 import { IconButton } from '../../../components/IconButton'
-import { useUnifiedApps } from './unified'
+import { useUnified, useUnifiedApps } from './unified'
 import { FolderAccessCard } from '../../code/impl/ProjectPicker'
 import '../../../app/mobile/switch.css'
 import { ErrorNotice } from '../../../components/conversation/ErrorNotice'
@@ -45,6 +45,7 @@ import { TASKS_TERMS } from '@shared/tasks-glossary'
 import { t as tNow } from '@shared/i18n'
 import { doneWarning } from './done-warning'
 import { useT } from '../../../lib/i18n'
+import { faseCompactacion, useFaseCompactacion } from '../../../lib/compactacion'
 import { Button } from '../../../components/Button'
 import { TranscriptLoader } from '../../../components/TranscriptLoader'
 import { BrowserPanel, hasBrowserBridge, onBrowser } from '../../browser'
@@ -63,7 +64,7 @@ import {
   continueInNewTask,
   createSkillFromTask,
   exportTaskConversation,
-  loadFolders,
+  restoreTasksFolder,
   openSideChat,
   reveal,
   scheduleActiveTask,
@@ -75,7 +76,7 @@ import {
 import { AccessModeSwitch, ComputerPermissionsCard, ControlBanner, FullAccessDialog, VisionModelHint } from './ComputerAccess'
 import { PlanAccessCard } from './AppAccessCard'
 import { TasksFichaDialog, TasksProjectSeal } from './TasksProjectCard'
-import { hasTasksBridge, onTasks } from './bridge'
+import { hasTasksBridge, onTasks } from '../bridge'
 import { useFolderDrop } from './useFolderDrop'
 import { ConfirmFolderDialog } from './ConfirmFolderDialog'
 import { hideRevertedEntries } from './conversation-logic'
@@ -110,8 +111,6 @@ import {
   clearViewerRequest,
   currentTasksModel,
   disconnect,
-  lastFolder,
-  loadFullAccessInfo,
   setPanelOpen,
   syncAccessRequests,
   syncAutoMode,
@@ -358,19 +357,26 @@ function FollowUps({ items, onPick }: { items: FollowUpId[]; onPick: (text: stri
   )
 }
 
+function draftLocked(): boolean {
+  const phase = faseCompactacion(useTasks.getState().activeTaskId)
+  return !!phase && phase !== 'pausada'
+}
+
 function TasksWorkspaceContent(): React.JSX.Element {
   const backgroundJobs = useTasksBackgroundJobs()
   const t = useT()
   // Modo unificado: el título de la cabecera no se queda en «Hola, respo…» (ancho mínimo, tope y el título entero al pasar el cursor).
   const unifiedHeader = useUnifiedApps()
   const bridge = hasTasksBridge()
-  const folderDrop = useFolderDrop(bridge)
   const folder = useTasks((s) => s.folder)
   const phase = useTasks((s) => s.phase)
   const conn = useTasks((s) => s.conn)
   const error = useTasks((s) => s.error)
   const pending = useTasks((s) => s.pendingApproval)
   const activeId = useTasks((s) => s.activeTaskId)
+  const compaction = useFaseCompactacion(activeId)
+  const compacting = !!compaction
+  const folderDrop = useFolderDrop(bridge && (!compaction || compaction === 'pausada'))
   const permissions = useTasks((s) => s.permissions)
   const questions = useTasks((s) => s.questions)
   const panelOpen = useTasks((s) => s.panelOpen)
@@ -426,6 +432,7 @@ function TasksWorkspaceContent(): React.JSX.Element {
 
   /** «Añadir al chat» del navegador integrado: inserta el texto en el compositor (v1 sin imagen). */
   const addPageToComposer = (item: BrowserToChat): void => {
+    if (draftLocked()) return
     const current = useTasks.getState().draft
     useTasks.setState({ draft: current ? `${current}\n\n${item.text}` : item.text })
     composerRef.current?.focus()
@@ -458,20 +465,7 @@ function TasksWorkspaceContent(): React.JSX.Element {
 
   // Carga inicial: carpetas autorizadas y reconexión a la última usada.
   useEffect(() => {
-    if (!bridge) return
-    void (async () => {
-      await loadFolders()
-      void loadFullAccessInfo()
-      const st = useTasks.getState()
-      if (st.folder) {
-        if (st.phase !== 'ready') void selectFolder(st.folder)
-        return
-      }
-      const last = lastFolder()
-      if (last && st.folders.some((f) => f.path === last)) void selectFolder(last)
-      // Control total NO se retoma solo al abrir Overdrive: cada sesión de trabajo empieza en «Solo en tu carpeta» y el usuario lo
-      // sube cuando lo necesita (en Control total hasta una consulta de solo lectura exige aprobar un plan).
-    })()
+    if (bridge) void restoreTasksFolder()
   }, [bridge])
 
   // Windows: el arranque se pospuso porque el entorno aislado necesitaba instalarse/actualizarse; al quedar listo se reconecta solo.
@@ -559,7 +553,7 @@ function TasksWorkspaceContent(): React.JSX.Element {
   useEffect(() => {
     if (!hasBrowserBridge()) return
     return onBrowser('browser:picked', ({ owner, element }) => {
-      if (owner.kind !== 'tasks' || owner.folder !== useTasks.getState().folder) return
+      if (owner.kind !== 'tasks' || owner.folder !== useTasks.getState().folder || draftLocked()) return
       addPickedElement(element)
       composerRef.current?.focus()
     })
@@ -694,23 +688,20 @@ function TasksWorkspaceContent(): React.JSX.Element {
 
   const send = async (text: string): Promise<void> => {
     setSendError(null)
-    try {
-      if (!(await ensureFolderForSend())) {
-        // Sin carpeta lista (el aviso con el motivo ya está en pantalla): el texto no se pierde.
-        if (!useTasks.getState().draft) useTasks.setState({ draft: text })
-        return
-      }
-    } catch (err) {
-      // Modo unificado: no se pudo preparar la carpeta del chat; el texto no se pierde.
-      setSendError(err)
-      if (!useTasks.getState().draft) useTasks.setState({ draft: text })
-      return
+    const origin = useTasks.getState()
+    let destination = origin
+    const sameComposer = (): boolean => {
+      const now = useTasks.getState()
+      return now.activeTaskId === destination.activeTaskId && now.folder === destination.folder && now.conn === destination.conn
     }
     try {
+      if (!(await ensureFolderForSend())) return
+      if (origin.folder ? !sameComposer() : useTasks.getState().folder !== useUnified.getState().chatFolder) return
+      destination = useTasks.getState()
+      if (destination.activeTaskId !== origin.activeTaskId) return
       await sendToTask(text, currentTasksModel())
     } catch (err) {
-      setSendError(err)
-      if (!useTasks.getState().draft) useTasks.setState({ draft: text })
+      if (sameComposer()) setSendError(err)
     }
   }
 
@@ -878,7 +869,7 @@ function TasksWorkspaceContent(): React.JSX.Element {
               footer={
                 <>
                   {activeId && folder && <RejectionNotices mode="tasks" directory={folder} sessionID={activeId} />}
-                  {activeId && busy && <StallNotice taskId={activeId} />}
+                  {activeId && busy && !compacting && <StallNotice taskId={activeId} />}
                   {activeId && !busy && <InterruptedNotice taskId={activeId} />}
                   {activeId && <RestoreNotices taskId={activeId} />}
                   {activeId && <NetworkBlockedCards taskId={activeId} />}
@@ -934,7 +925,7 @@ function TasksWorkspaceContent(): React.JSX.Element {
       </div>
 
       {/* Derecha: Consulta lateral, o bien Plan · Entregables · Actividad */}
-      {sideOpen && <SideChat />}
+      {sideOpen && <SideChat key={activeId} />}
       {showPanel && (
         <aside
           aria-label={t('a11y.sidePanel')}

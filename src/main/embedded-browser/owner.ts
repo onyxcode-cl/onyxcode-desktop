@@ -83,7 +83,7 @@ export async function resolveActor(binding: ClientBinding, lazunoxSession: unkno
   if (!sessionId) {
     throw new Error(
       'No se pudo identificar la tarea (falta lazunox_session). Esto no debería pasar si el plugin ' +
-        'lazunox-session está activo: reinicia el servidor de OpenCode.'
+        'lazunox-session está activo: reinicia el servidor de Lazunox Motor.'
     )
   }
   if (binding.product === 'tasks') {

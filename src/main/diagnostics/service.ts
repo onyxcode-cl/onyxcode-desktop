@@ -205,7 +205,7 @@ export class DiagnosticsService {
     const status = deps.server.getStatus()
     const out: string[] = [`${DISPLAY_NAME} — informe de diagnóstico`, `Generado: ${new Date(deps.now()).toISOString()}`, '', 'Versiones']
     for (const [k, v] of Object.entries(deps.versions())) out.push(`  ${k}: ${v}`)
-    out.push('', 'Motor (OpenCode)', `  estado: ${status.state}`, `  reinicios: ${status.restarts}`)
+    out.push('', 'Lazunox Motor', `  estado: ${status.state}`, `  reinicios: ${status.restarts}`)
     if (status.version) out.push(`  versión: ${status.version}`)
     if (status.error) out.push(`  último error: ${status.error}`)
     out.push(...this.providersSection())

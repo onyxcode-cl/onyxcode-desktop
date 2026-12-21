@@ -200,7 +200,22 @@ it('actualizar el segundo mensaje también renueva la tarjeta del primer mensaje
   invoke.mockResolvedValue([file])
   act(() => root.render(createElement('div', null, createElement(ChatFiles, { key: 'primero', parts: first, done: true }))))
   await flush()
-  invoke.mockResolvedValue([{ ...file, bytes: 2500000, video: { duration: 16, poster: 'data:image/jpeg;base64,nueva' } }])
+  invoke.mockResolvedValue([
+    {
+      ...file,
+      bytes: 2500000,
+      video: {
+        duration: 16,
+        poster: 'data:image/jpeg;base64,nueva',
+        warnings: [
+          'Texto fuera de su caja',
+          'Dato que la persona no dio: \"Av. Siempre Viva 742\" (5–11 s) [#e2 > div:nth-child(1)]',
+          'Sin pista de audio',
+          'Aviso cuarto'
+        ]
+      }
+    }
+  ])
   act(() =>
     root.render(
       createElement(
@@ -218,5 +233,23 @@ it('actualizar el segundo mensaje también renueva la tarjeta del primer mensaje
     expect(card.textContent).toContain('2,5 MB')
     expect(card.textContent).toContain('0:16')
     expect(card.querySelector('img')?.getAttribute('src')).toContain('nueva')
+    expect(card.textContent).toContain('Avisos sin corregir: Texto fuera de su caja')
+    expect(card.textContent).toContain('Dato que no diste: \"Av. Siempre Viva 742\" (5–11 s)')
+    expect(card.textContent).not.toContain('nth-child')
+    expect(card.textContent).not.toContain('Aviso cuarto')
   }
+  invoke.mockResolvedValue([{ ...file, video: { duration: 16 } }])
+  act(() =>
+    root.render(
+      createElement(
+        'div',
+        null,
+        createElement(ChatFiles, { key: 'primero', parts: first, done: true }),
+        createElement(ChatFiles, { key: 'segundo', parts: second, done: true }),
+        createElement(ChatFiles, { key: 'limpio', parts: [{ ...second[0], id: 'limpio' }] as Part[], done: true })
+      )
+    )
+  )
+  await flush()
+  expect(host.textContent).not.toContain('Avisos sin corregir')
 })

@@ -1,6 +1,6 @@
 import { Suspense, lazy } from 'react'
 import { loadHljs } from '../shims/hljs-deferred'
-import { PanelSkeleton } from './PanelSkeleton'
+import { PanelSkeleton } from '@renderer/components/PanelSkeleton'
 
 // PWA del celular: el panel de Cambios (con DiffView y `diff`) se baja al abrirlo.
 // Espera también al resaltador de diffs para que el primer diff ya salga coloreado.

@@ -23,7 +23,6 @@ import { ensureRealDir, isWriteDenied } from '../tasks/no-follow'
 import { candidateNames, SafeTempFile, safeCopyIntoDir } from '../tasks/safe-write'
 import { hostOf, siteOf } from './sites'
 import { requestApproval } from './approvals'
-import { tabByWebContents } from './surface'
 
 export interface DownloadAttribution {
   /** `true` = atribuida al agente (pide aprobación); `false` = del usuario (diálogo nativo). */
@@ -32,6 +31,7 @@ export interface DownloadAttribution {
 }
 
 export interface DownloadsDeps {
+  ownerOf(wc: WebContents): BrowserOwner | null
   attributionFor(owner: BrowserOwner): DownloadAttribution
 }
 
@@ -70,10 +70,7 @@ const STAGING_RETRY_WAITS_MS = [150, 400, 1000, 2000]
  * `.crdownload` y el borrado falla con ENOTEMPTY/EBUSY/EPERM: se reintenta unas pocas veces con espera corta, sin bloquear el proceso
  * principal. Si sigue ocupada se deja para la limpieza de arranque (`cleanStagingLeftovers`) sin ensuciar el registro. Otros errores sí se registran.
  */
-export async function removeStagingWithRetry(
-  dir: string,
-  opts: { rm?: (p: string) => void; waits?: number[] } = {}
-): Promise<void> {
+export async function removeStagingWithRetry(dir: string, opts: { rm?: (p: string) => void; waits?: number[] } = {}): Promise<void> {
   const rm = opts.rm ?? ((p: string) => rmSync(p, { recursive: true, force: true }))
   const waits = opts.waits ?? STAGING_RETRY_WAITS_MS
   for (let i = 0; ; i++) {
@@ -197,10 +194,6 @@ async function applyZoneIdentifier(filePath: string, url: string): Promise<void>
   } catch (err) {
     console.warn('[embedded-browser] no se pudo escribir Zone.Identifier:', err)
   }
-}
-
-function ownerOf(wc: WebContents): BrowserOwner | null {
-  return tabByWebContents(wc)?.owner ?? null
 }
 
 /**
@@ -392,7 +385,7 @@ async function placeDownload(owner: BrowserOwner, dir: string, staged: string, s
 }
 
 export function handleWillDownload(event: Electron.Event, item: DownloadItem, wc: WebContents): void {
-  const owner = ownerOf(wc)
+  const owner = deps?.ownerOf(wc)
   if (!owner || !deps) {
     console.warn('[embedded-browser] descarga sin owner reconocido: cancelada')
     event.preventDefault()

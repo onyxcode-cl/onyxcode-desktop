@@ -4,34 +4,10 @@
  * También guarda la elección «Automático» hecha antes de que exista carpeta (se aplica al crearla al enviar).
  */
 import { useEffect } from 'react'
-import { create } from 'zustand'
+import { useUnified } from './unified-state'
 import { setAutoModeSettings, useTasks } from './store'
 
-interface UnifiedState {
-  on: boolean
-  loaded: boolean
-  /** El usuario eligió «Automático» antes de tener carpeta: se aplica a la carpeta del chat al crearla. */
-  wantAuto: boolean
-  lastAuto: boolean
-  /** Ruta REAL que devolvió `tasks:chatFolder:create` en esta sesión (la carpeta automática del chat actual). */
-  chatFolder: string | null
-}
-
-export const useUnified = create<UnifiedState>(() => ({
-  on: false,
-  loaded: false,
-  wantAuto: false,
-  lastAuto: readLastAuto(),
-  chatFolder: null
-}))
-
-function readLastAuto(): boolean {
-  try {
-    return localStorage.getItem('tasks.lastAuto') === 'true'
-  } catch {
-    return false
-  }
-}
+export { useUnified }
 
 export function rememberTaskMode(on: boolean): void {
   useUnified.setState({ lastAuto: on, wantAuto: on })

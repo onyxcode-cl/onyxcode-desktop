@@ -49,7 +49,11 @@ const HINTS: Partial<Record<PreflightId, Record<string, MsgKey>>> = {
     accessibility: 'preflight.hint.perms.accessibility',
     'both-adhoc': 'preflight.hint.perms.both-adhoc',
     'accessibility-adhoc': 'preflight.hint.perms.accessibility-adhoc',
-    restart: 'preflight.hint.perms.restart',
+    screen: 'preflight.hint.perms.screen',
+    'screen-adhoc': 'preflight.hint.perms.screen-adhoc',
+    'both-helper': 'preflight.hint.perms.both-helper',
+    'accessibility-helper': 'preflight.hint.perms.accessibility-helper',
+    'screen-helper': 'preflight.hint.perms.screen-helper',
     unknown: 'preflight.hint.perms.unknown'
   },
   files: { denied: 'preflight.hint.files.denied', unknown: 'preflight.hint.files.unknown' },
@@ -67,8 +71,13 @@ const FALLBACK: Partial<Record<PreflightId, MsgKey>> = {
   files: 'preflight.hint.files.denied'
 }
 
+export function permissionHint(reason: string): MsgKey {
+  return HINTS.perms?.[reason] ?? 'preflight.hint.perms.unknown'
+}
+
 /** Clave del texto que explica por qué un componente no está listo, o `null` si está listo. */
 export function hintKey(c: PreflightComponent): MsgKey | null {
+  if (c.id === 'sandbox' && c.detail === 'restart') return 'preflight.wsl.restart'
   if (c.id === 'sandbox' && c.reason === 'needsWsl' && c.detail === 'org') return 'tasks.sandbox.needsWsl.org'
   if (c.ok) return null
   const byReason = c.reason ? HINTS[c.id]?.[c.reason] : undefined
@@ -81,6 +90,16 @@ export function hintKey(c: PreflightComponent): MsgKey | null {
  * aislado (`offline`, `no-space`…) o el genérico. Nunca devuelve «falló» sin explicación.
  */
 export function failureKey(id: PreflightId, code: string | undefined): MsgKey {
+  if (id === 'sandbox' && code?.startsWith('wsl-')) {
+    const keys: Record<string, MsgKey> = {
+      'wsl-uac': 'preflight.wsl.uac',
+      'wsl-restart': 'preflight.wsl.restart',
+      'wsl-hash': 'preflight.wsl.hash',
+      'wsl-blocked': 'preflight.wsl.blocked',
+      'wsl-elevated': 'tasks.sandbox.elevated.body'
+    }
+    return keys[code] ?? 'preflight.wsl.error'
+  }
   if (id === 'sandbox') return (code && SETUP_ERRORS[code]) || 'tasks.sandbox.error.generic'
   if (id === 'engine') return 'preflight.error.engine'
   if (id === 'trust') return 'preflight.error.trust'

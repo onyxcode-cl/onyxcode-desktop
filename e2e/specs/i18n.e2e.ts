@@ -16,7 +16,7 @@ import { fakeOutsideUserData, makeTasksDir } from '../lib/lotes'
 import { shot } from '../lib/shots'
 import { setMode, storeCall } from '../lib/stores'
 import { expectAttr, expectCount, expectVisible } from '../lib/wait'
-import { IS_WIN, STEPS_TOTAL, isolatedHomeEnv } from '../lib/proc'
+import { IS_WIN, isolatedHomeEnv } from '../lib/proc'
 
 const DEV = MODE === 'dev'
 const SHOTS = process.env.I18N_SHOTS_DIR
@@ -114,9 +114,10 @@ describe.skipIf(!DEV)('Idioma: asistente de primer uso', () => {
     for (const d of dirs) rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 })
   })
 
+  // El entorno aislado omite la revisión del equipo. Tras la bienvenida queda el paso de conexión.
   it.each([
-    ['en', new RegExp(`Step 1 of ${STEPS_TOTAL}`), `Paso 1 de ${STEPS_TOTAL}`],
-    ['es', new RegExp(`Paso 1 de ${STEPS_TOTAL}`), `Step 1 of ${STEPS_TOTAL}`]
+    ['en', 'Connect your AI · Step 2 of 2', 'Paso 2 de 2'],
+    ['es', 'Conectar tu IA · Paso 2 de 2', 'Step 2 of 2']
   ] as const)('el asistente se ve en %s y no mezcla el otro idioma', async (lang, step, other) => {
     const userData = realpathSync(mkdtempSync(join(tmpdir(), 'lazunox-e2e-i18n-')))
     const home = realpathSync(mkdtempSync(join(tmpdir(), 'lazunox-e2e-i18n-home-')))
@@ -134,7 +135,9 @@ describe.skipIf(!DEV)('Idioma: asistente de primer uso', () => {
       await passWelcome(app.page)
       const d = app.page.getByRole('dialog')
       await expectVisible(d.getByRole('heading', { name: tr(lang, 'wizard.stepTitle.install') }))
-      await expectVisible(d.getByText(step))
+      const progress = d.getByTestId('onboarding-progress')
+      await expectVisible(progress)
+      expect(await progress.innerText()).toBe(step)
       await expectCount(d.getByText(other), 0)
       await shot(app, sub(lang), 'asistente')
     } finally {

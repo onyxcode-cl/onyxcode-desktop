@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { SWAPS } from './swaps'
-import { rel, walk } from './pwa-graph'
+import { rel, rendererSources, walk } from './pwa-graph'
 
 /**
  * Un SWAP mal escrito no falla al compilar: simplemente no sustituye (y el módulo de escritorio acaba en el arranque del
@@ -86,10 +86,17 @@ describe('SWAPS de la PWA (pwa/vite.full.config.ts)', () => {
     }
   })
 
+  it('el celular usa su propia entrada incluso al abrir vistas diferidas', () => {
+    const sources = new Set([...rendererSources()].map(rel))
+    expect(sources).toContain('src/renderer/src/app/mobile/MobileShell.tsx')
+    expect(sources).not.toContain('src/renderer/src/app/App.tsx')
+    expect(sources).not.toContain('src/renderer/src/app/CommandPalette.tsx')
+  })
+
   it('el arranque (main + boot, solo importaciones estáticas) no arrastra código de escritorio-solo', () => {
     const { files } = walk([resolve(remote, 'main.tsx'), resolve(remote, 'boot.tsx')])
     const startup = [...files].map(rel)
-    // Comparar modelos (el celular tiene `compareApi() === null`), el asistente de primer arranque y las piezas de DesktopApp.
+    // Comparar modelos (el celular tiene `compareApi() === null`), el asistente de primer arranque y las piezas del escritorio.
     const banned = [
       /^src\/renderer\/src\/features\/compare\//,
       /^src\/renderer\/src\/features\/onboarding\//,
@@ -103,15 +110,18 @@ describe('SWAPS de la PWA (pwa/vite.full.config.ts)', () => {
         startup.filter((f) => re.test(f)),
         `${re} entró en el arranque`
       ).toEqual([])
-    // Lo que el celular SÍ necesita en los mensajes ya enviados (burbuja del elemento elegido) sigue en el arranque.
-    expect(startup).toContain('src/renderer/src/features/browser/ElementChip.tsx')
+    // El elemento elegido sigue en las conversaciones. Solo se descarga junto a los mensajes.
+    const conversation = walk([resolve(repo, 'src/renderer/src/features/chat/ChatMessageList.tsx')])
+    const chip = 'src/renderer/src/features/browser/ElementChip.tsx'
+    expect(startup).not.toContain(chip)
+    expect([...conversation.files].map(rel)).toContain(chip)
     expect(startup.some((f) => f.endsWith('remote/shims/no-compare.tsx'))).toBe(true)
   })
 
   it('Tareas-Inicio del celular va en un trozo perezoso: ni la tarjeta de permiso de Tareas ni su implementación entran al arranque', () => {
     const { files, dynamic } = walk([resolve(remote, 'main.tsx'), resolve(remote, 'boot.tsx')])
     const startup = [...files].map(rel)
-    expect(startup).toContain('src/renderer/remote/lazy/MobileTasksHome.tsx')
+    expect(startup).toContain('src/renderer/remote/lazy/TaskViews.ts')
     for (const f of [
       'src/renderer/src/features/tasks/impl/MobileTasksHome.tsx',
       'src/renderer/src/features/tasks/impl/PermissionPrompt.tsx',

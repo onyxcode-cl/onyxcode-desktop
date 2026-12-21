@@ -23,7 +23,7 @@ import { setAccessMode } from '../../tasks/impl/actions'
 import { useUnifiedApps } from '../../tasks/impl/unified'
 import { confirmDialog } from '../../../components/ConfirmDialog'
 import { MODE_LABELS } from '@shared/labels'
-import { cw, hasTasksBridge } from '../../tasks/impl/bridge'
+import { cw, hasTasksBridge } from '../../tasks/bridge'
 import {
   connectFolder,
   disconnect,

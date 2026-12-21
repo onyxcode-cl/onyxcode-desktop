@@ -7,7 +7,7 @@ import type { TasksDeliverable } from '@shared/ipc-tasks'
 import { makeSession } from '../../../../../test/fixtures/events'
 
 const h = vi.hoisted(() => ({ files: [] as TasksDeliverable[] }))
-vi.mock('./bridge', async (orig) => ({ ...(await orig<typeof import('./bridge')>()), cw: vi.fn(async () => h.files) }))
+vi.mock('../bridge', async (orig) => ({ ...(await orig<typeof import('../bridge')>()), cw: vi.fn(async () => h.files) }))
 
 const D = '/proj'
 let C: typeof import('./store')

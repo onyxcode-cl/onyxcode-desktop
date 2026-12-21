@@ -5,7 +5,7 @@
  * diálogo) en cualquier parte de la app oculta la vista nativa, igual que con el navegador.
  */
 import { useEffect, useRef, useState } from 'react'
-import { cw } from './bridge'
+import { cw } from '../bridge'
 
 const OVERLAY_SELECTOR = '[role="dialog"],[role="menu"],[role="listbox"],[data-floating]'
 

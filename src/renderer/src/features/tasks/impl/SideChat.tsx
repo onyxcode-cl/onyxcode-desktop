@@ -7,6 +7,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AlertCircle, ArrowUp, Info, Loader2, MessagesSquare, X } from 'lucide-react'
 import { TASKS_TERMS } from '@shared/tasks-glossary'
 import { ErrorNotice } from '../../../components/conversation/ErrorNotice'
+import { useComposerCompaction } from '../../../components/conversation/CompactionComposer'
 import { Markdown } from '../../../components/Markdown'
 import { useT } from '../../../lib/i18n'
 import { errorMessage } from '../../../lib/opencode'
@@ -38,18 +39,20 @@ export function SideChat(): React.JSX.Element | null {
   const [error, setError] = useState<string | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const taRef = useRef<HTMLTextAreaElement>(null)
-  const busy = sending || (!!run && run !== 'idle')
+  const { locked, paused, notice } = useComposerCompaction(sessionId, draft)
+  const busy = sending || locked || (!paused && !!run && run !== 'idle')
 
   const messages = useMemo(() => {
     const out: Array<{ id: string; role: 'user' | 'assistant'; text: string; failed?: string }> = []
     for (const e of entries) {
+      if ((locked || paused) && e === entries[entries.length - 1] && e.info.role === 'assistant' && e.info.summary) continue
       const text = messageText(e)
       const failed =
         e.info.role === 'assistant' && e.info.error && e.info.error.name !== 'MessageAbortedError' ? errorMessage(e.info.error) : undefined
       if (text || failed) out.push({ id: e.info.id, role: e.info.role, text, failed })
     }
     return out
-  }, [entries])
+  }, [entries, locked, paused])
 
   useEffect(() => {
     taRef.current?.focus()
@@ -67,19 +70,17 @@ export function SideChat(): React.JSX.Element | null {
     if (!text || busy) return
     setError(null)
     setSending(true)
-    setDraft('')
     try {
-      await sendSideChat(text)
+      if (await sendSideChat(text)) setDraft((current) => (current === draft ? '' : current))
     } catch (err) {
       setError(errorMessage(err))
-      setDraft(text)
     } finally {
       setSending(false)
     }
   }
 
   const last = messages[messages.length - 1]
-  const showThinking = busy && (!last || last.role === 'user' || !last.text)
+  const showThinking = busy && !locked && (!last || last.role === 'user' || !last.text)
 
   return (
     <aside aria-label={TASKS_TERMS.sideChat} className="flex w-80 shrink-0 flex-col border-l border-border bg-bg lg:w-96">
@@ -150,32 +151,35 @@ export function SideChat(): React.JSX.Element | null {
           void send()
         }}
       >
-        <div className="flex items-end gap-2 rounded-xl border border-border bg-elevated px-3 py-2 focus-within:border-accent focus-within:shadow-[0_0_0_3px_var(--accent-ring)]">
-          <textarea
-            ref={taRef}
-            value={draft}
-            rows={1}
-            aria-label={t('tasks.sidechat.inputAria')}
-            placeholder={t('tasks.sidechat.placeholder')}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (isSubmitKey(e)) {
-                e.preventDefault()
-                void send()
-              }
-            }}
-            className="field-sizing-content max-h-32 min-h-6 min-w-0 flex-1 resize-none bg-transparent text-sm outline-none placeholder:text-subtle"
-          />
-          <button
-            type="submit"
-            title={t('tasks.sidechat.send')}
-            aria-label={t('tasks.sidechat.sendAria')}
-            disabled={busy || !draft.trim()}
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-accent text-accent-fg transition hover:bg-accent-hover disabled:opacity-40 desk:disabled:bg-hover desk:disabled:text-muted desk:disabled:opacity-100"
-          >
-            {busy ? <Loader2 size={14} className="animate-spin" /> : <ArrowUp size={14} />}
-          </button>
-        </div>
+        {notice}
+        {!locked && (
+          <div className="flex items-end gap-2 rounded-xl border border-border bg-elevated px-3 py-2 focus-within:border-accent focus-within:shadow-[0_0_0_3px_var(--accent-ring)]">
+            <textarea
+              ref={taRef}
+              value={draft}
+              rows={1}
+              aria-label={t('tasks.sidechat.inputAria')}
+              placeholder={t('tasks.sidechat.placeholder')}
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (isSubmitKey(e)) {
+                  e.preventDefault()
+                  void send()
+                }
+              }}
+              className="field-sizing-content max-h-32 min-h-6 min-w-0 flex-1 resize-none bg-transparent text-sm outline-none placeholder:text-subtle"
+            />
+            <button
+              type="submit"
+              title={t('tasks.sidechat.send')}
+              aria-label={t('tasks.sidechat.sendAria')}
+              disabled={busy || !draft.trim()}
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-accent text-accent-fg transition hover:bg-accent-hover disabled:opacity-40 desk:disabled:bg-hover desk:disabled:text-muted desk:disabled:opacity-100"
+            >
+              {busy ? <Loader2 size={14} className="animate-spin" /> : <ArrowUp size={14} />}
+            </button>
+          </div>
+        )}
       </form>
     </aside>
   )

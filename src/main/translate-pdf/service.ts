@@ -8,6 +8,7 @@
  * tiempo y de salida. «Ver» usa una copia temporal en la carpeta de documentos del Chat; «Abrir» y «Guardar como…» usan el trabajo.
  */
 import { app, dialog, shell, type BrowserWindow } from 'electron'
+import { t } from '@shared/i18n'
 import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
@@ -327,6 +328,16 @@ export class PdfTranslateService {
         ...(kind === 'xlsx' ? { cutOff: inf.posible_recorte?.length ?? 0 } : {}),
         linksDropped: Array.isArray(inf.enlaces_quitados) ? inf.enlaces_quitados.length : (inf.enlaces_quitados ?? 0),
         ...(warnings.length > 0 ? { warnings } : {})
+      }
+      if (report.untranslated > 0 && !req.deliver) {
+        await writeFile(join(dir, 'meta.json'), JSON.stringify({ ...meta, deliverable: true } satisfies JobMeta), { mode: 0o600 })
+        return {
+          ok: false,
+          reason: 'failed',
+          level: 'aviso',
+          canDeliver: true,
+          detail: t('translate.pdf.applyPending', { n: report.untranslated, ids: (inf.sin_traduccion ?? []).slice(0, 5).join(', ') })
+        }
       }
       const outName = translatedName(meta.name, req.target, kind)
       await copyFile(join(dir, `salida.${kind}`), join(dir, outName))

@@ -97,7 +97,7 @@ describe('Excel', () => {
         join(cwd, 'informe.json'),
         JSON.stringify({
           traducidos: 4,
-          sin_traduccion: ['i1-1'],
+          sin_traduccion: [],
           iguales: 0,
           formato_simplificado: ['s3'],
           posible_recorte: ['Ventas!B1', 'Ventas!C1']
@@ -156,12 +156,28 @@ describe('Excel', () => {
     expect(r).toEqual({
       ok: true,
       outName: 'Ventas (en).xlsx',
-      report: { translated: 4, untranslated: 1, shrunk: 0, overflow: [], linksDropped: 0, formatLost: 1, cutOff: 2 }
+      report: { translated: 4, untranslated: 0, shrunk: 0, overflow: [], linksDropped: 0, formatLost: 1, cutOff: 2 }
     })
     expect(existsSync(join(root, 'jobs', ex.jobId, 'Ventas (en).xlsx'))).toBe(true)
     // Excel no tiene imagen de página ni versión limpia
     expect(await svc.pageImage(ex.jobId, 1)).toEqual({ ok: false })
     expect(await svc.clean({ jobId: ex.jobId, html: '<p>x</p>' })).toEqual({ ok: false, reason: 'failed' })
+  })
+  it('un texto que Python no pudo aplicar exige entrega explícita y conserva el archivo', async () => {
+    const run = vi.fn(async (py: string, args: string[], cwd: string) => {
+      const r = await run2()(py, args, cwd)
+      if (args[1] === 'aplicar') writeFileSync(join(cwd, 'informe.json'), JSON.stringify({ traducidos: 3, sin_traduccion: ['s3'] }))
+      return r
+    })
+    const svc = new PdfTranslateService(deps(run))
+    const ex = await svc.extract({ name: 'Ventas.xlsx', base64: XLSX_B64, kind: 'xlsx' })
+    if (!ex.ok) throw new Error('extract falló')
+    const req = { jobId: ex.jobId, target: 'en' as const, translations: { s3: 'Product' } }
+    expect(await svc.apply(req)).toMatchObject({ ok: false, canDeliver: true, level: 'aviso' })
+    expect(await svc.open(ex.jobId)).toEqual({ opened: false })
+    const calls = run.mock.calls.length
+    expect(await svc.apply({ ...req, deliver: true })).toMatchObject({ ok: true, report: { untranslated: 1 } })
+    expect(run).toHaveBeenCalledTimes(calls)
   })
   it('si la estructura cambia (código 1) no hay archivo y se informa el fallo', async () => {
     const svc = new PdfTranslateService(deps(run2(1)))

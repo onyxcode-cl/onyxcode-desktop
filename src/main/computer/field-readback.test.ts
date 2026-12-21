@@ -52,9 +52,22 @@ describe('pickFocusedField', () => {
 })
 
 describe('typedProgress', () => {
-  it('el texto aparece más veces que antes ⇒ complete', () => {
+  it('confirma la inserción exacta, incluso entre palabras o al reemplazar una selección', () => {
     expect(typedProgress('hola mundo', f(''), f('hola mundo'))).toEqual({ kind: 'complete' })
     expect(typedProgress('ab', f('xx'), f('xxab'))).toEqual({ kind: 'complete' })
+    expect(typedProgress('dos ', f('uno tres'), f('uno dos tres'))).toEqual({ kind: 'complete' })
+    expect(typedProgress('datos', f('mis notas aquí'), f('mis datos aquí'))).toEqual({ kind: 'complete' })
+    expect(typedProgress('final', f('fin'), f('final'))).toEqual({ kind: 'complete' })
+    expect(typedProgress('abc', f('abc'), f('abcabc'))).toEqual({ kind: 'complete' })
+  })
+
+  it('una subcadena no confirma texto sobrante, duplicado o que ya estaba en el campo', () => {
+    expect(typedProgress('abc', f(''), f('abcX'))).toEqual({ kind: 'mismatch', firstDiff: 3, total: 4 })
+    expect(typedProgress('abc', f(''), f('abcabc'))).toEqual({ kind: 'mismatch', firstDiff: 3, total: 6 })
+    expect(typedProgress('abc', f('Notas'), f('Notas Xabc'))).toMatchObject({ kind: 'mismatch' })
+    expect(typedProgress('abc', f('abcX'), f('abc'))).toMatchObject({ kind: 'unverifiable' })
+    expect(typedProgress('abc', f(''), f('abcX', { underWebArea: true }))).toMatchObject({ kind: 'unverifiable' })
+    expect(typedProgress('abc', f(''), f('abc' + 'X'.repeat(197)))).toMatchObject({ kind: 'unverifiable' })
   })
 
   it('el texto YA estaba y el campo no cambió ⇒ unchanged (no confirma)', () => {

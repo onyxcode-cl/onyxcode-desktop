@@ -62,6 +62,11 @@ describe('bandeja «Resultados por revisar»', () => {
     expect(html).not.toContain('Aprobar')
     expect(html).toContain('data-kind="missed"')
   })
+  it('indica el límite de ejecuciones perdidas', () => {
+    expect(renderToStaticMarkup(<InboxCard item={{ ...missed, missedCount: 499 }} />)).toContain('499')
+    expect(renderToStaticMarkup(<InboxCard item={{ ...missed, missedCount: 500 }} />)).toContain('500+')
+    expect(renderToStaticMarkup(<InboxCard item={{ ...missed, missedCount: 700 }} />)).toContain('500+')
+  })
   it('el resumen en markdown se muestra formateado (sin `#` ni `**` crudos) y se puede copiar', () => {
     const summary = '# Menú\n\nHoy: **lentejas** y [receta](https://example.com/r)\n\n- arroz\n- ensalada'
     const html = renderToStaticMarkup(<InboxCard item={{ ...result, summary }} />)

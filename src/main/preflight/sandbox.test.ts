@@ -12,7 +12,7 @@ const output = (stdout = '', code: number | null = 0, error?: string) => ({
 
 describe('Windows: inventario sin encender ni cargar la distro', () => {
   it.each([
-    ['sin WSL', output('', null, 'ENOENT'), output('', null, 'ENOENT'), 'needsWsl', false],
+    ['sin WSL', output('', null, 'ENOENT'), output('', null, 'ENOENT'), 'needsWsl', true],
     ['sin distro', output('WSL: 2.6.0.0\nKernel: 6.6.0.0'), output(''), 'needsSetup', true],
     ['lista vacía con error', output('WSL: 2.6.0.0\nKernel: 6.6.0.0'), output('', 1), 'needsSetup', true],
     ['lista con distro', output('WSL: 2.6.0.0\nKernel: 6.6.0.0'), output('* Lazunox-Tareas  Stopped  2'), 'ready', false]
@@ -45,4 +45,17 @@ describe('Windows: inventario sin encender ni cargar la distro', () => {
     expect(sandbox.state).toBe(state)
     expect(run).not.toHaveBeenCalled()
   })
+})
+
+it('V32: un reinicio pendiente se informa antes de ejecutar un wsl.exe que podría colgarse', async () => {
+  const run = vi.fn()
+  const status = await readStartupSandbox({
+    platform: 'win32',
+    available: true,
+    policyDisabled: () => false,
+    restartPending: async () => true,
+    run
+  })
+  expect(status).toMatchObject({ state: 'needsWsl', detail: 'restart' })
+  expect(run).not.toHaveBeenCalled()
 })

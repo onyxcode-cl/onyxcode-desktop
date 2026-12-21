@@ -184,12 +184,47 @@ class TestCasosBorde(unittest.TestCase):
             data = json.load(f)
         return {s["id"]: s["texto"] for s in data["segmentos"]}, data["omitidos"]
 
-    def test_omite_lo_que_no_puede_reescribir_sin_perder_texto(self):
+    def test_extrae_los_casos_comunes_con_marcadores(self):
         segs, omitidos = self.extraer()
         textos = " | ".join(segs.values())
-        for no_debe in ("Inicio", "Nota importante", "Antes", "Area en m"):
-            self.assertNotIn(no_debe, textos)
-        self.assertEqual(sum(omitidos.values()), 4)
+        for esperado in ("Inicio", "Nota importante", "Antes", "Area en m"):
+            self.assertIn(esperado, textos)
+        self.assertIn("⟦1⟧", textos)
+        self.assertIn("<g2>2</g2>", textos)
+        self.assertEqual(omitidos, {})
+
+    def test_aplica_marcadores_sin_cambiar_referencias_saltos_ni_superindice(self):
+        segs, _ = self.extraer()
+        cambios = {"Inicio": "Start", "fin del texto": "end of text", "Nota importante": "Important note",
+                   "Antes": "Before", "después del salto": "after the break", "Area en m": "Area in m"}
+        tr = {sid: txt for sid, txt in segs.items() if "<g" in txt}
+        for sid in tr:
+            for src, dst in cambios.items():
+                tr[sid] = tr[sid].replace(src, dst)
+        tj, out = os.path.join(self.d, "markers.json"), os.path.join(self.d, "markers.docx")
+        with open(tj, "w", encoding="utf-8") as f:
+            json.dump(tr, f)
+        run("aplicar", self.src, "-t", tj, "-o", out)
+        before, after = docx.Document(self.src), docx.Document(out)
+        for tag in ("footnoteReference", "br", "vertAlign", "smartTag"):
+            ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+            signature = lambda d: [(x.tag, tuple(sorted(x.attrib.items()))) for x in d.element.iter(ns + tag)]
+            self.assertEqual(signature(before), signature(after))
+        self.assertIn("Important note", after.paragraphs[1].text)
+        self.assertTrue(after.paragraphs[3].runs[-1].font.superscript)
+
+    def test_marcador_perdido_no_borra_el_objeto_y_queda_pendiente(self):
+        segs, _ = self.extraer()
+        sid = next(k for k, v in segs.items() if "Nota importante" in v)
+        tj, out, inf = [os.path.join(self.d, x) for x in ("bad-marker.json", "bad-marker.docx", "bad-marker-report.json")]
+        with open(tj, "w", encoding="utf-8") as f:
+            json.dump({sid: "<g1>Important note</g1>"}, f)
+        run("aplicar", self.src, "-t", tj, "-o", out, "--informe", inf)
+        with open(inf, encoding="utf-8") as f:
+            self.assertIn(sid, json.load(f)["sin_traduccion"])
+        p = docx.Document(out).paragraphs[1]
+        self.assertIn("Nota importante", p.text)
+        self.assertEqual(len(p._p.xpath(".//w:footnoteReference")), 1)
 
     def test_negrita_mayoritaria_no_contagia_al_trozo_normal(self):
         segs, _ = self.extraer()
@@ -217,6 +252,25 @@ class TestCasosBorde(unittest.TestCase):
         self.assertIsNone(r._r.find(".//{http://schemas.openxmlformats.org/wordprocessingml/2006/main}lang"))
         hijos = [h.tag.split("}")[1] for h in r._r.rPr]   # orden del esquema: b antes que color
         self.assertEqual(hijos, ["b", "color"])
+
+    def test_drawingml_no_implementado_aparece_como_pendiente(self):
+        from docx.oxml import OxmlElement
+        from lxml import etree
+        d = docx.Document()
+        p = d.add_paragraph("Informe")
+        drawing = OxmlElement("w:drawing")
+        t = etree.SubElement(drawing, "{http://schemas.openxmlformats.org/drawingml/2006/main}t")
+        t.text = "Cobertura de terceros"
+        p.add_run()._r.append(drawing)
+        src, out = os.path.join(self.d, "drawing.docx"), os.path.join(self.d, "drawing.json")
+        d.save(src)
+        run("extraer", src, "-o", out)
+        with open(out, encoding="utf-8") as f:
+            segs = json.load(f)["segmentos"]
+        pendientes = [s for s in segs if s.get("omitido")]
+        self.assertEqual(len(pendientes), 1)
+        self.assertEqual(pendientes[0]["texto"], "Cobertura de terceros")
+        self.assertIn("SmartArt", pendientes[0]["omitido"])
 
     def test_docx_con_demasiado_contenido_al_descomprimir_se_rechaza(self):
         import zipfile

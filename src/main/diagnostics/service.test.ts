@@ -84,6 +84,8 @@ describe('DiagnosticsService', () => {
   it('report: versiones, estado y motor, todo redactado (también el último error)', () => {
     const s = setup({}, dirty)
     const text = s.getLogs('report', 1000).lines.join('\n')
+    expect(text).toContain('Lazunox Motor')
+    expect(text).not.toContain('Motor (OpenCode)')
     expect(text).toContain('electron: 44')
     expect(text).toContain('reinicios: 2')
     expect(text).toContain('estado: ready')

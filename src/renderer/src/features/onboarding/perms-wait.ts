@@ -1,47 +1,35 @@
 /**
- * Espera a que la persona active Accesibilidad y Grabación de pantalla en Ajustes del Sistema. Lógica sin React ni IPC directo
- * (se prueba con `perms-wait.test.ts`); la bienvenida y el asistente le pasan sus llamadas.
- *
- * - En cuanto Accesibilidad está concedida y Pantalla no, avisa YA (`onRestart`): macOS solo aplica Grabación de pantalla al
- *   reabrir la app. Además abre el panel de Pantalla una sola vez (nunca los dos paneles a la vez).
- * - Si pasa el tiempo y siguen faltando permisos, lo reporta a main (registro de problemas) y devuelve `timeout`.
+ * Observa los permisos mientras la persona está en Ajustes del Sistema. Cada petición a macOS requiere
+ * un clic en la interfaz. Esta espera solo lee el estado y avisa si cambia o se agota el plazo.
  */
-import { permsStage, type PermsStage } from '@shared/mac-permissions'
+import { permsStage, type MacPermissionState } from '@shared/mac-permissions'
 
 export interface PermsWaitDeps {
-  status: () => Promise<{ accessibility: boolean; screenRecording: boolean } | null>
-  /** Abre el siguiente panel de Ajustes que falte (main decide cuál). */
-  request: () => Promise<void>
+  status: () => Promise<MacPermissionState | null>
   /** Anota en el registro de problemas que, tras esperar, siguen faltando permisos. */
   report: () => Promise<void>
   sleep: (ms: number) => Promise<void>
   alive: () => boolean
-  /** Se llama cada vez que cambia la etapa (`restart` = hay que reiniciar para Pantalla). */
-  onStage: (stage: PermsStage) => void
+  /** Una misma etapa puede cambiar las acciones permitidas. La vista compara con el último informe mostrado. */
+  onSample: (sample: MacPermissionState) => void
 }
 
 export const PERMS_POLL_MS = 2000
 export const PERMS_POLL_TRIES = 45
 
-export async function waitForMacPerms(d: PermsWaitDeps): Promise<'ready' | 'timeout'> {
-  let openedScreen = false
-  let last: PermsStage | null = null
+export async function waitForMacPerms(d: PermsWaitDeps): Promise<'ready' | 'timeout' | 'unknown'> {
+  let confirmed = false
   for (let i = 0; i < PERMS_POLL_TRIES && d.alive(); i++) {
-    const c = await d.status()
-    if (c) {
-      const stage = permsStage(c)
-      if (stage !== last) {
-        last = stage
-        d.onStage(stage)
-      }
-      if (stage === 'ready') return 'ready'
-      if (stage === 'restart' && !openedScreen) {
-        openedScreen = true
-        await d.request().catch(() => undefined)
-      }
-    }
+    const c = await d.status().catch(() => null)
+    if (!d.alive()) return 'timeout'
+    if (c && c.helperOk !== false) {
+      confirmed = true
+      d.onSample(c)
+      if (permsStage(c) === 'ready') return 'ready'
+    } else confirmed = false
     await d.sleep(PERMS_POLL_MS)
   }
+  if (!confirmed) return 'unknown'
   if (d.alive()) await d.report().catch(() => undefined)
   return 'timeout'
 }

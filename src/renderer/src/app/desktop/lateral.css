@@ -1,0 +1,263 @@
+/* El ancho del riel también fija el origen de la lista superpuesta (left: 100% del contenedor). */
+:root[data-shell='desktop'] [data-sidebar] {
+  --rail-width: 74px;
+  --rail-top: 16px;
+  --rail-radius: 12px;
+  --sb-inset: 13px;
+  --sb-end: 10px;
+  --sb-edge: var(--glass-edge, var(--border));
+  --sb-high: var(--glass-pill, var(--bg-elevated));
+  --sb-hover: var(--glass-card, var(--bg-hover));
+  --sb-find: var(--bg-inset);
+  --sb-outline: inset 0 0 0 1px var(--sb-edge);
+  --sb-raised: var(--sb-outline), var(--shadow-raised);
+  --sb-active-ink: var(--accent-hover);
+  letter-spacing: -0.012em;
+}
+
+:root[data-shell='desktop'][data-platform='darwin'] [data-sidebar] {
+  --rail-width: max(84px, var(--mac-controls-width, 84px));
+  --rail-top: max(50px, var(--mac-controls-height, 50px));
+  --rail-radius: 16px;
+}
+
+:root[data-shell='desktop'][data-platform='win32'] [data-sidebar] {
+  --rail-top: 32px;
+  --rail-radius: 11px;
+}
+
+:root[data-shell='desktop'][data-theme='dark'] [data-sidebar] {
+  --sb-active-ink: var(--fg);
+}
+
+:root[data-shell='desktop'][data-glass] [data-sidebar] {
+  --sb-find: rgb(255 255 255 / 27%);
+  --sb-raised:
+    inset 0 1px 1px rgb(255 255 255 / 44%), inset 0 -1px 1px rgb(255 255 255 / 9%), var(--sb-outline),
+    0 2px 9px hsl(var(--shadow-color) / 5%);
+}
+
+:root[data-shell='desktop'][data-glass][data-theme='dark'] [data-sidebar] {
+  --sb-find: rgb(10 20 54 / 13%);
+}
+
+/* Riel. Solo se desplaza el grupo de botones, nunca la reserva para la ventana. */
+:root[data-shell='desktop'] [data-rail] {
+  width: var(--rail-width);
+  /* Entre 560 y 670 px de alto se ajustan siempre al espacio de la lista plegada.
+     Así los modos no cambian de posición al pasar de Chat a Rutinas o Galería. */
+  --rail-gap: clamp(3px, 2.5vh - 11px, 6px);
+  --mode-height: clamp(45px, 10vh - 11px, 56px);
+  --tool-height: clamp(30px, 4vh + 7px, 34px);
+}
+:root[data-shell='desktop'] .sb-rail-handle {
+  height: calc(var(--rail-top) - 4px);
+}
+:root[data-shell='desktop'] .sb-rail-body {
+  padding-block: 4px 11px;
+}
+:root[data-shell='desktop'] .sb-rail-body > :is(nav, .flex-col) {
+  flex: none;
+  gap: var(--rail-gap);
+}
+:root[data-shell='desktop'] .sb-rail-button {
+  width: var(--tool-height);
+  height: var(--tool-height);
+  border-radius: 10px;
+  color: inherit;
+}
+:root[data-shell='desktop'] [data-rail] nav .sb-rail-button {
+  width: 66px;
+  height: var(--mode-height);
+  gap: 4px;
+  border-radius: var(--rail-radius);
+  font-size: var(--text-meta);
+  font-weight: var(--font-weight-medium);
+  line-height: 15px;
+  letter-spacing: 0;
+  outline-offset: 1px;
+  white-space: nowrap;
+}
+:root[data-shell='desktop'] .sb-rail-button:hover {
+  background-color: var(--sb-hover);
+}
+:root[data-shell='desktop'] [data-rail] .sb-rail-button:is([aria-current='page'], [aria-pressed='true']),
+:root[data-shell='desktop'] .sb-actions > .sb-new {
+  background-color: var(--sb-high);
+  box-shadow: var(--sb-raised);
+}
+:root[data-shell='desktop'][data-glass] .sb-rail-button:is([aria-current='page'], [aria-pressed='true']),
+:root[data-shell='desktop'][data-glass] .sb-new {
+  background-image: linear-gradient(135deg, rgb(255 255 255 / 9%), rgb(255 255 255 / 1%));
+}
+:root[data-shell='desktop'] [data-rail] .sb-rail-button:is([aria-current='page'], [aria-pressed='true']) {
+  color: var(--sb-active-ink);
+  font-weight: var(--font-weight-semibold);
+}
+
+/* En una ventana estrecha, la lista cubre el contenido. Un fondo opaco impide que se mezclen los textos. */
+:root[data-shell='desktop'] [data-sidebar] aside.bg-sidebar[data-list][data-floating] {
+  max-width: calc(100vw - var(--rail-width));
+  background: var(--bg-sidebar);
+  border-right-color: var(--border);
+}
+:root[data-shell='desktop'] .sb-header {
+  height: 50px;
+  padding-inline: calc(var(--sb-inset) + 8px) calc(var(--sb-end) + 2px);
+}
+:root[data-shell='desktop'] .sb-header h2 {
+  font-size: 17px;
+  font-weight: var(--font-weight-semibold);
+  letter-spacing: -0.023em;
+}
+:root[data-shell='desktop'] :is(.sb-actions, .sb-tree) {
+  padding-inline: var(--sb-inset) var(--sb-end);
+}
+:root[data-shell='desktop'] .sb-actions {
+  gap: 9px;
+}
+:root[data-shell='desktop'] .sb-actions > * {
+  margin: 0;
+  min-height: 33px;
+  padding-inline: 11px;
+  gap: 9px;
+  border-radius: 11px;
+}
+:root[data-shell='desktop'] .sb-actions > .sb-new {
+  min-height: 37px;
+  padding-block: 5px;
+  font-size: 13.5px;
+  font-weight: var(--font-weight-medium);
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+/* El buscador de Overdrive ocupa el mismo espacio que el acceso a la paleta de los otros modos. */
+:root[data-shell='desktop'] .sb-actions > :is(.sb-search, div) {
+  border: 1px solid var(--sb-edge);
+  background-color: var(--sb-find);
+  color: inherit;
+}
+:root[data-shell='desktop'] .sb-actions > :is(.sb-search, div):hover {
+  background-color: var(--sb-hover);
+}
+:root[data-shell='desktop'] .sb-actions > div:has(> input:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+:root[data-shell='desktop'] .sb-actions > :is(.sb-search, div) > :is(.text-meta, [aria-keyshortcuts]) {
+  max-width: 50%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:root[data-shell='desktop'] .sb-actions > .sb-new:hover {
+  background-color: color-mix(in srgb, var(--sb-high), var(--fg) 6%);
+}
+
+/* Árbol. Las sesiones conservan la segunda línea de estado y las acciones de teclado. */
+:root[data-shell='desktop'] .sb-tree {
+  padding-top: 14px;
+}
+:root[data-shell='desktop'] .sb-tree [data-testid='projects-sidebar'] {
+  padding: 8px 0 12px;
+}
+:root[data-shell='desktop'] .sb-tree [data-testid='projects-sidebar'] > :is(div, p) {
+  padding-inline: 8px;
+}
+:root[data-shell='desktop'] .sb-tree [data-testid='projects-new'] svg {
+  width: 16px;
+  height: 16px;
+}
+:root[data-shell='desktop'] .sb-tree :is(#projects-sidebar-title, .sb-empty-title),
+:root[data-shell='desktop'] [data-mode='chat'] .sb-tree [role='group'] > div[aria-hidden='true'] {
+  font-size: var(--text-ui);
+  font-weight: var(--font-weight-semibold);
+  letter-spacing: -0.01em;
+  color: inherit;
+}
+:root[data-shell='desktop'] .sb-tree :is([data-testid='projects-sidebar'] > p, .sb-empty-hint) {
+  font-size: var(--text-ui);
+  line-height: 1.48;
+}
+:root[data-shell='desktop'] .sb-tree :is([role='treeitem'], [data-testid='project-row']) {
+  border-radius: 10px;
+}
+:root[data-shell='desktop'] .sb-tree [data-testid='project-row'] {
+  min-height: 35px;
+}
+:root[data-shell='desktop'] .sb-tree [data-testid='project-row']:focus-visible {
+  outline-offset: -2px;
+}
+:root[data-shell='desktop'] .sb-tree :is([role='treeitem'], [data-testid='project-row'])[aria-current='page'] {
+  background-color: var(--glass-pill, var(--bg-active));
+  box-shadow: var(--sb-outline);
+}
+:root[data-shell='desktop'] [data-mode='chat'] [aria-current='page'] [data-tree-primary] .truncate:not([data-testid]) {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  font-weight: var(--font-weight-medium);
+}
+
+:root[data-shell='desktop'] .sb-scroll > [data-glass-card] {
+  margin: 0 var(--sb-end) 0 var(--sb-inset);
+  border-radius: 11px;
+}
+:root[data-shell='desktop'] .sb-scroll button[aria-controls='first-steps-list'] {
+  min-height: 43px;
+}
+:root[data-shell='desktop'] .sb-status {
+  height: 49px;
+  padding-inline: calc(var(--sb-inset) + 10px) var(--sb-end);
+  font-size: 12.5px;
+}
+
+/* En alturas bajas el árbol y «Primeros pasos» comparten el desplazamiento. */
+@media (max-height: 540px) {
+  :root[data-shell='desktop'] .sb-scroll {
+    margin-top: -4px;
+    padding-top: 4px;
+    overflow-y: auto;
+  }
+  :root[data-shell='desktop'] .sb-tree {
+    flex-basis: auto;
+    flex-shrink: 0;
+    overflow: visible;
+  }
+  :root[data-shell='desktop'] .sb-status {
+    height: 36px;
+  }
+}
+@media (max-width: 460px) {
+  :root[data-shell='desktop'][data-platform='win32'] [data-list][data-floating] .sb-header {
+    margin-top: env(titlebar-area-height, 48px);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-shell='desktop'] :is(.sb-rail-button, .sb-actions > *, .sb-tree [role='treeitem'], .sb-tree [data-testid='project-row']) {
+    transition:
+      background-color var(--dur-fast) var(--ease-out),
+      box-shadow var(--dur-base) var(--ease-out),
+      color var(--dur-fast) var(--ease-out),
+      scale var(--dur-fast) var(--ease-out);
+  }
+  :root[data-shell='desktop'] :is(.sb-rail-button, .sb-actions > button):active {
+    scale: 0.98;
+  }
+}
+
+/* Los fondos de selección del sistema reemplazan el relieve en alto contraste. */
+@media (forced-colors: active) {
+  :root[data-shell='desktop']
+    [data-sidebar]
+    :is(.sb-rail-button, .sb-tree [role='treeitem'], .sb-tree [data-testid='project-row']):is(
+      [aria-current='page'],
+      [aria-pressed='true']
+    ) {
+    background: Highlight;
+    color: HighlightText;
+    forced-color-adjust: none;
+  }
+}

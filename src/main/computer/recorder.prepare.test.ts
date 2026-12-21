@@ -2,7 +2,18 @@
  * `SkillRecorder.prepare` (1.8.18, corrección tras la revisión 1): las capturas se copian a `.lazunox/trabajo/grabaciones/<id>` con la
  * escritura segura (`tasks/safe-write.ts`). Lo normal funciona y un enlace en el camino no recibe nada. Enlaces: solo macOS/Linux.
  */
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -33,7 +44,16 @@ function recording(id: string): void {
   writeFileSync(join(dir, 'shot-2.png'), 'PNG2')
   writeFileSync(
     join(dir, 'recording.json'),
-    JSON.stringify({ id, dir, startedAt: 0, durationMs: 1000, steps: [], shots: ['shot-1.png', 'shot-2.png'], mic: 'off', transcript: null })
+    JSON.stringify({
+      id,
+      dir,
+      startedAt: 0,
+      durationMs: 1000,
+      steps: [],
+      shots: ['shot-1.png', 'shot-2.png'],
+      mic: 'off',
+      transcript: null
+    })
   )
 }
 

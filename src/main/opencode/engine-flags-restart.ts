@@ -15,11 +15,12 @@
  * solo al lanzar. `recheck()` del valor devuelto vuelve a mirar sin esperar a un cambio de Ajustes (conector añadido, motor que
  * reporta servidores externos al arrancar).
  *
- * Los servidores de Control total (sin sandbox) no se relanzan aquí: `restartSandbox` solo cubre el sandbox y pararlos
- * dejaría la interfaz sin servidor; toman el entorno nuevo en su próximo arranque (el monitor los apaga ociosos).
+ * Control total conserva sus banderas hasta el siguiente arranque. La lista y el permiso de respaldo se revisan
+ * en ambos modos de Overdrive, según la configuración que efectivamente recibió cada servidor.
  */
 import { engineExperimentsFor, engineFlagEnvFor, engineFlagEnvForMainSidecar } from '@shared/engine-experiments'
 import { engineLimitEnvFor } from '@shared/engine-limits'
+import { modelFallbackKey } from '@shared/model-fallback'
 import { permissionPersistEnvFor } from '@shared/permission-persist'
 import { userHooksEnvFor } from '@shared/user-hooks'
 import { recentWorkKeys, workKey } from '../code/work-registry'
@@ -31,7 +32,13 @@ type SettingsLike = Pick<Settings, 'engineExperiments'> &
   Partial<
     Pick<
       Settings,
-      'engineLimits' | 'rememberAlways' | 'userHooksEnabled' | 'userHooksSha256' | 'webSearchAnyProvider' | 'permissionSuggestions'
+      | 'engineLimits'
+      | 'rememberAlways'
+      | 'userHooksEnabled'
+      | 'userHooksSha256'
+      | 'webSearchAnyProvider'
+      | 'permissionSuggestions'
+      | 'modelFallback'
     >
   >
 
@@ -48,11 +55,13 @@ export interface EngineFlagsLiveServer {
   baseUrl: string
   authorization: string
   startedAt: number
+  fallbackKey?: string
 }
 
 export interface EngineFlagsTasks {
   liveServers(): EngineFlagsLiveServer[]
   restartSandbox(folder: string): Promise<boolean>
+  restartForFallback?(server: EngineFlagsLiveServer): Promise<boolean>
 }
 
 export interface EngineFlagsRestartDeps {
@@ -108,11 +117,12 @@ function mainFlagsOf(s: SettingsLike, permissionDir?: string, hooksFile?: string
   return engineExperimentsFor(s, 'chat').backgroundSubagents ? { ...env, 'chat:subagents': 'on' } : env
 }
 
-/** Entorno de Overdrive: sus banderas más los límites (valen igual para sus servidores). */
+/** La configuración de respaldo, igual que el entorno, se lee al arrancar. */
 const tasksFlagsOf = (s: SettingsLike, permissionDir?: string): Env => ({
   ...engineFlagEnvFor(s, 'tasks'),
   ...engineLimitEnvFor(s),
-  ...permissionPersistEnvFor(s, permissionDir)
+  ...permissionPersistEnvFor(s, permissionDir),
+  fallbackKey: modelFallbackKey(s.modelFallback)
 })
 
 const sameEnv = (a: Env, b: Env): boolean => JSON.stringify(Object.entries(a).sort()) === JSON.stringify(Object.entries(b).sort())
@@ -196,7 +206,7 @@ export async function fetchSessionsIdle(
       })
       if (!res.ok) return false
       const body = (await res.json()) as Record<string, { type?: string }> | null
-      if (!body || typeof body !== 'object' || !Object.values(body).every((v) => v?.type === 'idle')) return false
+      if (!body || typeof body !== 'object' || Array.isArray(body) || !Object.values(body).every((v) => v?.type === 'idle')) return false
     }
     return true
   } catch {
@@ -216,6 +226,7 @@ export function installEngineFlagsRestart(deps: EngineFlagsRestartDeps): EngineF
   // Entorno con el que (se supone) corre cada familia ahora: el de los Ajustes al instalar, y luego el último aplicado.
   let mainApplied = mainFlagsOf(first, deps.permissionDir, deps.hooksFile)
   let tasksApplied = tasksFlagsOf(first, deps.permissionDir)
+  let tasksObserved = tasksApplied
   let tasksChangedAt = 0
   /** Carpetas de sandbox ya relanzadas desde el último cambio. */
   const tasksDone = new Set<string>()
@@ -276,22 +287,33 @@ export function installEngineFlagsRestart(deps: EngineFlagsRestartDeps): EngineF
     const tasks = deps.tasks
     if (!tasks) return true
     const want = tasksFlagsOf(deps.settings.get(), deps.permissionDir)
-    if (sameEnv(want, tasksApplied)) return true
+    const flagsChanged = !sameEnv(want, { ...tasksApplied, fallbackKey: want.fallbackKey })
     let pending = false
     let restarted = false
     for (const s of tasks.liveServers()) {
-      // Control total: ver nota de cabecera. Los servidores nacidos tras el cambio ya llevan el entorno nuevo.
-      if (s.fullAccess || s.startedAt >= tasksChangedAt || tasksDone.has(s.folder)) continue
+      // Un arranque puede haber leído la lista anterior antes de quedar listo. También puede haberse
+      // deshecho un cambio ya aplicado a unas carpetas mientras otras todavía estaban ocupadas.
+      const oldSandbox = !s.fullAccess && s.startedAt < tasksChangedAt && !tasksDone.has(s.folder)
+      const stale =
+        s.fallbackKey !== undefined ? s.fallbackKey !== want.fallbackKey : oldSandbox && want.fallbackKey !== tasksApplied.fallbackKey
+      if (!stale && !(oldSandbox && flagsChanged)) continue
       if (!(await isIdle(s.baseUrl, s.authorization, [s.directory]))) {
         pending = true
         continue
       }
+      if (disposed || !sameEnv(want, tasksObserved)) return false
       try {
-        restarted = (await tasks.restartSandbox(s.folder)) || restarted
+        if (stale && tasks.restartForFallback) {
+          restarted = (await tasks.restartForFallback(s)) || restarted
+        } else if (!s.fullAccess) {
+          restarted = (await tasks.restartSandbox(s.folder)) || restarted
+        }
       } catch (err) {
-        console.error('[engine-flags] no se pudo reiniciar el sandbox:', err)
+        console.error('[engine-flags] no se pudo reiniciar el motor de tareas:', err)
+        pending = true
+        continue
       }
-      tasksDone.add(s.folder)
+      if (!s.fullAccess && sameEnv(want, tasksObserved)) tasksDone.add(s.folder)
     }
     if (restarted) deps.notify?.('restarted')
     if (pending) return false
@@ -319,7 +341,7 @@ export function installEngineFlagsRestart(deps: EngineFlagsRestartDeps): EngineF
         if (!mainOk && tasksOk && mainCause) deps.notify?.('pending', mainCause)
         else deps.notify?.('pending')
       }
-      if (!disposed) {
+      if (!disposed && !dirty) {
         timer = setTimeout(() => {
           timer = null
           void attempt()
@@ -338,8 +360,10 @@ export function installEngineFlagsRestart(deps: EngineFlagsRestartDeps): EngineF
   const off = deps.settings.onChange((next) => {
     if (disposed) return
     const mainChanged = !sameEnv(mainFlagsOf(next, deps.permissionDir, deps.hooksFile), mainApplied) || !inlineCurrent()
-    const tasksChanged = !sameEnv(tasksFlagsOf(next, deps.permissionDir), tasksApplied)
+    const nextTasks = tasksFlagsOf(next, deps.permissionDir)
+    const tasksChanged = !sameEnv(nextTasks, tasksObserved)
     if (tasksChanged) {
+      tasksObserved = nextTasks
       tasksChangedAt = now()
       tasksDone.clear()
     }

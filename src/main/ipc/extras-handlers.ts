@@ -21,7 +21,7 @@ import { basename, join } from 'node:path'
 import { t } from '@shared/i18n'
 import type { IpcExtrasInvokeContract } from '@shared/ipc-extras'
 import type { OpencodeServer } from '../opencode/server'
-import { broadcastExtras, getPrefsState, initExtras } from '../extras'
+import { broadcastExtras, getPrefsState, initExtras, suspendExtrasShortcuts } from '../extras'
 import { openArtifact, presentSlides, safeDocumentName } from '../extras/artifact-window'
 import { exportConversation } from '../extras/export-conversation'
 import { downloadSlidesAsPptx } from '../extras/slides-deck-export'
@@ -69,14 +69,7 @@ import { createSkillsService } from '../personalizacion/skills-service'
 import { getBundledOpencodeDir, getOpencodeConfigDir } from '../tasks/opencode-config'
 import { assertInstructionsFolder } from './tasks-memory-handlers'
 import { getAgentsMd, saveAgentsMd } from '../tasks/projects'
-import {
-  deliverQuickPrompt,
-  hideQuickEntry,
-  registerQuickEntryShortcut,
-  takePendingPrompt,
-  toggleQuickEntry,
-  unregisterQuickEntryShortcut
-} from '../extras/quick-entry'
+import { deliverQuickPrompt, hideQuickEntry, takePendingPrompt, toggleQuickEntry } from '../extras/quick-entry'
 import type { MainWindowDeps } from '../extras/windows'
 import { settingsStore } from '../store'
 import { galleryTypeOf } from '../files/gallery-index'
@@ -116,7 +109,7 @@ async function reloadOpencodeConfig(server: OpencodeServer): Promise<void> {
     })
     if (!res.ok) console.warn(`[extras] /global/dispose respondió ${res.status}`)
   } catch (err) {
-    console.warn('[extras] no se pudo recargar la config de OpenCode:', err)
+    console.warn('[extras] no se pudo recargar la configuración de Lazunox Motor:', err)
   }
 }
 
@@ -418,10 +411,7 @@ export function registerExtrasHandlers(ipcMain: IpcMain, deps: ExtrasDeps): void
   })
   handle(ipcMain, 'extras:quickHide', () => hideQuickEntry())
   handle(ipcMain, 'extras:quickToggle', () => toggleQuickEntry())
-  handle(ipcMain, 'extras:suspendShortcut', ({ suspended }) => {
-    if (suspended) unregisterQuickEntryShortcut()
-    else registerQuickEntryShortcut(extrasPrefs.get().quickEntryShortcut)
-  })
+  handle(ipcMain, 'extras:suspendShortcut', ({ suspended }, ev) => suspendExtrasShortcuts(deps, suspended, ev.sender))
   handle(ipcMain, 'extras:takePendingPrompt', () => takePendingPrompt())
 
   const afterMcpChange = async (): Promise<ReturnType<typeof readAppMcpConfig>> => {

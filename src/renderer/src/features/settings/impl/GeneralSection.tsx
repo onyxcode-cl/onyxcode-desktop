@@ -9,7 +9,7 @@ import { ACCENTS, applyAccent, getAccent, type AccentId } from '../../../lib/acc
 import { useT } from '../../../lib/i18n'
 import { READING_MODES, useReadingMode, useWorkView, type ReadingMode, type WorkSurface } from '../../../lib/reading-mode'
 import { applyTextSize, getTextSize, TEXT_SIZES, type TextSizeId } from '../../../lib/text-size'
-import { cw, hasTasksBridge } from '../../tasks/impl/bridge'
+import { cw, hasTasksBridge } from '../../tasks/bridge'
 import { currentFlags, isRemoteSurface, platformCaps } from '../../../lib/platform'
 import { PlatformNote } from '../../../components/PlatformNote'
 import { UI_LABELS } from '@shared/labels'

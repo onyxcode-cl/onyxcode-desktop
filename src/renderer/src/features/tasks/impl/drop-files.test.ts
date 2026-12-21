@@ -14,7 +14,7 @@ const h = vi.hoisted(() => ({
     attachments: [] as unknown[]
   }
 }))
-vi.mock('./bridge', () => ({ cw: h.cw }))
+vi.mock('../bridge', () => ({ cw: h.cw }))
 vi.mock('./unified', () => ({ useUnified: { setState: h.unified } }))
 vi.mock('./store', () => ({
   connectFolder: h.connect,

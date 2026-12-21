@@ -13,6 +13,7 @@ import {
   markJobSaved,
   retryTranslateJob,
   retryApplyJob,
+  retryPendingJob,
   fileKind,
   startTranslateJob,
   useTranslateJobs
@@ -143,5 +144,30 @@ describe('trabajos de traducción dentro de la conversación', () => {
     await retryApplyJob(id, true, d)
     expect(vi.mocked(d.apply).mock.calls[1][0]).toMatchObject({ deliver: true })
     expect(state()[0].state.kind).toBe('error')
+  })
+})
+
+describe('trabajos con traducciones pendientes', () => {
+  it('muestra el pendiente, conserva los textos válidos y solo reintenta el que falta', async () => {
+    const d = deps({ ask: vi.fn(async () => '{"translations":{}}') })
+    const id = startTranslateJob(preset, d, false)
+    await settle()
+    expect(state()[0].state).toMatchObject({ kind: 'error', reason: 'incomplete', pending: { issues: { 'p1-0': expect.any(String) } } })
+    expect(d.apply).not.toHaveBeenCalled()
+    const retry = deps()
+    await retryPendingJob(id, false, retry, false)
+    expect(retry.extract).not.toHaveBeenCalled()
+    expect(retry.ask).toHaveBeenCalledTimes(1)
+    expect(state()[0].state.kind).toBe('done')
+  })
+  it('Entregar igual conserva el original pendiente y no vuelve a pedir traducciones', async () => {
+    const d = deps({ ask: vi.fn(async () => '{"translations":{}}') })
+    const id = startTranslateJob(preset, d, false)
+    await settle()
+    const calls = vi.mocked(d.ask).mock.calls.length
+    await retryPendingJob(id, true, d, false)
+    expect(d.ask).toHaveBeenCalledTimes(calls)
+    expect(d.apply).toHaveBeenCalledWith({ jobId: 'aaaaaaaaaaaaaaaa', translations: { 'p1-0': 'hola' }, target: 'en' })
+    expect(state()[0].state).toMatchObject({ kind: 'done', outcome: { failedSegments: 1 } })
   })
 })

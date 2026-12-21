@@ -1,11 +1,13 @@
 /**
  * Avisos de los permisos de macOS que comparten la bienvenida, el asistente y la tarjeta de Ajustes: reiniciar para Grabación de
- * pantalla, app fuera de Aplicaciones y la ayuda «Los permisos no se activan». Nada se ejecuta: los comandos solo se copian.
+ * pantalla, app fuera de Aplicaciones y la ayuda «Los permisos no se activan». La reparación requiere una confirmación local.
  */
 import { useState } from 'react'
-import { AlertTriangle, Check, Copy, RotateCw } from 'lucide-react'
+import { AlertTriangle, RotateCw, Wrench } from 'lucide-react'
 import { DISPLAY_NAME } from '@shared/brand'
-import { tccResetCommands, tccResetText, type AppLocation } from '@shared/mac-permissions'
+import type { AppLocation } from '@shared/mac-permissions'
+import type { MacRepairResult } from '@shared/ipc-tasks'
+import { cw } from '../tasks/bridge'
 import { Button } from '../../components/Button'
 import { call } from '../../lib/api'
 import { useT } from '../../lib/i18n'
@@ -51,25 +53,32 @@ export function ScreenRestartNotice(): React.JSX.Element {
   )
 }
 
-/** «Los permisos no se activan»: explica el reinicio y deja copiar (sin ejecutar) los comandos de reparación. */
-export function PermsHelp(): React.JSX.Element {
+type RepairFeedback = Exclude<MacRepairResult, 'cancelled'> | 'working'
+/** La confirmación, la elección de permisos y la verificación se hacen en main. */
+export function PermsHelp({
+  stalled = false,
+  allowRepair = true,
+  recheck
+}: {
+  stalled?: boolean
+  allowRepair?: boolean
+  recheck: () => void
+}): React.JSX.Element {
   const t = useT()
   const [open, setOpen] = useState(false)
-  const [copied, setCopied] = useState(false)
-  const copy = (): void => {
-    void navigator.clipboard
-      .writeText(tccResetText())
-      .then(() => {
-        setCopied(true)
-        setTimeout(() => setCopied(false), 2500)
-      })
-      .catch(() => undefined)
+  const [result, setResult] = useState<RepairFeedback | null>(null)
+  const repair = async (): Promise<void> => {
+    if (result === 'working') return
+    setResult('working')
+    const response = await cw('computer:repairPermissions').catch(() => 'failed' as const)
+    setResult(response === 'cancelled' ? null : response)
+    if (response !== 'cancelled') recheck()
   }
   return (
     <div className="mt-3 text-left text-[13px] leading-[18px]">
       <button
         type="button"
-        className="text-accent underline-offset-2 hover:underline"
+        className={stalled ? 'font-medium text-accent underline underline-offset-2' : 'text-accent underline-offset-2 hover:underline'}
         aria-expanded={open}
         onClick={() => setOpen((o) => !o)}
       >
@@ -78,14 +87,18 @@ export function PermsHelp(): React.JSX.Element {
       {open && (
         <div className="mt-2 space-y-2 rounded-ctl bg-inset px-3.5 py-3 text-muted">
           <p>{t('wizard.perms.help.intro', { app: DISPLAY_NAME })}</p>
-          <p>{t('wizard.perms.help.repair', { app: DISPLAY_NAME })}</p>
-          <pre className="overflow-x-auto rounded-ctl bg-bg px-2.5 py-2 text-[12px] leading-[17px] text-fg select-text">
-            {tccResetCommands().join('\n')}
-          </pre>
+          {allowRepair && <p>{t('wizard.perms.help.repair', { app: DISPLAY_NAME })}</p>}
+          {result && (
+            <p role="status" className="font-medium text-fg">
+              {t(`wizard.perms.result.${result}`, { app: DISPLAY_NAME })}
+            </p>
+          )}
           <div className="flex flex-wrap gap-2">
-            <Button variant="secondary" onClick={copy}>
-              {copied ? <Check size={14} /> : <Copy size={14} />} {copied ? t('wizard.perms.help.copied') : t('wizard.perms.help.copy')}
-            </Button>
+            {allowRepair && result !== 'reset' && result !== 'partial' && result !== 'ready' && (
+              <Button variant="secondary" disabled={result === 'working'} onClick={() => void repair()}>
+                <Wrench size={14} /> {t('wizard.perms.help.review')}
+              </Button>
+            )}
             <Button variant="secondary" onClick={() => void call('app:relaunch')}>
               <RotateCw size={14} /> {t('wizard.perms.help.restart', { app: DISPLAY_NAME })}
             </Button>

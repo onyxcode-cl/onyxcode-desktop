@@ -100,6 +100,65 @@ describe('acciones: directory enviado al SDK', () => {
 })
 
 describe('store: comparaciones por carpeta', () => {
+  it.each([
+    { kind: 'win', folder: WIN, directory: WIN_SB },
+    { kind: 'mac', folder: MAC, directory: MAC }
+  ] as const)(
+    '$kind: la recarga usa el directorio del motor y al fijar se guarda la carpeta del anfitrión',
+    async ({ kind, folder, directory }) => {
+      connect(kind)
+      const now = Date.now()
+      const session = makeSession('t1', directory, { time: { created: now, updated: now } })
+      const list = vi.fn(async () => ({ data: [session] }))
+      const status = vi.fn(async () => ({ data: {} }))
+      const messages = vi.fn(async () => ({ data: [] }))
+      const permissions = vi.fn(async () => ({ data: [] }))
+      const questions = vi.fn(async () => ({ data: [] }))
+      const client = { session: { list, status, messages }, permission: { list: permissions }, question: { list: questions } }
+      C.useTasks.setState({ client: client as never })
+      await C.resync()
+      expect(C.useTasks.getState().error).toBeNull()
+      for (const call of [list, status, permissions, questions]) expect(call).toHaveBeenCalledWith(expect.objectContaining({ directory }))
+      expect(messages).toHaveBeenCalledWith({ sessionID: 't1', directory, limit: 1 })
+      const bridge = await import('../bridge')
+      const saved = { sessionId: 't1', folder, fullAccess: false, pinned: true, title: session.title }
+      const save = vi.spyOn(bridge, 'cw').mockResolvedValue({ ...saved, updatedAt: now })
+      try {
+        await C.setTaskMeta('t1', { pinned: true })
+        expect(save).toHaveBeenCalledWith('tasks:tasks:setMeta', saved)
+      } finally {
+        save.mockRestore()
+      }
+    }
+  )
+
+  it('al reconectar la misma carpeta durante la recarga se consulta el mapa vigente en cada llamada', async () => {
+    connect('win')
+    const conn = C.useTasks.getState().conn!
+    const remap = (directory: string): void => C.useTasks.setState({ conn: { ...conn, directory } })
+    const list = vi.fn(async () => {
+      remap('/nuevo')
+      return { data: [] }
+    })
+    const status = vi.fn(async () => {
+      remap('/permisos')
+      return { data: {} }
+    })
+    const permissions = vi.fn(async () => {
+      remap('/preguntas')
+      return { data: [] }
+    })
+    const questions = vi.fn(async () => ({ data: [] }))
+    const client = { session: { list, status }, permission: { list: permissions }, question: { list: questions } }
+    C.useTasks.setState({ client: client as never })
+    await C.resync()
+    expect(C.useTasks.getState().error).toBeNull()
+    expect(list).toHaveBeenCalledWith(expect.objectContaining({ directory: WIN_SB }))
+    expect(status).toHaveBeenCalledWith({ directory: '/nuevo' })
+    expect(permissions).toHaveBeenCalledWith({ directory: '/permisos' })
+    expect(questions).toHaveBeenCalledWith({ directory: '/preguntas' })
+  })
+
   it('Windows: addNetworkBlocked casa la sesión (directory del sandbox) con la carpeta de Windows', () => {
     connect('win')
     S.useSessions.getState().upsertSession(makeSession('t1', WIN_SB), SRC)

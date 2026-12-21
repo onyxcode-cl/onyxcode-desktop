@@ -10,6 +10,7 @@ const calls: string[] = []
 let infoRes: OpencodeInfo
 let switchRes: unknown
 let restartFails = false
+let keepExternal = false
 
 vi.mock('../lib/api', () => ({
   api: { invoke: vi.fn(), on: vi.fn(() => () => undefined), send: vi.fn() },
@@ -18,6 +19,7 @@ vi.mock('../lib/api', () => ({
     if (channel === 'app:opencodeInfo') return infoRes
     if (channel === 'app:useBundledEngine') return switchRes
     if (channel === 'opencode:restart') {
+      if (!restartFails && !keepExternal) infoRes = (switchRes as { info: OpencodeInfo }).info
       if (restartFails) throw new Error('no arrancó\nmás detalle')
       return { baseUrl: 'http://x', authorization: 'a' }
     }
@@ -47,6 +49,7 @@ beforeEach(() => {
   vi.unstubAllGlobals()
   calls.length = 0
   restartFails = false
+  keepExternal = false
   switchRes = { status: 'ok', info: outside({ source: 'bundled', version: '1.19.0', compatible: true }) }
   useServer.setState({ status: { state: 'ready', restarts: 0 }, error: null })
   useSessions.setState({ status: {} })
@@ -157,6 +160,16 @@ describe('EngineNotice', () => {
     await click('Cambiar y reiniciar')
     expect(calls).toContain('opencode:restart')
     expect(host.textContent).toContain('Listo')
+  })
+
+  it('no anuncia éxito si tras el reinicio todavía se detecta otro motor', async () => {
+    infoRes = outside()
+    keepExternal = true
+    await mount()
+    await click('Usar el motor incluido')
+    expect(calls).toContain('opencode:restart')
+    expect(host.querySelector('[role="alert"]')).not.toBeNull()
+    expect(host.textContent).not.toContain('Listo')
   })
 
   it('si una variable de entorno fija el motor, explica el motivo sin jerga', async () => {

@@ -122,7 +122,7 @@ Un video visita varios mundos, cada uno con su fondo, su luz y su escala: un esc
 - La primera línea nunca es «Presentamos», «Conoce» ni el logo. Después del problema, «Presentamos X» sí sirve.
 - Palabras prohibidas: «desbloquea», «sin fricción», «sin complicaciones», «potencia al máximo», «revolucionario», «cambia las reglas del juego», «sin esfuerzo», y «en segundos» salvo que esté medido.
 - Prueba las líneas solas: un desconocido entiende la propuesta. Prueba las imágenes solas: cuentan la misma historia.
-- Sin voz en off generada: la app no genera voces. Si la persona entrega una voz grabada, la pantalla nunca repite palabra por palabra la frase dicha. Sin voz, los títulos grandes y el propio texto del producto llevan las palabras.
+- Para voz en off usa la grabación de la persona o, si piden locución local, `narracion` en `video_render`. Acompaña las palabras con la imagen. Sin voz, los títulos grandes y el propio texto del producto llevan las palabras.
 - Sin créditos ni pies de foto automáticos. Solo si la persona los pide.
 
 ## 7. La marca
@@ -144,18 +144,18 @@ Cuando los cuadros de `video_cuadros` o los de control de `video_render` muestre
 
 ## 9. Sonido en la historia
 
-El audio de la persona tiene prioridad. Sin audio aportado, busca música adecuada con `video_musica_buscar` y pásala por HTTPS en `audio` de `video_render`, con recorte y fundidos. Una promo lleva música por defecto salvo que la persona diga que no. No generes voces ni descargues de plataformas que lo impiden.
+El audio de la persona tiene prioridad. Si hace falta música usa `video_musica_buscar` y pasa el origen HTTPS en `audio` de `video_render`. Para videos hablados añade música de fondo solo si la piden. No descargues de plataformas que lo impiden.
 
-- **Sin audio de la persona:** el video va sin sonido y tiene que funcionar así. La tipografía, los cortes y las imágenes llevan todo el ritmo. La línea de sonido de cada plano dice «sin sonido». No cuentes con un efecto para marcar un golpe: márcalo con movimiento.
+- **Si piden silencio**, elimina el sonido. La tipografía, los cortes y las imágenes llevan todo el ritmo. La línea de sonido de cada plano dice «sin sonido». No cuentes con un efecto para marcar un golpe: márcalo con movimiento.
 - **Con música de la persona:** la música es el reloj. Pon el remate y la marca en sus golpes fuertes; los cortes siguen el movimiento, no el bombo. Entra en el compás más fuerte del tema, no en una intro silenciosa, y termina con un fundido corto bajo el cierre. Si no sabes dónde caen los golpes (la persona no te dijo el tempo ni las marcas), no finjas sincronía: corta por el movimiento.
-- **Con una voz grabada de la persona:** la voz es el reloj. Cada tramo empieza en su palabra ancla y el texto aterriza en la palabra que lo dice.
+- **Con voz**, sigue los tiempos de la grabación o de la locución. Cada tramo empieza en su palabra ancla y el texto aterriza en la palabra que lo dice.
 - Cuando hay música, deja que el sonido actúe la historia: la forma vieja casi en silencio, la música se abre cuando aparece el producto, o se contiene hasta el remate.
 
 El detalle de la mezcla (inicio, recorte, volumen, fundidos) está en `sonido.md`.
 
 ## 10. De la historia a los planos
 
-La historia elegida se escribe en la especificación (`especificacion.md`) antes de cualquier escena: en Code y Overdrive en `SPEC.md` junto a `index.html`; en Chat, en tu razonamiento. Arriba de la plantilla agrega estas líneas:
+Antes de componer las escenas, incluye la historia elegida al principio de la especificación (`especificacion.md`). En Code y Overdrive, para `.lazunox/trabajo/nombre/index.html`, guarda la especificación en `.lazunox/trabajo/nombre-SPEC.md`, fuera de la carpeta de la composición. En Chat planifica sin crear archivos.
 
 ```text
 MENSAJE:      la tesis en una línea (sección 1)
@@ -193,7 +193,7 @@ Los tiempos del plan van en segundos, como la timeline de GSAP. Si otra guía da
 - Cada plano es una escena de la composición. Con un solo `index.html`, cada escena es un bloque con su propio `id` dentro de la composición principal. Con varios archivos (Code, Overdrive, o Chat con `archivos`), cada escena puede vivir en `compositions/NN-nombre.html`, montada desde `index.html` con `data-composition-src` en su segundo de inicio (detalle en `formato.md` §5); las fotos van en `assets/` (con `fotos` de `video_cuadros`) y el audio, con `audio` de `video_render` o en `assets/audio/`.
 - Los cuadros clave, más el segundo 0 para la miniatura, se suman a los segundos de REVISIÓN de la especificación. `video_cuadros` acepta hasta 6 por llamada: si hay más, empieza por los que llevan la historia (gancho, revelación, remate, cierre).
 - En cada cuadro comprueba lo que dice «lee» para ese plano. Si un cuadro clave no muestra lo que el plan promete, el problema está en la escena, no en el plan.
-- En un pedido de seguimiento, en Code y Overdrive lee `SPEC.md` antes de tocar nada y cambia solo lo pedido; si la persona quiere «la otra idea», está en OTRAS IDEAS. En Chat no quedó guardada: arma una idea distinta con el mismo método.
+- En Code y Overdrive, si la persona pide un cambio, lee primero `.lazunox/trabajo/nombre-SPEC.md` y cambia solo lo pedido. Si pide «la otra idea», consulta OTRAS IDEAS. En Chat arma una idea distinta con el mismo método.
 
 ## 11. Si la persona pide un guion gráfico
 
@@ -209,6 +209,6 @@ Solo cuando lo pide («guion gráfico», «storyboard», «muéstrame las escena
 
 En la respuesta final, además de lo que pide `SKILL.md` (enlace, duración y peso):
 
-- una línea de supuestos: duración, formato, si va sin sonido o con el audio que entregó la persona, y de dónde salen las fotos.
+- una línea de supuestos: duración, formato, origen del sonido y las fotos, y si usaste voz sintética local.
 
 Nada más: sin proponer extras que no pidió.

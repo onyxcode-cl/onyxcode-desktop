@@ -10,7 +10,7 @@ import { expectVisible } from '../lib/wait'
 
 const DEV = MODE === 'dev'
 const SAMPLE = join(process.cwd(), 'src/main/documents/fixtures-review/bueno.pptx')
-const FAKE_WEB = `<!doctype html><meta charset="utf-8"><style>html,body,canvas{margin:0;width:100%;height:100%;background:#fff}</style><canvas width="1200" height="800"></canvas><script>window.wasmBindings={};</script>`
+const FAKE_WEB = `<!doctype html><meta charset="utf-8"><style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#fff}canvas{display:block;width:100%;height:100%;background:#fff}</style><canvas width="1200" height="800"></canvas><script>window.wasmBindings={};</script>`
 
 describe.skipIf(!DEV)('visor web ArtCraft en blanco', () => {
   const bin = prepareFakeBin()
@@ -77,7 +77,9 @@ describe.skipIf(!DEV)('visor web ArtCraft en blanco', () => {
         { timeout: 10_000 }
       )
       .toBe(true)
-    const screenshot = join(evidence, readdirSync(evidence).find((name) => name.endsWith('.png')) ?? '')
+    const png = readdirSync(evidence).find((name) => name.endsWith('.png'))
+    expect(png, 'la captura .png de la evidencia').toBeTruthy()
+    const screenshot = join(evidence, png!)
     expect(statSync(screenshot).size).toBeGreaterThan(100)
     expect(readdirSync(evidence).some((name) => name.endsWith('.pptx'))).toBe(true)
     expect(readdirSync(evidence).some((name) => name.endsWith('.log'))).toBe(true)

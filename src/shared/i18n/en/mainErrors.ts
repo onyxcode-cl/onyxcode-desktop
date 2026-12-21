@@ -6,16 +6,18 @@ export const mainErrors = {
   'merr.engine.noBinary':
     'The AI engine wasn’t found on this computer. Reinstall Lazunox or pick the program by hand in the setup assistant.',
   'merr.engine.noBinaryShort': 'The AI engine wasn’t found. Reinstall Lazunox or pick it in the setup assistant.',
-  'merr.engine.flags.title': 'Engine features',
-  'merr.engine.flags.pending': 'You changed the engine’s experimental features. They will apply as soon as what’s running finishes.',
+  'merr.engine.flags.title': 'Engine settings',
+  'merr.engine.flags.pending': 'The engine will apply your changes when the current tasks finish.',
+  'merr.engine.fallback.pending':
+    'Your fallback model changes are pending. Wait for the current tasks to finish and send the message again.',
   'merr.engine.execute.title': 'Code mode stopped',
   'merr.engine.execute.time': 'A Code mode program had been running for more than {seconds} s and was stopped.',
   'merr.engine.execute.calls': 'A Code mode program made more than {count} calls and was stopped.',
   'merr.engine.execute.output': 'A Code mode program produced too much output (over {kb} KB) and was stopped.',
-  'merr.engine.flags.restarted': 'Experimental features applied: the engine was restarted.',
+  'merr.engine.flags.restarted': 'The engine restarted with the new settings.',
   'merr.engine.mcp.pending':
-    'Changes to connectors or their permissions will apply as soon as what’s running finishes (the engine needs a restart).',
-  'merr.engine.mcp.restarted': 'Connector changes applied: the engine was restarted.',
+    'The engine will restart when the current work finishes to apply changes to models, connectors or permissions.',
+  'merr.engine.mcp.restarted': 'The engine restarted to apply changes to models, connectors or permissions.',
   'merr.engine.closed': 'The AI engine closed unexpectedly.',
   'merr.engine.failedRepeatedly': 'The AI engine closed {max} times in a row. Restart the app; if it keeps happening, reinstall it.',
   'merr.engine.retrying': '{reason}; retrying…',
@@ -110,7 +112,8 @@ export const mainErrors = {
   'merr.routine.timeoutWaiting': 'Time limit exceeded ({min} min) while waiting for your approval.',
   'merr.routine.timeout': 'Time limit exceeded ({min} min)',
   'merr.routine.noReply': 'The session ended without a reply from the assistant',
-  'merr.routine.noAi': 'No AI is connected to run the routine. Connect one in Settings › Models.',
+  'merr.routine.noAi':
+    'The model for this routine is unavailable. Choose another in the routine or connect the AI service in Settings › Models.',
   'merr.routine.unattendedReject':
     'Unattended scheduled run: this permission isn’t in the routine’s “Allow without asking” list. Continue without this action.',
   'merr.sched.badTime': 'Invalid time "{time}" (use HH:MM)',
@@ -384,7 +387,7 @@ export const mainErrors = {
   'merr.dialog.pick': 'Choose',
   'merr.dialog.saveZip': 'Save the created files as a zip',
   'merr.dialog.exportMarkdown': 'Export the task to Markdown',
-  'merr.dialog.pickBinary': 'Choose the OpenCode binary',
+  'merr.dialog.pickBinary': 'Choose the external program executable',
   'merr.dialog.savePreview': 'Save preview',
   'merr.dialog.saveFailed': 'Couldn’t save',
   'merr.dialog.exportConversation': 'Save the conversation',
@@ -426,10 +429,8 @@ export const mainErrors = {
     'Couldn’t save in the task folder: “{path}” doesn’t allow writing (read-only folder or no permission). Give the folder write permission and try again.',
   'merr.task.fileBusy':
     'Couldn’t save “{path}”: another program (antivirus, OneDrive or other) has it open, or there’s no permission. Close it or wait a few seconds and try again.',
-  'merr.task.diskFull':
-    'Could not set up the task folder: the disk is full. Free up some space and try again.',
-  'merr.task.pathTooLong':
-    'Could not set up the task folder: the path is too long. Use a folder with a shorter path and try again.',
+  'merr.task.diskFull': 'Could not set up the task folder: the disk is full. Free up some space and try again.',
+  'merr.task.pathTooLong': 'Could not set up the task folder: the path is too long. Use a folder with a shorter path and try again.',
   'merr.task.linkInFolder':
     'Couldn’t save in the task folder: “{path}” is (or goes through) a shortcut (link) to another place. Delete it and try again.',
   'merr.task.winBackendUnavailable':

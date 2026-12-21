@@ -1,19 +1,38 @@
 # Sonido
 
-El audio de la persona tiene prioridad. Si no hay, busca música adecuada con `video_musica_buscar`. Un video promocional lleva música por defecto, salvo que la persona diga que no. Acepta música de cualquier licencia; no la descartes por licencia. La responsabilidad es del dueño del video. Solo si es no comercial, repite en una línea la `licenciaFrase` exacta de la herramienta, sin bloquear. No generes voces ni sonido con código (osciladores, tonos, «pitidos»).
+El audio de la persona tiene prioridad. En un video hablado añade música de fondo solo si la piden. Para una promo sin voz usa música por defecto, salvo que pidan silencio. La responsabilidad por la licencia musical es del dueño del video. Solo si es no comercial, repite en una línea la `licenciaFrase` exacta de la herramienta, sin bloquear. No sintetices sonido con código.
 
 ## 1. Cuándo hay sonido
 
 - **La persona entregó audio** (una canción, una locución grabada, efectos) y quiere usarlo en el video: colócalo como dice este archivo.
-- **Sin archivo de música:** busca con `video_musica_buscar`, por ejemplo `{"consulta":"warm acoustic instrumental","limite":6}`. Devuelve título, duración en segundos, géneros, etiquetas, licencia como dato y `origen` descargable. Elige una pista adecuada y suficientemente larga; pásala por URL en `audio` con recorte y fundidos. Si el enlace ya no funciona, prueba otra pista. No bajes de plataformas que lo impiden.
+- **Si hace falta música y falta el archivo**, busca con `video_musica_buscar`, por ejemplo `{"consulta":"warm acoustic instrumental","limite":6}`. Devuelve título, duración en segundos, géneros, etiquetas, licencia como dato y `origen` descargable. Elige una pista adecuada y suficientemente larga. Pásala por URL en `audio` con recorte y fundidos. Si el enlace ya no funciona, prueba otra pista. No bajes de plataformas que lo impiden.
 - **Nadie habló de sonido:** una promo lleva música por defecto. Si el pedido exige silencio, respétalo. El texto y las imágenes también deben contar el video al verlo silenciado.
-- **Voz:** solo una locución grabada que entregue la persona. Nunca voces generadas.
+- **Si piden locución o un video hablado**, puedes usar voz sintética local. Si piden la voz de alguien, usa su grabación en `audio` o solicita el archivo. No la clones ni le atribuyas una voz sintética.
 
 Si la respuesta de `video_render` no trae `audio`, el MP4 salió mudo: no prometas el sonido, entrega el video, conserva el archivo de la persona tal cual y dilo en una línea.
 
 ## 2. Cómo entra el audio
 
-Formatos: `.mp3`, `.m4a`, `.wav`, `.aac` o `.ogg`, hasta 32 MiB locales o 50 MiB por descarga HTTPS y 16 pistas en total. `video_render` mezcla todo en el MP4 (AAC, 48 kHz) con un limitador suave; `video_cuadros` no suena; puede preparar `audio`, pero repite la lista en `video_render` para mezclarla. Hay dos formas, que dan lo mismo:
+### Narración local
+
+Añade este campo únicamente en `video_render`, junto a `composicion`, `formato`, `duracion`, `fps`, `nombre` y, en Code, `carpeta`. Ejemplo para un clip de ocho segundos.
+
+```json
+{
+  "narracion": [
+    {"texto": "Cierra los ojos.", "inicio": 0.2, "hasta": 3, "idioma": "es"},
+    {"texto": "Escucha cómo cambia la ciudad.", "inicio": 3.5, "hasta": 7.8}
+  ]
+}
+```
+
+Usa de 1 a 12 frases, cada una con `texto` de 1 a 240 caracteres. `inicio` y `hasta` son segundos absolutos del video. Ordénalas sin solapamientos y dentro del video. Reserva al menos medio segundo por frase. Elige `es` (por defecto) o `en` en `idioma`. El total de pistas de `audio` y frases de `narracion` no puede superar 16.
+
+Escribe para el oído y deja aire entre frases. Si el texto no cabe, amplía el intervalo o abrevia sin alterar textos literales pedidos. Si no se puede generar la voz, informa del problema. Comprueba la presencia de audio en la respuesta e indica que la voz es sintética local. No afirmes haber escuchado la mezcla si solo verificaste la pista.
+
+### Archivos de sonido
+
+Formatos: `.mp3`, `.m4a`, `.wav`, `.aac` o `.ogg`, hasta 32 MiB locales o 50 MiB por descarga HTTPS y 16 pistas en total. `video_render` mezcla todo en el MP4 (AAC, 48 kHz) con un limitador suave. Puedes preparar `audio` en `video_cuadros` y repetir la lista en `video_render` para mezclarla. Hay dos formas de incorporar archivos.
 
 **A. La lista `audio` de `video_render`** (sirve en Chat, Code y Overdrive; en Chat es la única):
 
@@ -61,7 +80,7 @@ Reglas:
 
 ## 3. El reloj
 
-- **Con voz:** la voz manda. Haz que cada momento empiece en su palabra clave; el texto aparece en la palabra que lo dice. La pantalla nunca repite palabra por palabra la frase hablada. Tú no puedes escuchar la grabación: si la persona te da el texto con tiempos, úsalos; si no, pídele los segundos de las frases clave o reparte con lo que sepas y dilo en la nota.
+- **Con voz.** Coordina cada acción con la frase que la explica. Los titulares resumen la idea. Los subtítulos conservan las palabras de la voz y sus tiempos. Destaca una palabra al pronunciarla solo si conoces su tiempo. Si cuentas con los tiempos de cada frase, sincroniza por frase. Si debes estimarlos, indícalo al entregar.
 - **Solo música:** la música manda. Si la persona te dice el tempo (bpm) o dónde están los golpes, un tiempo dura `60 / bpm` segundos (120 bpm = 0,5 s): pon el remate y la marca sobre tiempos fuertes. Los cortes siguen al movimiento, no a la batería. Si no sabes dónde están los golpes, no los inventes: no sincronices al golpe y dilo.
 - Un movimiento que debe caer en un golpe empieza entre 40 y 190 ms antes; una reacción empieza entre 0 y 45 ms después. El golpe mismo es un `tl.set` de 0 ms: suavizar un golpe lo mata.
 - Una palabra pensada para leerse dura al menos un tiempo de la música. Cualquier tratamiento se gasta a los ~6 s: alarga una sección con una pausa o un tratamiento nuevo, nunca haciendo más lentos los movimientos.
@@ -69,7 +88,7 @@ Reglas:
 
 ## 4. Música
 
-- Usa el tema de la persona tal como lo dio; si no hay, elige música de la búsqueda. La app guarda URL y hash como procedencia, sin agregar créditos al video.
+- Usa el tema de la persona tal como lo dio. Si hace falta otra pista, elige música de la búsqueda. La app guarda URL y hash como procedencia, sin agregar créditos al video.
 - Entra en la parte más fuerte del tema, no en una introducción tranquila, **si la persona te dijo dónde está** (`desde` o `data-media-start`). Si no lo sabes, empieza en el segundo 0 del archivo; no adivines.
 - Fundidos: entrada de 0,4 s y salida de 1,5 s bajo la tarjeta final. El audio termina cuando termina el video (lo que sobra se corta; el fundido de salida se aplica al final del tramo que suena).
 - Si el tema es más corto que el video, no lo estires ni lo aceleres. Puedes poner una segunda pista del mismo archivo que empiece donde termina la primera, con fundidos que se crucen, o decirle a la persona que el tema no alcanza. Avisa siempre en la nota.

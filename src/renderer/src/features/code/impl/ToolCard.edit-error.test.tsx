@@ -19,19 +19,31 @@ const DENY = 'The user has specified a rule which prevents you from using this s
 describe('edición negada o fallida no se muestra como hecha', () => {
   it('completada: «Editó»', () => {
     g.window = { api: { platform: 'darwin' } }
-    const html = renderToStaticMarkup(<EditChip part={part('edit', { status: 'completed', input, output: '', time: { start: 0, end: 1 } })} root={null} />)
+    const html = renderToStaticMarkup(
+      <EditChip part={part('edit', { status: 'completed', input, output: '', time: { start: 0, end: 1 } })} root={null} />
+    )
     expect(html).toContain('Editó')
   })
   it('error por regla deny: no «Editó»', () => {
     g.window = { api: { platform: 'darwin' } }
-    const html = renderToStaticMarkup(<EditChip part={part('edit', { status: 'error', input, error: DENY, time: { start: 0, end: 1 } })} root={null} />)
+    const html = renderToStaticMarkup(
+      <EditChip part={part('edit', { status: 'error', input, error: DENY, time: { start: 0, end: 1 } })} root={null} />
+    )
     expect(html).not.toContain('Editó')
     expect(html).toContain('No se hizo')
   })
   it('rechazada por la persona: igual que hoy', () => {
     g.window = { api: { platform: 'darwin' } }
     const html = renderToStaticMarkup(
-      <EditChip part={part('edit', { status: 'error', input, error: 'The user rejected permission to use this specific tool call.', time: { start: 0, end: 1 } })} root={null} />
+      <EditChip
+        part={part('edit', {
+          status: 'error',
+          input,
+          error: 'The user rejected permission to use this specific tool call.',
+          time: { start: 0, end: 1 }
+        })}
+        root={null}
+      />
     )
     expect(html).toContain('No se hizo')
   })
@@ -40,21 +52,28 @@ describe('edición negada o fallida no se muestra como hecha', () => {
 describe('edición no aplicada no enseña diff como hecho', () => {
   it('error: sin +/− y sin diff aunque haya texto nuevo', () => {
     g.window = { api: { platform: 'darwin' } }
-    const html = renderToStaticMarkup(<EditChip part={part('edit', { status: 'error', input, error: DENY, time: { start: 0, end: 1 } })} root={null} />)
+    const html = renderToStaticMarkup(
+      <EditChip part={part('edit', { status: 'error', input, error: DENY, time: { start: 0, end: 1 } })} root={null} />
+    )
     expect(html).not.toMatch(/\+1/)
     expect(html).not.toMatch(/>\+1<|>-1</)
   })
   it('write nuevo con error: sin +N', () => {
     g.window = { api: { platform: 'darwin' } }
     const html = renderToStaticMarkup(
-      <EditChip part={part('write', { status: 'error', input: { filePath: '/p/n.txt', content: 'x\ny' }, error: DENY, time: { start: 0, end: 1 } })} root={null} />
+      <EditChip
+        part={part('write', { status: 'error', input: { filePath: '/p/n.txt', content: 'x\ny' }, error: DENY, time: { start: 0, end: 1 } })}
+        root={null}
+      />
     )
     expect(html).toContain('No se hizo')
     expect(html).not.toMatch(/\+2/)
   })
   it('completada: conserva +/−', () => {
     g.window = { api: { platform: 'darwin' } }
-    const html = renderToStaticMarkup(<EditChip part={part('edit', { status: 'completed', input, output: '', time: { start: 0, end: 1 } })} root={null} />)
+    const html = renderToStaticMarkup(
+      <EditChip part={part('edit', { status: 'completed', input, output: '', time: { start: 0, end: 1 } })} root={null} />
+    )
     expect(html).toMatch(/\+1/)
   })
 })

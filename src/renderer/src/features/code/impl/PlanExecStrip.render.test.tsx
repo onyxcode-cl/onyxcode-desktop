@@ -8,7 +8,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { useLang } from '../../../lib/i18n'
 import { useProviders } from '../../../stores/providers'
-import { useExtrasPrefs } from '../../settings/impl/extras'
+import { useExtrasPrefs } from '../../settings/preferences'
 import { PlanExecStrip } from './PlanExecStrip'
 import { useCode } from './store'
 

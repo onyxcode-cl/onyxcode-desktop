@@ -1,3 +1,4 @@
+import './code-highlighting.css'
 import {
   createContext,
   isValidElement,
@@ -11,7 +12,7 @@ import {
   type ReactNode
 } from 'react'
 import type { Element } from 'hast'
-import { ChevronRight, Loader2 } from 'lucide-react'
+import { ChevronRight, Loader2, WrapText } from 'lucide-react'
 import ReactMarkdown, { type Components, type Options } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { t } from '@shared/i18n'
@@ -144,6 +145,27 @@ function languageOf(children: ReactNode): string | null {
   return LANG_LABELS[id] ?? id
 }
 
+/** Una celda por columna al pegar en una hoja de cálculo. Conserva las cifras con signo,
+ * pero marca las posibles fórmulas como texto. Se ejecuta únicamente al pulsar Copiar. */
+function clipboardCell(cell: HTMLTableCellElement): string {
+  const value = (cell.textContent ?? '').replace(/[\r\n\t]+/g, ' ').trim()
+  return /^[=+@-]/.test(value) && !/^[+-]\d+(?:[.,]\d+)*%?$/.test(value) ? `'${value}` : value
+}
+
+function MarkdownTable({ children }: { children?: ReactNode }): React.JSX.Element {
+  const ref = useRef<HTMLTableElement>(null)
+  if (isRemoteSurface()) return <table>{children}</table>
+  const copyTable = (): string => Array.from(ref.current!.rows, (row) => Array.from(row.cells, clipboardCell).join('\t')).join('\n')
+  return (
+    <div className="answer-table" tabIndex={0}>
+      <div className="answer-table-content">
+        <table ref={ref}>{children}</table>
+        <CopyButton label={t('chat.msg.copyTable')} text={copyTable} size={14} className="answer-table-copy" />
+      </div>
+    </div>
+  )
+}
+
 function CodeBlock({ children, node }: { children?: ReactNode; node?: Element }): React.JSX.Element {
   const rawLang = rawLanguageOf(children)
   const lang = languageOf(children)
@@ -173,6 +195,7 @@ function CodeBlock({ children, node }: { children?: ReactNode; node?: Element })
   // oculta por defecto (igual que Claude no muestra el código fuente del artifact en el chat) y
   // queda un botón para quien sí quiera verlo o copiarlo.
   const [showCode, setShowCode] = useState(!renderable)
+  const [wrap, setWrap] = useState(false)
   // Mientras el bloque todavía se está escribiendo, `renderable` puede empezar en `false` (recién
   // abrió la valla ```html, todavía no hay ninguna etiqueta) y recién pasar a `true` unos caracteres
   // después — pero el `useState` de arriba solo lee su valor inicial UNA vez, al montar. Sin esto, un
@@ -354,15 +377,28 @@ function CodeBlock({ children, node }: { children?: ReactNode; node?: Element })
             />
           </>
         )}
-        <CopyButton text={() => textOf(children)} showLabel size={12} className="text-[11.5px] desk:text-meta" />
+        {!renderable && !isRemoteSurface() && (
+          <button
+            type="button"
+            aria-pressed={wrap}
+            aria-label={t('code.m.wrap')}
+            title={t('code.m.wrap')}
+            onClick={() => setWrap((value) => !value)}
+            className="code-wrap-toggle"
+          >
+            <WrapText size={14} aria-hidden />
+          </button>
+        )}
+        <CopyButton text={code} showLabel size={12} className="text-[11.5px] desk:text-meta" />
       </div>
-      {showCode && <pre>{children}</pre>}
+      {showCode && <pre className={wrap ? 'code-wrapped' : undefined}>{children}</pre>}
     </div>
   )
 }
 
 const components: Components = {
   pre: ({ children, node }) => <CodeBlock node={node}>{children}</CodeBlock>,
+  table: MarkdownTable,
   a: ({ href, children }) => (
     <a href={href} target="_blank" rel="noreferrer">
       {children}

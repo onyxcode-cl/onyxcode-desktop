@@ -48,7 +48,7 @@ interface ChatState {
   activeSessionId: string | null
   variants: Record<string, string | null>
   lastVariant: string | null
-  setVariant: (variant: string | null, sessionID?: string | null) => void
+  setVariant: (variant: string | null, sessionID?: string | null, remember?: boolean) => void
   /** Conversaciones fijadas por carpeta de Chat. */
   pinned: Record<string, string[]>
   /** Vista «Archivadas» de la barra lateral. */
@@ -78,11 +78,11 @@ interface ChatState {
 export const useChat = create<ChatState>((set) => ({
   activeSessionId: null,
   ...readEffort(),
-  setVariant: (variant, sessionID) =>
+  setVariant: (variant, sessionID, remember = true) =>
     set((s) => {
       const id = sessionID === undefined ? s.activeSessionId : sessionID
       const variants = id ? { ...s.variants, [id]: variant } : s.variants
-      const next = { variants, lastVariant: variant }
+      const next = { variants, lastVariant: remember ? variant : s.lastVariant }
       try {
         localStorage.setItem(LS_CHAT_EFFORT, JSON.stringify(next))
       } catch {

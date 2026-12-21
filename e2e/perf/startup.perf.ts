@@ -1,6 +1,6 @@
 // Medición de arranque y memoria (R3-B, F8-B38). Manual: `npm run perf:startup` (construye antes con `npm run build`).
 //  1) Arranque en frío (N lanzamientos, userData nuevo): hasta el primer pintado del renderer y hasta que la barra de modos está
-//     visible y el compositor de Chat habilitado («interactiva»), medido desde el inicio del proceso principal.
+//     visible y el compositor de Chat habilitado («interactiva»), desde el proceso principal para el pintado y desde startApp para la interacción.
 //  2) Memoria: 3 conversaciones largas falsas (fake-opencode) y la app abierta PERF_MINUTES (5) minutos alternando entre ellas;
 //     RSS de TODO el árbol de procesos (Electron + helpers + OpenCode falso) cada 30 s, con el crecimiento entre el minuto 1 y el final.
 // Variables: PERF_STARTS (5), PERF_MINUTES (5), PERF_TURNS (6 turnos por conversación), PERF_JSON=/ruta.json (guarda las cifras).
@@ -46,24 +46,24 @@ async function startupOf(): Promise<{ firstPaintMs: number; interactiveMs: numbe
   const t0 = Date.now()
   const app = await startApp({})
   try {
-    const interactiveWall = Date.now() - t0
     const { page, electronApp } = app
-    // Inicio del proceso principal (epoch ms) y primer pintado del renderer (epoch ms).
+    // startApp ya comprobó la barra de modos y la conexión al motor simulado.
+    const composer = page.getByPlaceholder('Escribe un mensaje…')
+    await composer.waitFor({ state: 'visible', timeout: 15_000 })
+    await expect.poll(() => composer.isEditable(), { timeout: 15_000 }).toBe(true)
+    const interactiveWall = Date.now() - t0
+
     const mainStart = await electronApp.evaluate(() => Date.now() - process.uptime() * 1000)
-    const paint = await page.evaluate(async () => {
-      const fcp = performance.getEntriesByName('first-contentful-paint')[0]
-      if (fcp) return performance.timeOrigin + fcp.startTime
-      return await new Promise<number>((res) => {
-        new PerformanceObserver((l) => res(performance.timeOrigin + l.getEntries()[0]!.startTime)).observe({
-          type: 'paint',
-          buffered: true
-        })
-      })
-    })
-    await page
-      .getByPlaceholder('Escribe un mensaje…')
-      .waitFor({ state: 'visible', timeout: 15_000 })
-      .catch(() => undefined)
+    // Esperar exactamente al primer contenido. El primer evento de tipo paint puede ser un fondo vacío.
+    const fcp = await page.waitForFunction(
+      () => {
+        const entry = performance.getEntriesByName('first-contentful-paint')[0]
+        return entry && performance.timeOrigin + entry.startTime
+      },
+      undefined,
+      { timeout: 15_000 }
+    )
+    const paint = await fcp.jsonValue()
     return { firstPaintMs: Math.round(paint - mainStart), interactiveMs: interactiveWall }
   } finally {
     await app.stop()

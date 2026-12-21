@@ -177,7 +177,7 @@ it('incluidos, stash, mezcla, alias y nombres Unicode', async () => {
   const program = join(dir, 'programa')
   writeFileSync(program, `#!/bin/sh\necho activado >> '${sentinel}'\ncat\n`)
   chmodSync(program, 0o755)
-  writeFileSync(join(dir, 'incluido'), `[filter "trampa"]\n clean = ${program}\n`)
+  g('config', '--file', join(dir, 'incluido'), 'filter.trampa.clean', program)
   g('config', 'include.path', join(dir, 'incluido'))
   for (const key of [
     'merge.trampa.driver',

@@ -2,7 +2,7 @@ import { app } from 'electron'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { DEFAULT_EXTRAS_PREFS, defaultQuickEntryShortcut, type ExtrasPrefs, type ModelMode } from '@shared/ipc-extras'
-import type { ModelRef } from '@shared/types'
+import { modelChoice, type ModelRef } from '@shared/types'
 import { kbPlatformOf, sanitizeOverrides } from '@shared/keybindings'
 
 type Listener = (prefs: ExtrasPrefs) => void
@@ -25,7 +25,7 @@ function normalize(input: Partial<ExtrasPrefs>): ExtrasPrefs {
   if (raw && typeof raw === 'object') {
     for (const m of MODES) {
       const v = (raw as Record<string, unknown>)[m]
-      if (isModelRef(v)) modelsByMode[m] = { providerID: v.providerID, modelID: v.modelID }
+      if (isModelRef(v)) modelsByMode[m] = modelChoice(v)
     }
   }
   const planExecModels: ExtrasPrefs['planExecModels'] = {}

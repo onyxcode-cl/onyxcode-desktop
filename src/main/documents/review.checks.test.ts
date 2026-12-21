@@ -123,6 +123,17 @@ describe('PowerPoint: chequeos de aspecto', () => {
     )
     expect(bad(r)).toContain('lorem ipsum')
   })
+  it('detecta un marcador entre dos cuadros de texto aunque ninguno tenga espacios al borde', async () => {
+    const r = await reviewDocument(
+      'pptx',
+      await pptx([
+        T,
+        sp('Cuerpo', 914400, 2000000, 8000000, 1000000, 'TODO', 18, '', ''),
+        sp('Nota', 914400, 4000000, 8000000, 1000000, 'Ventas netas', 18, '', '')
+      ])
+    )
+    expect(bad(r)).toContain('Restos de plantilla en el texto: TODO')
+  })
   it('texto pegado al borde → aviso ℹ, no ✘', async () => {
     const r = await reviewDocument(
       'pptx',
@@ -158,6 +169,11 @@ describe('Word: chequeos nuevos', () => {
   it('un documento normal sigue pasando', async () => {
     const r = await reviewDocument('docx', await docx(title + '<w:p><w:r><w:t>Todo salió bien este trimestre.</w:t></w:r></w:p>'))
     expect(bad(r)).toBe('')
+  })
+  it('separa párrafos al comprobar la plantilla, pero une las letras de una palabra con estilos distintos', async () => {
+    const body = '<w:p><w:r><w:t>TB</w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>D</w:t></w:r></w:p>'
+    const r = await reviewDocument('docx', await docx(title + body + '<w:p><w:r><w:t>Ventas</w:t></w:r></w:p>'))
+    expect(bad(r)).toContain('Restos de plantilla en el texto: TBD')
   })
 })
 
@@ -195,6 +211,14 @@ describe('Excel: chequeos nuevos', () => {
   it('restos de plantilla en una celda de texto inline → ✘', async () => {
     const r = await reviewDocument('xlsx', await xlsx(sheet(`<row r="1">${cell('A1', '<is><t>Lorem ipsum</t></is>', 'inlineStr')}</row>`)))
     expect(bad(r)).toContain('lorem ipsum')
+  })
+  it('examina las celdas por separado sin formar frases con los valores vecinos', async () => {
+    const row = (a: string, b: string) =>
+      sheet(`<row r="1">${cell('A1', `<is><t>${a}</t></is>`, 'inlineStr')}${cell('B1', `<is><t>${b}</t></is>`, 'inlineStr')}</row>`)
+    const missing = await reviewDocument('xlsx', await xlsx(row('Ventas', 'N/D')))
+    expect(bad(missing)).toContain('Restos de plantilla')
+    const clean = await reviewDocument('xlsx', await xlsx(row('Grupo A', 'Confirmar envío')))
+    expect(bad(clean)).toBe('')
   })
   it('número escrito como texto → aviso ℹ (no en la fila de encabezados)', async () => {
     const r = await reviewDocument(

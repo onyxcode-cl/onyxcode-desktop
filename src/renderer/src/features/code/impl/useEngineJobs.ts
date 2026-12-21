@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { EngineJob, EngineJobResumeResult } from '@shared/engine-jobs'
 import { call } from '../../../lib/api'
 import { isRemoteSurface } from '../../../lib/platform'
-import { cw } from '../../tasks/impl/bridge'
+import { cw } from '../../tasks/bridge'
 import { ENGINE_JOBS_POLL_MS } from './engine-jobs'
 
 /**

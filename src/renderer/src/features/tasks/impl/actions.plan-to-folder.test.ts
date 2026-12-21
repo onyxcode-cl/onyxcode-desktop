@@ -5,7 +5,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const calls: Array<{ channel: string; payload: unknown }> = []
-vi.mock('./bridge', () => ({
+vi.mock('../bridge', () => ({
   hasTasksBridge: () => true,
   onTasks: vi.fn(),
   onTasksPush: vi.fn(),

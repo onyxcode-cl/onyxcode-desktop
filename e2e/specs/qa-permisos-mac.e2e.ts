@@ -1,0 +1,84 @@
+// Prueba de integración para el perfil temporal de Electron. Solo el estado del sistema está simulado.
+import { describe, expect, it } from 'vitest'
+import { useApp } from '../lib/harness'
+import { expectVisible, expectCount } from '../lib/wait'
+
+interface MacTestContext {
+  reads: number
+  requests: number
+  mode: string
+  finish: () => void
+}
+type MacTestGlobal = typeof globalThis & { macGrantTest: MacTestContext }
+
+// Windows usa consentimiento propio y no tiene estos controles de privacidad de macOS.
+describe.skipIf(process.platform !== 'darwin')('Acceso de macOS al volver de Ajustes', () => {
+  const app = useApp()
+  it('pasa de sin verificar a listo, detecta revocación y descarta una lectura antigua, sin pedir permisos', async () => {
+    const { electronApp, page } = app()
+    await electronApp.evaluate(({ ipcMain }) => {
+      const ctx: MacTestContext = { reads: 0, requests: 0, mode: 'down', finish: () => undefined }
+      Object.assign(globalThis, { macGrantTest: ctx })
+      for (const name of ['computer:status', 'computer:requestPermissions', 'computer:repairPermissions']) ipcMain.removeHandler(name)
+      for (const name of ['computer:requestPermissions', 'computer:repairPermissions'])
+        ipcMain.handle(name, () => {
+          ctx.requests++
+          return { ok: false, error: 'No se debe solicitar ni reparar' }
+        })
+      ipcMain.handle('computer:status', async () => {
+        ++ctx.reads
+        const mode = ctx.mode
+        if (mode === 'old')
+          await new Promise<void>((r) => {
+            ctx.finish = r
+          })
+        return {
+          ok: true,
+          data: {
+            helperOk: mode !== 'down',
+            accessibility: mode !== 'down',
+            screenRecording: mode === 'ready',
+            screens: [],
+            ...(mode === 'different' ? { macClient: { accessibility: true, screenRecording: true } } : {})
+          }
+        }
+      })
+    })
+    const set = async (mode: string) => {
+      const before = await electronApp.evaluate((_, m) => {
+        const ctx = (globalThis as MacTestGlobal).macGrantTest
+        ctx.mode = m
+        return ctx.reads
+      }, mode)
+      await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+      await expect
+        .poll(() => electronApp.evaluate(() => (globalThis as MacTestGlobal).macGrantTest.reads), { timeout: 4000 })
+        .toBeGreaterThan(before)
+    }
+    await page.keyboard.press('Meta+,')
+    const nav = page.locator('nav[aria-label="Secciones de ajustes"]')
+    await expectVisible(nav)
+    await nav.getByRole('button', { name: 'Control del Mac', exact: true }).click({ timeout: 5000 })
+    const ask = page.getByRole('button', { name: 'Dar permisos', exact: true })
+    const ready = page.getByText('Listo', { exact: true })
+    await expectVisible(page.getByText(/No se pudieron comprobar los permisos/), 5000)
+    await expectCount(ask, 0)
+    await set('different')
+    await expectVisible(page.getByText(/La app reconoce Grabación de pantalla/), 5000)
+    await expectCount(ask, 0)
+    await set('old')
+    await set('ready')
+    await expectCount(ready, 2, 5000)
+    await electronApp.evaluate(() => (globalThis as MacTestGlobal).macGrantTest.finish())
+    await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))))
+    await expectCount(ready, 2)
+    await expectCount(ask, 0)
+    await set('revoked')
+    await expectCount(ask, 1, 5000)
+    await expectCount(ready, 1, 5000)
+    await set('ready')
+    await expectCount(ready, 2, 5000)
+    await expectCount(ask, 0)
+    expect(await electronApp.evaluate(() => (globalThis as MacTestGlobal).macGrantTest.requests)).toBe(0)
+  })
+})

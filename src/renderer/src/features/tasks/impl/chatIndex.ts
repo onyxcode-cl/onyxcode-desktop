@@ -8,7 +8,7 @@ import { create } from 'zustand'
 import { dateLocale } from '../../../lib/i18n'
 import { t } from '@shared/i18n'
 import type { ChatIndexEntry } from '@shared/ipc-tasks'
-import { cw } from './bridge'
+import { cw } from '../bridge'
 
 /** Una llamada por sesión como mucho cada tanto: la actividad nueva llega muy seguido por el SSE. */
 export const CHAT_INDEX_THROTTLE_MS = 4000
@@ -128,12 +128,6 @@ export async function loadChatIndex(): Promise<void> {
 }
 
 // ───────────────────────────── Puras ─────────────────────────────
-
-export interface ConnectedSessionLite {
-  id: string
-  title?: string
-  updatedAt: number
-}
 
 /**
  * Entradas del índice que se muestran junto a las tareas de la carpeta conectada. La conectada manda: se descartan las que

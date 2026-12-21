@@ -16,6 +16,8 @@ export interface DoctorItem {
   level: DoctorLevel
   detail?: string
   fix?: DoctorFix
+  /** La app reconoce el permiso pero su ayudante aún no lo tiene. */
+  helperMismatch?: boolean
 }
 
 export interface DoctorReport {

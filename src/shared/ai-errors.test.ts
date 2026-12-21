@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { sandboxProviderNotice } from './sandbox-providers'
 import { NO_AI_ERROR, friendlyError, redactSecrets } from './ai-errors'
+import { getLang, setLang, translate } from './i18n'
 
 const CAPTURE =
   'ProviderModelNotFoundError: Model not found: opencode-go/deepseek-v4.1-flash. Did you mean: deepseek-v4.1-flash?\n    at <anonymous> (/$bunfs/root/chunk.js:1:1)'
@@ -35,6 +36,94 @@ describe('friendlyError', () => {
 
   it.each([429, 402])('APIError %i es cuota', (statusCode) => {
     expect(friendlyError({ name: 'APIError', data: { message: 'x', statusCode, isRetryable: true } }).kind).toBe('quota')
+  })
+
+  it.each([
+    { name: 'APIError', data: { action: { reason: 'free_tier_limit' }, statusCode: 429 } },
+    { action: { reason: 'free_tier_limit' } },
+    { name: 'APIError', data: { message: 'Too Many Requests', responseBody: '{"error":{"type":"FreeUsageLimitError"}}' } },
+    { name: 'FreeUsageLimitError' },
+    new Error('Free usage exceeded, subscribe to Go'),
+    'Free usage limit reached.'
+  ])('identifica cuota gratuita por señal explícita y propone opciones gratuitas (%#)', (err) => {
+    const result = friendlyError(err)
+    expect(result.kind).toBe('quota')
+    expect(result.title).toContain('cuota gratuita')
+    expect(result.message).toContain('otro modelo gratuito')
+    expect(result.message).toContain('respaldo automático de Ajustes › Modelos')
+    expect(result.message).not.toContain('activar el respaldo')
+    expect(result.message).toContain('renueve la cuota')
+    expect(JSON.stringify(result)).not.toMatch(/unos minutos|subscribe|suscripción|clave|revisa tu plan/i)
+  })
+
+  it('muestra los minutos indicados por el proveedor sin filtrar datos del rechazo ni prometer una hora de desbloqueo', () => {
+    const result = friendlyError({
+      name: 'APIError',
+      data: {
+        statusCode: 429,
+        message: 'Free usage exceeded, subscribe to Go',
+        action: { reason: 'free_tier_limit', link: 'https://example.com/private-account' },
+        responseHeaders: { 'Retry-After': ' 3661 ', authorization: 'privado' },
+        responseBody: '{"error":{"type":"FreeUsageLimitError","account":"private-account"}}'
+      }
+    })
+    expect(result.message).toContain('El servicio pidió esperar 62 min')
+    expect(JSON.stringify(result)).not.toMatch(/subscribe|private-account|privado|authorization|Retry-After|3661/)
+  })
+
+  it.each(['0', '-5', '20s', '1e3', '1.5', '60, 90', 'Wed, 21 Oct 2015 07:28:00 GMT', '9'.repeat(50), '90\nsecreto'])(
+    'omite las esperas en segundos inválidas o no positivas (%#)',
+    (header) => {
+      const result = friendlyError({ data: { message: 'Free usage exceeded', responseHeaders: { 'retry-after': header } } })
+      expect(result.message).toContain('renueve la cuota')
+      expect(JSON.stringify(result)).not.toContain('secreto')
+    }
+  )
+
+  it('mantiene el flujo de acceso, cobro y cuota general separado del uso gratuito', () => {
+    for (const statusCode of [401, 403]) {
+      const err = friendlyError({ data: { statusCode, message: 'Free usage exceeded' } })
+      expect(err).toMatchObject({ kind: 'auth', action: 'connect' })
+    }
+    for (const data of [
+      { statusCode: 402, message: 'Free usage exceeded' },
+      { statusCode: 429, message: 'Rate limit reached' },
+      { statusCode: 429, message: 'GoUsageLimitError', action: { reason: 'account_rate_limit' } }
+    ]) {
+      expect(friendlyError({ data })).toMatchObject({ kind: 'quota', message: translate('es', 'errors.quota.message'), action: 'retry' })
+    }
+  })
+
+  it('ofrece salidas gratuitas también en inglés y en el aviso del reintento', () => {
+    const lang = getLang()
+    try {
+      setLang('en')
+      const result = friendlyError({ message: 'Free usage exceeded', responseHeaders: { 'RETRY-AFTER': '60' } })
+      expect(result.message).toContain('wait 1 min')
+      expect(result.message).toContain('another free model')
+      expect(translate('en', 'chat.msg.retryFree')).toContain('automatic fallback in Settings › Models')
+      expect(translate('es', 'chat.msg.retryFree')).toContain('respaldo automático de Ajustes › Modelos')
+    } finally {
+      setLang(lang)
+    }
+  })
+
+  it('dice lo que pasó con el respaldo según la marca del motor (probado y agotado, sin candidato, o sin marca)', () => {
+    const quota = (metadata?: Record<string, string>) =>
+      friendlyError({
+        name: 'APIError',
+        data: { message: 'Free usage exceeded, subscribe to Go', statusCode: 429, action: { reason: 'free_tier_limit' }, metadata }
+      })
+    const tried = quota({ lazunox_respaldo: 'agotado', lazunox_respaldo_modelos: 'opencode/muse-ember-1.1-free, openrouter/x/y:free' })
+    expect(tried.kind).toBe('quota')
+    expect(tried.message).toContain('También se probó el respaldo gratuito (muse-ember-1.1-free, openrouter/x/y:free) y tampoco respondió')
+    expect(tried.message).not.toContain('cambia solo a otro modelo')
+    const none = quota({ lazunox_respaldo: 'sin-candidatos' })
+    expect(none.message).toContain('no hay otro modelo gratuito del mismo servicio')
+    expect(quota().message).toContain('respaldo automático de Ajustes › Modelos')
+    // marcas raras o sin modelos no inventan un intento
+    expect(quota({ lazunox_respaldo: 'agotado' }).message).toContain('respaldo automático de Ajustes › Modelos')
+    expect(quota({ lazunox_respaldo: 'otra' }).message).toContain('respaldo automático de Ajustes › Modelos')
   })
 
   it('texto de cuota y de clave inválida', () => {

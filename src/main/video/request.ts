@@ -1,3 +1,49 @@
+import { VIDEO_REMINDER_HEAD, VIDEO_REMINDER_KEY } from '@shared/video-intent'
+// Evidencia leída de mensajes humanos. El ID mantiene su contrato para detectar cambios de pedido.
+const evidence = new Map<string, { request: string; text: string; instructions: string; latest: string }>()
+/** La edición automática obedece al encargo actual. Un vídeo anterior no cambia un pedido de exportación literal. */
+export function latestVideoInstruction(session: string, request: string): string | undefined {
+  const entry = evidence.get(session)
+  return entry?.request === request ? entry.latest : undefined
+}
+export function videoEvidence(session: string, request: string): string | undefined {
+  const entry = evidence.get(session)
+  return entry?.request === request ? entry.text : undefined
+}
+
+export function videoInstructions(session: string, request: string): string | undefined {
+  const entry = evidence.get(session)
+  return entry?.request === request ? entry.instructions : undefined
+}
+
+type VideoPart = {
+  type?: string
+  text?: string
+  url?: string
+  id?: string
+  filename?: string
+  synthetic?: boolean
+  ignored?: boolean
+  metadata?: { compaction_continue?: boolean; lazunox?: unknown }
+}
+
+/** El marcador, las continuaciones y el recordatorio automáticos usan role=user, pero no cambian el pedido ni aportan evidencia. */
+function partesHumanas(parts?: VideoPart[]): VideoPart[] {
+  if (!Array.isArray(parts) || parts.some((p) => p?.type === 'compaction')) return []
+  return parts.filter(
+    (p) =>
+      p &&
+      !p.synthetic &&
+      !p.ignored &&
+      p.metadata?.compaction_continue !== true &&
+      // El recordatorio de video lo escribe la app: por su marca o, si el motor la perdió, por su cabecera.
+      p.metadata?.lazunox !== VIDEO_REMINDER_KEY &&
+      !(p.type === 'text' && typeof p.text === 'string' && p.text.startsWith(VIDEO_REMINDER_HEAD)) &&
+      ((p.type === 'text' && typeof p.text === 'string' && !!p.text.trim()) ||
+        (p.type === 'file' && typeof p.url === 'string' && !!p.url.trim()))
+  )
+}
+
 /** Identidad del pedido comprobada contra el motor, nunca elegida por la IA. Un fallo impide reemplazar salidas. */
 export async function videoRequest(
   connection: { baseUrl: string; authorization: string },
@@ -7,44 +53,111 @@ export async function videoRequest(
 ): Promise<string | null> {
   if (!/^ses_[A-Za-z0-9]+$/.test(session)) return null
   try {
-    const res = await fetchImpl(`${connection.baseUrl}/session/${session}/message?directory=${encodeURIComponent(directory)}&limit=100`, {
-      headers: { authorization: connection.authorization },
-      redirect: 'error',
-      signal: AbortSignal.timeout(3000)
-    })
-    if (!res.ok) {
-      await res.body?.cancel()
-      return null
-    }
-    const reader = res.body?.getReader()
-    if (!reader) return null
-    const chunks: Uint8Array[] = []
-    let size = 0
-    for (;;) {
-      const next = await reader.read()
-      if (next.done) break
-      size += next.value.byteLength
-      if (size > 2 * 1024 * 1024) {
-        await reader.cancel()
+    // Las respuestas de cuadros incluyen imágenes base64. Un turno de Overdrive supera
+    // fácilmente 2 MiB aunque el pedido humano sea corto: leer por páginas, no truncarlo.
+    const messages: Array<{
+      info?: { id?: string; role?: string; sessionID?: string; time?: { created?: number } }
+      parts?: VideoPart[]
+    }> = []
+    const signal = AbortSignal.timeout(15000)
+    let before: string | undefined,
+      limit = 100,
+      total = 0
+    const cursors = new Set<string>()
+    for (let page = 0; page < 128; page++) {
+      const url = new URL(`${connection.baseUrl}/session/${session}/message`)
+      url.search = `directory=${encodeURIComponent(directory)}`
+      url.searchParams.set('limit', String(limit))
+      if (before) url.searchParams.set('before', before)
+      const res = await fetchImpl(url.href, {
+        headers: { authorization: connection.authorization },
+        redirect: 'error',
+        signal
+      })
+      if (!res.ok) {
+        await res.body?.cancel()
         return null
       }
-      chunks.push(next.value)
+      const reader = res.body?.getReader()
+      if (!reader) return null
+      const chunks: Uint8Array[] = []
+      let size = 0,
+        oversized = false
+      for (;;) {
+        const next = await reader.read()
+        if (next.done) break
+        size += next.value.byteLength
+        total += next.value.byteLength
+        // Una captura en base64 puede ocupar por sí sola más que una página normal.
+        // En una página indivisible rige el límite global, incluidos los reintentos.
+        if ((limit > 1 && size > 2 * 1024 * 1024) || total > 32 * 1024 * 1024) {
+          await reader.cancel()
+          oversized = true
+          break
+        }
+        chunks.push(next.value)
+      }
+      if (total > 32 * 1024 * 1024) return null
+      if (oversized) {
+        limit = limit <= 12 ? 1 : Math.floor(limit / 2)
+        continue
+      }
+      const items: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+      if (!Array.isArray(items) || items.length > limit) return null
+      messages.push(...items)
+      const next = res.headers.get('x-next-cursor')
+      if (!next) break
+      if (next.length > 1024 || cursors.has(next) || messages.length >= 1000 || page === 127) return null
+      cursors.add(next)
+      before = next
     }
-    const messages: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'))
-    if (!Array.isArray(messages)) return null
     const users = messages
-      .map((m) => m?.info)
-      .filter(
-        (m) =>
-          m?.role === 'user' &&
-          m.sessionID === session &&
-          typeof m.id === 'string' &&
-          /^msg_[A-Za-z0-9]+$/.test(m.id) &&
-          typeof m.time?.created === 'number' &&
-          Number.isFinite(m.time.created)
-      )
-      .sort((a, b) => b.time.created - a.time.created || b.id.localeCompare(a.id))
-    return users[0]?.id ?? null
+      .flatMap((m) => {
+        const info = m?.info
+        if (
+          info?.role !== 'user' ||
+          info.sessionID !== session ||
+          typeof info.id !== 'string' ||
+          !/^msg_[A-Za-z0-9]+$/.test(info.id) ||
+          typeof info.time?.created !== 'number' ||
+          !Number.isFinite(info.time.created)
+        )
+          return []
+        const parts = partesHumanas(m.parts)
+        // Los motores antiguos podían devolver solo la cabecera. Sirve de identidad, nunca de contenido.
+        if (m.parts !== undefined && !parts.length) return []
+        return [{ id: info.id, created: info.time.created, parts }]
+      })
+      .sort((a, b) => a.created - b.created || a.id.localeCompare(b.id))
+    const request = users.at(-1)?.id
+    if (request) {
+      const parts = users.flatMap((m) => m.parts)
+      const instructions = parts
+        .filter((p) => p.type === 'text')
+        .map((p) => p.text)
+        .join('\n')
+        .slice(0, 1024 * 1024)
+      const text = parts
+        .flatMap((p) => {
+          if (p.type === 'text' && typeof p.text === 'string') return [p.text]
+          if (p?.type === 'file' && typeof p.url === 'string') {
+            const data = /^data:(?:text\/[a-z.+-]+|application\/(?:json|csv));base64,([A-Za-z0-9+/]*={0,2})$/.exec(p.url)
+            if (data) return [Buffer.from(data[1], 'base64').toString('utf8')]
+          }
+          return []
+        })
+        .join('\n')
+        .slice(0, 1024 * 1024)
+      if (evidence.size >= 256) evidence.delete(evidence.keys().next().value!)
+      const latest = users
+        .at(-1)!
+        .parts.filter((p) => p.type === 'text')
+        .map((p) => p.text)
+        .join('\n')
+        .slice(0, 8192)
+      evidence.set(session, { request, text, instructions, latest })
+    } else evidence.delete(session)
+    return request ?? null
   } catch {
     return null
   }
@@ -92,7 +205,7 @@ export async function videoAttachment(
     const matches: Buffer[] = []
     for (const msg of messages) {
       if (msg?.info?.role !== 'user' || msg.info.sessionID !== session || !Array.isArray(msg.parts)) continue
-      for (const part of msg.parts) {
+      for (const part of partesHumanas(msg.parts)) {
         if (part?.type !== 'file' || (part.id !== origin && part.filename !== origin) || typeof part.url !== 'string') continue
         const match = /^data:(image\/(?:png|jpeg|webp|gif)|audio\/(?:mpeg|mp3|mp4|m4a|wav|x-wav|aac));base64,([A-Za-z0-9+/]*={0,2})$/.exec(
           part.url

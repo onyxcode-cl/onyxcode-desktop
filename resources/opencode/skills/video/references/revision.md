@@ -113,4 +113,4 @@ En la respuesta, en palabras simples para una persona normal (sin P0, sin jerga)
 - lo más débil del video y qué cambiarías con más tiempo, solo si es real;
 - los avisos que dejaste a propósito y por qué.
 
-En Code y Overdrive guarda además esa nota como `REVISION.md` en la carpeta de la composición: si la persona pide un cambio después, léela antes de tocar nada. En Chat la nota queda en la conversación.
+En Code y Overdrive, si la composición es `.lazunox/trabajo/nombre/index.html`, guarda la nota en `.lazunox/trabajo/nombre-REVISION.md`, fuera de la carpeta de la composición. Si la persona pide un cambio, lee primero esa nota. En Chat la nota queda en la conversación.

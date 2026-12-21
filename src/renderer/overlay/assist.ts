@@ -1,6 +1,6 @@
 /**
- * Página de la ventana "assist": el globo de Teach mode (`#teach`) y la píldora de "Grabar una
- * skill" (`#record`). Qué se muestra lo decide el hash de la URL: son dos `BrowserWindow`
+ * Página de la ventana "assist": el globo de Teach mode (`#teach`), la píldora de "Grabar una
+ * skill" (`#record`) y la marca temporal (`#point`). El hash elige entre ventanas
  * independientes que cargan la misma página (ver `main/computer/assist-window.ts`).
  */
 import '../src/lib/page-lang'
@@ -10,11 +10,22 @@ import { tasks } from './shared'
 import './assist.css'
 
 const root = document.getElementById('root') as HTMLDivElement
-const mode: 'teach' | 'record' = location.hash === '#record' ? 'record' : 'teach'
+const mode = location.hash === '#point' ? 'point' : location.hash === '#record' ? 'record' : 'teach'
 document.title = t('ovl.assist.title')
 document.body.classList.add(mode)
 
-if (mode === 'teach') initTeach(root)
+if (mode === 'point') {
+  const ring = document.createElement('div')
+  ring.className = 'point-ring'
+  root.append(ring)
+  tasks?.on('computer:assist', (payload) => {
+    const msg = payload as AssistMessage
+    if (msg.type !== 'point') return
+    ring.style.left = msg.x + 'px'
+    ring.style.top = msg.y + 'px'
+    document.body.classList.add('on')
+  })
+} else if (mode === 'teach') initTeach(root)
 else initRecord(root)
 
 // ───────────────────────────── Teach mode ─────────────────────────────

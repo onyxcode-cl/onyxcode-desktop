@@ -15,21 +15,22 @@ import { STAGING_DIR, bundleFilesFromPin, verifyFile } from './wsl-bundle-lib.mj
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
 /**
- * @param {{ pin: any, from: string, to: string, log?: (m: string) => void }} o
+ * @param {{ pin: any, from: string, to: string, rootfsPath?: string, log?: (m: string) => void }} o
  * @returns {Promise<{ staged: string[], skipped: string[] }>} lanza Error (sin copiar nada del archivo malo) si no coincide.
  */
-export async function stageBundle({ pin, from, to, log = () => undefined }) {
+export async function stageBundle({ pin, from, to, rootfsPath, log = () => undefined }) {
   const spec = bundleFilesFromPin(pin)
+  const source = (f) => (f.kind === 'rootfs' && rootfsPath ? rootfsPath : join(from, f.name))
   // 1. TODO el origen se verifica antes de escribir nada.
   for (const f of spec.files) {
-    const why = await verifyFile(join(from, f.name), f)
-    if (why) throw new Error(`origen ${join(from, f.name)}: ${why} (no se copia nada)`)
+    const why = await verifyFile(source(f), f)
+    if (why) throw new Error(`origen ${source(f)}: ${why} (no se copia nada)`)
   }
   await mkdir(to, { recursive: true })
   const staged = []
   const skipped = []
   for (const f of spec.files) {
-    const src = join(from, f.name)
+    const src = source(f)
     const dest = join(to, f.name)
     if ((await verifyFile(dest, f)) === null) {
       skipped.push(f.name)

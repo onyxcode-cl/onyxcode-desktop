@@ -522,6 +522,49 @@ describe.skipIf(!posixOnly)('zoom de la ventana concedida (Windows)', () => {
 })
 
 describe.skipIf(!posixOnly)('aviso de ventana tapada en app_screenshot', () => {
+  it('macOS: consulta la cobertura mientras espera accesibilidad, sin colocar el aviso delante de los elementos', async () => {
+    const { mcp, done } = await bootMac({
+      windowsOf: [{ out: [FRAME] }, { out: [FRAME] }, { out: [rect(-1300, 100, 200, 300), FRAME] }],
+      responses: {
+        'find-elements': { sleepMs: 900, then: { out: [EL] } },
+        'running-apps': { out: [BRAVE_APP, NOTES_APP] },
+        'app-at': { out: BRAVE_APP }
+      },
+      env: { FAKE_CU_TIMING: '1' }
+    })
+    try {
+      const { text } = await shot(mcp)
+      expect(text).toMatch(/Reproducir[\s\S]+Brave Browser/)
+      const at = (cmd: string): number => Number(mcp.log().find((entry) => entry.cmd === cmd)?.at)
+      expect(at('running-apps') - at('find-elements')).toBeLessThan(900)
+      expect(anyInput(mcp)).toBe(false)
+    } finally {
+      await done()
+    }
+  })
+
+  it('macOS: al revocar durante la lectura no se devuelve la captura ni se conserva para clics o zoom', async () => {
+    let revoked = (): boolean => false
+    const { mcp, done } = await bootMac({ tier: () => (revoked() ? null : 'full'), elements: [EL] })
+    try {
+      revoked = () => mcp.calls().some((c) => c.cmd === 'find-elements')
+      const r = await mcp.call('app_screenshot', { app: 'Notes', lazunox_session: SES }, HDRS)
+      expect(textOf(r)).toMatch(/^\[rechazo: no-grant\]/)
+      expect(textOf(r)).not.toContain('Reproducir')
+      expect(hasImage(r)).toBe(false)
+      expect(readdirSync(mcp.shotDir)).toEqual([])
+      revoked = () => false
+      const zoom = await mcp.call('zoom', { x: 0, y: 0, width: 100, height: 100, lazunox_session: SES }, HDRS)
+      expect(zoom.isError).toBe(true)
+      expect(hasImage(zoom)).toBe(false)
+      const click = await mcp.call('left_click', { x: 50, y: 50, lazunox_session: SES }, HDRS)
+      expect(click.isError).toBe(true)
+      expect(anyInput(mcp)).toBe(false)
+    } finally {
+      await done()
+    }
+  })
+
   it('macOS: running-apps + windows-of + app-at ⇒ nombre y porcentaje de quien tapa, sin rectángulos', async () => {
     const { mcp, done } = await bootMac({
       windowsOf: [
@@ -922,11 +965,12 @@ describe.skipIf(!posixOnly)('elementos numerados atados a una captura (Windows)'
   const WFRAME = rect(-1900, 100, 800, 600)
   const WEL = { role: 'Button', title: 'Guardar', enabled: true, x: 0, y: 0, width: 80, height: 40, screenPoint: { x: -1500, y: 400 } }
 
-  it('lista con la firma de la miniatura --probe; el clic por element comprueba con una sonda --max-long 256', async () => {
+  async function launchNotepad(tier: 'full' | 'view') {
+    const button = { ref: 'w0.2', frame: rect(-1540, 380, 80, 40) }
     const side = await startSideChannel({
       planApproved: false,
       bridgeCheck: () => ISOLATED_OK,
-      tier: (b) => (b === NOTEPAD ? 'full' : null)
+      tier: (b) => (b === NOTEPAD ? tier : null)
     })
     const mcp = await startMcp({
       bundle,
@@ -950,6 +994,8 @@ describe.skipIf(!posixOnly)('elementos numerados atados a una captura (Windows)'
           'list-apps': { out: [{ name: 'Bloc de notas', appKey: NOTEPAD, pid: 2 }] },
           'windows-of': { out: [{ title: 'Sin título', ...WFRAME }] },
           'find-elements': { out: [WEL] },
+          'ax-find': { out: { matches: [button] } },
+          'ax-frame': { out: { frame: button.frame } },
           'window-shot': {
             writeImage: true,
             probeB64: b64(PNG_A),
@@ -971,6 +1017,34 @@ describe.skipIf(!posixOnly)('elementos numerados atados a una captura (Windows)'
       },
       env: { COMPUTER_BACKEND: 'win32', CU_HELPER_ARGV0: 'node', COMPUTER_AUTO_SCREENSHOT: '0', COMPUTER_INSTANT: '1' }
     })
+    return { mcp, side }
+  }
+
+  it('señala el centro del botón en píxeles físicos de la pantalla secundaria con Solo ver', async () => {
+    const { mcp, side } = await launchNotepad('view')
+    try {
+      const args = { app: 'notepad', lazunox_session: SES }
+      for (const tool of ['app_screenshot', 'app_find']) {
+        const r = await mcp.call(tool, args, HDRS)
+        expect(r.isError, textOf(r)).not.toBe(true)
+      }
+      const r = await mcp.call('teach_step', { ...args, point_only: true, text: 'Guardar', ref: 'w0.2' }, HDRS)
+      expect(r.isError, textOf(r)).not.toBe(true)
+      expect(side.requests.find((req) => req.path === '/teach-step')?.body).toMatchObject({
+        pointOnly: true,
+        bundleId: NOTEPAD,
+        x: -1500,
+        y: 400
+      })
+      expect(anyInput(mcp)).toBe(false)
+    } finally {
+      await mcp.stop()
+      await side.close()
+    }
+  })
+
+  it('lista con la firma de la miniatura --probe; el clic por element comprueba con una sonda --max-long 256', async () => {
+    const { mcp, side } = await launchNotepad('full')
     try {
       const r0 = await mcp.call('app_screenshot', { app: 'notepad', lazunox_session: SES }, HDRS)
       expect(r0.isError, textOf(r0)).not.toBe(true)
@@ -988,6 +1062,94 @@ describe.skipIf(!posixOnly)('elementos numerados atados a una captura (Windows)'
     } finally {
       await mcp.stop()
       await side.close()
+    }
+  })
+})
+
+describe.skipIf(!posixOnly)('señalar un control sin pulsarlo', () => {
+  const frame = rect(-1320, 240, 40, 20)
+  const ref = { app: 'Notes', ref: 'w0.1' }
+  const point = (mcp: McpProc, args: Record<string, unknown>) =>
+    mcp.call('teach_step', { point_only: true, text: 'Aquí', lazunox_session: SES, ...args }, HDRS)
+  const marks = (side: SideChannel) => side.requests.filter((r) => r.path === '/teach-step').map((r) => r.body)
+  const marker = { text: 'point', pointOnly: true, session: SES, bundleId: NOTES_APP.bundleId, x: -1300, y: 250 }
+
+  it('con Solo ver admite la ref leída tras la captura y descarta coordenadas, otras ventanas y sesiones', async () => {
+    const { mcp, side, done } = await bootMac({
+      tier: () => 'view',
+      responses: {
+        'ax-find': {
+          out: {
+            matches: [
+              { ref: 'w0.1', frame },
+              { ref: 'w1.1', frame }
+            ]
+          }
+        },
+        'ax-frame': { out: { frame } }
+      }
+    })
+    try {
+      expect((await point(mcp, ref)).isError).toBe(true)
+      await shot(mcp)
+      expect((await point(mcp, ref)).isError).toBe(true)
+      await mcp.call('app_find', { app: 'Notes', title: 'Reproducir', lazunox_session: SES }, HDRS)
+      for (const args of [
+        { ...ref, x: 90, y: 40 },
+        { ...ref, lazunox_session: SES2 },
+        { ...ref, ref: 'w1.1' },
+        { ...ref, capture: 1, element: 1 }
+      ]) {
+        expect((await point(mcp, args)).isError).toBe(true)
+      }
+      expect(marks(side)).toEqual([])
+      const marked = await point(mcp, ref)
+      expect(marked.isError, textOf(marked)).not.toBe(true)
+      expect(textOf(marked)).toContain('círculo temporal')
+      expect(marks(side)).toEqual([marker])
+      await shot(mcp)
+      expect((await point(mcp, ref)).isError).toBe(true)
+      expect(marks(side)).toHaveLength(1)
+      expect(anyInput(mcp)).toBe(false)
+      expect(mcp.calls().some((c) => ['ax-press', 'ax-action', 'key', 'type'].includes(c.cmd))).toBe(false)
+    } finally {
+      await done()
+    }
+  })
+
+  it('por número acepta únicamente la lista vigente y nunca mueve el ratón', async () => {
+    const { mcp, side, done } = await bootMac({ elements: [EL] })
+    try {
+      const { id } = await shot(mcp)
+      expect((await point(mcp, { element: 1, capture: id + 1 })).isError).toBe(true)
+      const result = await point(mcp, { element: 1, capture: id })
+      expect(result.isError, textOf(result)).not.toBe(true)
+      expect(marks(side)).toEqual([marker])
+      expect(anyInput(mcp)).toBe(false)
+    } finally {
+      await done()
+    }
+  })
+
+  it.each<[string, Setup, string]>([
+    ['cubierta', { appAt: BRAVE_APP }, 'covered'],
+    ['modificada', { shots: [shotOk(), shotOk(PNG_B)] }, 'stale']
+  ])('la ventana %s no recibe marca', async (_name, setup, reason) => {
+    const { mcp, side, done } = await bootMac({
+      ...setup,
+      tier: () => 'view',
+      responses: { 'ax-tree': { out: { nodes: [{ ref: 'w0.1', frame }] } }, 'ax-frame': { out: { frame } } }
+    })
+    try {
+      await shot(mcp)
+      await mcp.call('app_tree', { app: 'Notes', lazunox_session: SES }, HDRS)
+      const r = await point(mcp, ref)
+      expect(r.isError).toBe(true)
+      expect(textOf(r)).toContain(reason)
+      expect(marks(side)).toEqual([])
+      expect(anyInput(mcp)).toBe(false)
+    } finally {
+      await done()
     }
   })
 })

@@ -48,7 +48,7 @@ beforeEach(() => {
 })
 
 describe('Chat: esfuerzo por conversación', () => {
-  it('envía el identificador dentro de model y omite la propiedad en estándar', async () => {
+  it('envía el esfuerzo al nivel del pedido y omite la propiedad en estándar', async () => {
     const a = await setup()
     a.setChatVariant('medium')
     await a.sendChatMessage('hola')
@@ -59,6 +59,17 @@ describe('Chat: esfuerzo por conversación', () => {
     expect(model).toEqual(MODEL)
     expect(model).not.toHaveProperty('variant')
     expect(a.session.promptAsync.mock.calls[1][0]).not.toHaveProperty('variant')
+  })
+
+  it('al reintentar otra conversación descarta un esfuerzo incompatible sin alterar la activa', async () => {
+    const a = await setup()
+    a.setChatVariant('xhigh')
+    a.useChat.getState().setActive('c2')
+    a.setChatVariant('low')
+    await a.retryChat('c1')
+    expect(a.session.promptAsync.mock.calls[0][0]).not.toHaveProperty('variant')
+    expect(a.currentChatVariant()).toBe('low')
+    expect(a.useChat.getState().lastVariant).toBe('low')
   })
 
   it('reintentar y reenviar usan el nivel de la conversación', async () => {

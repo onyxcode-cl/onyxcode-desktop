@@ -6,7 +6,9 @@ import { describe, expect, it, vi } from 'vitest'
 import type { XlsxSpec } from '@shared/chat-doc-spec'
 
 vi.mock('../extras/artifact-window', () => ({ renderHtmlToPdf: vi.fn() }))
-vi.mock('../office/craft/service', () => ({ craftService: () => ({ status: () => ({ state: 'missing', bins: {} }) }) }))
+vi.mock('../office/craft/service', () => ({
+  craftService: () => ({ status: () => ({ state: 'missing', bins: {} }), installNow: async () => ({ ok: false }) })
+}))
 vi.mock('../office/craft/craft-problems', () => ({ recordCraftProblem: () => undefined }))
 
 import { renderBytes } from './engine'
@@ -32,10 +34,12 @@ describe('sin GridCraft: el valor de una fórmula no se da por calculado', () =>
     const r = await reviewDocument('xlsx', bytes)
     const note = r.items.find((i) => i.note)
     expect(note?.text).toContain('NO se recalculó')
+    expect(note?.text).not.toContain('escribió el modelo')
     expect(r.items.some((i) => /tienen su valor calculado/.test(i.text))).toBe(false)
     expect(r.ok).toBe(true) // aviso, no ✘: no empuja a recrear el archivo
     const summary = await reviewSummary('xlsx', bytes)
     expect(summary).toContain('ℹ')
+    expect(summary).toContain('RESULTADO: OK (solo estructura)')
     // el mismo libro con la marca de GridCraft sí cuenta como calculado
     const zip = await JSZip.loadAsync(bytes)
     zip.file('docProps/app.xml', '<Properties><Application>GridCraft</Application></Properties>')

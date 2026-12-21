@@ -13,6 +13,7 @@
  *  - Dos respondedores (pantalla y Telegram): gana el primero; el otro canal se actualiza.
  */
 import { t } from '@shared/i18n'
+import type { ModelRef } from '@shared/types'
 import {
   TELEGRAM_DEFAULT_STATE,
   TELEGRAM_LIMITS,
@@ -71,8 +72,8 @@ export interface TelegramServiceDeps {
   sessionDirs?: () => { directory: string; kind: 'chat' | 'code' }[]
   /** ¿La carpeta de Code está abierta con confianza vigente? Sin esto no se retoma por su cuenta una sesión de Code (R2). */
   isCodeDirLive?: (directory: string) => boolean
-  /** Modelo que usa la pantalla para ese modo (si la sesión no tiene uno propio). */
-  modelFor?: (kind: 'chat' | 'code') => { providerID: string; modelID: string } | undefined
+  /** Una elección «solo gratis» del modo prevalece sobre un modelo anterior de la sesión. */
+  modelFor?: (kind: 'chat' | 'code') => ModelRef | undefined
   /** Carpetas desde las que se pueden mandar archivos de esa sesión (nunca otras). */
   fileRoots?: (s: { directory: string; kind: 'chat' | 'code' }) => string[]
   /** Generador del código (pruebas). */
@@ -1115,8 +1116,11 @@ export class TelegramService {
     // Si la persona escribe en el computador a la vez, no se mezclan: mientras trabaja, no se le suma otro mensaje.
     if (info.busy) return void (await this.reply(owner, plain('telegram.msg.busy')))
     const msgs = await this.d.engine.messages(a.directory, a.id)
-    const lastUser = msgs ? [...msgs].reverse().find((m) => m.role === 'user') : undefined
-    const model = lastUser?.model ?? this.d.modelFor?.(a.kind)
+    // Sin historial no se puede saber si el último mensaje exigía una tarifa gratuita.
+    if (!msgs) return void (await this.reply(owner, plain('telegram.msg.sendFailed')))
+    const lastUser = [...msgs].reverse().find((m) => m.role === 'user')
+    const selected = this.d.modelFor?.(a.kind)
+    const model = selected?.freeOnly ? selected : (lastUser?.model ?? selected)
     this.d.store.save({ lastWriteId: messageId })
     this.audit({ kind: 'message-sent', sess: a.id, mode: a.kind, bytes: Buffer.byteLength(text, 'utf8'), chat: owner })
     try {

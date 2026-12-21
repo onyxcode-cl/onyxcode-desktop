@@ -1,0 +1,83 @@
+{
+  "descripcion": "Pedidos variados para medir si la app hace cualquier video que pida la gente. Escritos como los escribe una persona sin conocimientos técnicos (breves, informales, con faltas). formato: vertical | cuadrado | horizontal | null (no indicado). segundos: número o null (no indicado: se acepta lo que elija el modelo si es coherente). Todos sin voz ni música.",
+  "pedidos": [
+    {
+      "id": "receta",
+      "texto": "haz un video vertical de 20 segundos con los pasos para hacer panqueques, texto cortito, sin musica ni voz",
+      "formato": "vertical",
+      "segundos": 20
+    },
+    {
+      "id": "oferta-barrio",
+      "texto": "necesito un video cuadrado de 10 seg para la verduleria Don Tito: esta semana 2 kilos de tomate a $1.990. sin voz ni musica",
+      "formato": "cuadrado",
+      "segundos": 10
+    },
+    {
+      "id": "cifras-pyme",
+      "texto": "Crea un video horizontal de 30 segundos que explique que en mi pyme vendimos 120 unidades en enero, 180 en febrero y 260 en marzo, o sea crecimos 117% en el trimestre. Sin voz ni música",
+      "formato": "horizontal",
+      "segundos": 30
+    },
+    {
+      "id": "cumpleanos",
+      "texto": "hazme un videito de cumpleaños para mi sobrina Antonia que cumple 7, vertical, de 8 segundos, sin musica",
+      "formato": "vertical",
+      "segundos": 8
+    },
+    {
+      "id": "ciclo-agua",
+      "texto": "video horizontal de 20 s explicando el ciclo del agua para niños, sin voz ni musica",
+      "formato": "horizontal",
+      "segundos": 20
+    },
+    {
+      "id": "horario-peluqueria",
+      "texto": "quiero un video vertical para historia de instagram con el horario de mi peluqueria: lunes a viernes 10 a 19, sabado 10 a 14, domingo cerrado. que dure 12 segundos, sin musica",
+      "formato": "vertical",
+      "segundos": 12
+    },
+    {
+      "id": "frase-tipografica",
+      "texto": "anima la frase 'lo simple tambien es bonito' con letras en movimiento, video cuadrado de 6 segundos, sin sonido",
+      "formato": "cuadrado",
+      "segundos": 6
+    },
+    {
+      "id": "comparacion",
+      "texto": "haz un video comparando ir en bus o en bicicleta al trabajo, pros y contras, horizontal 15 segundos sin voz ni musica",
+      "formato": "horizontal",
+      "segundos": 15
+    },
+    {
+      "id": "sin-formato",
+      "texto": "haz un video sobre por que es importante tomar agua, sin voz ni música",
+      "formato": null,
+      "segundos": null
+    },
+    {
+      "id": "lavado-manos",
+      "texto": "necesito un video para los niños del colegio de como lavarse bien las manos, paso a paso, vertical, sin voz ni musica",
+      "formato": "vertical",
+      "segundos": null
+    },
+    {
+      "id": "invitacion-junta",
+      "texto": "hazme una invitacion en video para la junta de vecinos: sabado 14 a las 18:00 en la sede social, traer propuestas. cuadrado de 10 segundos y sin musica",
+      "formato": "cuadrado",
+      "segundos": 10
+    },
+    {
+      "id": "encuesta-curso",
+      "texto": "quiero mostrar los resultados de la encuesta del curso en un video horizontal de 15 segundos: 18 prefieren futbol, 9 basquetbol y 5 natacion. sin sonido",
+      "formato": "horizontal",
+      "segundos": 15
+    },
+    {
+      "id": "gato-perdido",
+      "texto": "se perdio mi gato michi, es gris con manchas blancas, se perdio en el barrio yungay. haz un video vertical de 12 seg para compartir, que diga que llamen al 9 1234 5678. sin musica",
+      "formato": "vertical",
+      "segundos": 12
+    }
+  ]
+}

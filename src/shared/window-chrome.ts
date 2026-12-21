@@ -76,9 +76,16 @@ export interface TitlebarAreaRect {
  * Reserva derecha (px) para que nada quede bajo los controles de ventana. Solo en win32; con la API de overlay se calcula
  * de su rectángulo (0 en pantalla completa, donde el overlay se oculta) y, sin ella, vale el ancho de reserva por defecto.
  */
-export function controlsInsetRight(platform: string, area: TitlebarAreaRect | null, viewportWidth: number, visible = true): number {
+export function controlsInsetRight(
+  platform: string,
+  area: TitlebarAreaRect | null,
+  viewportWidth: number,
+  visible = true,
+  fallback = WIN_CONTROLS_FALLBACK_WIDTH
+): number {
   if (!hasWindowControlsOverlay(platform)) return 0
-  if (!area) return WIN_CONTROLS_FALLBACK_WIDTH
   if (!visible) return 0
-  return Math.max(0, Math.round(viewportWidth - (area.x + area.width)))
+  // Al crear la ventana o desplazarla a otra pantalla puede llegar un rectángulo vacío antes de geometrychange.
+  if (!area || !Number.isFinite(area.x + area.width) || area.width <= 0 || area.x < 0) return fallback
+  return Math.max(0, Math.ceil(viewportWidth - (area.x + area.width)))
 }

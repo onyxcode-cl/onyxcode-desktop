@@ -9,7 +9,7 @@ const h = vi.hoisted(() => ({
   patch: {} as Record<string, unknown>
 }))
 vi.mock('../../../lib/notify', () => ({ sendNotification: vi.fn(), setAttentionCount: vi.fn() }))
-vi.mock('./bridge', async (orig) => ({ ...(await orig<typeof import('./bridge')>()), cw: h.cw }))
+vi.mock('../bridge', async (orig) => ({ ...(await orig<typeof import('../bridge')>()), cw: h.cw }))
 vi.mock('./unified', async (orig) => ({ ...(await orig<typeof import('./unified')>()), useUnifiedApps: () => h.unified }))
 vi.mock('./store', async (orig) => {
   const mod = await orig<typeof import('./store')>()

@@ -1,3 +1,5 @@
+import { classifyAppLocation } from '@shared/mac-permissions'
+
 /**
  * Guía de un clic para dar un permiso de macOS que NO se concede solo (Grabación de pantalla, Acceso total al disco): en
  * macOS 27 la app no aparece sola en esas listas. Abre el panel, muestra «Lazunox.app» en Finder para arrastrarla y deja su
@@ -18,6 +20,7 @@ export function appBundlePath(execPath: string): string | null {
 
 export interface AppGuideDeps {
   execPath: string
+  platform?: NodeJS.Platform
   openPane: (url: string) => Promise<void>
   reveal: (path: string) => void
   copy: (text: string) => void
@@ -26,6 +29,8 @@ export interface AppGuideDeps {
 export async function guideAppAccess(pane: GuidePane, d: AppGuideDeps): Promise<{ path: string | null }> {
   const path = appBundlePath(d.execPath)
   if (path) {
+    // La guía debe esperar a que se abra la copia instalada antes de dirigir a Ajustes.
+    if (classifyAppLocation(d.execPath, d.platform)) return { path: null }
     d.copy(path)
     d.reveal(path)
   }

@@ -26,12 +26,12 @@ import { useStickToBottom } from '../../../lib/conversation/use-stick-to-bottom'
 import { ErrorNotice } from '../../../components/conversation/ErrorNotice'
 import { Reasoning } from '../../../components/conversation/Reasoning'
 import { friendlyError } from '@shared/ai-errors'
-import { engineNote } from '@shared/engine-notes'
+import { degradedSummaryNoteOf, engineNote } from '@shared/engine-notes'
 import type { ConvError } from '../../../lib/session-reducer'
 import { PermissionCard, QuestionCard } from './PermissionCard'
 import { CodeElicitationCard } from './CodeElicitationCard'
 import { ElicitationNoticeRow } from './ElicitationCard'
-import { StepGroup, ToolRow, relPath } from './ToolCard'
+import { RecoveredErrorsContext, StepGroup, ToolRow, relPath } from './ToolCard'
 import { WorkFold } from './WorkFold'
 import type { ElicitationNotice } from '@shared/mcp-elicitation'
 import type { CodeMessage, PendingElicitation, PendingPermission, PendingQuestion } from './types'
@@ -39,11 +39,12 @@ import { ConfirmButton } from './ui'
 import { compactBlockOf, useCode } from './store'
 import { RatingButtons, ratingContextOf } from './RatingButtons'
 import { useProviders } from '../../../stores/providers'
-import { useExtrasPrefs } from '../../settings/impl/extras'
+import { useExtrasPrefs } from '../../settings/preferences'
 import { modelLabel } from '../../settings/impl/ModelSelect'
 import { GeneratedFiles } from './GeneratedFiles'
 import { CompactionCard } from '../../../components/conversation/CompactionCard'
 import { parseCompaction } from '@shared/compaction'
+import { useFaseCompactacion } from '../../../lib/compactacion'
 import { COMPACT_BLOCK_KEY, compactableTurns, compactionPartOf, splitCompactionTurn, summaryTextOf } from './compaction-logic'
 import { RewindCard } from './RewindCard'
 import { RewindDialogHost, RewindNoticeHost } from './RewindHost'
@@ -51,10 +52,13 @@ import { turnsWithChanges } from './rewind-logic'
 import type { TurnSummary } from '@shared/rewind'
 import { ElementReadonlyChip } from '../../browser/ElementChip'
 import { ShellBgWakeNote } from '../../../components/conversation/ShellBgWakeNote'
+import { VideoReminderNote } from '../../../components/conversation/VideoReminderNote'
 import { shellBgWakeOf } from '@shared/shell-bg-wake-marker'
+import { videoReminderOf } from '@shared/video-intent'
 import { elementTextsOf, isElementContextText, parseElementContext } from '../../browser/element-context'
 import { isRemoteSurface } from '../../../lib/platform'
 import { expandStepGroups, showReasoning, showStepGroup, useWorkView } from '../../../lib/reading-mode'
+import { recoveredToolErrorIds, withoutRecovered } from '../../../lib/conversation/recovered'
 import { attentionSteps, isOngoing, segmentWork, type Segment, type TimedFacts, type WorkRole } from '../../../lib/conversation/work'
 
 // ---------------------------------------------------------------------------
@@ -172,11 +176,13 @@ function UserImage({ src, alt }: { src: string; alt: string }): React.JSX.Elemen
 const UserMessage = memo(function UserMessage({
   entry,
   busy,
+  compacting,
   root,
   compactable
 }: {
   entry: CodeMessage
   busy: boolean
+  compacting: boolean
   root: string | null
   /** Se puede compactar «hasta aquí» desde este mensaje (después de la última compactación y no el primero). */
   compactable: boolean
@@ -250,7 +256,7 @@ const UserMessage = memo(function UserMessage({
     })
     if (ok) await compactUpTo(entry.info.sessionID, entry.info.id)
   }
-  if (editing) {
+  if (editing && !compacting) {
     return (
       <div className="flex w-full flex-col items-end gap-1.5">
         <textarea
@@ -322,7 +328,7 @@ const UserMessage = memo(function UserMessage({
           text={text}
           subtitle={t(agent === 'plan' ? 'code.agent.plan' : 'code.agent.build')}
           actions={[
-            ...(text
+            ...(text && !compacting
               ? [
                   {
                     label: t('code.msg.edit'),
@@ -396,7 +402,7 @@ const UserMessage = memo(function UserMessage({
             >
               <GitFork size={12} />
             </button>
-            {text && (
+            {text && !compacting && (
               <button
                 type="button"
                 title={t('code.msg.edit')}
@@ -466,6 +472,7 @@ interface TurnViewProps {
   user: CodeMessage | null
   assistant: CodeMessage[]
   isLastTurn: boolean
+  compacting: boolean
   /** Turno antiguo: `content-visibility: auto`. */
   old: boolean
   busy: boolean
@@ -493,6 +500,7 @@ const TurnView = memo(
     user,
     assistant,
     isLastTurn,
+    compacting,
     old,
     busy,
     root,
@@ -516,6 +524,8 @@ const TurnView = memo(
     const compaction = useMemo(() => (compactionPart ? splitCompactionTurn(assistant) : null), [compactionPart, assistant])
     const compactionMeta = useMemo(() => parseCompaction(compactionPart), [compactionPart])
     const summaryText = compaction ? summaryTextOf(compaction.summary) : ''
+    const summaryNote = compaction ? degradedSummaryNoteOf(compaction.summary) : null
+    const summaryComplete = compaction?.summary.some((m) => m.info.role === 'assistant' && m.info.time.completed && !m.info.error)
     const blocks = buildBlocks(compaction ? compaction.rest : assistant)
     const replyText = blocks
       .flatMap((b) => (b.kind === 'text' ? [b.part.text] : []))
@@ -523,6 +533,8 @@ const TurnView = memo(
       .trim()
     const showCopy = !!replyText && !(busy && isLastTurn)
     const mobile = isRemoteSurface()
+    // Pasos que fallaron y la IA corrigió con otra llamada a la misma herramienta: se pintan con tono bajo, sin franja roja de atención.
+    const recoveredIds = useMemo(() => recoveredToolErrorIds(assistant.flatMap((entry) => entry.parts as never[])), [assistant])
     const ratingCtx = useMemo(() => (compaction ? null : ratingContextOf(assistant)), [compaction, assistant])
     // Modo de lectura: solo escritorio (el celular conserva siempre el comportamiento de siempre).
     const readingStored = useWorkView('code')
@@ -600,7 +612,7 @@ const TurnView = memo(
       const timed = seg.items.flatMap<TimedFacts>((b) =>
         b.kind === 'steps' ? b.parts : b.kind === 'reasoning' || b.kind === 'text' ? [b.part] : []
       )
-      const attention = attentionSteps(tools, new Set(inlinePerms.keys()))
+      const attention = withoutRecovered(attentionSteps(tools, new Set(inlinePerms.keys())), recoveredIds)
       const stepRow = (p: ToolPart): React.JSX.Element => (
         <div key={p.id}>
           <ToolRow part={p} root={root} />
@@ -646,28 +658,40 @@ const TurnView = memo(
       )
     }
     const wakeInfo = user ? shellBgWakeOf(user.parts) : null
+    const reminder = user ? videoReminderOf(user.parts) : null
     return (
       <div data-message-id={user?.info.id} className={withCv('group/turn flex flex-col gap-3', old && perms.length === 0, true)}>
         {user &&
+          !(compactionPart && isLastTurn && compacting) &&
           (compactionPart ? (
-            <CompactionCard meta={compactionMeta} running={isLastTurn && busy && !summaryText}>
+            <CompactionCard meta={compactionMeta} running={isLastTurn && busy && !summaryComplete} note={summaryNote ?? undefined}>
               {summaryText ? <DeferredMarkdown text={summaryText} highlight /> : null}
             </CompactionCard>
           ) : wakeInfo ? (
             <ShellBgWakeNote info={wakeInfo} />
+          ) : reminder ? (
+            <VideoReminderNote text={reminder} />
           ) : (
-            <UserMessage entry={user} busy={busy} root={root} compactable={!!compactable} />
+            <UserMessage
+              entry={user}
+              busy={busy || compacting}
+              compacting={compacting}
+              root={root}
+              compactable={!!compactable && !compacting}
+            />
           ))}
         {blocks.length > 0 && (
-          <div
-            className={mobile ? 'flex flex-col gap-2.5' : 'flex flex-col gap-2'}
-            {...(longPress && replyText ? { ...longPress, 'data-long-press': '' } : {})}
-          >
-            {segments.map((seg, si) => {
-              if (seg.kind === 'plain') return seg.items.map((b) => renderBlock(b, blocks.indexOf(b)))
-              return renderWork(seg, si)
-            })}
-          </div>
+          <RecoveredErrorsContext.Provider value={recoveredIds}>
+            <div
+              className={mobile ? 'flex flex-col gap-2.5' : 'flex flex-col gap-2'}
+              {...(longPress && replyText ? { ...longPress, 'data-long-press': '' } : {})}
+            >
+              {segments.map((seg, si) => {
+                if (seg.kind === 'plain') return seg.items.map((b) => renderBlock(b, blocks.indexOf(b)))
+                return renderWork(seg, si)
+              })}
+            </div>
+          </RecoveredErrorsContext.Provider>
         )}
         {!mobile && <GeneratedFiles parts={assistant.flatMap((a) => a.parts)} root={root} done={!(busy && isLastTurn)} />}
         {!mobile && changes && user && sessionID && !(busy && isLastTurn) && (
@@ -699,6 +723,7 @@ const TurnView = memo(
   (a, b) =>
     a.user === b.user &&
     a.isLastTurn === b.isLastTurn &&
+    a.compacting === b.compacting &&
     a.old === b.old &&
     a.busy === b.busy &&
     a.root === b.root &&
@@ -747,6 +772,7 @@ export function MessageStream(props: Props): React.JSX.Element {
   const retryLast = useCode((s) => s.retryLast)
   const compactSession = useCode((s) => s.compactSession)
   const streamSessionID = entries[0]?.info.sessionID
+  const compacting = !!useFaseCompactacion(streamSessionID)
   const modelChanges = useCode((s) => (streamSessionID ? s.modelChanges[streamSessionID] : undefined))
   const turnList = useCode((s) => (streamSessionID ? s.turnsBySession[streamSessionID] : undefined))
   const loadTurns = useCode((s) => s.loadTurns)
@@ -813,7 +839,7 @@ export function MessageStream(props: Props): React.JSX.Element {
   const lastTurn = turns[turns.length - 1]
   const lastAssistant = lastTurn?.assistant[lastTurn.assistant.length - 1]
   const lastHasOutput = !!lastAssistant?.parts.some((p) => (p.type === 'text' && p.text) || p.type === 'tool' || p.type === 'reasoning')
-  const showThinking = busy && !lastHasOutput && permissions.length === 0 && elicitations.length === 0
+  const showThinking = busy && !compacting && !lastHasOutput && permissions.length === 0 && elicitations.length === 0
 
   return (
     <div className="relative min-h-0 flex-1 desk:before:pointer-events-none desk:before:absolute desk:before:inset-x-0 desk:before:bottom-0 desk:before:h-6 desk:before:bg-gradient-to-t desk:before:from-bg desk:before:to-transparent">
@@ -837,6 +863,7 @@ export function MessageStream(props: Props): React.JSX.Element {
                 user={turn.user}
                 assistant={turn.assistant}
                 isLastTurn={ti === turns.length - 1}
+                compacting={compacting}
                 old={isOldRow(ti, turns.length, 4)}
                 busy={busy}
                 root={root}

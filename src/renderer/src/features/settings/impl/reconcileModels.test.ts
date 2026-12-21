@@ -27,14 +27,20 @@ beforeEach(() => {
 })
 
 describe('reconcileAfterProviderChange', () => {
-  it('al conectar Go pasa a DEFAULT_MODEL, limpia el modo y permite deshacer', async () => {
-    const n = await reconcileAfterProviderChange(client([openai, go]), ['openai'])
-    expect(n?.text).toContain('OpenCode Go')
+  it('al conectar Go con un predeterminado gratuito pasa a DEFAULT_MODEL, limpia el modo y permite deshacer', async () => {
+    const freeGo = { ...go, models: { [DEFAULT_MODEL.modelID]: { cost: { input: 0, output: 0 } } } }
+    const n = await reconcileAfterProviderChange(client([openai, freeGo]), ['openai'])
+    expect(n?.text).toContain('Go')
     expect(settings.defaultModel).toEqual(DEFAULT_MODEL)
     expect(prefs.modelsByMode).toEqual({})
     await n!.undo()
     expect(settings.defaultModel).toEqual({ providerID: 'openai', modelID: 'gpt-5' })
     expect(prefs.modelsByMode.chat).toEqual({ providerID: 'openai', modelID: 'gpt-5' })
+  })
+  it('si Go no declara el precio no sustituye las elecciones ni escribe', async () => {
+    expect(await reconcileAfterProviderChange(client([openai, go]), ['openai'])).toBeNull()
+    expect(updateSettings).not.toHaveBeenCalled()
+    expect(updatePrefs).not.toHaveBeenCalled()
   })
   it('sin cambios no avisa ni escribe', async () => {
     expect(await reconcileAfterProviderChange(client([openai]), ['openai'])).toBeNull()

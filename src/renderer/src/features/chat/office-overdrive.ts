@@ -5,7 +5,7 @@ import type { ChatAttachment } from '../../lib/attachments'
 import type { MessageEntry } from '../../stores/sessions'
 import { getDraft, setDraft } from '../../stores/drafts'
 import { isRemoteSurface, platformCaps } from '../../lib/platform'
-import { cw, hasTasksBridge } from '../tasks/impl/bridge'
+import { cw, hasTasksBridge } from '../tasks/bridge'
 
 export type OfficeOriginal = Pick<ChatAttachment, 'originalDocx' | 'originalXlsx' | 'originalPptx'>
 

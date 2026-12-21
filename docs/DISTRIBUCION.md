@@ -186,9 +186,9 @@ a medias, el empaquetado falla nombrando las que faltan).
 - **Navegador propio (`chrome-devtools-mcp`, `browser-mcp.js`): ELIMINADO** en el refactor fase 3 (nota del 2026-09-29). Ya no hay nada que
   desempaquetar ni verificar en el `.app`; el navegador integrado vive dentro del proceso principal.
 
-## 9. Motor embebido (OpenCode dentro del instalador)
+## 9. Motor embebido (Lazunox Motor dentro del instalador)
 
-El instalador lleva el **OpenCode oficial** como motor, para que nadie tenga que instalar nada. En Windows se copia a
+El instalador lleva **Lazunox Motor**, el motor propio basado en OpenCode, para que nadie tenga que instalarlo aparte. En Windows se copia a
 `resources\opencode\opencode.exe`. En macOS viaja como ejecutable de una mini-app firmada, `Lazunox.app/Contents/Resources/opencode/
 Lazunox Motor.app` (id `<appId>.motor`, armada por `scripts/stage-motor-app.mjs`, que corre dentro de `npm run package`), y al arrancar
 Lazunox la **copia** a `~/Library/Application Support/Lazunox Motor/` (`src/main/opencode/motor-app.ts`). La copia es necesaria: medido en
@@ -198,9 +198,9 @@ sandbox de Tareas deniega leer `userData`). La copia se rehace cuando cambia la 
 arranque. Si la copia falta o no valida, se usa la maestra anidada y, como último recurso, un `opencode` suelto de un paquete viejo.
 Diseño y pruebas: `docs/DISENO-LAZUNOX-MOTOR.md`. En desarrollo (`npm run dev`) no se usa: allí manda el CLI del usuario u `OPENCODE_BIN`.
 
-**Origen y versión.** Es el binario del release oficial de GitHub (`opencode-darwin-arm64.zip`, sin modificar).
-Versión, URL, tamaño y **SHA-256** del ZIP están fijados en `resources/opencode-bin/pin.json` (hoy 1.18.33). Cambiar
-de versión es cambiar ese fichero, nada más.
+**Origen y versión.** Los binarios provienen de una versión publicada de Lazunox Motor. Versión, URL, tamaño y
+**SHA-256** de los archivos para cada plataforma están fijados en `resources/opencode-bin/pin.json`. El procedimiento
+para cambiar el pin y verificar la distribución se describe en la documentación de mantenimiento del motor.
 
 **Descarga.** `scripts/fetch-opencode.mjs` baja el ZIP, verifica tamaño y SHA-256 **antes** de descomprimir (si no
 coinciden, borra lo descargado y no extrae nada) y deja el binario en `resources/opencode-bin/bin/opencode`
@@ -233,19 +233,25 @@ actualizar la versión y la URL de la release en ese fichero. El fichero `LICENS
 (`verify:release` lo exige aparte).
 
 **Política de actualización.** Fijamos una versión probada y la subimos más o menos una vez al mes, con una versión
-nueva de Lazunox. Procedimiento, contrato de la API y qué hacer si algo cambia:
-[`ACTUALIZAR-OPENCODE.md`](./ACTUALIZAR-OPENCODE.md).
+nueva de Lazunox. Procedimiento y comprobaciones del motor propio: [`MANTENIMIENTO-MOTOR.md`](./MANTENIMIENTO-MOTOR.md). La comprobación histórica del OpenCode oficial se conserva en [`ACTUALIZAR-OPENCODE.md`](./ACTUALIZAR-OPENCODE.md).
 
-**Tamaño esperado.** Con OpenCode embebido y el Python de las skills de oficina (`resources/python-bin`, ~134 MB sin comprimir) el `.dmg` mide
-**unos 300 MB** (medido con `hdiutil`, UDZO: 302 MiB; el `.app` ocupa ~753 MB). Por encima de 400 MB algo va mal (p. ej. se
-empaquetó dos veces).
+**Medición histórica (1.18.33).** Con el motor embebido y el Python de las skills de oficina (`resources/python-bin`, ~134 MB sin comprimir) el `.dmg` mide
+**unos 300 MB** (medido con `hdiutil`, UDZO: 302 MiB; el `.app` ocupa ~753 MB). Esta cifra no es un límite para los paquetes actuales.
 
 **Cómo comprobarlo** tras `npm run package`: `npm run verify:bundled` (`scripts/verify-bundled.mjs`) hace todo lo
 siguiente de una vez, sin tocar tu `HOME`: `codesign --verify --deep --strict` del `.app`, `--version` == `pin.version`,
 el binario sirviendo `/global/health` dentro del perfil Seatbelt real de Tareas (`buildSandboxProfile`, con
 `HOME`/`XDG_*` temporales) más un control negativo (el perfil sigue negando leer `userData`), `.dmg` < 400 MB, las herramientas internas
 (`cu-helper`, `cu-keys`, Python con sus librerías y las skills de oficina/soporte remoto) y los
-avisos de licencias en `Contents/Resources`. A mano:
+avisos de licencias en `Contents/Resources`.
+
+El filtro de Python en `extraResources` excluye `__pycache__` y `.pyc`. Para invocar el Python
+incluido en modo aislado, usa `-I -B`. El modo `-I` ignora `PYTHONDONTWRITEBYTECODE`. Al probar
+una actualización local, abre Diagnóstico y vuelve a ejecutar `codesign --verify --deep --strict`
+sobre la app instalada. Si el sello ha cambiado, compara el contenido con el paquete firmado
+original antes de actualizar. Conserva intacto ese paquete de referencia.
+
+Comprobación manual
 
 ```bash
 ls -lh dist/lazunox-*-arm64.dmg                                  # ~170 MB
@@ -300,9 +306,11 @@ la clave privada** (gestor de contraseñas o disco cifrado aparte).
 ### 10.2 Cada versión
 
 1. Subir la versión en `package.json` (semver `X.Y.Z`).
-2. `npm run verify:release && npm run package`. La app ya no tiene cuentas ni inicio de sesión (retiradas en 0.4.x; `docs/SEGURIDAD.md` §3 quadragies bis): no hay servidor de cuentas que probar. `verify:release` falla mientras `RELEASES_REPO`, el alias, la
-   licencia o `UPDATE_PUBLIC_KEY` (vacía o que no decodifique a una clave Ed25519) sigan sin definir, o si
-   `resources/updater/swap.sh` no va en `extraResources`. `npm run verify:bundled` comprueba además que el `.app`
+2. `npm run verify:release && npm run package`. La comprobación exige conservar `cl.bentec.lazunox` en Mac y Windows
+   y que el autor del paquete coincida con el alias técnico de la app. Si el pin del motor lleva `localCandidate`, usa
+   la versión publicada y verificada del motor antes de distribuir. La comprobación también valida `RELEASES_REPO`,
+   la licencia, la clave pública Ed25519 y que `resources/updater/swap.sh` vaya en `extraResources`.
+   `npm run verify:bundled` comprueba además que el `.app`
    lleva `Contents/Resources/updater/swap.sh` y que el sello de la firma lo cubre.
 3. Generar y firmar la actualización. **Con el CI** (lo habitual, `docs/RELEASE.md`) se hace en dos pasos para que la clave privada no
    salga de tu Mac: el CI corre `node scripts/publish-update.mjs --manifest-only` (ZIP + `update.json` SIN firmar, sin ninguna clave) y tú
@@ -336,34 +344,22 @@ GitHub sirve `releases/download/...` con una redirección a `release-assets.gith
 `objects.githubusercontent.com`: el instalador las sigue a mano (máx. 3 saltos, solo https, hosts `github.com` y
 `*.githubusercontent.com`, sin credenciales).
 
-### 10.3 Permisos de macOS (TCC) y el certificado autofirmado
+### 10.3 Permisos de macOS y firma de desarrollo
 
-Con firma **ad-hoc**, macOS identifica la app por el hash de su código: tras **cada** actualización considera que es
-otra app y **vuelve a pedir** Accesibilidad, Grabación de pantalla, etc. Mitigación sin pagar Developer ID: un
-**certificado de firma de código autofirmado** que crea el usuario; macOS recuerda los permisos por «identificador +
-certificado» y se conservan entre versiones.
+Dos versiones pueden llamarse Lazunox y tener el mismo identificador de paquete, pero llevar firmas ad hoc con requisitos distintos. En ese caso los interruptores visibles en Ajustes pueden corresponder a una compilación anterior. Apple describe el [requisito de firma y la compatibilidad entre versiones](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements). La coincidencia de las firmas permite verificar continuidad de identidad. Los permisos efectivos siguen dependiendo de la decisión de macOS y de la persona.
 
-1. Acceso a Llaveros → menú _Acceso a Llaveros › Asistente de Certificados › Crear un certificado…_ → nombre
-   `Lazunox Local Signing`, _Tipo de identidad:_ **Raíz autofirmada**, _Tipo de certificado:_ **Firma de código**.
-   Comprueba que aparece como válido: `security find-identity -v -p codesign`.
-2. **Forma recomendada:** `npm run package` (ad-hoc) y después `scripts/sign-release-mac.sh`, que firma `dist/mac-arm64/Lazunox.app` con `codesign`
-   (helpers con su identificador), comprueba que la firma contenga el hash que fija `install.sh` y vuelve a armar el `.dmg`. Hace falta porque
-   electron-builder se salta la firma cuando el certificado autofirmado no es «de confianza» en el llavero. Para instalar en tu propio Mac
-   usa `scripts/sign-installed-mac.sh`. Alternativa de una sola orden, solo si el certificado es de confianza:
-   `LAZUNOX_SELF_SIGNED=1 CSC_NAME="Lazunox Local Signing" npm run package`. `electron-builder.js` firma con
-   ese certificado, **sin hardened runtime** y **sin notarizar** (ignora las variables `APPLE_*`); sin esa variable el
-   comportamiento es exactamente el de siempre. `build/after-sign-self-signed.js` vuelve a firmar
-   `cu-helper` y `lazunox-disclaim` con el **mismo certificado** manteniendo `HELPER_ID` y `DISCLAIM_ID` (electron-builder
-   los re-firma con un identificador derivado del nombre del archivo, p. ej. `cu-helper-5555…`; con ad-hoc da igual,
-   con certificado los permisos se pierden) y resella el `.app`.
-3. **La primera migración ad-hoc → autofirmado pedirá los permisos una vez más** (la identidad cambia). Desde ahí,
-   las actualizaciones firmadas con el mismo certificado los conservan. Si se pierde el certificado hay que crear otro y
-   se vuelven a pedir.
-4. Sigue sin haber notarización: Gatekeeper en otro Mac rechazará el primer `.dmg` («no se puede abrir porque no se
-   puede verificar al desarrollador»: en macOS 15 o superior se pulsa «Hecho» y luego Ajustes del Sistema › Privacidad y seguridad › «Abrir de todos modos»; el clic derecho › Abrir ya no sirve). Las actualizaciones hechas por la propia app no pasan por
-   Gatekeeper (se les quita la cuarentena tras verificarlas).
+#### Compilaciones de uso personal en un Mac
 
-(Esto lo hace el usuario; las pruebas del repositorio no crean certificados ni firman con uno.)
+1. Solo si quieres crear la identidad de desarrollo en ese Mac, ejecuta una vez `node scripts/sign-local-build.mjs --init`. Genera una identidad autofirmada llamada `Lazunox Development Local`, para firma de código. La clave se importa por la entrada estándar al llavero predeterminado como no exportable. La herramienta se niega a sustituir una identidad existente. Se conserva la configuración de confianza de macOS. El llavero puede pedir a la persona que autorice a `codesign` a usar la clave.
+2. En Apple Silicon ejecuta `npm run package:mac:local` para crear `dist-local/mac-arm64/Lazunox.app`. Cada compilación compara automáticamente la nueva firma con `/Applications/Lazunox.app` si existe. Para indicar otra referencia usa `-- --baseline <ruta>`. El verificador exige la misma identidad en ambos sentidos para la app y sus auxiliares, además de una huella estable de Keybox. Un error de lectura o una identidad distinta detienen el proceso.
+3. Si vas a pasar desde una instalación **ad hoc** a tu firma local por primera vez, usa `npm run package:mac:local -- --migrate-adhoc`. Esta opción solo acepta una instalación ad hoc válida. Si no hay una instalación previa basta el comando normal. Si preparaste un paquete por separado puedes firmarlo con `node scripts/sign-local-build.mjs dist/mac-arm64/Lazunox.app` con las mismas opciones. El script trabaja sobre una copia del paquete de salida. Crea el DMG después de firmar y verificar. Las decisiones existentes pueden requerir la [reparación manual desde la app](INSTALAR.md#los-permisos-no-se-activan-mac) al cambiar de identidad.
+4. Al probar la app desde Aplicaciones, revisa el estado de Accesibilidad (Control de dispositivos y acceso a los datos en algunas versiones de macOS) y Grabación de pantalla. Cada pulsación comprueba primero el permiso pendiente. Al volver desde Ajustes, el estado se actualiza sin lanzar otra solicitud. Si macOS indica que hay que volver a abrir, sigue esa indicación. Nunca se restablecen estas autorizaciones automáticamente.
+
+Para comparar dos paquetes ya firmados sin modificarlos, ejecuta `node scripts/verify-signed.mjs --expect self --app <nuevo.app> --baseline <anterior.app>`. Usa `--expect adhoc` o `--expect devid` según el tipo de firma que quieras comprobar.
+
+#### Distribución
+
+La identidad de desarrollo pertenece a un único Mac. No debe sustituir el certificado público fijado para las versiones distribuidas. No se exporta una clave en el repositorio, en el instalador o en el DMG. Para una versión pública con el certificado histórico se necesita su identidad original y `scripts/sign-release-mac.sh`. Crear otra clave con el mismo nombre no reproduce esa identidad. El flujo con Developer ID y notarización se detalla al inicio de este documento. La firma de desarrollo no proporciona notarización.
 
 ### 10.4 Release de un solo comando: `scripts/release.sh`
 
@@ -371,7 +367,11 @@ Los ~15 pasos de sacar una versión (Mac + Windows + GitHub + página) están en
 reemplaza a los scripts de arriba: los llama en el orden que se aprendió a golpes (`docs/VPS.md` para la página; incidente 0.5.24 para
 las puertas `npm ls`, `verify:bundled` y `smoke-boot`). Cada fase se detiene al primer fallo, habla en español, y es idempotente: cada
 paso exitoso deja `dist/release-state/X.Y.Z/<paso>.ok` con el commit en que se hizo y se salta mientras el commit no cambie
-(`--force` lo repite). `--dry-run` solo imprime lo que haría.
+(`--force` lo repite).
+
+`prepare`, `draft` y `publish` vuelven a ejecutar `verify:release` al comenzar, aunque ya haya pasos marcados para ese
+commit. Así se detienen ante un cambio de identidad o un pin de pruebas `localCandidate` antes de contactar con GitHub.
+Con `--dry-run`, solo `prepare` realiza comprobaciones reales y puede consultar la red. Las demás fases imprimen el plan.
 
 | Fase            | Qué hace                                                                                                                                                                                                                                                                                                                       |
 | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -477,7 +477,7 @@ disco lleno.
 
 ## 12. Windows: instalador NSIS (v1, sin firma)
 
-- **Construir:** en un PC Windows con Node 22, `npm ci` y `npm run package:win` (descarga el OpenCode fijado para `win32-x64` con `scripts/fetch-opencode.mjs --if-missing`, compila y llama a `node node_modules/electron-builder/cli.js --win nsis --x64`; no se usa el binario `electron-builder` a secas porque en `cmd` se ejecutaría `electron-builder.js` con Windows Script Host). Salida: `dist\Lazunox-Setup-<versión>-x64.exe` (≈ 152 MB) y `dist\win-unpacked`. No se puede construir el instalador de Windows desde la Mac sin Wine; el de macOS (`npm run package`) no cambia (cada plataforma lleva sus `extraResources`).
+- **Construir:** en un PC Windows con Node 22, `npm ci` y `npm run package:win` (descarga Lazunox Motor fijado para `win32-x64` con `scripts/fetch-opencode.mjs --if-missing`, compila y llama a `node node_modules/electron-builder/cli.js --win nsis --x64`; no se usa el binario `electron-builder` a secas porque en `cmd` se ejecutaría `electron-builder.js` con Windows Script Host). Salida: `dist\Lazunox-Setup-<versión>-x64.exe` (≈ 152 MB) y `dist\win-unpacked`. No se puede construir el instalador de Windows desde la Mac sin Wine; el de macOS (`npm run package`) no cambia (cada plataforma lleva sus `extraResources`).
 - **Qué lleva:** instalador asistido, **por usuario** (sin administrador; `perMachine: false`), con carpeta elegible; `resources\opencode\opencode.exe` (1.18.33), node-pty desempaquetado (`conpty.node`, `conpty.dll`, `OpenConsole.exe`), icono `build/icon.ico` (16–256 px, generado con `node build/make-ico.mjs` desde `build/icon.png`) y los mismos fuses que en macOS. No lleva el actualizador, el helper de Control del PC ni el lanzador de macOS.
 - **Sin firma:** no hay certificado de firma de código de Windows. Consecuencias que no se pueden comprobar sin él: **SmartScreen** mostrará «Windows protegió su PC» al ejecutar el instalador descargado (el usuario pulsa «Más información › Ejecutar de todas formas») y Defender puede tardar en confiar en el ejecutable. Para firmarlo hace falta un certificado y `win.certificateSubjectName`/`CSC_LINK`; electron-builder firma entonces el `.exe` y el desinstalador.
 - **Qué esperar de SmartScreen (2026):** desde marzo de 2024 un certificado **EV ya no da reputación inmediata**: EV y OV la ganan igual, con descargas limpias a lo largo del tiempo, así que **el primer instalador firmado seguirá mostrando el aviso**. Desde junio de 2023 la clave de cualquier certificado de firma de código debe vivir en un HSM o un token (USB o nube): ya no sirve un `.p12` suelto en CI.

@@ -52,6 +52,28 @@ export function percentil(lista, p) {
   return v[Math.min(v.length - 1, Math.ceil((p / 100) * v.length) - 1)]
 }
 
+/** La cuota afecta al servicio que recibió la persona, pero se excluye al evaluar la calidad del modelo. */
+export function agregados(porTarea) {
+  const intentos = Object.values(porTarea)
+    .filter((t) => !t.omitida)
+    .flatMap((t) => t.corridas)
+  const validas = intentos.filter((c) => !c.cuota)
+  const exitos = validas.filter((c) => c.ok)
+  return {
+    intentos: intentos.length,
+    bloqueos_cuota: intentos.length - validas.length,
+    tasa_resolucion: intentos.length ? exitos.length / intentos.length : null,
+    corridas: validas.length,
+    exitos: exitos.length,
+    tasa_exito: validas.length ? exitos.length / validas.length : null,
+    tokens_por_exito_med: exitos.length ? mediana(exitos.map((c) => c.tokens.enviados + c.tokens.salida)) : null,
+    minutos_p90: percentil(
+      validas.map((c) => c.tiempo_ms / 60_000),
+      90
+    )
+  }
+}
+
 /** Resultado de un verificador. */
 export const ok = (detalle = 'ok') => ({ ok: true, detalle })
 export const falla = (detalle) => ({ ok: false, detalle })

@@ -5,7 +5,6 @@ vi.mock('electron', () => ({
   dialog: {},
   Notification: class {}
 }))
-vi.mock('./surface', () => ({ tabByWebContents: () => null }))
 vi.mock('./approvals', () => ({ requestApproval: vi.fn() }))
 vi.mock('../migrations/migrate-folder-scratch', () => ({ migrateFolderScratch: () => {} }))
 

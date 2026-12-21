@@ -17,32 +17,35 @@ export const wizard = {
   'wizard.fullControl.win': 'Control total del PC',
   'wizard.fullControlShort': 'Control total',
   'wizard.connectTasksNotice':
-    'Cualquiera de estos servicios sirve en todos los modos. Solo {tasks} con «Una carpeta» exige OpenCode Go o los modelos gratuitos; para usar otro servicio ahí, elige {fullControl}.',
+    'Cualquiera de estos servicios sirve en todos los modos. Solo {tasks} con «Una carpeta» exige Go o los modelos gratuitos; para usar otro servicio ahí, elige {fullControl}.',
   'wizard.connectTasksNotice.win': 'Cualquiera de estos servicios sirve en todos los modos.',
-  'wizard.connectTermsNotice': 'Cada persona es responsable de cumplir los términos de su servicio de IA y los de OpenCode.',
+  'wizard.connectTermsNotice': 'Debes respetar los términos de los servicios de IA que conectes, incluidos Zen y Go si los utilizas.',
 
   'wizard.opencode.bundledLead': '{app} incluye su propio motor (Lazunox Motor): no tienes que instalar nada.',
   'wizard.opencode.included': 'Incluido: Lazunox Motor{version}',
   'wizard.opencode.starting': 'Iniciando Lazunox Motor…',
   'wizard.opencode.running': 'Lazunox Motor está en marcha.',
-  'wizard.opencode.ownCliHint': '¿Prefieres tu propio OpenCode ya instalado? Puedes usarlo en su lugar.',
+  'wizard.opencode.externalStarting': 'Iniciando el motor externo…',
+  'wizard.opencode.externalRunning': 'El motor externo está en marcha.',
+  'wizard.opencode.externalInstall': 'Cómo instalar una herramienta externa compatible',
+  'wizard.opencode.ownCliHint': 'Si ya tienes un programa externo compatible, puedes elegirlo aquí.',
   'wizard.opencode.useMyCli': 'Usar un programa que ya tengo…',
   'wizard.opencode.retry': 'Reintentar',
-  'wizard.opencode.leadFound': '{app} usa Lazunox Motor para hacer funcionar la IA. Ya lo encontramos en este Mac.',
-  'wizard.opencode.leadFound.win': '{app} usa Lazunox Motor para hacer funcionar la IA. Ya lo encontramos en este PC.',
+  'wizard.opencode.leadFound': '{app} detectó un motor externo en este Mac.',
+  'wizard.opencode.leadFound.win': '{app} detectó un motor externo en este PC.',
   'wizard.opencode.leadMissing':
-    '{app} necesita un programa que hace funcionar la IA (Lazunox Motor) y no lo encontró en este Mac. Normalmente viene incluido: vuelve a instalar {app}. O instálalo tú:',
+    'Para recuperar Lazunox Motor en este Mac, vuelve a instalar {app}. También puedes elegir un programa externo compatible.',
   'wizard.opencode.leadMissing.win':
-    '{app} necesita un programa que hace funcionar la IA (Lazunox Motor) y no lo encontró en este PC. Normalmente viene incluido: vuelve a instalar {app}. O instálalo tú:',
+    'Para recuperar Lazunox Motor en este PC, vuelve a instalar {app}. También puedes elegir un programa externo compatible.',
   'wizard.opencode.searching': 'Buscando Lazunox Motor…',
-  'wizard.opencode.foundTitle': 'Lazunox Motor encontrado{version}',
+  'wizard.opencode.foundTitle': 'Motor externo encontrado{version}',
   'wizard.opencode.versionSuffix': ' (versión {version})',
   'wizard.opencode.versionMismatch': 'Esta versión de {app} se probó con Lazunox Motor {sdk}. Con otra versión puede haber diferencias.',
   'wizard.opencode.notFound': 'No se encontró Lazunox Motor.',
   'wizard.opencode.installHint':
-    'Instálalo abriendo la app Terminal y pegando este comando (cópialo con el botón; {app} nunca lo ejecuta por ti):',
+    'Este comando instala la herramienta externa que figura abajo. {app} solo copia el comando. Revísalo antes de pegarlo en Terminal.',
   'wizard.opencode.installHint.win':
-    'Instálalo abriendo PowerShell y pegando este comando (cópialo con el botón; {app} nunca lo ejecuta por ti). Necesita Node.js:',
+    'Este comando instala la herramienta externa que figura abajo y requiere Node.js. {app} solo copia el comando. Revísalo antes de pegarlo en PowerShell.',
   'wizard.opencode.copied': 'Comando copiado',
   'wizard.opencode.copyInstall': 'Copiar comando de instalación',
   'wizard.opencode.openDocs': 'Abrir instrucciones',
@@ -53,15 +56,15 @@ export const wizard = {
   'wizard.auth.free': 'Gratis',
   'wizard.auth.freeChosen': 'Modelo gratuito elegido',
   'wizard.auth.freeDescription':
-    'Sin cuenta, sin clave y sin tarjeta. Es más lento y menos preciso que un servicio de pago, y puede cambiar con el tiempo. Podrás cambiarlo cuando quieras en Ajustes › Modelos.',
+    'Sin cuenta, sin clave y sin tarjeta. El servicio de IA puede cambiar la disponibilidad y los límites de uso. Puedes elegir otro modelo en Ajustes › Modelos.',
   'wizard.auth.freeUse': 'Usar el modelo gratuito',
   'wizard.auth.freeUnavailable': 'Ahora mismo no hay modelos gratuitos disponibles. Prueba otro servicio o inténtalo más tarde.',
   'wizard.auth.paid': 'Con suscripción',
-  'wizard.auth.goConnected': 'OpenCode Go conectado',
+  'wizard.auth.goConnected': 'Go conectado',
   'wizard.auth.goDescription':
     'Suscripción de pago con modelos abiertos para programar. Úsala solo si ya la tienes: copia tu clave de acceso y pégala aquí. Se guarda solo para {app}, en un lugar protegido de tu equipo.',
   'wizard.auth.getKey': 'Obtener mi clave de acceso',
-  'wizard.auth.learnGo': 'Conocer OpenCode Go',
+  'wizard.auth.learnGo': 'Conocer Go',
   'wizard.auth.otherTitle': 'Otro servicio de IA',
   'wizard.auth.otherDescription': 'Usa la clave de acceso de otro servicio de IA, o inicia sesión con tu cuenta.',
   'wizard.auth.waitingServer': 'Esperando a que la IA termine de iniciar… Si tarda mucho, cierra y vuelve a abrir {app}.',
@@ -96,9 +99,9 @@ export const wizard = {
   'wizard.welcome.title': 'Bienvenido a {app}',
   'wizard.welcome.tagline': 'Un asistente de IA que conversa contigo y hace tareas en tu propio computador.',
   'wizard.welcome.madeBy': 'Hecho por {maker}',
-  'wizard.perms.restart.title': 'Falta un reinicio para Grabación de pantalla',
+  'wizard.perms.restart.title': '¿Ya activaste Grabación de pantalla?',
   'wizard.perms.restart.body':
-    'Accesibilidad ya está activada. Activa también Grabación de pantalla en Ajustes del Sistema (se abrió ese panel) y reinicia {app}: macOS solo aplica Grabación de pantalla cuando la app se abre de nuevo.',
+    'Si macOS te pidió volver a abrir {app}, guarda tu trabajo y reinicia la app. Si aún está desactivado, usa «Dar permisos».',
   'wizard.perms.restart.button': 'Reiniciar {app}',
   'wizard.perms.location.translocated':
     '{app} está corriendo desde un lugar temporal de macOS (App Translocation), así que los permisos no se guardan bien. Mueve {app} a la carpeta Aplicaciones, ciérrala y ábrela desde ahí.',
@@ -106,11 +109,27 @@ export const wizard = {
     '{app} está corriendo desde el instalador (.dmg). Arrastra {app} a la carpeta Aplicaciones, expulsa el instalador, ciérrala y ábrela desde Aplicaciones.',
   'wizard.perms.help.toggle': 'Los permisos no se activan',
   'wizard.perms.help.intro':
-    'Prueba en este orden: 1) Activa {app} en Ajustes del Sistema › Privacidad y seguridad › Accesibilidad y Grabación de pantalla. 2) Reinicia {app}: macOS aplica Grabación de pantalla solo al abrir la app de nuevo. 3) Comprueba que {app} está en Aplicaciones, no en el .dmg ni en Descargas.',
+    'Abre {app} desde Aplicaciones. Si el interruptor ya está activo, vuelve a abrir la app. Tras una actualización, macOS puede conservar el permiso de una firma anterior.',
   'wizard.perms.help.repair':
-    'Si sigue igual, puede haber un permiso viejo de una versión anterior. Cierra {app} por completo (Cmd+Q), pega estos comandos en la app Terminal, ábrela de nuevo y vuelve a conceder los permisos. {app} no los ejecuta por ti.',
-  'wizard.perms.help.copy': 'Copiar comandos',
-  'wizard.perms.help.copied': 'Copiados',
+    'Si sigue igual, revisa qué permisos de {app} se pueden restablecer. Verás una confirmación antes de cambiar nada.',
+  'wizard.perms.help.review': 'Reparar permisos…',
+  'wizard.perms.confirm.title': '¿Restablecer los permisos pendientes de {app}?',
+  'wizard.perms.confirm.both': 'Accesibilidad y Grabación de pantalla',
+  'wizard.perms.confirm.accessibility': 'Accesibilidad',
+  'wizard.perms.confirm.screen': 'Grabación de pantalla',
+  'wizard.perms.confirm.detail':
+    'Se borrará la decisión de macOS sobre {permissions} solo para {app}. Tendrás que autorizar el acceso de nuevo. Los demás permisos y las otras aplicaciones se conservan.',
+  'wizard.perms.confirm.reset': 'Restablecer',
+  'wizard.perms.result.working': 'Comprobando los permisos pendientes…',
+  'wizard.perms.result.reset':
+    'Se restablecieron los permisos pendientes. Pulsa «Dar permisos» y confirma el acceso en macOS. Si falta otro permiso, vuelve a pulsar el botón.',
+  'wizard.perms.result.partial':
+    'Solo se restableció Accesibilidad. Usa «Dar permisos» y revisa después Grabación de pantalla en Privacidad y seguridad.',
+  'wizard.perms.result.unavailable': 'No se pudo confirmar qué permisos restablecer. Abre {app} desde Aplicaciones y vuelve a revisar.',
+  'wizard.perms.result.failed':
+    'macOS no pudo restablecer el permiso. En Privacidad y seguridad, quita {app} de la lista del permiso pendiente y vuelve a añadirla desde Aplicaciones.',
+  'wizard.perms.result.ready': 'El acceso ya está activo.',
+  'wizard.perms.result.busy': 'Hay otra solicitud en curso. Termínala antes de volver a intentarlo.',
   'wizard.perms.help.restart': 'Reiniciar {app}',
   'preflight.laterHint': 'Lo que dejes para más tarde lo instalas o activas desde Ajustes › Diagnóstico › «Instalar o activar piezas».',
   'settings.diag.components.open': 'Instalar o activar piezas',
@@ -121,7 +140,7 @@ export const wizard = {
   'preflight.acceptAll.size':
     'Se descargarán unos {size} en total, de GitHub y nodejs.org; se comprueba que sean auténticos y no pide contraseña de administrador.',
   'preflight.acceptAll.size.win':
-    'Se descargarán unos {size} en total, de GitHub; se comprueba que sean auténticos y no pide contraseña de administrador.',
+    'Se descargarán unos {size} en total, de GitHub y nodejs.org; se comprueba que sean auténticos. Lazunox pide permiso de administrador solo para instalar o actualizar WSL.',
   'preflight.firstRun.subtitle':
     '{app} prepara automáticamente las herramientas que faltan. Aquí puedes ver su avance y continuar mientras terminan.',
   'preflight.acceptAll.progress': 'Listas {done} de {total}',
@@ -170,7 +189,7 @@ export const wizard = {
   'preflight.perms.grant': 'Dar permisos',
   'preflight.perms.showApp': 'Mostrar {app}',
   'preflight.perms.guide':
-    'Arrastra {app} a la lista (se muestra en Finder) o pulsa «+» y pega la ruta con Cmd+Mayús+G (ya está copiada). Enciende el interruptor y pulsa «Reiniciar {app}».',
+    'Si {app} no aparece en la lista, pulsa «Mostrar {app}» y arrastra la app desde Finder. Revisa la selección al volver.',
   'preflight.state.ready': 'Listo',
   'preflight.state.missing': 'Falta',
   'preflight.state.downloading': 'Instalando…',
@@ -211,15 +230,23 @@ export const wizard = {
   'preflight.hint.sandbox.other':
     'Necesita activar funciones de Windows (WSL o virtualización). Los pasos están en Overdrive; puedes continuar y hacerlo después.',
   'preflight.hint.helper.not-found': 'No se encontró el ayudante de control de {app}. Reinstala la app para poder controlar el equipo.',
-  'preflight.hint.perms.both': 'Faltan los permisos de Accesibilidad y de Grabación de pantalla, que el control del equipo necesita.',
-  'preflight.hint.perms.accessibility': 'Falta el permiso de Accesibilidad, que el control del equipo necesita.',
+  'preflight.hint.perms.both':
+    'Revisa primero Control de dispositivos y acceso a los datos (Accesibilidad) y después Grabación de pantalla. Cada clic revisa solo un permiso.',
+  'preflight.hint.perms.accessibility': 'Revisa Control de dispositivos y acceso a los datos (Accesibilidad) en Privacidad y seguridad.',
   'preflight.hint.perms.both-adhoc':
-    'Faltan los permisos de Accesibilidad y de Grabación de pantalla. Si ya los tenías activados, macOS los pierde cada vez que {app} se actualiza: apágalos y vuelve a encenderlos en Ajustes del Sistema, y pulsa «Revisar de nuevo».',
+    'Esta copia de {app} tiene una firma local que cambia al compilar. Aunque los interruptores aparezcan activos, macOS puede reconocer la versión anterior. Revisa primero Control de dispositivos y acceso a los datos (Accesibilidad) y luego Grabación de pantalla.',
   'preflight.hint.perms.accessibility-adhoc':
-    'Falta el permiso de Accesibilidad. Si ya lo tenías activado, macOS lo pierde cada vez que {app} se actualiza: apágalo y vuelve a encenderlo en Ajustes del Sistema, y pulsa «Revisar de nuevo».',
-  'preflight.hint.perms.restart':
-    'Accesibilidad está activada, pero Grabación de pantalla aún no: actívala y reinicia {app} (macOS la aplica al abrir la app de nuevo).',
-  'preflight.hint.perms.unknown': 'No se pudo comprobar los permisos. Pulsa «Revisar de nuevo».',
+    'Esta copia de {app} tiene una firma local que cambia al compilar. Revisa Control de dispositivos y acceso a los datos (Accesibilidad) para esta versión.',
+  'preflight.hint.perms.screen': 'Accesibilidad lista. Revisa Grabación de pantalla para {app}.',
+  'preflight.hint.perms.screen-adhoc':
+    'Accesibilidad lista. La firma local de {app} cambia al compilar. Revisa Grabación de pantalla para esta versión.',
+  'preflight.hint.perms.both-helper':
+    'La app y el ayudante de control detectan permisos distintos. Concede solo el que falte. Si ambos ya están activos, cierra y vuelve a abrir {app} desde Aplicaciones.',
+  'preflight.hint.perms.accessibility-helper':
+    'La app reconoce Accesibilidad, pero el ayudante aún no puede controlar el equipo. Revisa el acceso de esta copia.',
+  'preflight.hint.perms.screen-helper':
+    'La app reconoce Grabación de pantalla, pero el ayudante aún no tiene acceso a la pantalla. Revisa el acceso de esta copia.',
+  'preflight.hint.perms.unknown': 'No se pudieron comprobar los permisos. Pulsa «Revisar de nuevo».',
   'preflight.hint.location.translocated':
     '{app} corre desde un lugar temporal de macOS, así que los permisos no se guardan bien. Muévela a Aplicaciones y ábrela desde ahí.',
   'preflight.hint.location.volume':
@@ -256,5 +283,17 @@ export const wizard = {
   'wizard.welcome.greetingNote.connect': 'Ahora vamos a conectar tu IA. Puedes empezar gratis.',
   'wizard.welcome.greetingNote.perms':
     'Son unos pasos cortos: instalar lo necesario, activar los permisos (solo en Mac) y conectar tu IA. Puedes empezar gratis.',
-  'wizard.auth.moreWays': 'Otras formas de conectar'
+  'wizard.auth.moreWays': 'Otras formas de conectar',
+  'preflight.wsl.notice': 'Lazunox va a instalar WSL para Overdrive. Windows te pedirá permiso',
+  'preflight.wsl.uac':
+    'No se concedió permiso para instalar WSL. Pulsa «Reintentar» y acepta el aviso de Windows; si pide una clave de administrador, necesitas a quien la tenga. Puedes seguir usando Lazunox; Overdrive queda pendiente. Como último recurso, instala WSL desde la Tienda de Microsoft o ejecuta «wsl --install --no-distribution» en una terminal de administrador.',
+  'preflight.wsl.error':
+    'Windows no pudo instalar o actualizar WSL. Pulsa «Reintentar». Puedes seguir usando Lazunox; Overdrive queda pendiente. Como último recurso, instala WSL desde la Tienda de Microsoft o ejecuta «wsl --install --no-distribution» (o «wsl --update») en una terminal de administrador.',
+  'preflight.wsl.hash': 'La descarga de WSL no coincide con el archivo oficial esperado y se descartó sin ejecutarla. Pulsa «Reintentar».',
+  'preflight.wsl.blocked':
+    'La preparación de WSL no está permitida en este equipo. Revisa el aviso del entorno aislado o consulta a tu administrador.',
+  'preflight.wsl.restart':
+    'WSL necesita reiniciar Windows para terminar. Guarda tu trabajo antes de reiniciar. Al abrir Lazunox después del reinicio, el entorno aislado se prepara solo.',
+  'preflight.wsl.restartNow': 'Reiniciar ahora',
+  'preflight.wsl.later': 'Más tarde'
 } as const

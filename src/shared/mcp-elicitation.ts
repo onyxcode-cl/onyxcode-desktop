@@ -354,6 +354,32 @@ export async function listElicitations(
   return { available: true, list }
 }
 
+/**
+ * Reparte formularios en «siguen pendientes en el motor» y «ya cerrados». «Detener» aborta la llamada y el motor cierra sus formularios
+ * (`rejected`) antes de que la interfaz pida cancelarlos: contestar uno ya cerrado da 404, que el navegador registra como error de red
+ * aunque la tarjeta ya se haya ido. Por eso se pregunta primero qué sigue pendiente (`GET`, sin 404) y solo esos se cancelan. Si no se
+ * puede saber (ruta ausente, red caída) todos quedan como pendientes: se cancelan como antes y un 404 sigue siendo inocuo.
+ */
+export async function splitStillPending<T extends { id: string }>(
+  conn: ElicitationConn,
+  items: readonly T[],
+  directoryOf: (item: T) => string | undefined,
+  fetchImpl: FetchLike = fetch
+): Promise<{ pending: T[]; closed: T[] }> {
+  const dirs = new Set(items.map(directoryOf))
+  const live = new Set<string>()
+  for (const dir of dirs) {
+    try {
+      const res = await listElicitations(conn, dir, fetchImpl)
+      if (!res.available) return { pending: [...items], closed: [] }
+      for (const e of res.list) live.add(e.id)
+    } catch {
+      return { pending: [...items], closed: [] }
+    }
+  }
+  return { pending: items.filter((i) => live.has(i.id)), closed: items.filter((i) => !live.has(i.id)) }
+}
+
 export interface ElicitationFieldIssue {
   campo: string
   motivo: string

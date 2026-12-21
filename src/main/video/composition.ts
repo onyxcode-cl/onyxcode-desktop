@@ -1,4 +1,5 @@
 /** Copia acotada de contenido no confiable. Nunca se ejecuta ni se carga configuración del proyecto. */
+import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, mkdir, open, opendir, realpath, writeFile } from 'node:fs/promises'
 import { dirname, join, relative } from 'node:path'
@@ -12,7 +13,13 @@ const noFollow = process.platform === 'darwin' ? 0x20000000 : (constants.O_NOFOL
 const allowed = /\.(html|js|mjs|css|json|png|jpe?g|webp|gif|svg|woff2?|ttf|otf|mp3|wav|aac|ogg|m4a|mp4|webm)$/i
 const invalid = (): Error => new Error('La composición debe estar dentro de su carpeta, sin enlaces y con archivos normales.')
 
-export async function copyComposition(root: string, input: unknown, dest: string, signal: AbortSignal): Promise<string> {
+export async function copyComposition(
+  root: string,
+  input: unknown,
+  dest: string,
+  signal: AbortSignal
+): Promise<{ entry: string; digest: string }> {
+  const files: string[] = []
   const parts = relativeInputPath(input)
   if (parts.at(-1) !== 'index.html') throw new Error('La composición debe ser un index.html relativo a su carpeta.')
   const anchor = await realpath(root)
@@ -74,6 +81,8 @@ export async function copyComposition(root: string, input: unknown, dest: string
         )
           throw invalid()
         total += count
+        // Usa los mismos bytes que llegan al worker. El orden de opendir no es estable.
+        files.push(JSON.stringify([relative(base, file), createHash('sha256').update(bytes.subarray(0, count)).digest('hex')]))
         await writeFile(out, bytes.subarray(0, count), { flag: 'wx', mode: 0o400 })
       } finally {
         await fh.close()
@@ -85,5 +94,5 @@ export async function copyComposition(root: string, input: unknown, dest: string
   await walk(base, 0)
   const entry = join(dest, 'index.html')
   if (!(await lstat(entry)).isFile()) throw invalid()
-  return entry
+  return { entry, digest: createHash('sha256').update(JSON.stringify(files.sort())).digest('hex') }
 }

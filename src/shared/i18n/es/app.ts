@@ -6,7 +6,7 @@ export const app = {
   'app.sidebar.hide': 'Ocultar barra lateral{hint}',
   'app.sidebar.aria': 'Barra lateral',
   'a11y.sidePanel': 'Panel lateral',
-  'app.sidebar.emptyHint.chat': 'Escribe un mensaje abajo para empezar una.',
+  'app.sidebar.emptyHint.chat': 'Tu primera conversación aparecerá aquí.',
   'app.sidebar.emptyHint.code': 'Abre una carpeta con + para empezar a programar.',
   'app.sidebar.emptyHint.tasks': 'Describe una tarea en el cuadro de abajo.',
   'app.sidebar.search': 'Buscar o ir a…',

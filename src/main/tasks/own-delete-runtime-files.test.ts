@@ -21,7 +21,7 @@ it('crea los tres verbos con Python aislado y rutas con espacios entrecomilladas
   const bin = prepareOwnDeleteBin(dir, "/python's folder/python3", source)
   for (const verb of ['rm', 'rmdir', 'unlink']) {
     expect(readFileSync(join(bin, verb), 'utf8')).toContain(`--lazunox-verb ${verb} "$@"`)
-    expect(readFileSync(join(bin, verb), 'utf8')).toContain("exec '/python'\\''s folder/python3' -I '")
+    expect(readFileSync(join(bin, verb), 'utf8')).toContain("exec '/python'\\''s folder/python3' -I -B '")
   }
   expect(existsSync(join(bin, 'lzx_rm.py'))).toBe(true)
 })

@@ -8,6 +8,23 @@ export interface ModelChanged {
   motivo: string
 }
 
+export const sameModel = (a: ModelRef | null | undefined, b: ModelRef | null | undefined): boolean =>
+  !!a && !!b && a.providerID === b.providerID && a.modelID === b.modelID
+
+/** El motor guarda el esfuerzo en model.variant. Conserva la lectura de mensajes con variant al nivel superior. */
+export function modelSelection(
+  info: { model: ModelChanged['nuevo']; variant?: unknown },
+  parts?: readonly { type: string; metadata?: unknown }[]
+): { model: ModelRef; variant: string | null } {
+  const { providerID, modelID, variant } = info.model
+  const freeOnly =
+    info.model.freeOnly || parts?.some((p) => p.type === 'text' && record(p.metadata) && p.metadata.lazunox_free_only === true)
+  return {
+    model: { providerID, modelID, ...(freeOnly ? { freeOnly: true } : {}) },
+    variant: typeof info.variant === 'string' ? info.variant : (variant ?? null)
+  }
+}
+
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
 const id = (v: unknown): v is string =>
   typeof v === 'string' && v.length > 0 && v.length <= 200 && v.trim() === v && !/[\s\u0000-\u001f\u007f]/u.test(v)

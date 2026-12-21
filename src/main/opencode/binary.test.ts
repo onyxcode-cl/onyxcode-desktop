@@ -308,6 +308,19 @@ describe.skipIf(isWin)('resolución completa con CLI y embebido reales (scripts 
     expect(await resolveOpencodeAsync('')).toEqual({ path: bundled.f, source: 'bundled' })
   })
 
+  it('la preferencia explícita del incluido prevalece sobre un CLI compatible incluso cacheado', async () => {
+    delete process.env.OPENCODE_BIN
+    const bundled = fake('bundled-explicit', '1.19.0')
+    const cli = fake('cli-explicit', '1.19.0')
+    process.env.LAZUNOX_TEST_BUNDLED_DIR = bundled.d
+    process.env.PATH = cli.d
+    expect((await resolveOpencodeAsync(''))?.source).toBe('cli')
+    expect(await resolveOpencodeAsync(null)).toEqual({ path: bundled.f, source: 'bundled' })
+    expect(resolveOpencode(null)?.path).toBe(bundled.f)
+    process.env.OPENCODE_BIN = cli.f
+    expect((await resolveOpencodeAsync(null))?.source).toBe('env')
+  })
+
   it('embebido ausente (desarrollo): el CLI se usa aunque sea incompatible', async () => {
     delete process.env.OPENCODE_BIN
     delete process.env.LAZUNOX_TEST_BUNDLED_DIR

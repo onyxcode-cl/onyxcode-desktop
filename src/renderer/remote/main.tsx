@@ -42,7 +42,9 @@ async function wantsEnglish(): Promise<boolean> {
 }
 
 void (async () => {
-  if (await wantsEnglish()) (await import('./en-dict')).installEnglish()
+  if (await wantsEnglish()) {
+    await import('./en-dict').then((m) => m.installEnglish()).catch(() => undefined)
+  }
   mark('lang')
   const boot = await import('./boot')
   mark('boot')

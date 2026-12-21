@@ -88,7 +88,7 @@ afterEach(async () => {
 
 interface Resp {
   status: number
-  body: any
+  body: { result: { content: Array<{ text: string }>; isError?: boolean; tools: Array<{ name: string }>; serverInfo: { name: string } } }
 }
 
 function post(port: number, token: string, body: unknown, onReq?: (abort: () => void) => void): Promise<Resp> {

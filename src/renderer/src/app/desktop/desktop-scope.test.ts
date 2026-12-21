@@ -39,6 +39,9 @@ describe('app/desktop: solo escritorio', () => {
       'compare.css',
       'conversation.css',
       'index.css',
+      'inicio.css',
+      'lateral.css',
+      'lectura.css',
       'modes.css',
       'shell.css',
       'tokens.css'

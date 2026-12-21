@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
 import { es } from '@shared/i18n/es'
 const { invoke, open } = vi.hoisted(() => ({ invoke: vi.fn(), open: vi.fn() }))
-vi.mock('../../tasks/impl/bridge', () => ({ cw: invoke }))
+vi.mock('../../tasks/bridge', () => ({ cw: invoke }))
 vi.mock('../../../lib/i18n', () => ({ useT: () => (k: keyof typeof es) => es[k] }))
 vi.mock('../../../lib/open-external', () => ({ openExternalUrl: open }))
 import { VideoImageSearch } from './VideoImageSearch'

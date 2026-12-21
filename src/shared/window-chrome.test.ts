@@ -54,6 +54,12 @@ describe('controlsInsetRight', () => {
   it('Windows sin API: reserva por defecto', () => {
     expect(controlsInsetRight('win32', null, 1280)).toBe(WIN_CONTROLS_FALLBACK_WIDTH)
   })
+  it('Windows durante la creación y al cambiar de pantalla conserva una reserva segura', () => {
+    expect(controlsInsetRight('win32', { x: 0, width: 0 }, 1280)).toBe(WIN_CONTROLS_FALLBACK_WIDTH)
+    expect(controlsInsetRight('win32', { x: 0, width: NaN }, 1280)).toBe(WIN_CONTROLS_FALLBACK_WIDTH)
+    expect(controlsInsetRight('win32', null, 1280, false)).toBe(0)
+    expect(controlsInsetRight('win32', { x: 3, width: 1139.8 }, 1280)).toBe(138)
+  })
   it('Windows con API: lo que queda a la derecha del área de título', () => {
     expect(controlsInsetRight('win32', { x: 0, width: 1142 }, 1280)).toBe(138)
     expect(controlsInsetRight('win32', { x: 0, width: 1160 }, 1280)).toBe(120)

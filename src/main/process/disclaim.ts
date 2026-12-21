@@ -55,7 +55,7 @@ export function withDisclaim(command: string, args: string[]): { command: string
       warned = true
       console.warn(
         '[disclaim] falta resources/launcher/bin/lazunox-disclaim (npm run build:launcher): ' +
-          'los servidores OpenCode heredarán los permisos de Accesibilidad/Grabación de pantalla de la app'
+          'los servidores de Lazunox Motor heredarán los permisos de Accesibilidad/Grabación de pantalla de la app'
       )
     }
     return { command, args, disclaimed: false }

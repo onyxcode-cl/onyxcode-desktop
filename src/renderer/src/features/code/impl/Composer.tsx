@@ -27,6 +27,7 @@ import {
 } from 'lucide-react'
 import { t as tg } from '@shared/i18n'
 import { liveShellCount } from '@shared/engine-notes'
+import { useComposerCompaction } from '../../../components/conversation/CompactionComposer'
 import { toChatAttachment } from '../../../lib/attachments'
 import { toCodeAttachment } from './attachments'
 import { splitPath } from '../../../lib/paths'
@@ -37,7 +38,15 @@ import { handlePaste } from '../../../lib/paste-attachments'
 import { isImeComposing, useAutosizeTextarea } from '../../../lib/textarea'
 import { VoiceDictationButton } from '../../../components/VoiceDictationButton'
 import { useClient } from './client'
-import { AgentChip, ComposerMoreMenu, ModelControls, PermissionChip, ProjectChip, useCodeAiGate } from './ComposerControls'
+import {
+  AgentChip,
+  ComposerMoreMenu,
+  ModelControls,
+  PermissionChip,
+  ProjectChip,
+  useAgentShortcut,
+  useCodeAiGate
+} from './ComposerControls'
 import { subscribeComposerInbox } from './composer-inbox'
 import { usePendingTerminalOutput } from './terminal-output'
 import { TerminalOutputPill } from './TerminalOutputPill'
@@ -205,13 +214,20 @@ const NO_ATTACHMENTS: Attachment[] = []
 /** Por debajo de este ancho (px) de la caja, el texto de ayuda largo no cabe en una línea: se usa el corto. */
 const COMPOSER_SHORT_HINT_PX = 560
 
-export function Composer({ busy, disabled }: { busy: boolean; disabled?: boolean }): React.JSX.Element {
+export function Composer({ busy: working, disabled }: { busy: boolean; disabled?: boolean }): React.JSX.Element {
   const t = useT()
+  const agentShortcut = useAgentShortcut()
   const [menuIndex, setMenuIndex] = useState(0)
   const [dismissed, setDismissed] = useState<number | null>(null)
   const [focused, setFocused] = useState(false)
   const [dragOver, setDragOver] = useState(false)
   const ref = useRef<HTMLTextAreaElement>(null)
+  const directory = useCode((s) => s.directory)
+  const activeSessionID = useCode((s) => s.activeSessionID)
+  const draftKey = `code:${directory ?? ''}:${activeSessionID ?? 'new'}`
+  const [text, setText] = useDraft(draftKey, '')
+  const { locked, paused, notice } = useComposerCompaction(activeSessionID, text)
+  const busy = working && !paused
   // Caja estrecha (panel abierto, ventana pequeña): el texto de ayuda largo no cabe en una línea y se cortaba a media
   // frase; se usa el corto (el del celular).
   const [narrowBox, setNarrowBox] = useState(false)
@@ -221,20 +237,16 @@ export function Composer({ busy, disabled }: { busy: boolean; disabled?: boolean
     const ro = new ResizeObserver(() => setNarrowBox(el.clientWidth > 0 && el.clientWidth < COMPOSER_SHORT_HINT_PX))
     ro.observe(el)
     return () => ro.disconnect()
-  }, [])
+  }, [locked])
   const fileInputRef = useRef<HTMLInputElement>(null)
   const cameraInputRef = useRef<HTMLInputElement>(null)
   // Celular: sin atajos de teclado ni arrastrar y soltar; adjuntos con límites y solo `data:`; botones de 44 px.
   const mobile = isRemoteSurface()
   const [attachSheet, setAttachSheet] = useState(false)
   const [attachError, setAttachError] = useState<string | null>(null)
-  const directory = useCode((s) => s.directory)
-  const activeSessionID = useCode((s) => s.activeSessionID)
   const retrying = useCode((s) => !!s.activeSessionID && s.runState[s.activeSessionID] === 'retry')
   const shells = useCode((s) => (s.activeSessionID ? liveShellCount(s.messages[s.activeSessionID]) : 0))
   // F8-B32: texto y menciones se guardan por proyecto y sesión (sobreviven a cambiar de modo y de sesión).
-  const draftKey = `code:${directory ?? ''}:${activeSessionID ?? 'new'}`
-  const [text, setText] = useDraft(draftKey, '')
   const [mentions, setMentions] = useDraft(`${draftKey}:mentions`, NO_MENTIONS)
   // R3-A: los adjuntos (imágenes pegadas) también viven en el almacén de borradores: sobreviven a cambiar de modo.
   const [attachments, setAttachments] = useDraft(`${draftKey}:att`, NO_ATTACHMENTS)
@@ -246,7 +258,7 @@ export function Composer({ busy, disabled }: { busy: boolean; disabled?: boolean
   // Salida de la terminal / de un comando adjunta al siguiente mensaje (pastilla con ✕).
   const termOut = usePendingTerminalOutput((s) => (directory ? s.byDir[directory] : undefined))
   const clearTermOut = usePendingTerminalOutput((s) => s.clear)
-  /** Inserta texto dictado en la posición del cursor — mismo patrón que el botón de "@" de abajo. */
+  /** Inserta una mención en el cursor desde los controles de escritorio y del celular. */
   const insertMention = (): void => {
     const el = ref.current
     const pos = el?.selectionStart ?? text.length
@@ -287,11 +299,12 @@ export function Composer({ busy, disabled }: { busy: boolean; disabled?: boolean
   const newSession = useCode((s) => s.newSession)
   const aiGate = useCodeAiGate()
   const compareArmed = useCompareArmed('code', directory ?? null)
-  const sendTitle = compareArmed.armed
-    ? tg('compare.send', { count: compareArmed.count })
-    : busy && !retrying
-      ? t('code.composer.queueTitle', { mod: MOD })
-      : t('code.composer.sendTitle', { mod: MOD })
+  const sendTitle =
+    compareArmed.armed && !paused
+      ? tg('compare.send', { count: compareArmed.count })
+      : busy && !retrying
+        ? t('code.composer.queueTitle', { mod: MOD })
+        : t('code.composer.sendTitle', { mod: MOD })
   const serverCommands = useServerCommands(directory)
 
   const addFiles = (fileList: FileList | File[]): void => {
@@ -314,9 +327,11 @@ export function Composer({ busy, disabled }: { busy: boolean; disabled?: boolean
   }
 
   const trigger = useMemo(() => {
+    if (locked) return null
     const t = findTrigger(text, caret)
+    if (paused && t?.kind === '/') return null
     return t && t.start !== dismissed ? t : null
-  }, [text, caret, dismissed])
+  }, [text, caret, dismissed, locked, paused])
   const { files, loading: filesLoading } = useFileSearch(directory, trigger?.kind === '@' ? trigger.query : null)
 
   // Enfoca el composer al cambiar de sesión.
@@ -327,7 +342,7 @@ export function Composer({ busy, disabled }: { busy: boolean; disabled?: boolean
   // Bandeja del navegador integrado: "Añadir al chat" y "elemento elegido" insertan texto (y la
   // imagen, si la hay) igual que un adjunto pegado/arrastrado.
   useEffect(() => {
-    if (!directory) return
+    if (!directory || locked) return
     return subscribeComposerInbox(directory, ({ text, attachment, element }) => {
       // El elemento elegido es un chip (no se vuelca al texto): quien escribe añade su petición.
       if (text) setText((t) => (t.trim() ? `${t}\n${text}` : text))
@@ -342,9 +357,9 @@ export function Composer({ busy, disabled }: { busy: boolean; disabled?: boolean
         setCaret(end)
       })
     })
-  }, [directory, setText, setAttachments])
+  }, [directory, setText, setAttachments, locked])
 
-  useAutosizeTextarea(ref, text, { max: 260 })
+  useAutosizeTextarea(ref, text, { max: 260, deps: [locked] })
   const fileAtts = useMemo(() => attachments.filter((a): a is FileAttachment => a.kind !== 'element'), [attachments])
   const elementAtts = useMemo(() => attachments.filter((a): a is ElementAttachment => isElementAttachment(a)), [attachments])
 
@@ -444,29 +459,35 @@ export function Composer({ busy, disabled }: { busy: boolean; disabled?: boolean
     })
   }
 
+  const pausedCommand = paused && /^\/[^/\s]+(?:\s|$)/.test(text.trimStart())
+
   /** `force`: ⌘/Ctrl+Enter → interrumpe lo que esté en curso y envía de inmediato (salta la cola). */
   const submit = (force = false): void => {
     const t = text.trim()
-    if ((!t && attachments.length === 0 && !termOut) || disabled) return
+    if ((!t && attachments.length === 0 && !termOut) || disabled || locked) return
+    // Al pausar solo se permite la vía normal de envío, que conserva el borrador si falla la reanudación.
+    if (paused && (force || pausedCommand)) return
     // Comandos locales escritos a mano.
     const local = /^\/(\S+)$/.exec(t)
-    const lc = !busy && local && localCommands.find((c) => c.id === local[1])
+    const lc = !busy && !paused && local && localCommands.find((c) => c.id === local[1])
     if (lc) {
       lc.run?.()
       clear()
       return
     }
-    // Modelo efectivo (no se toca el ajuste global): si el elegido ya no existe, se usa el de la primera IA conectada.
+    // El modelo de un paso no debe sustituir la elección de la conversación ni su esfuerzo.
     const eff = aiGate.effective
-    if (eff && (!model || model.providerID !== eff.providerID || model.modelID !== eff.modelID)) setModel(eff, false)
+    if (!aiGate.roleModel && eff && (!model || model.providerID !== eff.providerID || model.modelID !== eff.modelID)) setModel(eff, false)
     const cmd = /^\/(\S+)\s*([\s\S]*)$/.exec(t)
-    if (!busy && cmd && serverCommands.some((c) => c.name === cmd[1])) {
+    const command = !busy && !paused && cmd && serverCommands.find((c) => c.name === cmd[1])
+    if (command && cmd) {
       clear()
-      void runCommand(cmd[1], cmd[2])
+      void runCommand(command.name, cmd[2], command)
       return
     }
     // «Comparar modelos…» armado: el envío se hace cargo la comparación (diálogo previo); el borrador se limpia al arrancar.
     if (
+      !paused &&
       !/^\/\S/.test(t) &&
       maybeInterceptSubmit(t, {
         mode: 'code',
@@ -481,13 +502,21 @@ export function Composer({ busy, disabled }: { busy: boolean; disabled?: boolean
     const used = mentions.filter((m) => text.includes(`@${m}`))
     const atts = attachments
     const outgoing = termOut ? (t ? `${t}\n\n${termOut.text}` : termOut.text) : t
-    if (termOut && directory) clearTermOut(directory)
+    if (termOut && directory && !paused) clearTermOut(directory)
     const draft = { text, mentions, attachments: atts }
-    clear()
+    if (!paused) clear()
     // Al enviar se apaga el modo «Seleccionar elemento» (si seguía activo en el navegador de este proyecto).
     if (directory) stopPicking({ kind: 'code', directory })
     // H3: el borrador se limpia al instante, pero si el motor no acepta el envío se restaura (salvo que ya se haya escrito algo nuevo).
     const settle = (ok: boolean): void => {
+      if (paused) {
+        if (!ok) return
+        setText((cur) => (cur === text ? '' : cur))
+        setMentions((cur) => (cur === mentions ? [] : cur))
+        setAttachments((cur) => (cur === atts ? [] : cur))
+        if (termOut && directory && usePendingTerminalOutput.getState().byDir[directory] === termOut) clearTermOut(directory)
+        return
+      }
       if (!ok) restore(draft)
     }
     if (force) {
@@ -563,13 +592,17 @@ export function Composer({ busy, disabled }: { busy: boolean; disabled?: boolean
     if (el) setCaret(el.selectionStart ?? el.value.length)
   }
 
+  const width = `mx-auto w-full max-w-3xl desk:max-w-[var(--measure-prose)] ${mobile ? 'px-3' : 'px-6'}`
+  if (locked) return <div className={width}>{notice}</div>
+  const cannotSend = (!text.trim() && attachments.length === 0 && !termOut) || disabled || pausedCommand
+
   return (
     <div data-effort-scope="" className={`group/cc ${mobile ? 'pb-2' : 'pb-4'}`}>
       {mobile && <MobileCodeBackgroundJobs />}
       <CodeHelpersBoard />
-      {activeSessionID && <QueueList sessionID={activeSessionID} />}
+      {activeSessionID && !paused && <QueueList sessionID={activeSessionID} />}
       <div
-        className={`mx-auto w-full max-w-3xl desk:max-w-[var(--measure-prose)] ${mobile ? 'px-3' : 'px-6'}`}
+        className={width}
         onDragOver={(e) => {
           e.preventDefault()
           setDragOver(true)
@@ -577,6 +610,7 @@ export function Composer({ busy, disabled }: { busy: boolean; disabled?: boolean
         onDragLeave={() => setDragOver(false)}
         onDrop={onDrop}
       >
+        {notice}
         <div className="relative">
           {dragOver && (
             <div className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center rounded-2xl border-2 border-dashed border-accent bg-accent-soft/80 text-sm font-medium text-accent">
@@ -757,7 +791,7 @@ export function Composer({ busy, disabled }: { busy: boolean; disabled?: boolean
               disabled={disabled}
               placeholder={
                 aiGate.gate.blocked
-                  ? t('code.composer.noAi')
+                  ? t(aiGate.unavailable ? 'chat.placeholder.modelUnavailable' : 'code.composer.noAi')
                   : mobile || narrowBox
                     ? agent === 'plan'
                       ? t('code.m.placeholderPlan')
@@ -791,19 +825,7 @@ export function Composer({ busy, disabled }: { busy: boolean; disabled?: boolean
                     onMouseDown={keepFocus}
                     aria-label={t('code.composer.mention')}
                     title={t('code.composer.mention')}
-                    onClick={() => {
-                      const el = ref.current
-                      const pos = el?.selectionStart ?? text.length
-                      const needsSpace = pos > 0 && !/\s/.test(text[pos - 1])
-                      const next = text.slice(0, pos) + (needsSpace ? ' @' : '@') + text.slice(pos)
-                      const np = pos + (needsSpace ? 2 : 1)
-                      setText(next)
-                      setCaret(np)
-                      requestAnimationFrame(() => {
-                        el?.focus()
-                        el?.setSelectionRange(np, np)
-                      })
-                    }}
+                    onClick={insertMention}
                     className="flex h-9 w-9 items-center justify-center rounded-full text-muted active:bg-hover"
                   >
                     <AtSign size={20} />
@@ -826,7 +848,7 @@ export function Composer({ busy, disabled }: { busy: boolean; disabled?: boolean
                     type="button"
                     onMouseDown={keepFocus}
                     onClick={() => submit(false)}
-                    disabled={(!text.trim() && attachments.length === 0 && !termOut) || disabled}
+                    disabled={cannotSend}
                     aria-label={busy && !retrying ? t('code.m.queue') : t('code.m.send')}
                     title={busy && !retrying ? t('code.m.queue') : t('code.m.send')}
                     className="flex h-9 w-9 items-center justify-center rounded-full bg-accent text-accent-fg disabled:opacity-30 active:opacity-90"
@@ -896,7 +918,7 @@ export function Composer({ busy, disabled }: { busy: boolean; disabled?: boolean
                 <button
                   type="button"
                   onClick={() => submit(false)}
-                  disabled={(!text.trim() && attachments.length === 0 && !termOut) || disabled}
+                  disabled={cannotSend}
                   title={sendTitle}
                   aria-label={sendTitle}
                   className="relative z-10 flex h-8 w-8 items-center justify-center rounded-full bg-accent text-accent-fg transition hover:opacity-90 disabled:opacity-30 desk:shrink-0 desk:disabled:bg-hover desk:disabled:text-muted desk:disabled:opacity-100"
@@ -938,9 +960,11 @@ export function Composer({ busy, disabled }: { busy: boolean; disabled?: boolean
         <span>
           <Kbd>@</Kbd> {t('code.composer.hintFiles')}
         </span>
-        <span>
-          <Kbd>{isWindowsPlatform() ? 'Shift+Tab' : '⇧Tab'}</Kbd> {t('code.agent.plan') + ' / ' + t('code.agent.build')}
-        </span>
+        {agentShortcut && (
+          <span>
+            <Kbd>{agentShortcut}</Kbd> {t('code.agent.plan') + ' / ' + t('code.agent.build')}
+          </span>
+        )}
         <span>
           <Kbd>{isWindowsPlatform() ? 'Shift+Enter' : '⇧↵'}</Kbd> {t('code.composer.hintNewline')}
         </span>

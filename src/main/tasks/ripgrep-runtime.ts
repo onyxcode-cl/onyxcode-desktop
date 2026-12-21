@@ -12,7 +12,7 @@
 import { app } from 'electron'
 import { existsSync } from 'node:fs'
 import { join, posix, win32 } from 'node:path'
-import { augmentedPath } from '../process/child-env'
+import { augmentedPath, extraPathDirs } from '../process/child-env'
 import { unpacked } from '../util/asar'
 
 /** Plataformas en que la app lleva `rg` (las que `scripts/fetch-ripgrep.mjs` sabe preparar para el instalador). */
@@ -55,7 +55,7 @@ export function ripgrepPathEnv(bin: string | null, basePath: string, platform: N
   const win = platform === 'win32'
   const delim = win ? win32.delimiter : posix.delimiter
   const dir = win ? win32.dirname(bin) : posix.dirname(bin)
-  const rest = augmentedPath(basePath, undefined, platform)
+  const rest = augmentedPath(basePath, extraPathDirs(platform), platform)
     .split(delim)
     .filter((d) => d && d !== dir)
   return { PATH: [dir, ...rest].join(delim) }

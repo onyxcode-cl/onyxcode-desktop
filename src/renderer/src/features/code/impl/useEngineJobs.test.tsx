@@ -6,7 +6,7 @@ import { useEngineJobs } from './useEngineJobs'
 
 const mocks = vi.hoisted(() => ({ call: vi.fn(), cw: vi.fn() }))
 vi.mock('../../../lib/api', () => ({ call: mocks.call }))
-vi.mock('../../tasks/impl/bridge', () => ({ cw: mocks.cw }))
+vi.mock('../../tasks/bridge', () => ({ cw: mocks.cw }))
 vi.mock('../../../lib/platform', () => ({ isRemoteSurface: () => false }))
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 

@@ -1,0 +1,14 @@
+{
+  "version": "2.6.3.0",
+  "source": "https://github.com/microsoft/WSL/releases/expanded_assets/2.6.3",
+  "assets": {
+    "x64": {
+      "url": "https://github.com/microsoft/WSL/releases/download/2.6.3/wsl.2.6.3.0.x64.msi",
+      "sha256": "562c79aba6ce9b6e9170f069d31e3717f10d76dd8bfbee39b07eae0ca4a02ca0"
+    },
+    "arm64": {
+      "url": "https://github.com/microsoft/WSL/releases/download/2.6.3/wsl.2.6.3.0.arm64.msi",
+      "sha256": "0f0d05de80e6fff17c160bb5f1aee19776ff1350f518067b0b06c0bb105e27cd"
+    }
+  }
+}

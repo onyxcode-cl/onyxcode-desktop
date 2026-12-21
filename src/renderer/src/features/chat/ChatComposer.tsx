@@ -23,6 +23,7 @@ import {
 } from '../../lib/attachments'
 import { handlePaste } from '../../lib/paste-attachments'
 import { VoiceDictationButton } from '../../components/VoiceDictationButton'
+import { useComposerCompaction } from '../../components/conversation/CompactionComposer'
 import { markFirstStepDone } from '../../stores/first-steps'
 import { chatOfficeAvailable, officeEditFiles } from './office-overdrive'
 
@@ -81,7 +82,7 @@ function useMobileMax(mobile: boolean): number {
 export function ChatComposer({
   onSend,
   onAbort,
-  busy,
+  busy: working,
   disabled,
   placeholder,
   footer,
@@ -98,6 +99,8 @@ export function ChatComposer({
   const max = useMobileMax(mobile)
   // F8-B32: el borrador vive por conversación en un almacén externo; sobrevive a cambiar de modo.
   const [text, setText] = useDraft(`chat:${autoFocusKey ?? 'new'}`, '')
+  const { locked, paused, notice } = useComposerCompaction(autoFocusKey, text)
+  const busy = working && !paused
   const [attachments, setAttachments] = useDraft(`chat-att:${autoFocusKey ?? 'new'}`, NO_ATTACHMENTS)
   const officeFiles = useMemo(() => officeEditFiles(text, attachments), [text, attachments])
   const [officeReady, setOfficeReady] = useState(false)
@@ -130,7 +133,7 @@ export function ChatComposer({
   }, [autoFocusKey, mobile])
 
   useEffect(() => {
-    if (!insert) return
+    if (!insert || locked) return
     setText(insert.text)
     if (insert.attachments) setAttachments(insert.attachments)
     requestAnimationFrame(() => {
@@ -144,7 +147,7 @@ export function ChatComposer({
   }, [insert])
 
   // Autoajuste de alto: al cambiar el texto y cuando cambia el ancho disponible.
-  useAutosizeTextarea(ref, text, { max, manageOverflow: true })
+  useAutosizeTextarea(ref, text, { max, manageOverflow: true, deps: [locked] })
 
   useEffect(() => {
     const el = ref.current
@@ -157,14 +160,14 @@ export function ChatComposer({
     })
     ro.observe(el)
     return () => ro.disconnect()
-  }, [max])
+  }, [max, locked])
 
   // Celular: tocar enviar/detener no debe quitar el foco (si no, el teclado se cierra y el pie reaparece moviendo el botón).
   const keepFocus = mobile ? (e: React.MouseEvent): void => e.preventDefault() : undefined
 
   // Si la persona cambia el mensaje o los adjuntos, la oferta de traducir ya no corresponde.
   useEffect(() => setOffer(null), [text, attachments])
-  const canSend = !disabled && !busy && !officeBusy && (text.trim().length > 0 || attachments.length > 0)
+  const canSend = !locked && !disabled && !busy && !officeBusy && (text.trim().length > 0 || attachments.length > 0)
 
   /** Inserta el texto dictado en la posición del cursor (o al final si no hay foco en el textarea). */
   const insertDictated = (dictated: string): void => {
@@ -227,6 +230,20 @@ export function ChatComposer({
       }
     }
     setOffer(null)
+    if (paused) {
+      // Mantener a la vista lo que se enviará. Los setters pertenecen a la sesión que originó el envío.
+      void Promise.resolve()
+        .then(() => onSend(value, files))
+        .then(
+          (ok) => {
+            if (ok === false) return
+            setText((cur) => (cur === text ? '' : cur))
+            setAttachments((cur) => (cur === files ? [] : cur))
+          },
+          () => undefined
+        )
+      return
+    }
     setText('')
     setAttachments([])
     setAttachError(null)
@@ -271,15 +288,14 @@ export function ChatComposer({
     }
   }
 
+  const width = mobile
+    ? 'relative mx-auto w-full max-w-3xl px-3 pb-2'
+    : 'mx-auto w-full max-w-3xl px-6 pb-4 desk:max-w-[calc(var(--measure-prose)+48px)]'
+  if (locked) return <div className={width}>{notice}</div>
+
   return (
-    <div
-      data-effort-scope=""
-      className={
-        mobile
-          ? 'relative mx-auto w-full max-w-3xl px-3 pb-2'
-          : 'mx-auto w-full max-w-3xl px-6 pb-4 desk:max-w-[calc(var(--measure-prose)+48px)]'
-      }
-    >
+    <div data-effort-scope="" data-chat-box={mobile ? undefined : hero ? 'home' : 'thread'} className={width}>
+      {notice}
       <div
         className={
           mobile
@@ -468,6 +484,7 @@ export function ChatComposer({
           className={`block w-full resize-none bg-transparent px-4 text-[15px] leading-relaxed outline-none placeholder:text-subtle disabled:opacity-60 desk:leading-6 desk:placeholder:text-muted ${mobile ? 'pt-3 pb-1' : `max-h-[280px] pt-3.5 pb-1.5 desk:max-h-72 ${hero ? 'min-h-0 desk:min-h-[66px] desk:px-5 desk:pt-[18px]' : ''}`}`}
         />
         <div
+          data-chat-actions={mobile ? undefined : ''}
           className={
             mobile ? 'flex items-center gap-1 px-1.5 pb-1.5' : 'flex items-center gap-1.5 px-2 pb-2 desk:@container desk:flex-wrap'
           }
@@ -530,6 +547,7 @@ export function ChatComposer({
               onClick={() => submit()}
               disabled={!canSend}
               title={t('chat.composer.sendTitle')}
+              data-chat-send={mobile ? undefined : ''}
               aria-label={t('chat.composer.send')}
               className={`flex ${mobile ? 'h-10 w-10' : 'h-8 w-8'} shrink-0 items-center justify-center rounded-full transition-[background-color,color,transform,box-shadow] duration-200 active:scale-95 ${canSend ? 'bg-accent text-accent-fg shadow-sm hover:bg-accent-hover' : 'bg-hover text-subtle'}`}
             >

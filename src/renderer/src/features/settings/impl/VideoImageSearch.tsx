@@ -3,7 +3,7 @@ import type { VideoImageProvider, VideoImageSearchStatus } from '@shared/video'
 import { useT } from '../../../lib/i18n'
 import { openExternalUrl } from '../../../lib/open-external'
 import { Button } from '../../../components/Button'
-import { cw } from '../../tasks/impl/bridge'
+import { cw } from '../../tasks/bridge'
 import { Row } from './ui'
 
 export function VideoImageSearch(): React.JSX.Element {

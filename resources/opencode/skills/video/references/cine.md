@@ -6,7 +6,7 @@ Si te piden un video, hazlo: no propongas varias historias ni esperes aprobació
 
 ## Texto, guion y ritmo
 
-- Una voz lee unas 2,2 palabras por segundo. Si la persona entrega una voz grabada o un guion para leer, deja cada escena en unas 19 palabras (9 s); como mucho dos escenas pueden llegar a 26 palabras (12 s). Un video de 30 a 90 s lleva unas 155 palabras o menos; un video entero, 400 como máximo. No generes voces: la voz solo existe si la persona la entrega.
+- Una voz lee unas 2,2 palabras por segundo. Si la persona entrega una voz grabada o un guion para leer, deja cada escena en unas 19 palabras (9 s); como mucho dos escenas pueden llegar a 26 palabras (12 s). Un video de 30 a 90 s lleva unas 155 palabras o menos; un video entero, 400 como máximo. Usa la grabación aportada o, si piden locución sintética local, `narracion` en `video_render`.
 - Si la voz dura más que lo que hay en pantalla, lo visual se rellena con movimientos ociosos. Acorta el texto; nunca estires el movimiento.
 - Sin voz, el texto en pantalla manda: cada línea que hay que leer se queda unos 0,5 s más 0,3 s por palabra; la última línea del video, al menos 2 s.
 - **Todo en pantalla en el primer cuarto de la escena y luego quieto se lee como diapositiva.** Revela cada pieza cuando toca (cuando la voz la nombra, o en su turno), repartidas por la segunda mitad de la escena. Si hay voz, escríbela en frases separadas para tener puntos de entrada.
@@ -176,7 +176,7 @@ Cuando el video cuenta un cambio del proyecto abierto y tienes el historial loca
 
 ## Con la música de la persona
 
-Solo se usa el audio que la persona entregó. No inventes música, no la descargues y no generes voces.
+Da prioridad al audio aportado. Para un video hablado, sigue `sonido.md` y usa música de fondo solo si se solicita.
 
 - La forma más simple es la lista `audio` de `video_render` (`origen`, `inicio`, `desde`, `hasta`, `volumen`, `fundidoEntrada`, `fundidoSalida`), que sirve en los tres modos. En Code y Overdrive también puede ir en un `<audio>` con `id`, sin `crossorigin`, con su archivo local en `assets/audio/`. Los atributos que controlan la mezcla son `data-start` y `data-duration` (cuándo suena y cuánto, en segundos), `data-media-start` (desde qué segundo del archivo empieza: el recorte), `data-volume` (1 = 0 dB, 0 = silencio, hasta 3,98 = +12 dB) y `data-fade-in` / `data-fade-out` (fundidos lineales en segundos). Nunca llames `play()`, `pause()` ni muevas el audio con script.
 - `video_render` es quien mezcla el audio en el MP4. Si su respuesta no trae `audio`, el MP4 salió mudo: díselo a la persona; no prometas sonido.

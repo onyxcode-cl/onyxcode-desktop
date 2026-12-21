@@ -11,9 +11,10 @@ import {
   symlinkSync,
   writeFileSync
 } from 'node:fs'
-import { homedir, tmpdir } from 'node:os'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { BrowserOwner } from '@shared/ipc-browser'
 import { posixOnly } from '../../test/platform'
 
 const state = vi.hoisted(() => ({
@@ -21,10 +22,15 @@ const state = vi.hoisted(() => ({
   decision: 'allow' as 'allow' | 'deny',
   dialogResult: { canceled: false, filePath: '' } as { canceled: boolean; filePath?: string },
   dialogCalls: 0,
-  owner: null as unknown,
+  owner: null as BrowserOwner | null,
   approvalGate: null as Promise<void> | null
 }))
 
+// La prueba de Code también usa la carpeta temporal, incluso si el proceso tiene acceso a Descargas.
+vi.mock('node:os', async (original) => ({
+  ...(await original<typeof import('node:os')>()),
+  homedir: () => state.userData
+}))
 vi.mock('electron', () => ({
   app: { getPath: () => state.userData, getName: () => 'Lazunox' },
   dialog: {
@@ -39,7 +45,6 @@ vi.mock('electron', () => ({
     }
   }
 }))
-vi.mock('./surface', () => ({ tabByWebContents: () => (state.owner ? { owner: state.owner } : null) }))
 vi.mock('./approvals', () => ({
   requestApproval: vi.fn(async () => {
     if (state.approvalGate) await state.approvalGate
@@ -114,13 +119,24 @@ beforeEach(() => {
   state.decision = 'allow'
   state.dialogCalls = 0
   state.approvalGate = null
-  initDownloads({ attributionFor: () => ({ agent: true, sessionId: 's1' }) })
+  initDownloads({ ownerOf: () => state.owner, attributionFor: () => ({ agent: true, sessionId: 's1' }) })
 })
 afterEach(() => rmSync(root, { recursive: true, force: true }))
 
 const taskDir = (): string => join(folder, '.lazunox', 'trabajo', 'descargas')
 
 describe('descargas: ruta fijada de forma síncrona', () => {
+  it('cancela sin preparar archivos si la pestaña ya no tiene dueño', () => {
+    state.owner = null
+    const item = new FakeItem('a.bin')
+    const ev = { preventDefault: vi.fn() }
+    handleWillDownload(ev as never, item as never, {} as never)
+    expect(ev.preventDefault).toHaveBeenCalledOnce()
+    expect(item.savePath).toBe('')
+    expect(staging()).toEqual([])
+    expect(state.dialogCalls).toBe(0)
+  })
+
   it('setSavePath se llama dentro de will-download, antes de devolver el control (y antes de pausar/decidir)', async () => {
     const item = new FakeItem('a.bin')
     start(item)
@@ -206,7 +222,7 @@ describe('descargas: ruta fijada de forma síncrona', () => {
   })
 
   it('persona + tarea, diálogo cancelado: se cancela y se borra la carpeta de paso', async () => {
-    initDownloads({ attributionFor: () => ({ agent: false, sessionId: null }) })
+    initDownloads({ ownerOf: () => state.owner, attributionFor: () => ({ agent: false, sessionId: null }) })
     state.dialogResult = { canceled: true }
     const item = new FakeItem('a.bin')
     start(item)
@@ -217,7 +233,7 @@ describe('descargas: ruta fijada de forma síncrona', () => {
   })
 
   it('persona: ruta elegida en el diálogo; reemplaza lo que hubiera', async () => {
-    initDownloads({ attributionFor: () => ({ agent: false, sessionId: null }) })
+    initDownloads({ ownerOf: () => state.owner, attributionFor: () => ({ agent: false, sessionId: null }) })
     const dest = join(root, 'elegido', 'sub.bin')
     mkdirSync(dirname(dest))
     writeFileSync(dest, 'VIEJO')
@@ -230,23 +246,16 @@ describe('descargas: ruta fijada de forma síncrona', () => {
   })
 
   it('Code + agente: se mueve a ~/Downloads/<nombre interno>/ sin pisar y la carpeta de paso se borra', async () => {
-    state.owner = { kind: 'code' }
-    const name = `lzx-test-${Date.now()}.bin`
-    const item = new FakeItem(name)
-    start(item)
+    state.owner = { kind: 'code', directory: folder }
+    const dir = join(state.userData, 'Downloads', 'Lazunox')
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'a.bin'), 'ORIGINAL')
+    start(new FakeItem('a.bin'))
     await settle()
-    const dest = join(homedir(), 'Downloads', 'Lazunox', name)
-    const found = existsSync(dest)
-      ? dest
-      : readdirSync(dirname(dest))
-          .map((f) => join(dirname(dest), f))
-          .find((f) => f.includes(name.replace('.bin', '')))
-    try {
-      expect(found).toBeTruthy()
-      expect(readFileSync(found as string, 'utf8')).toBe('CONTENIDO')
-    } finally {
-      if (found) rmSync(found, { force: true })
-    }
+    expect(readFileSync(join(dir, 'a.bin'), 'utf8')).toBe('ORIGINAL')
+    const saved = readdirSync(dir).filter((file) => file !== 'a.bin')
+    expect(saved).toHaveLength(1)
+    expect(readFileSync(join(dir, saved[0]), 'utf8')).toBe('CONTENIDO')
     expect(staging()).toEqual([])
   })
 })
@@ -280,13 +289,13 @@ describe('limpieza de restos al arrancar', () => {
   it('solo una vez por proceso: otro initDownloads no vuelve a limpiar', () => {
     const base = join(state.userData, 'descargas-pendientes')
     mkdirSync(join(base, 'd-nuevo'), { recursive: true })
-    initDownloads({ attributionFor: () => ({ agent: true, sessionId: null }) })
+    initDownloads({ ownerOf: () => state.owner, attributionFor: () => ({ agent: true, sessionId: null }) })
     expect(readdirSync(base)).toEqual(['d-nuevo'])
   })
 })
 
 describe('destino elegido por la persona dentro de la tarea', () => {
-  beforeEach(() => initDownloads({ attributionFor: () => ({ agent: false, sessionId: null }) }))
+  beforeEach(() => initDownloads({ ownerOf: () => state.owner, attributionFor: () => ({ agent: false, sessionId: null }) }))
 
   it('subcarpeta de la tarea: queda ahí (reemplazando el nombre elegido)', async () => {
     const sub = join(folder, 'docs')

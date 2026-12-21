@@ -12,7 +12,7 @@ export function registerTasksPreflightHandlers(
   o: { computer?: ComputerService; sandboxStatus?: () => Promise<TasksSandboxStatus> }
 ): TasksSubmodule {
   configurePreflight({ computer: o.computer, sandboxStatus: o.sandboxStatus })
-  ctx.handle('preflight:run', () => runPreflight())
+  ctx.handle('preflight:run', () => runPreflight((r) => ctx.send('preflight:updated', r)))
   ctx.handle('preflight:fail', (req) => reportPreflightFailure(req))
   ctx.handle('preflight:trust', () => trustSignature())
   ctx.handle('preflight:trust:remove', () => untrustSignature())

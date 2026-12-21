@@ -66,6 +66,15 @@ function str(v: unknown): string | null {
   return typeof v === 'string' && v.length > 0 ? v : null
 }
 
+/** Solo se muestra la duración en minutos. Nunca se copian cabeceras a la interfaz. */
+function retryAfterMinutes(headers: unknown): number | undefined {
+  if (!headers || typeof headers !== 'object') return
+  const value = Object.entries(headers).find(([key]) => key.toLowerCase() === 'retry-after')?.[1]
+  if (typeof value !== 'string' || !/^\d+$/.test(value.trim())) return
+  const seconds = Number(value)
+  return Number.isSafeInteger(seconds) && seconds > 0 ? Math.ceil(seconds / 60) : undefined
+}
+
 function normalize(err: unknown): Normalized {
   const n: Normalized = { name: '', message: '', statusCode: null, responseBody: null, providerID: null }
   if (typeof err === 'string') {
@@ -100,6 +109,7 @@ function buildDetail(n: Normalized): string {
 
 const NETWORK_RE = /ECONNREFUSED|ENOTFOUND|ETIMEDOUT|ECONNRESET|EAI_AGAIN|fetch failed|socket hang up/i
 const QUOTA_RE = /rate.?limit|quota|insufficient|credit|too many requests|usage[ _-]*limit|FreeUsageLimit/i
+const FREE_QUOTA_RE = /\b(?:FreeUsageLimitError|free usage (?:exceeded|limit (?:reached|exceeded)))\b\.?/i
 const AUTH_RE =
   /unauthorized|invalid api key|invalid_api_key|token refresh failed|oauth callback timeout|login cancell?ed|failed to initiate device authorization/i
 /** El servicio del modelo (no tu conexión) no responde: típico de modelos gratuitos caídos o saturados. Sin depender del proveedor. */
@@ -107,6 +117,54 @@ const UNAVAILABLE_RE =
   /upstream request failed|endpoint is unavailable|service unavailable|temporarily unavailable|model is overloaded|bad gateway|gateway time-?out/i
 
 const NOT_FOUND_RE = /ProviderModelNotFoundError|Model not found:/
+
+interface QuotaHint {
+  action?: { reason?: unknown }
+  /** El motor (motor-respaldo) marca aquí si probó el respaldo (`lazunox_respaldo`: `agotado` | `sin-candidatos`) y con qué modelos. */
+  metadata?: { lazunox_respaldo?: unknown; lazunox_respaldo_modelos?: unknown }
+  responseHeaders?: unknown
+  responseBody?: unknown
+  statusCode?: unknown
+}
+
+/** El SDK puede enviar la señal en `data` o directamente en el estado de reintento. */
+function freeQuotaNotice(err: unknown, text: string): FriendlyError | null {
+  const raw = err as (QuotaHint & { data?: QuotaHint }) | null
+  const hint = raw?.data ?? raw
+  const reason = hint?.action?.reason ?? raw?.action?.reason
+  if (hint?.statusCode === 402 || reason === 'account_rate_limit' || AUTH_RE.test(text)) return null
+  const signal = FREE_QUOTA_RE.exec(text) ?? FREE_QUOTA_RE.exec(str(hint?.responseBody) ?? '')
+  if (reason !== 'free_tier_limit' && !signal) return null
+  const minutes = retryAfterMinutes(hint?.responseHeaders ?? raw?.responseHeaders)
+  const wait = minutes ? tr('errors.freeQuota.wait', { minutes }) : tr('errors.freeQuota.unknownWait')
+  return {
+    kind: 'quota',
+    title: tr('errors.freeQuota.title'),
+    message: `${wait} ${fallbackOutcome(hint?.metadata ?? raw?.metadata)}`,
+    // El detalle de cuota se abre por defecto. Conserva solo la señal reconocida, sin enlaces, datos de cuenta ni publicidad.
+    detail: signal?.[0] ?? null,
+    action: 'retry'
+  }
+}
+
+/** Qué pasó con el respaldo, según lo que dijo el motor; sin marca (motor antiguo, respaldo apagado o fallo a mitad de respuesta), lo general. */
+function fallbackOutcome(meta: QuotaHint['metadata']): string {
+  const state = meta?.lazunox_respaldo
+  const models = typeof meta?.lazunox_respaldo_modelos === 'string' ? meta.lazunox_respaldo_modelos.slice(0, 300) : ''
+  if (state === 'agotado' && models) return tr('errors.freeQuota.fallbackTried', { models: modelNames(models) })
+  if (state === 'sin-candidatos') return tr('errors.freeQuota.fallbackNone')
+  return tr('errors.freeQuota.options')
+}
+
+/** `opencode/a, opencode/b` → `a, b` (el servicio preinstalado no se nombra, como en la nota de respaldo). */
+function modelNames(list: string): string {
+  return list
+    .split(',')
+    .map((x) => x.trim())
+    .filter(Boolean)
+    .map((x) => (x.startsWith('opencode/') ? x.slice('opencode/'.length) : x))
+    .join(', ')
+}
 
 /**
  * Fallos del sistema de archivos o de lectura que el motor deja pasar crudos (`EPERM: operation not permitted, open '/ruta'`,
@@ -178,6 +236,8 @@ export function friendlyError(err: unknown, opts: FriendlyErrorOptions = {}): Fr
     action: 'connect'
   })
   if (n.name === 'ProviderAuthError' || n.statusCode === 401 || n.statusCode === 403) return authFailure()
+  const free = freeQuotaNotice(err, text)
+  if (free) return free
   if (n.statusCode === 402 || n.statusCode === 429 || QUOTA_RE.test(text)) {
     return {
       kind: 'quota',

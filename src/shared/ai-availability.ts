@@ -2,13 +2,43 @@
  * Lógica pura: ¿hay alguna IA conectada?, ¿qué modelo se usa «de verdad» y se puede enviar?
  * Sin React, sin IPC y sin el SDK (tipos mínimos): se prueba con `ai-availability.test.ts`.
  */
-import { DEFAULT_MODEL, type ModelRef } from './types'
+import { FREE_MODEL_PREFERENCE, MODEL_FALLBACK_MAX, normalizeModelFallback } from './model-fallback'
+import { GENERATED_PROVIDER_TARGETS } from './provider-targets.generated'
+import { DEFAULT_MODEL, modelChoice, type ModelRef } from './types'
 
 /** Proveedor reducido a lo que hace falta aquí (compatible con el `Provider` del SDK). */
 export interface ProviderLike {
   id: string
   source: string
   models: Record<string, unknown>
+}
+
+interface ModelRate {
+  input: number
+  output: number
+  cache?: { read: number; write: number }
+}
+
+export interface ModelCost extends ModelRate {
+  tiers?: readonly ModelRate[]
+  experimentalOver200K?: ModelRate
+  /** El motor rellenó la ficha con ceros por falta de una tarifa conocida. */
+  unverified?: boolean
+}
+
+function zeroRate(rate: ModelRate): boolean {
+  return rate?.input === 0 && rate.output === 0 && (rate.cache === undefined || (rate.cache?.read === 0 && rate.cache.write === 0))
+}
+
+/** Una tarifa base a cero no descarta cobros de caché o de contextos más largos. */
+export function hasZeroCost(cost: ModelCost | undefined): boolean {
+  return (
+    !!cost &&
+    cost.unverified !== true &&
+    zeroRate(cost) &&
+    (cost.tiers === undefined || (Array.isArray(cost.tiers) && cost.tiers.every(zeroRate))) &&
+    (cost.experimentalOver200K === undefined || zeroRate(cost.experimentalOver200K))
+  )
 }
 
 /** Proveedor gratuito preinstalado en el servidor de OpenCode. */
@@ -44,9 +74,14 @@ export function hasModel(providers: ProviderLike[], ref: ModelRef): boolean {
  * usuario eligió: el predeterminado de fábrica (nunca tocado) sí puede sustituirse por el de la IA que sí tiene (`resolveModel`).
  */
 export function isChoiceUnavailable(wanted: ModelRef, providers: ProviderLike[] | null): boolean {
+  if (wanted.freeOnly) return !isVerifiedFreeChoice(providers, wanted)
   if (providers === null || aiAvailability(providers) !== 'ready') return false
-  if (wanted.providerID === DEFAULT_MODEL.providerID && wanted.modelID === DEFAULT_MODEL.modelID) return false
+  if (isFactoryDefault(wanted)) return false
   return !hasModel(providers, wanted)
+}
+
+function isFactoryDefault(ref: ModelRef): boolean {
+  return ref.providerID === DEFAULT_MODEL.providerID && ref.modelID === DEFAULT_MODEL.modelID
 }
 
 /** ¿El catálogo marca este modelo como obsoleto? (el servidor lo rechaza: «Model … has been deprecated»). */
@@ -65,46 +100,172 @@ function defaultOf(p: ProviderLike, defaults: Record<string, string>): ModelRef 
   return first ? { providerID: p.id, modelID: first } : null
 }
 
+/** Los catálogos antiguos sin tarifa permiten la elección manual. Solo se ofrece como gratis una tarifa comprobada. */
+function verifiedFree(model: unknown): boolean {
+  return !isDeprecated(model) && hasZeroCost((model as { cost?: ModelCost } | undefined)?.cost)
+}
+
+/** Comprueba la elección exacta, sin cambiar de cuenta, ruta ni modelo. */
+export function isVerifiedFreeChoice(providers: ProviderLike[] | null, ref: ModelRef): boolean {
+  const provider = providers?.find((p) => p.id === ref.providerID)
+  if (!provider || !Object.hasOwn(provider.models, ref.modelID)) return false
+  return provider.id === 'openrouter' ? freeOpenRouterFallback(provider, ref.modelID) : verifiedFree(provider.models[ref.modelID])
+}
+
+/** La entrada de imágenes permite revisar capturas y fotogramas. Dentro de cada grupo se conserva el orden histórico. */
+function rankedFreeIds(p: ProviderLike, toolsOnly = false): string[] {
+  const visual: string[] = []
+  const tools: string[] = []
+  const unknown: string[] = []
+  const withoutTools: string[] = []
+  for (const id of new Set([...FREE_MODEL_PREFERENCE, ...Object.keys(p.models)])) {
+    if (!Object.hasOwn(p.models, id) || !verifiedFree(p.models[id])) continue
+    const caps = (p.models[id] as { capabilities?: { toolcall?: boolean; input?: { image?: boolean } } }).capabilities
+    if (caps?.toolcall === true) {
+      if (caps.input?.image === true) visual.push(id)
+      else tools.push(id)
+    } else if (caps?.toolcall === false) withoutTools.push(id)
+    else unknown.push(id)
+  }
+  return toolsOnly ? [...visual, ...tools] : [...visual, ...tools, ...unknown, ...withoutTools]
+}
+
+function freeReplacement(p: ProviderLike, defaults: Record<string, string>): ModelRef | null {
+  const builtin = p.id === FREE_PROVIDER_ID
+  const ids = builtin ? rankedFreeIds(p) : Object.keys(p.models).filter((id) => verifiedFree(p.models[id]))
+  const id = !builtin && ids.includes(defaults[p.id]) ? defaults[p.id] : ids[0]
+  return id ? { providerID: p.id, modelID: id } : null
+}
+
 /**
- * Modelo «efectivo»: el pedido si existe entre los proveedores cargados; si no, el predeterminado del
- * primer proveedor configurado (OpenCode Go primero); si no hay ninguno, `null`. Mientras los proveedores
- * no han cargado (`null`) se devuelve el pedido tal cual. No persiste nada.
+ * Una elección disponible se respeta independientemente del precio. Si desaparece, no conocemos su
+ * tarifa anterior. Solo se sustituye por una alternativa con coste cero verificado. El predeterminado
+ * de fábrica conserva el arranque con la primera IA configurada. No persiste nada.
  */
-export function resolveModel(wanted: ModelRef, providers: ProviderLike[] | null, defaults: Record<string, string>): ModelRef | null {
+export function resolveModel(
+  wanted: ModelRef,
+  providers: ProviderLike[] | null,
+  defaults: Record<string, string>,
+  /** Al planear o ejecutar, se prefiere el modelo de la conversación si está disponible y es gratuito. */
+  conversation?: ModelRef
+): ModelRef | null {
+  const protectedChoice = conversation?.freeOnly ? conversation : wanted
+  if (protectedChoice.freeOnly) return isVerifiedFreeChoice(providers, protectedChoice) ? protectedChoice : null
   if (providers === null) return wanted
   if (hasModel(providers, wanted)) return wanted
+  if (conversation && verifiedFree(providers.find((p) => p.id === conversation.providerID)?.models[conversation.modelID])) {
+    return conversation
+  }
+  const factory = !conversation && isFactoryDefault(wanted)
+  const original = providers.find((p) => p.id === wanted.providerID)
+  if (!factory && original) {
+    const sameProvider = freeReplacement(original, defaults)
+    if (sameProvider) return sameProvider
+  }
   const configured = providers
     .filter(isConfiguredProvider)
     .sort((a, b) => (a.id === PREFERRED_PROVIDER_ID ? -1 : b.id === PREFERRED_PROVIDER_ID ? 1 : a.id.localeCompare(b.id)))
   for (const p of configured) {
-    const m = defaultOf(p, defaults)
+    const m = factory ? defaultOf(p, defaults) : freeReplacement(p, defaults)
     if (m) return m
   }
-  // Sin ninguna IA configurada: quien ya había elegido un modelo del proveedor gratuito sigue usando el gratuito aunque ese
-  // modelo ya no esté en la lista (catálogo viejo o recortado tras reiniciar, modelo retirado). No se cambia el predeterminado
-  // de fábrica por uno gratuito a escondidas: eso sigue exigiendo «Probar un modelo gratuito».
-  if (wanted.providerID === FREE_PROVIDER_ID) return firstFreeModel(providers)
   return null
 }
 
 /**
- * Modelos gratuitos de OpenCode que se prefieren, en orden (los que respondieron en las pruebas de primer uso). El catálogo gratuito
- * cambia y a veces un modelo cae («Model is unavailable»): elegir solo «el primero» dejaba al usuario nuevo esperando en «Pensando…».
+ * Modelos gratuitos de OpenCode que se prefieren, en orden. Vive en `model-fallback.ts` (lo comparte el respaldo automático del motor);
+ * ahí está de dónde sale el orden y su fecha. El catálogo gratuito cambia y a veces un modelo cae («Model is unavailable»): elegir solo
+ * «el primero» dejaba al usuario nuevo esperando en «Pensando…».
  */
-export const FREE_MODEL_PREFERENCE: readonly string[] = [
-  'ling-3.1-flash-free',
-  'mimo-v2.6-flash-free',
-  'big-pickle',
-  'nemotron-3.5-lightning-free'
-]
+export { FREE_MODEL_PREFERENCE }
 
-/** Modelo del proveedor gratuito que ofrece «Probar un modelo gratuito»: el preferido que exista; si no, el primero; o `null`. */
+/**
+ * Lo que hará el respaldo AUTOMÁTICO del motor con `current` (mismo criterio que `automaticos` de `respaldo.ts`): hasta 3 modelos de tarifa
+ * cero verificada, con herramientas, vigentes y del MISMO servicio, por `FREE_MODEL_PREFERENCE` y luego en el orden del catálogo. Vacío si
+ * el modelo actual no es gratuito verificado (el motor nunca conmuta desde uno de pago). Solo para mostrarlo en Ajustes.
+ */
+export function automaticFallbacks(providers: ProviderLike[], current: ModelRef): string[] {
+  const p = providers.find((x) => x.id === current.providerID)
+  if (!p || !isVerifiedFreeChoice(providers, current)) return []
+  const rank = (id: string): number => {
+    const i = FREE_MODEL_PREFERENCE.indexOf(id)
+    return i < 0 ? Number.MAX_SAFE_INTEGER : i
+  }
+  return Object.keys(p.models)
+    .map((id, i) => ({ id, i }))
+    .filter(({ id }) => {
+      if (id === current.modelID) return false
+      const tools = (p.models[id] as { capabilities?: { toolcall?: boolean } }).capabilities?.toolcall === true
+      return tools && (p.id === 'openrouter' ? freeOpenRouterFallback(p, id) : verifiedFree(p.models[id]))
+    })
+    .sort((a, b) => rank(a.id) - rank(b.id) || a.i - b.i)
+    .slice(0, MODEL_FALLBACK_MAX)
+    .map(({ id }) => `${p.id}/${id}`)
+}
+
+/** «Probar un modelo gratuito» aplica el mismo criterio que la sustitución dentro del servicio preinstalado. */
 export function firstFreeModel(providers: ProviderLike[] | null): ModelRef | null {
   const p = providers?.find((x) => x.id === FREE_PROVIDER_ID)
-  if (!p) return null
-  const ids = liveModelIds(p)
-  const id = FREE_MODEL_PREFERENCE.find((m) => ids.includes(m)) ?? ids[0]
-  return id ? { providerID: FREE_PROVIDER_ID, modelID: id } : null
+  return p ? freeReplacement(p, {}) : null
+}
+
+/** OpenRouter requiere una conexión guardada, una ruta gratuita explícita y tarifas completas, también para contextos largos. */
+export function freeOpenRouterFallback(provider: ProviderLike & { options?: Record<string, unknown> }, id: string): boolean {
+  if (provider.id !== 'openrouter' || provider.source !== 'api' || !Object.hasOwn(provider.models, id)) return false
+  if (id !== 'openrouter/free' && !/^[\w.-]+(?:\/[\w.-]+)*:free$/.test(id)) return false
+  const model = provider.models[id] as {
+    id?: string
+    providerID?: string
+    api?: { id?: string; url?: string }
+    capabilities?: { toolcall?: boolean }
+    cost?: ModelCost
+  }
+  const cost = model?.cost
+  if (!cost?.cache || !verifiedFree(model) || model.capabilities?.toolcall !== true) return false
+  if (cost.tiers?.some((tier) => !tier.cache) || (cost.experimentalOver200K && !cost.experimentalOver200K.cache)) return false
+  // Un alias de catálogo puede apuntar a un modelo de pago o a una dirección configurada a mano.
+  if (model.id !== undefined && model.id !== id) return false
+  if (model.providerID !== undefined && model.providerID !== provider.id) return false
+  if (model.api?.id !== undefined && model.api.id !== id) return false
+  const target = GENERATED_PROVIDER_TARGETS.openrouter
+  if (!target) return false
+  const endpoint = target.origin + target.pathPrefix
+  return [provider.options?.baseURL, model.api?.url].every(
+    (url) => url === undefined || url === '' || url === endpoint || url === endpoint + '/'
+  )
+}
+
+/** El modelo global y los de cada modo son elecciones activas. Solo una autorización explícita reserva plaza para otro servicio. */
+export function suggestedFreeFallbacks(
+  providers: ProviderLike[],
+  current: ModelRef,
+  byMode?: ModelChoices['modelsByMode'],
+  otherProvider = false
+): string[] {
+  const builtin = providers.find((p) => p.id === FREE_PROVIDER_ID)
+  const router = providers.find((p) => p.id === 'openrouter')
+  const choices = [current, byMode?.chat, byMode?.code, byMode?.tasks].filter((ref): ref is ModelRef => !!ref)
+  const active = new Set(choices.map(({ providerID, modelID }) => `${providerID}/${modelID}`))
+  const primary = choices.find(({ providerID, modelID }) =>
+    providerID === builtin?.id
+      ? Object.hasOwn(builtin.models, modelID) && verifiedFree(builtin.models[modelID])
+      : router && providerID === router.id && freeOpenRouterFallback(router, modelID)
+  )
+  if (!primary) return []
+  const ranked = (p?: ProviderLike) => {
+    if (!p) return []
+    const models = rankedFreeIds(p, true)
+      .filter((id) => p !== router || freeOpenRouterFallback(p, id))
+      .map((id) => `${p.id}/${id}`)
+      .filter((ref) => !active.has(ref))
+    return normalizeModelFallback({ models }).models
+  }
+  const isBuiltin = primary.providerID === FREE_PROVIDER_ID
+  const same = ranked(isBuiltin ? builtin : router)
+  if (otherProvider !== true) return same
+  const extra = ranked(isBuiltin ? router : builtin)
+  if (!extra.length) return same
+  return [...same.slice(0, MODEL_FALLBACK_MAX - 1), ...extra].slice(0, MODEL_FALLBACK_MAX)
 }
 
 export interface SendGate {
@@ -115,12 +276,18 @@ export interface SendGate {
 }
 
 /** Decide si se puede enviar (`unavailable` = la elección explícita falta, ver `isChoiceUnavailable`). Con `unknown` nunca bloquea (se envía el modelo pedido tal cual). */
-export function sendGate(avail: AiAvailability, effective: ModelRef | null, unavailable = false): SendGate {
+export function sendGate(
+  avail: AiAvailability,
+  effective: ModelRef | null,
+  unavailable = false,
+  providers: ProviderLike[] | null = null
+): SendGate {
   // El modelo elegido no está: no se envía con otro a escondidas; hay que elegir uno disponible.
   if (unavailable) return { blocked: true, reason: 'model-unavailable', freeNote: false }
   if (avail === 'unknown') return { blocked: false, reason: null, freeNote: false }
   if (effective === null) return { blocked: true, reason: 'no-ai', freeNote: false }
-  return { blocked: false, reason: null, freeNote: avail === 'free-only' }
+  const freeNote = avail === 'free-only' && verifiedFree(providers?.find((p) => p.id === effective.providerID)?.models[effective.modelID])
+  return { blocked: false, reason: null, freeNote }
 }
 
 // ───────────── Reconciliar las elecciones guardadas al cambiar de proveedor ─────────────
@@ -148,17 +315,16 @@ const copyChoices = (c: ModelChoices): ModelChoices => {
   const modelsByMode: ModelChoices['modelsByMode'] = {}
   for (const mode of Object.keys(c.modelsByMode) as ChoiceMode[]) {
     const ref = c.modelsByMode[mode]
-    if (ref) modelsByMode[mode] = { providerID: ref.providerID, modelID: ref.modelID }
+    if (ref) modelsByMode[mode] = modelChoice(ref)
   }
-  return { defaultModel: { providerID: c.defaultModel.providerID, modelID: c.defaultModel.modelID }, modelsByMode }
+  return { defaultModel: modelChoice(c.defaultModel), modelsByMode }
 }
 
 /**
  * Reconcilia las elecciones explícitas con los proveedores que hay AHORA (tras conectar o desconectar uno). Pura: no persiste.
  *
- * - Si OpenCode Go acaba de pasar a conectado (no estaba en `previousIds`) y alguna elección apunta a otro proveedor, vuelve a
- *   `DEFAULT_MODEL` (o al predeterminado de Go si ese modelo ya no existe) y se limpia el override del modo afectado.
- * - Una elección cuyo modelo ya no existe (proveedor desconectado) se sustituye (`resolveModel`: Go primero) y el override del modo se limpia.
+ * - Conectar o desconectar un servicio no autoriza a pasar las elecciones anteriores a un modelo de pago.
+ * - Solo se cambia el predeterminado o se borra una elección del modo si el destino es gratuito verificado.
  * - Sin ninguna IA configurada, o con la lista aún sin cargar, no se toca nada.
  */
 export function reconcileChoices(
@@ -172,15 +338,16 @@ export function reconcileChoices(
   if (providers === null || aiAvailability(providers) !== 'ready') return unchanged
 
   const go = providers.find((p) => p.id === PREFERRED_PROVIDER_ID)
-  const goJustConnected = !!go && !(previousIds ?? []).includes(PREFERRED_PROVIDER_ID)
   const goTarget: ModelRef | null = !go ? null : hasModel(providers, DEFAULT_MODEL) ? { ...DEFAULT_MODEL } : defaultOf(go, defaults)
+  const goJustConnected =
+    !!go && !!goTarget && !(previousIds ?? []).includes(PREFERRED_PROVIDER_ID) && verifiedFree(go.models[goTarget.modelID])
 
   const next = copyChoices(choices)
   let changed = false
   let switchedTo: ModelRef | null = null
 
   // Predeterminado global.
-  if (goJustConnected && goTarget && choices.defaultModel.providerID !== PREFERRED_PROVIDER_ID) {
+  if (!choices.defaultModel.freeOnly && goJustConnected && goTarget && choices.defaultModel.providerID !== PREFERRED_PROVIDER_ID) {
     next.defaultModel = goTarget
     changed = true
     switchedTo = goTarget
@@ -193,15 +360,17 @@ export function reconcileChoices(
     }
   }
 
-  // Modelo propio de cada modo: se borra (vuelve a valer el predeterminado ya reconciliado).
+  // Al borrar el modelo del modo se usará el predeterminado global, que puede ser de pago.
+  const target = resolveModel(next.defaultModel, providers, defaults)
+  const safeDefault = target && verifiedFree(providers.find((p) => p.id === target.providerID)?.models[target.modelID])
   for (const mode of Object.keys(choices.modelsByMode) as ChoiceMode[]) {
     const ref = choices.modelsByMode[mode]
-    if (!ref) continue
+    if (!ref || ref.freeOnly) continue
     const wrongAccount = goJustConnected && !!goTarget && ref.providerID !== PREFERRED_PROVIDER_ID
-    if (wrongAccount || !hasModel(providers, ref)) {
+    if (safeDefault && (wrongAccount || !hasModel(providers, ref))) {
       delete next.modelsByMode[mode]
       changed = true
-      switchedTo ??= wrongAccount ? goTarget : resolveModel(next.defaultModel, providers, defaults)
+      switchedTo ??= target
     }
   }
 

@@ -209,14 +209,22 @@
             },
             {
               "name": "batch",
-              "description": "Ejecuta VARIAS acciones seguidas en una sola llamada (máx. 8) y devuelve una sola captura al final; se detiene en el primer error. Úsala cuando ya sabes la secuencia (clic en un campo, escribir, Enter). Las acciones permitidas son left_click, double_click, right_click, mouse_move, drag, scroll, type_text, key, wait y open_application, con los mismos argumentos que sus herramientas. Los números element: N valen para todos los pasos y se refieren a la lista de la última captura; si un paso puede cambiar la pantalla (abre un menú, cambia de ventana), ponlo el último o usa pasos separados.",
+              "description": "Ejecuta hasta 8 pasos conocidos en orden. Admite left_click, double_click, right_click, mouse_move, drag, scroll, type_text, key, wait y open_application con sus argumentos. Si cambia la pantalla o dudas del foco, observa antes de seguir. Cada element requiere el número capture de la última imagen. En modo de apps puedes terminar un paso reversible con wait y pedir screenshot:true en el lote para recibir la ventana al cumplirse la condición. Un error o una condición vencida detiene los pasos restantes. En tareas largas pide status:true sin acciones para saber dónde quedaste y obtener un cursor de un solo uso. Inclúyelo en el siguiente lote. Tras un corte, consulta el estado y verifica el efecto antes de continuar.",
               "inputSchema": {
                 "type": "object",
                 "properties": {
+                  "status": {
+                    "type": "boolean",
+                    "description": "Consulta el progreso del último lote sin actuar. No combines con actions ni cursor."
+                  },
+                  "cursor": {
+                    "type": "string",
+                    "description": "Cursor de esta sesión. Una vez utilizado, cada lote debe llevar el siguiente cursor."
+                  },
                   "actions": {
                     "type": "array",
                     "maxItems": 8,
-                    "description": "Pasos en orden, p.ej. [{\"tool\":\"left_click\",\"args\":{\"element\":3}},{\"tool\":\"type_text\",\"args\":{\"text\":\"hola\"}},{\"tool\":\"key\",\"args\":{\"keys\":\"return\"}}]",
+                    "description": "Ejemplo en modo de apps para abrir una vista y observarla [{\"tool\":\"left_click\",\"args\":{\"element\":3,\"capture\":7}},{\"tool\":\"wait\",\"args\":{\"seconds\":3,\"until_text\":\"Detalles\"}}]",
                     "items": {
                       "type": "object",
                       "properties": {
@@ -249,7 +257,7 @@
                     "description": "Adjuntar una captura tras la acción (por defecto true). En el modo de apps (sin captura de pantalla): true adjunta una captura de la VENTANA de la app concedida (nunca de la pantalla ni de otra app); false desactiva las comprobaciones (sin la línea \"efecto: …\"); sin indicarlo, solo la línea \"efecto: confirmed | unverifiable | suspected_noop\", sin imagen."
                   }
                 },
-                "required": ["actions"],
+                "required": [],
                 "additionalProperties": false
               }
             },
@@ -400,31 +408,36 @@
             },
             {
               "name": "wait",
-              "description": "Espera N segundos (máx. 10) para que la interfaz termine de cargar. Solo en el modo de apps: until_text espera a que aparezca ese texto en la app (por accesibilidad; app opcional, por defecto la de la última app_screenshot) y until_change a que cambie su ventana (útil en escritorios remotos, que no exponen texto); con ellas seconds llega a 20 y se vuelve en cuanto se cumple. Fuera de ese modo until_text, until_change y app se ignoran.",
+              "description": "Pausa hasta 10 segundos o espera hasta 20 segundos por texto accesible (until_text) o un cambio visual (until_change). En Control total indica la app concedida y pide screenshot aparte si necesitas ver el resultado. En modo de apps puedes usar la última app_screenshot y pedir screenshot:true para adjuntar la ventana si se cumple la condición. Basta una de las condiciones. Observarla no demuestra que la acción anterior haya tenido éxito.",
               "inputSchema": {
                 "type": "object",
                 "properties": {
                   "seconds": {
-                    "type": "number"
+                    "type": "number",
+                    "description": "Tiempo máximo en segundos. Por defecto 1."
                   },
                   "until_text": {
                     "type": "string",
-                    "description": "Solo modo de apps: texto que debe aparecer en la app concedida (máx. 200 caracteres)"
+                    "description": "Texto que debe aparecer en la app concedida (máx. 200 caracteres)"
+                  },
+                  "stable_text": {
+                    "type": "boolean",
+                    "description": "Con until_text, exige una etiqueta exacta y única en dos lecturas consecutivas. Incompatible con until_change."
                   },
                   "until_change": {
                     "type": "boolean",
-                    "description": "Solo modo de apps: volver en cuanto la ventana de la app cambie"
+                    "description": "Volver en cuanto la ventana de la app cambie"
                   },
                   "app": {
                     "type": "string",
-                    "description": "Solo modo de apps: app donde esperar (por defecto la de la última app_screenshot)"
+                    "description": "App donde esperar. Obligatoria en Control total si hay una condición."
                   },
                   "screenshot": {
                     "type": "boolean",
                     "description": "Adjuntar una captura tras la acción (por defecto true). En el modo de apps (sin captura de pantalla): true adjunta una captura de la VENTANA de la app concedida (nunca de la pantalla ni de otra app); false desactiva las comprobaciones (sin la línea \"efecto: …\"); sin indicarlo, solo la línea \"efecto: confirmed | unverifiable | suspected_noop\", sin imagen."
                   }
                 },
-                "required": ["seconds"],
+                "required": [],
                 "additionalProperties": false
               }
             },
@@ -529,6 +542,10 @@
                   },
                   "expect_title": {
                     "type": "string"
+                  },
+                  "screenshot": {
+                    "type": "boolean",
+                    "description": "Adjuntar una captura tras la acción (por defecto true). En el modo de apps (sin captura de pantalla): true adjunta una captura de la VENTANA de la app concedida (nunca de la pantalla ni de otra app); false desactiva las comprobaciones (sin la línea \"efecto: …\"); sin indicarlo, solo la línea \"efecto: confirmed | unverifiable | suspected_noop\", sin imagen."
                   }
                 },
                 "required": ["app", "ref"],
@@ -548,7 +565,13 @@
                     "type": "array",
                     "items": {
                       "type": "string"
-                    }
+                    },
+                    "minItems": 2,
+                    "maxItems": 6
+                  },
+                  "screenshot": {
+                    "type": "boolean",
+                    "description": "Adjuntar una captura tras la acción (por defecto true). En el modo de apps (sin captura de pantalla): true adjunta una captura de la VENTANA de la app concedida (nunca de la pantalla ni de otra app); false desactiva las comprobaciones (sin la línea \"efecto: …\"); sin indicarlo, solo la línea \"efecto: confirmed | unverifiable | suspected_noop\", sin imagen."
                   }
                 },
                 "required": ["app", "path"],
@@ -572,6 +595,10 @@
                   },
                   "expect_role": {
                     "type": "string"
+                  },
+                  "screenshot": {
+                    "type": "boolean",
+                    "description": "Adjuntar una captura tras la acción (por defecto true). En el modo de apps (sin captura de pantalla): true adjunta una captura de la VENTANA de la app concedida (nunca de la pantalla ni de otra app); false desactiva las comprobaciones (sin la línea \"efecto: …\"); sin indicarlo, solo la línea \"efecto: confirmed | unverifiable | suspected_noop\", sin imagen."
                   }
                 },
                 "required": ["app", "ref", "value"],
@@ -595,6 +622,10 @@
                   },
                   "expect_role": {
                     "type": "string"
+                  },
+                  "screenshot": {
+                    "type": "boolean",
+                    "description": "Adjuntar una captura tras la acción (por defecto true). En el modo de apps (sin captura de pantalla): true adjunta una captura de la VENTANA de la app concedida (nunca de la pantalla ni de otra app); false desactiva las comprobaciones (sin la línea \"efecto: …\"); sin indicarlo, solo la línea \"efecto: confirmed | unverifiable | suspected_noop\", sin imagen."
                   }
                 },
                 "required": ["app", "ref", "text"],
@@ -616,6 +647,10 @@
                   "action": {
                     "type": "string",
                     "enum": ["AXShowMenu", "AXIncrement", "AXDecrement", "AXConfirm", "AXCancel", "AXRaise", "AXPick"]
+                  },
+                  "screenshot": {
+                    "type": "boolean",
+                    "description": "Adjuntar una captura tras la acción (por defecto true). En el modo de apps (sin captura de pantalla): true adjunta una captura de la VENTANA de la app concedida (nunca de la pantalla ni de otra app); false desactiva las comprobaciones (sin la línea \"efecto: …\"); sin indicarlo, solo la línea \"efecto: confirmed | unverifiable | suspected_noop\", sin imagen."
                   }
                 },
                 "required": ["app", "ref", "action"],
@@ -644,10 +679,14 @@
             },
             {
               "name": "find_element",
-              "description": "Localiza UN elemento clicable por su texto visible (título, etiqueta, valor o identificador) usando Accessibility (AX), sin tocar la pantalla. Úsala ANTES de adivinar coordenadas mirando una captura: si encuentra el elemento, sus coordenadas son exactas y puedes pasarlas directo a left_click/mouse_move/type_text. Devuelve hasta 5 candidatos ordenados de más a menos fiable, o dice que no encontró nada (algunas apps con interfaz personalizada, juegos o ciertas apps Electron no exponen bien su árbol AX: en ese caso sigue con la captura de pantalla, es un respaldo normal, no un fallo).",
+              "description": "Busca por accesibilidad hasta 5 candidatos. Sin coincidencias comprueba la etiqueta completa en la última captura de la sesión. Con visual:true consulta solo la imagen, útil si la app no expone controles. Una posición visual es orientativa. Confirma el control antes de pulsar.",
               "inputSchema": {
                 "type": "object",
                 "properties": {
+                  "visual": {
+                    "type": "boolean",
+                    "description": "Busca directamente el texto completo en la última screenshot (app_screenshot en modo de apps)."
+                  },
                   "description": {
                     "type": "string",
                     "description": "Texto visible del elemento, p.ej. \"Guardar\" o \"Buscar en la web\""
@@ -699,7 +738,7 @@
             },
             {
               "name": "teach_step",
-              "description": "Modo guía: muestra un globo junto a un punto o elemento y EXPLICA qué harías, SIN hacer clic ni escribir nada. Usa \"app\"+\"ref\" (de app_tree/app_find) para señalar un elemento concreto, o \"x\"/\"y\" en px de la última captura. Llama a esta herramienta paso a paso y espera a que el usuario pulse \"Siguiente\" antes de describir el paso siguiente.",
+              "description": "Modo guía: muestra un globo junto a un punto o elemento y EXPLICA qué harías, SIN hacer clic ni escribir nada. Usa \"app\"+\"ref\" (de app_tree/app_find) para señalar un elemento concreto, o \"x\"/\"y\" en px de la última captura. Llama a esta herramienta paso a paso y espera a que el usuario pulse \"Siguiente\" antes de describir el paso siguiente. Para señalar brevemente sin esperar en modo apps, usa point_only: true, text y app + ref tras app_screenshot, o element + capture de su lista vigente. No uses x/y para esa marca.",
               "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -721,6 +760,15 @@
                   },
                   "ref": {
                     "type": "string"
+                  },
+                  "point_only": {
+                    "type": "boolean"
+                  },
+                  "element": {
+                    "type": "integer"
+                  },
+                  "capture": {
+                    "type": "integer"
                   },
                   "step": {
                     "type": "number"
@@ -812,17 +860,18 @@
       },
       "res": {
         "isError": false,
-        "text": "left_click en (100, 50) px → (105.42, 52.71) pt",
+        "text": "left_click en (100, 50) px → (105.42, 52.75) pt",
         "parts": ["text"]
       },
       "helper": [
         "{\"cmd\":\"frontmost\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
-        "{\"cmd\":\"app-at\",\"args\":[\"105.42\",\"52.71\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
-        "{\"cmd\":\"click\",\"args\":[\"105.42\",\"52.71\",\"left\",\"1\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}"
+        "{\"cmd\":\"app-at\",\"args\":[\"105.42\",\"52.75\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
+        "{\"cmd\":\"screens\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
+        "{\"cmd\":\"click\",\"args\":[\"105.42\",\"52.75\",\"left\",\"1\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}"
       ],
       "actions": [
-        "{\"tool\":\"left_click\",\"x\":105.42,\"y\":52.71,\"phase\":\"start\"}",
-        "{\"tool\":\"left_click\",\"x\":105.42,\"y\":52.71,\"phase\":\"end\",\"ok\":true}"
+        "{\"tool\":\"left_click\",\"x\":105.42,\"y\":52.75,\"phase\":\"start\"}",
+        "{\"tool\":\"left_click\",\"x\":105.42,\"y\":52.75,\"phase\":\"end\",\"ok\":true}"
       ],
       "side": ["GET /control-mode?", "GET /plan-status?", "GET /tier?bundleId=com.apple.Notes&name=Notes"]
     },
@@ -836,17 +885,18 @@
       },
       "res": {
         "isError": false,
-        "text": "right_click en (200.5, 300) px → (211.36, 316.25) pt",
+        "text": "right_click en (200.5, 300) px → (211.36, 316.53) pt",
         "parts": ["text"]
       },
       "helper": [
         "{\"cmd\":\"frontmost\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
-        "{\"cmd\":\"app-at\",\"args\":[\"211.36\",\"316.25\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
-        "{\"cmd\":\"click\",\"args\":[\"211.36\",\"316.25\",\"right\",\"1\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}"
+        "{\"cmd\":\"app-at\",\"args\":[\"211.36\",\"316.53\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
+        "{\"cmd\":\"screens\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
+        "{\"cmd\":\"click\",\"args\":[\"211.36\",\"316.53\",\"right\",\"1\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}"
       ],
       "actions": [
-        "{\"tool\":\"right_click\",\"x\":211.36,\"y\":316.25,\"phase\":\"start\"}",
-        "{\"tool\":\"right_click\",\"x\":211.36,\"y\":316.25,\"phase\":\"end\",\"ok\":true}"
+        "{\"tool\":\"right_click\",\"x\":211.36,\"y\":316.53,\"phase\":\"start\"}",
+        "{\"tool\":\"right_click\",\"x\":211.36,\"y\":316.53,\"phase\":\"end\",\"ok\":true}"
       ],
       "side": ["GET /control-mode?", "GET /plan-status?", "GET /tier?bundleId=com.apple.Notes&name=Notes"]
     },
@@ -861,17 +911,18 @@
       },
       "res": {
         "isError": false,
-        "text": "double_click en (10, 10) px → (10.54, 10.54) pt",
+        "text": "double_click en (10, 10) px → (10.54, 10.55) pt",
         "parts": ["text"]
       },
       "helper": [
         "{\"cmd\":\"frontmost\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
-        "{\"cmd\":\"app-at\",\"args\":[\"10.54\",\"10.54\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
-        "{\"cmd\":\"click\",\"args\":[\"10.54\",\"10.54\",\"left\",\"2\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}"
+        "{\"cmd\":\"app-at\",\"args\":[\"10.54\",\"10.55\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
+        "{\"cmd\":\"screens\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
+        "{\"cmd\":\"click\",\"args\":[\"10.54\",\"10.55\",\"left\",\"2\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}"
       ],
       "actions": [
-        "{\"tool\":\"double_click\",\"x\":10.54,\"y\":10.54,\"phase\":\"start\"}",
-        "{\"tool\":\"double_click\",\"x\":10.54,\"y\":10.54,\"phase\":\"end\",\"ok\":true}"
+        "{\"tool\":\"double_click\",\"x\":10.54,\"y\":10.55,\"phase\":\"start\"}",
+        "{\"tool\":\"double_click\",\"x\":10.54,\"y\":10.55,\"phase\":\"end\",\"ok\":true}"
       ],
       "side": ["GET /control-mode?", "GET /plan-status?", "GET /tier?bundleId=com.apple.Notes&name=Notes"]
     },
@@ -885,17 +936,18 @@
       },
       "res": {
         "isError": false,
-        "text": "Puntero movido a (640, 400) px → (674.67, 421.67) pt",
+        "text": "Puntero movido a (640, 400) px → (674.67, 422.04) pt",
         "parts": ["text"]
       },
       "helper": [
         "{\"cmd\":\"frontmost\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
-        "{\"cmd\":\"app-at\",\"args\":[\"674.67\",\"421.67\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
-        "{\"cmd\":\"move\",\"args\":[\"674.67\",\"421.67\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}"
+        "{\"cmd\":\"app-at\",\"args\":[\"674.67\",\"422.04\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
+        "{\"cmd\":\"screens\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
+        "{\"cmd\":\"move\",\"args\":[\"674.67\",\"422.04\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}"
       ],
       "actions": [
-        "{\"tool\":\"mouse_move\",\"x\":674.67,\"y\":421.67,\"phase\":\"start\"}",
-        "{\"tool\":\"mouse_move\",\"x\":674.67,\"y\":421.67,\"phase\":\"end\",\"ok\":true}"
+        "{\"tool\":\"mouse_move\",\"x\":674.67,\"y\":422.04,\"phase\":\"start\"}",
+        "{\"tool\":\"mouse_move\",\"x\":674.67,\"y\":422.04,\"phase\":\"end\",\"ok\":true}"
       ],
       "side": ["GET /control-mode?", "GET /plan-status?", "GET /tier?bundleId=com.apple.Notes&name=Notes"]
     },
@@ -916,14 +968,15 @@
       },
       "helper": [
         "{\"cmd\":\"frontmost\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
-        "{\"cmd\":\"app-at\",\"args\":[\"10.54\",\"21.08\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
+        "{\"cmd\":\"app-at\",\"args\":[\"10.54\",\"21.1\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
         "{\"cmd\":\"frontmost\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
-        "{\"cmd\":\"app-at\",\"args\":[\"316.25\",\"421.67\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
-        "{\"cmd\":\"drag\",\"args\":[\"10.54\",\"21.08\",\"316.25\",\"421.67\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}"
+        "{\"cmd\":\"app-at\",\"args\":[\"316.25\",\"422.04\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
+        "{\"cmd\":\"screens\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
+        "{\"cmd\":\"drag\",\"args\":[\"10.54\",\"21.1\",\"316.25\",\"422.04\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}"
       ],
       "actions": [
-        "{\"tool\":\"drag\",\"x\":316.25,\"y\":421.67,\"fromX\":10.54,\"fromY\":21.08,\"phase\":\"start\"}",
-        "{\"tool\":\"drag\",\"x\":316.25,\"y\":421.67,\"fromX\":10.54,\"fromY\":21.08,\"phase\":\"end\",\"ok\":true}"
+        "{\"tool\":\"drag\",\"x\":316.25,\"y\":422.04,\"fromX\":10.54,\"fromY\":21.1,\"phase\":\"start\"}",
+        "{\"tool\":\"drag\",\"x\":316.25,\"y\":422.04,\"fromX\":10.54,\"fromY\":21.1,\"phase\":\"end\",\"ok\":true}"
       ],
       "side": [
         "GET /control-mode?",
@@ -949,12 +1002,13 @@
       },
       "helper": [
         "{\"cmd\":\"frontmost\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
-        "{\"cmd\":\"app-at\",\"args\":[\"527.09\",\"527.09\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
-        "{\"cmd\":\"scroll\",\"args\":[\"527.09\",\"527.09\",\"0\",\"3\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}"
+        "{\"cmd\":\"app-at\",\"args\":[\"527.09\",\"527.55\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
+        "{\"cmd\":\"screens\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
+        "{\"cmd\":\"scroll\",\"args\":[\"527.09\",\"527.55\",\"0\",\"3\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}"
       ],
       "actions": [
-        "{\"tool\":\"scroll\",\"x\":527.09,\"y\":527.09,\"text\":\"down 3\",\"phase\":\"start\"}",
-        "{\"tool\":\"scroll\",\"x\":527.09,\"y\":527.09,\"text\":\"down 3\",\"phase\":\"end\",\"ok\":true}"
+        "{\"tool\":\"scroll\",\"x\":527.09,\"y\":527.55,\"text\":\"down 3\",\"phase\":\"start\"}",
+        "{\"tool\":\"scroll\",\"x\":527.09,\"y\":527.55,\"text\":\"down 3\",\"phase\":\"end\",\"ok\":true}"
       ],
       "side": ["GET /control-mode?", "GET /plan-status?", "GET /tier?bundleId=com.apple.Notes&name=Notes"]
     },
@@ -974,12 +1028,13 @@
       },
       "helper": [
         "{\"cmd\":\"frontmost\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
-        "{\"cmd\":\"app-at\",\"args\":[\"527.09\",\"527.09\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
-        "{\"cmd\":\"scroll\",\"args\":[\"527.09\",\"527.09\",\"0\",\"-5\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}"
+        "{\"cmd\":\"app-at\",\"args\":[\"527.09\",\"527.55\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
+        "{\"cmd\":\"screens\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
+        "{\"cmd\":\"scroll\",\"args\":[\"527.09\",\"527.55\",\"0\",\"-5\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}"
       ],
       "actions": [
-        "{\"tool\":\"scroll\",\"x\":527.09,\"y\":527.09,\"text\":\"up 5\",\"phase\":\"start\"}",
-        "{\"tool\":\"scroll\",\"x\":527.09,\"y\":527.09,\"text\":\"up 5\",\"phase\":\"end\",\"ok\":true}"
+        "{\"tool\":\"scroll\",\"x\":527.09,\"y\":527.55,\"text\":\"up 5\",\"phase\":\"start\"}",
+        "{\"tool\":\"scroll\",\"x\":527.09,\"y\":527.55,\"text\":\"up 5\",\"phase\":\"end\",\"ok\":true}"
       ],
       "side": ["GET /control-mode?", "GET /plan-status?", "GET /tier?bundleId=com.apple.Notes&name=Notes"]
     },
@@ -994,12 +1049,12 @@
       },
       "res": {
         "isError": true,
-        "text": "direction debe ser up, down, left o right",
+        "text": "direction debe ser una de: up, down, left, right",
         "parts": ["text"]
       },
       "helper": [],
       "actions": [],
-      "side": ["GET /control-mode?", "GET /plan-status?"]
+      "side": ["GET /plan-status?"]
     },
     {
       "step": {
@@ -1017,7 +1072,9 @@
         "{\"cmd\":\"frontmost\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
         "{\"cmd\":\"focused-secure\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
         "{\"cmd\":\"recent-input\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
-        "{\"cmd\":\"type\",\"args\":[\"Hola\\nmundo ñ\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}"
+        "{\"cmd\":\"frontmost\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
+        "{\"cmd\":\"type\",\"args\":[\"Hola\\nmundo ñ\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
+        "{\"cmd\":\"frontmost\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}"
       ],
       "actions": [
         "{\"tool\":\"type_text\",\"text\":\"Hola\\nmundo ñ\",\"phase\":\"start\"}",
@@ -1039,7 +1096,7 @@
       },
       "helper": [],
       "actions": [],
-      "side": ["GET /control-mode?", "GET /plan-status?"]
+      "side": ["GET /plan-status?"]
     },
     {
       "step": {
@@ -1057,6 +1114,7 @@
         "{\"cmd\":\"frontmost\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
         "{\"cmd\":\"focused-secure\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
         "{\"cmd\":\"recent-input\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
+        "{\"cmd\":\"frontmost\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
         "{\"cmd\":\"key\",\"args\":[\"cmd+space\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}"
       ],
       "actions": [
@@ -1081,6 +1139,7 @@
         "{\"cmd\":\"frontmost\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
         "{\"cmd\":\"focused-secure\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
         "{\"cmd\":\"recent-input\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
+        "{\"cmd\":\"frontmost\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
         "{\"cmd\":\"key\",\"args\":[\"cmd+shift+t return\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}"
       ],
       "actions": [
@@ -1129,12 +1188,12 @@
       },
       "res": {
         "isError": true,
-        "text": "Coordenadas inválidas: x e y deben ser números",
+        "text": "left_click exige x de tipo number.",
         "parts": ["text"]
       },
       "helper": [],
       "actions": [],
-      "side": ["GET /control-mode?", "GET /plan-status?"]
+      "side": ["GET /plan-status?"]
     },
     {
       "step": {
@@ -1188,6 +1247,7 @@
         "{\"cmd\":\"frontmost\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
         "{\"cmd\":\"app-at\",\"args\":[\"105.42\",\"52.71\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
         "{\"cmd\":\"click\",\"args\":[\"105.42\",\"52.71\",\"left\",\"1\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
+        "{\"cmd\":\"screens\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
         "{\"cmd\":\"frontmost\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
         "{\"cmd\":\"windows-of\",\"args\":[\"com.apple.Notes\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
         "{\"cmd\":\"frontmost\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
@@ -1217,17 +1277,18 @@
       },
       "res": {
         "isError": false,
-        "text": "left_click en (100, 50) px → (105.42, 52.71) pt",
+        "text": "left_click en (100, 50) px → (105.42, 52.75) pt",
         "parts": ["text"]
       },
       "helper": [
         "{\"cmd\":\"frontmost\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
-        "{\"cmd\":\"app-at\",\"args\":[\"105.42\",\"52.71\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
-        "{\"cmd\":\"click\",\"args\":[\"105.42\",\"52.71\",\"left\",\"1\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}"
+        "{\"cmd\":\"app-at\",\"args\":[\"105.42\",\"52.75\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
+        "{\"cmd\":\"screens\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
+        "{\"cmd\":\"click\",\"args\":[\"105.42\",\"52.75\",\"left\",\"1\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}"
       ],
       "actions": [
-        "{\"tool\":\"left_click\",\"x\":105.42,\"y\":52.71,\"phase\":\"start\"}",
-        "{\"tool\":\"left_click\",\"x\":105.42,\"y\":52.71,\"phase\":\"end\",\"ok\":true}"
+        "{\"tool\":\"left_click\",\"x\":105.42,\"y\":52.75,\"phase\":\"start\"}",
+        "{\"tool\":\"left_click\",\"x\":105.42,\"y\":52.75,\"phase\":\"end\",\"ok\":true}"
       ],
       "side": ["GET /control-mode?", "GET /plan-status?", "GET /tier?bundleId=com.apple.Notes&name=Notes"]
     }
@@ -1420,7 +1481,6 @@
         "{\"cmd\":\"screens\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
         "{\"cmd\":\"frontmost\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
         "{\"cmd\":\"windows-of\",\"args\":[\"com.hnc.Discord\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
-        "{\"cmd\":\"screens\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
         "{\"cmd\":\"find-elements\",\"args\":[\"--app\",\"com.hnc.Discord\",\"--role\",\"button,textfield,textarea,checkbox,radiobutton,popupbutton,menubutton,combobox,link,menuitem\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}"
       ],
       "actions": [
@@ -1451,7 +1511,7 @@
         "{\"tool\":\"screenshot\",\"phase\":\"start\",\"auto\":false}",
         "{\"tool\":\"screenshot\",\"phase\":\"end\",\"auto\":false}"
       ],
-      "side": ["GET /plan-status?", "GET /tier?bundleId=com.apple.Notes&name=Notes"]
+      "side": ["GET /plan-status?", "GET /tier?bundleId=com.apple.Notes&name=Notes", "GET /tier?bundleId=com.apple.Notes&name=Notes"]
     },
     {
       "step": {
@@ -1468,7 +1528,10 @@
       },
       "helper": [
         "{\"cmd\":\"frontmost\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
-        "{\"cmd\":\"frontmost\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
+        "{\"cmd\":\"app-at\",\"args\":[\"200\",\"131\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
+        "{\"cmd\":\"find-elements\",\"args\":[\"--app\",\"com.apple.Notes\",\"--role\",\"button,textfield,textarea,checkbox,radiobutton,popupbutton,menubutton,combobox,link,menuitem\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
+        "{\"cmd\":\"screens\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
+        "{\"cmd\":\"windows-of\",\"args\":[\"com.apple.Notes\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
         "{\"cmd\":\"app-at\",\"args\":[\"200\",\"131\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
         "{\"cmd\":\"click\",\"args\":[\"200\",\"131\",\"left\",\"1\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}"
       ],
@@ -1476,7 +1539,12 @@
         "{\"tool\":\"left_click\",\"x\":200,\"y\":131,\"phase\":\"start\"}",
         "{\"tool\":\"left_click\",\"x\":200,\"y\":131,\"phase\":\"end\",\"ok\":true}"
       ],
-      "side": ["GET /control-mode?", "GET /plan-status?", "GET /tier?bundleId=com.apple.Notes&name=Notes"]
+      "side": [
+        "GET /control-mode?",
+        "GET /plan-status?",
+        "GET /tier?bundleId=com.apple.Notes&name=Notes",
+        "GET /tier?bundleId=com.apple.Notes&name=Notes"
+      ]
     },
     {
       "step": {
@@ -1529,16 +1597,22 @@
       },
       "helper": [
         "{\"cmd\":\"frontmost\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
-        "{\"cmd\":\"frontmost\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
+        "{\"cmd\":\"app-at\",\"args\":[\"40\",\"30\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
+        "{\"cmd\":\"find-elements\",\"args\":[\"--app\",\"com.apple.Notes\",\"--role\",\"button,textfield,textarea,checkbox,radiobutton,popupbutton,menubutton,combobox,link,menuitem\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
+        "{\"cmd\":\"screens\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
+        "{\"cmd\":\"windows-of\",\"args\":[\"com.apple.Notes\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
         "{\"cmd\":\"app-at\",\"args\":[\"40\",\"30\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
         "{\"cmd\":\"click\",\"args\":[\"40\",\"30\",\"left\",\"1\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
         "{\"cmd\":\"frontmost\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
         "{\"cmd\":\"focused-secure\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
         "{\"cmd\":\"recent-input\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
+        "{\"cmd\":\"frontmost\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
         "{\"cmd\":\"type\",\"args\":[\"hola\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
+        "{\"cmd\":\"frontmost\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
         "{\"cmd\":\"frontmost\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
         "{\"cmd\":\"focused-secure\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
         "{\"cmd\":\"recent-input\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
+        "{\"cmd\":\"frontmost\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
         "{\"cmd\":\"key\",\"args\":[\"return\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}"
       ],
       "actions": [
@@ -1554,6 +1628,10 @@
         "GET /control-mode?",
         "GET /control-mode?",
         "GET /plan-status?",
+        "GET /plan-status?",
+        "GET /plan-status?",
+        "GET /plan-status?",
+        "GET /tier?bundleId=com.apple.Notes&name=Notes",
         "GET /tier?bundleId=com.apple.Notes&name=Notes",
         "GET /tier?bundleId=com.apple.Notes&name=Notes",
         "GET /tier?bundleId=com.apple.Notes&name=Notes"
@@ -1587,7 +1665,7 @@
       },
       "helper": [],
       "actions": [],
-      "side": ["GET /control-mode?", "GET /plan-status?"]
+      "side": ["GET /control-mode?", "GET /plan-status?", "GET /plan-status?"]
     },
     {
       "step": {
@@ -1603,8 +1681,8 @@
         }
       },
       "res": {
-        "isError": false,
-        "text": "Lote detenido en el paso 1 de 1.\nPaso 1: herramienta no permitida en un lote («request_access»). Se detuvo.",
+        "isError": true,
+        "text": "Lote detenido en el paso 1 de 1. No se ejecutó ningún paso. Herramienta no permitida en un lote. Usa left_click, double_click, right_click, mouse_move, drag, scroll, type_text, key, wait, open_application. Corrige los argumentos. Esta llamada no consumió el cursor.",
         "parts": ["text"]
       },
       "helper": [],
@@ -1776,9 +1854,9 @@
         "text": "action debe ser una de: AXShowMenu, AXIncrement, AXDecrement, AXConfirm, AXCancel, AXRaise, AXPick",
         "parts": ["text"]
       },
-      "helper": ["{\"cmd\":\"resolve-app\",\"args\":[\"Notes\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}"],
+      "helper": [],
       "actions": [],
-      "side": ["GET /plan-status?", "GET /tier?bundleId=com.apple.Notes&name=Notes"]
+      "side": ["GET /plan-status?"]
     },
     {
       "step": {
@@ -1811,7 +1889,7 @@
       },
       "res": {
         "isError": false,
-        "text": "1 candidato(s) en Notes (AX) para \"Guardar\", de más a menos fiable:\n1. [button] \"Guardar\" en (15, 11) px, tamaño 30x20\nUsa el punto indicado con left_click/mouse_move y verifica con una captura después de actuar.",
+        "text": "Etiqueta exacta en Notes (AX) para \"Guardar\":\n1. [button] \"Guardar\" en (15, 11) px, tamaño 30x20\nUsa el punto indicado con left_click/mouse_move y verifica con una captura después de actuar.",
         "parts": ["text"]
       },
       "helper": [
@@ -1819,7 +1897,12 @@
         "{\"cmd\":\"find-elements\",\"args\":[\"--app\",\"com.apple.Notes\",\"--query\",\"Guardar\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}"
       ],
       "actions": [],
-      "side": ["GET /plan-status?", "GET /tier?bundleId=com.apple.Notes&name=Notes"]
+      "side": [
+        "GET /plan-status?",
+        "GET /plan-status?",
+        "GET /tier?bundleId=com.apple.Notes&name=Notes",
+        "GET /tier?bundleId=com.apple.Notes&name=Notes"
+      ]
     },
     {
       "step": {
@@ -1971,6 +2054,7 @@
         "{\"cmd\":\"resolve-app\",\"args\":[\"Notes\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
         "{\"cmd\":\"resolve-app\",\"args\":[\"com.apple.Notes\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
         "{\"cmd\":\"running-apps\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
+        "{\"cmd\":\"screens\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
         "{\"cmd\":\"windows-of\",\"args\":[\"com.apple.Notes\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}"
       ],
       "actions": [
@@ -2471,10 +2555,11 @@
       },
       "helper": [
         "{\"cmd\":\"frontmost\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
-        "{\"cmd\":\"frontmost\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
         "{\"cmd\":\"focused-secure\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
         "{\"cmd\":\"recent-input\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
-        "{\"cmd\":\"type\",\"args\":[\"ok\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}"
+        "{\"cmd\":\"frontmost\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
+        "{\"cmd\":\"type\",\"args\":[\"ok\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
+        "{\"cmd\":\"frontmost\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}"
       ],
       "actions": [
         "{\"tool\":\"type_text\",\"text\":\"ok\",\"phase\":\"start\"}",
@@ -2517,9 +2602,9 @@
       },
       "helper": [
         "{\"cmd\":\"frontmost\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
-        "{\"cmd\":\"frontmost\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
         "{\"cmd\":\"focused-secure\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
         "{\"cmd\":\"recent-input\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
+        "{\"cmd\":\"frontmost\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
         "{\"cmd\":\"key\",\"args\":[\"return\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}"
       ],
       "actions": [
@@ -2564,7 +2649,9 @@
         "{\"cmd\":\"frontmost\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
         "{\"cmd\":\"focused-secure\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
         "{\"cmd\":\"recent-input\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
-        "{\"cmd\":\"type\",\"args\":[\"sin-expect\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}"
+        "{\"cmd\":\"frontmost\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
+        "{\"cmd\":\"type\",\"args\":[\"sin-expect\"],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}",
+        "{\"cmd\":\"frontmost\",\"args\":[],\"flags\":[\"--instant\",\"--char-delay\",\"7\"]}"
       ],
       "actions": [
         "{\"tool\":\"type_text\",\"text\":\"sin-expect\",\"phase\":\"start\"}",

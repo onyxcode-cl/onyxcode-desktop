@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const bridge = vi.hoisted(() => ({ cw: vi.fn(), hasTasksBridge: vi.fn(() => true) }))
-vi.mock('../../tasks/impl/bridge', () => bridge)
+vi.mock('../../tasks/bridge', () => bridge)
 
 import { acceptCodeLearnedMemory, loadCodeLearnedMemory, useCodeLearnedMemory } from './learned-memory-store'
 

@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 
-const over = vi.hoisted(() => ({ patch: {} as Record<string, unknown> }))
+const over = vi.hoisted(() => ({ patch: {} as Record<string, unknown>, unavailable: false }))
 vi.mock('./store', async (importOriginal) => {
   const mod = await importOriginal<typeof import('./store')>()
   const useTasks = Object.assign(
@@ -20,7 +20,13 @@ vi.mock('../../../stores/sessions', async (importOriginal) => {
 })
 vi.mock('../../../lib/ai-gate', async (importOriginal) => {
   const mod = await importOriginal<typeof import('../../../lib/ai-gate')>()
-  return { ...mod, useAiGate: (model: unknown) => ({ effective: model, gate: { blocked: false }, avail: 'available' }) }
+  return {
+    ...mod,
+    useAiGate: (model: unknown) =>
+      over.unavailable
+        ? { effective: null, gate: { blocked: true, reason: 'model-unavailable' }, unavailable: true }
+        : { effective: model, gate: { blocked: false }, avail: 'available' }
+  }
 })
 vi.mock('../../../lib/notify', () => ({ sendNotification: vi.fn(), setAttentionCount: vi.fn() }))
 
@@ -30,6 +36,20 @@ import { useSessions } from '../../../stores/sessions'
 const render = (): string => renderToStaticMarkup(<TasksComposer onSend={() => undefined} busy={false} />)
 
 describe('TasksComposer: envío en curso', () => {
+  it('si el modelo falta señala el selector y lo deja habilitado', () => {
+    over.unavailable = true
+    try {
+      const html = render()
+      expect(html).toContain('data-testid="model-unavailable-notice"')
+      expect(html).toContain('Elige un modelo disponible para continuar')
+      expect(html).toMatch(/<textarea[^>]*disabled/)
+      const picker = html.match(/<button[^>]*data-model-picker[^>]*>/)?.[0]
+      expect(picker).toBeDefined()
+      expect(picker).not.toMatch(/\sdisabled(?:=|\s|>)/)
+    } finally {
+      over.unavailable = false
+    }
+  })
   it('sin envío: botón de enviar y sin aviso', () => {
     over.patch = { sending: false, draft: 'hola' }
     const html = render()

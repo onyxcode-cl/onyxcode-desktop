@@ -11,7 +11,7 @@
 
 Lazunox **no tiene cuentas ni inicio de sesión** y **no guarda tus datos personales en ningún servidor propio**: no
 recogemos tu correo ni ningún identificador tuyo, y no hay un servidor de cuentas. Tus **conversaciones, archivos,
-proyectos y claves de IA** se quedan en tu equipo (las claves, en el almacén propio del motor OpenCode). La única excepción es lo que ve el servicio de conexión del
+proyectos y claves de IA** se quedan en tu equipo (las claves, en el almacén propio de Lazunox Motor). La única excepción es lo que ve el servicio de conexión del
 celular si decides activarlo (§3).
 
 ## 2. Con quién se conecta la app

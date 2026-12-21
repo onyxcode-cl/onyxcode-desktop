@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Page } from 'playwright-core'
 import { afterAll, afterEach, describe, expect, it } from 'vitest'
-import { startApp, type E2EApp } from '../lib/launch'
+import { MODE, startApp, type E2EApp } from '../lib/launch'
 import { makeGitRepo, openCodeProject } from '../lib/fase6'
 import { setMode, storeCall, storeState } from '../lib/stores'
 import { expectAttr, expectCount, expectVisible } from '../lib/wait'
@@ -44,7 +44,8 @@ const disk = (userData: string): Record<string, string | null> => {
 }
 
 async function openShortcuts(page: Page): Promise<void> {
-  await storeCall(page, 'useUi', 'openSettings', true)
+  if (MODE === 'prod') await page.keyboard.press('ControlOrMeta+,')
+  else await storeCall(page, 'useUi', 'openSettings', true)
   const nav = page.locator('nav[aria-label="Secciones de ajustes"]')
   await expectVisible(nav)
   await nav.getByRole('button', { name: 'Atajos', exact: true }).click()
@@ -75,7 +76,27 @@ afterAll(async () => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 })
 })
 
-describe('atajos configurables', () => {
+it.runIf(MODE === 'prod')('permite asignar y ejecutar un atajo para ir de Chat a Code desde la interfaz', async () => {
+  const userData = newDir('lazunox-e2e-atajos-prod-')
+  const app = await startApp({ userData, keepUserData: true, settings: { onboarded: true } })
+  apps.push(app)
+  const { page } = app
+  const nav = page.locator('nav[aria-label="Modo"]')
+  const chat = nav.getByRole('button', { name: 'Chat', exact: true })
+  await chat.click()
+  await expectAttr(chat, 'aria-current', 'page')
+  expect(await page.evaluate(() => '__lazunoxE2E' in window)).toBe(false)
+  await openShortcuts(page)
+  await record(page, 'Ir a Code', 'ControlOrMeta+Alt+2')
+  await expect.poll(() => bindingOf(page, 'mode.code')).toBe('Mod+Alt+2')
+  await expect.poll(() => disk(userData)['mode.code']).toBe('Mod+Alt+2')
+  await page.getByRole('button', { name: /Cerrar ajustes/ }).click()
+  await expectAttr(chat, 'aria-current', 'page')
+  await page.keyboard.press('ControlOrMeta+Alt+2')
+  await expectAttr(nav.getByRole('button', { name: 'Code', exact: true }), 'aria-current', 'page')
+})
+
+describe.skipIf(MODE === 'prod')('atajos configurables', () => {
   const userData = newDir('lazunox-e2e-atajos-')
   let app: E2EApp
 
@@ -153,6 +174,8 @@ describe('atajos configurables', () => {
     await expect.poll(() => storeState<string>(page, 'useCode', 'agent')).toBe(agent0 === 'plan' ? 'build' : 'plan')
     // Con el atajo propio, el de antes (Shift+Tab en el compositor) ya no hace nada.
     await page.locator('textarea[data-code-composer]').click()
+    const shortcut = process.platform === 'darwin' ? '⌘⌥B' : 'Ctrl+Alt+B'
+    expect(await page.getByTestId('agent-chip').getAttribute('title')).toContain(shortcut)
     const agent1 = await storeState<string>(page, 'useCode', 'agent')
     await page.keyboard.press('Shift+Tab')
     await page.waitForTimeout(300)

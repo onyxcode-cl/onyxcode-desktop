@@ -58,13 +58,26 @@ export type TypedProgress =
 
 /** Pista para el modelo cuando lo escrito salió distinto de lo pedido (no lleva contenido del campo). */
 export const TYPE_RETRY_HINT =
-  'no lo des por escrito: míralo con app_screenshot y, si salió distinto, bórralo y repítelo en trozos más cortos, con input "paste" (si la plataforma lo ofrece) o con app_set_value (escritura por accesibilidad)'
+  'no borres ni repitas a ciegas. Comprueba la captura adjunta o pide computer_app_screenshot si hace falta. Corrige solo el fragmento identificado, en trozos más cortos o con input "paste" si está disponible. Si no puedes aislarlo, detente'
 
-const countOf = (hay: string, needle: string): number => (needle ? hay.split(needle).length - 1 : 0)
+// El cursor o la selección pueden estar en cualquier punto. Lo que rodea al texto debe seguir
+// en su sitio, sin solaparse. Buscar también coincidencias solapadas (campos de menos de 200).
+function exactEdit(before: string, after: string, written: string): boolean {
+  if (before === after) return false
+  for (let i = after.indexOf(written); i >= 0; i = after.indexOf(written, i + 1)) {
+    const left = after.slice(0, i).trimEnd()
+    const right = after.slice(i + written.length).trimStart()
+    const end = before.length - right.length
+    if (left.length > end || !before.startsWith(left) || !before.endsWith(right)) continue
+    // Si ya estaba en la selección, una simple eliminación también explicaría la lectura.
+    if (!before.slice(left.length, end).includes(written)) return true
+  }
+  return false
+}
 
 /**
  * ¿Llegó `written` al campo enfocado? Compara el valor de ANTES y el de DESPUÉS del MISMO campo (misma ref y rol):
- * - `complete`: el texto aparece más veces que antes (o es justo lo que se agregó).
+ * - `complete`: el cambio corresponde a una inserción o sustitución del texto exacto.
  * - `partial`: se agregó solo el comienzo del texto (se cortó o va con retraso). Solo fuera de una vista web.
  * - `unchanged`: el valor es idéntico. Solo fuera de una vista web (allí el valor puede ir con retraso).
  * - `mismatch`: el valor cambió y lo agregado no es lo escrito (ni su comienzo): letras cambiadas o perdidas. Solo fuera de una vista web.
@@ -82,8 +95,8 @@ export function typedProgress(written: string, before: FocusedField | null, afte
   const a0 = normField(before.value)
   const a1 = normField(after.value)
   const clipped = before.value.length >= AX_VALUE_CLIP || after.value.length >= AX_VALUE_CLIP
-  if (countOf(a1, w) > countOf(a0, w)) return { kind: 'complete' }
   if (clipped) return unv('el campo es largo y su final no se puede leer')
+  if (exactEdit(a0, a1, w)) return { kind: 'complete' }
   if (submitted) return unv('el texto terminaba en Return: el campo pudo enviarse o vaciarse')
   if (after.underWebArea) return unv('el valor de una vista web puede ir con retraso')
   if (a0 === a1) return { kind: 'unchanged' }
@@ -97,7 +110,7 @@ export function typedProgress(written: string, before: FocusedField | null, afte
   if (!inserted) return unv('el valor cambió pero no se pudo aislar lo agregado')
   let firstDiff = 0
   while (firstDiff < inserted.length && firstDiff < w.length && inserted[firstDiff] === w[firstDiff]) firstDiff++
-  return { kind: 'mismatch', firstDiff, total: w.length }
+  return { kind: 'mismatch', firstDiff, total: firstDiff === w.length ? inserted.length : w.length }
 }
 
 /** `key`: ¿cambió el valor del campo enfocado? Solo `changed` es una evidencia; lo demás no prueba nada (Return, Tab, atajos pueden no tocar el campo). */

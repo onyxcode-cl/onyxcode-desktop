@@ -1,7 +1,7 @@
 /** Prepara una tarea aislada con copias del Chat; nunca llama a sendToTask ni crea una sesión del modelo. */
 import type { OfficeExtractRequest } from '@shared/attach-office'
 import { t } from '@shared/i18n'
-import { cw } from './bridge'
+import { cw } from '../bridge'
 import { connectFolder, useTasks } from './store'
 import { useUnified } from './unified'
 import { useUi } from '../../../stores/ui'

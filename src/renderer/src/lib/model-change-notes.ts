@@ -2,6 +2,7 @@
 import type { Part, Message } from '@opencode-ai/sdk/v2/client'
 import type { ModelChanged } from '@shared/model-change'
 import { shellBgWakeOf } from '@shared/shell-bg-wake-marker'
+import { videoReminderOf } from '@shared/video-intent'
 
 type Entry = { info: Message; parts: Part[] }
 export type ModelChangeNotice = ModelChanged & { afterUserID?: string; eventID?: string }
@@ -27,7 +28,11 @@ export function modelChangeNotes(entries: readonly Entry[], events: readonly Mod
     if (visibleUser(entry)) anchor = entry.info.id
     if (entry.info.role !== 'user') continue
     const next = entry.info
-    const synthetic = entry.parts.some((p) => p.type === 'text' && p.synthetic) && !visibleUser(entry) && !shellBgWakeOf(entry.parts)
+    const synthetic =
+      entry.parts.some((p) => p.type === 'text' && p.synthetic) &&
+      !visibleUser(entry) &&
+      !shellBgWakeOf(entry.parts) &&
+      !videoReminderOf(entry.parts)
     if (
       synthetic &&
       previous?.model &&

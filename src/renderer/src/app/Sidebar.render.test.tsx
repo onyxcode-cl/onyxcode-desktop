@@ -1,7 +1,11 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it } from 'vitest'
+import { getLang, setLang } from '@shared/i18n'
 import { PageHeader } from '../components/PageHeader'
+import { SidebarTree } from '../components/SidebarTreeRoot'
+import { ChatSessionList } from '../features/chat/ChatSessionList'
+import { useLang } from '../lib/i18n'
 import { useUi } from '../stores/ui'
 import { CommandPalette } from './CommandPalette'
 import { Sidebar } from './Sidebar'
@@ -19,27 +23,64 @@ const reset = (): void => {
 
 const render = (): string => renderToStaticMarkup(createElement(Sidebar))
 
-describe('barra lateral de escritorio (riel + lista, maqueta B)', () => {
+describe('barra lateral de escritorio (riel + lista, propuesta D)', () => {
   afterEach(reset)
 
   /** El riel es el primer `<aside>`; la lista, lo que sigue a `data-list` (si se dibuja). */
   const railOf = (html: string): string => html.slice(html.indexOf('<aside'), html.indexOf('</aside>'))
   const listOf = (html: string): string => html.slice(html.indexOf('data-list'))
 
-  it('el riel lleva los cinco modos (el último, la galería «Lo que has creado») como botones de ícono con nombre accesible; el activo lleva aria-current', () => {
+  it('el riel lleva cinco modos con icono y nombre visible, solo el activo lleva aria-current', () => {
     seed({ mode: 'code', settingsOpen: false })
     const rail = railOf(render())
-    expect(rail).toContain('w-14')
+    expect(rail).toMatch(/sb-rail-handle drag[^>]*><\/div><div class="sb-rail-body/)
     expect(rail.match(/<nav aria-label="Modo"[^>]*>/g)).toHaveLength(1)
     const nav = rail.slice(rail.indexOf('<nav aria-label="Modo"'), rail.indexOf('</nav>'))
     expect(nav.match(/<button/g)).toHaveLength(5)
     expect(nav.match(/<svg/g)).toHaveLength(5)
-    for (const name of ['Chat', 'Code', 'Overdrive', 'Rutinas', 'Lo que has creado']) expect(nav).toContain(`aria-label="${name}"`)
-    // Solo íconos: ningún nombre como texto visible dentro del riel.
-    expect(nav).not.toMatch(/>(Chat|Code|Overdrive|Rutinas|Lo que has creado)</)
+    for (const name of ['Chat', 'Code', 'Overdrive', 'Rutinas', 'Galería']) {
+      expect(nav).toContain(`<span>${name}</span>`)
+      expect(nav).toContain(`aria-label="${name}`)
+    }
+    expect(nav).toContain('aria-label="Galería · Lo que has creado"')
     expect(nav.match(/aria-current="page"/g)).toHaveLength(1)
     expect(nav).toMatch(/aria-label="Code" aria-current="page"/)
-    expect(nav).toContain('bg-active text-fg')
+  })
+
+  it('en inglés mantiene la etiqueta breve y el nombre completo de la galería', () => {
+    const before = getLang()
+    const initial = useLang.getInitialState()
+    const previous = initial.lang
+    try {
+      setLang('en')
+      initial.lang = 'en'
+      seed({ mode: 'gallery', settingsOpen: false })
+      const rail = railOf(render())
+      expect(rail).toContain('<span>Routines</span>')
+      expect(rail).toContain('<span>Gallery</span>')
+      expect(rail).toContain('aria-label="Gallery · What you have created" aria-current="page"')
+    } finally {
+      initial.lang = previous
+      setLang(before)
+    }
+  })
+
+  it('en el chat vacío se identifica la sección donde se guardarán las conversaciones', () => {
+    const html = renderToStaticMarkup(
+      createElement(
+        SidebarTree,
+        null,
+        createElement(ChatSessionList, {
+          sessions: [],
+          activeId: null,
+          onSelect: () => undefined,
+          onRename: () => undefined,
+          onDelete: () => undefined
+        })
+      )
+    )
+    expect(html).toContain('>Conversaciones</h3>')
+    expect(html).toContain('>Tu primera conversación aparecerá aquí.</p>')
   })
 
   it('con Ajustes abierto el modo pierde aria-current y Ajustes queda pulsado', () => {
@@ -55,7 +96,7 @@ describe('barra lateral de escritorio (riel + lista, maqueta B)', () => {
     for (const name of ['Ayuda', 'Cambiar tema', 'Ajustes']) expect(rail).toContain(`aria-label="${name}"`)
   })
 
-  it('la lista (maqueta B): «Nueva» primaria de acento suave, «Buscar…» con ⌘K, árbol y «● Conectado»; sin marca ni rótulo de sección', () => {
+  it('la lista muestra el nombre del modo, la acción para crear, el acceso a la paleta, el árbol y la conexión', () => {
     seed({ mode: 'chat', settingsOpen: false })
     const html = render()
     const list = listOf(html)
@@ -63,16 +104,19 @@ describe('barra lateral de escritorio (riel + lista, maqueta B)', () => {
     expect(html).not.toContain('>Lazunox</span>')
     // El nombre anterior no puede aparecer (se arma en dos trozos para que esta guardia no lo encuentre en el propio archivo).
     expect(html).not.toMatch(new RegExp(['on', 'yx'].join(''), 'i'))
+    expect(list).toMatch(/<h2[^>]*class="drag [^>]*><span[^>]*>Chat<\/span><\/h2>/)
+    expect(list).toContain('data-sidebar-toggle="" aria-expanded="true"')
+    expect(list).not.toContain('data-floating')
     // «Nueva»: atajo en aria-keyshortcuts y en el título (la maqueta no lo dibuja).
     expect(list).toMatch(
-      /<button[^>]*title="Nueva conversación \(⌘N\)"[^>]*aria-keyshortcuts="⌘N"[^>]*bg-accent-soft[^>]*>.*?Nueva conversación<\/span><\/button>/
+      /<button[^>]*title="Nueva conversación \(⌘N\)"[^>]*aria-keyshortcuts="⌘N"[^>]*sb-new[^>]*>.*?Nueva conversación<\/span><\/button>/
     )
     expect(list).toMatch(
-      /aria-label="Buscar o ir a…"[^>]*rounded-\[9px\] border border-border[^>]*>.*?>Buscar…<\/span><span aria-hidden="true"[^>]*>⌘K<\/span>/
+      /aria-label="Buscar o ir a…"[^>]*aria-keyshortcuts="⌘K"[^>]*sb-search[^>]*>.*?>Buscar…<\/span><span aria-hidden="true"[^>]*>⌘K<\/span>/
     )
     expect(list).not.toContain('Sin proyecto')
     expect(list).toContain('role="tree" aria-label="Proyectos y conversaciones"')
-    expect(list).toContain('border-t border-border text-ui text-muted')
+    expect(list).toContain('sb-status')
     expect(list).toContain('>Iniciando…</span>')
     // Ajustes, Ayuda y Tema viven en el riel, no en la lista.
     expect(list).not.toContain('aria-label="Ajustes"')
@@ -86,6 +130,9 @@ describe('barra lateral de escritorio (riel + lista, maqueta B)', () => {
     seed({ mode: 'tasks', settingsOpen: false })
     const tasks = render()
     expect(tasks).toContain('>Nueva tarea<')
+    expect(listOf(tasks)).toMatch(/>Overdrive<\/span><\/h2>/)
+    expect(listOf(tasks).match(/type="search"/g)).toHaveLength(1)
+    expect(listOf(tasks)).toContain('aria-label="Buscar tareas"')
     expect(tasks).not.toContain('>Nuevo proyecto<')
   })
 
@@ -117,7 +164,8 @@ describe('barra lateral de escritorio (riel + lista, maqueta B)', () => {
     for (const name of ['Mostrar barra lateral', 'Nueva conversación', 'Buscar o ir a…', 'Chat', 'Code', 'Ajustes']) {
       expect(html).toContain(`aria-label="${name}"`)
     }
-    expect(html.match(/size-9/g)?.length).toBeGreaterThanOrEqual(8)
+    expect(html).toContain('data-sidebar-toggle="" aria-expanded="false"')
+    expect(html).toContain('<span>Overdrive</span>')
     expect(html.match(/aria-current="page"/g)).toHaveLength(1)
   })
 
@@ -135,7 +183,8 @@ describe('barra lateral de escritorio (riel + lista, maqueta B)', () => {
     seed({ narrowOpen: true })
     const html = render()
     expect(html).toContain('data-list')
-    expect(listOf(html)).toContain('absolute inset-y-0 left-14 z-30')
+    expect(listOf(html)).toContain('absolute inset-y-0 left-full z-30')
+    expect(listOf(html)).toContain('data-floating=""')
   })
 })
 

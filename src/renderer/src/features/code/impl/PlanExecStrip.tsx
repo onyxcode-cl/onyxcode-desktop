@@ -7,7 +7,7 @@ import type { PlanExecModels } from '@shared/plan-exec-models'
 import type { ModelRef } from '@shared/types'
 import { useT } from '../../../lib/i18n'
 import { useProviders } from '../../../stores/providers'
-import { useExtrasPrefs } from '../../settings/impl/extras'
+import { useExtrasPrefs } from '../../settings/preferences'
 import { modelLabel } from '../../settings/impl/ModelSelect'
 import { useCode } from './store'
 

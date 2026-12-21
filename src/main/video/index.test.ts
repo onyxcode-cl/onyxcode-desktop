@@ -44,6 +44,11 @@ vi.mock('./render-process', () => ({ createRenderProcess: () => vi.fn() }))
 import { videoMcpServer } from './index'
 
 afterEach(() => vi.clearAllMocks())
+it('no resuelve una foto de Chat contra la carpeta del video cuando falta la sesión activa', async () => {
+  videoMcpServer()
+  expect(await state.deps!.photo!('/proyecto', null, true, 'imagen:foto')).toBeNull()
+})
+
 describe('instalación desde las herramientas de video', () => {
   it('el aviso nativo usa los mismos MB decimales que Ajustes', async () => {
     videoMcpServer()

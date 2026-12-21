@@ -3,10 +3,11 @@
  * ni toca claves. `gh` es un falso que solo anota sus llamadas (así se comprueba que `publish` nunca llega a `release edit` sin una persona).
  */
 import { spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
 const root = resolve(__dirname, '..', '..')
 const script = join(root, 'scripts', 'release.sh')
@@ -15,12 +16,12 @@ let tmp = ''
 let ghLog = ''
 
 function run(args: string[], input?: string): { code: number; out: string } {
-  const r = spawnSync('bash', [script, ...args], {
-    cwd: root,
+  const r = spawnSync('bash', ['scripts/release.sh', ...args], {
+    cwd: tmp,
     encoding: 'utf8',
     input: input ?? '',
     env: {
-      ...process.env,
+      HOME: tmp,
       PATH: `${tmp}:${process.env.PATH}`,
       ONYX_WIN_HOST: 'Prueba@192.0.2.1',
       LAZUNOX_UPDATE_KEY_FILE: join(tmp, 'no-existe.pem')
@@ -30,15 +31,35 @@ function run(args: string[], input?: string): { code: number; out: string } {
   return { code: r.status ?? -1, out: `${r.stdout}${r.stderr}` }
 }
 
-const calls = (): string => (existsSync(ghLog) ? readFileSync(ghLog, 'utf8') : '')
+const calls = (): string => readFileSync(ghLog, 'utf8')
 
 // El script es de macOS (usa sed -i '', ditto, shasum): se prueba donde corre la release.
 describe.skipIf(!isMac)('scripts/release.sh', () => {
   beforeAll(() => {
     tmp = mkdtempSync(join(tmpdir(), 'lazunox-release-test-'))
     ghLog = join(tmp, 'gh.log')
-    writeFileSync(join(tmp, 'gh'), `#!/bin/sh\necho "$*" >> "${ghLog}"\nexit 0\n`)
-    chmodSync(join(tmp, 'gh'), 0o755)
+    for (const dir of ['scripts', 'src/shared', 'site/lazunox', 'dist/github']) mkdirSync(join(tmp, dir), { recursive: true })
+    copyFileSync(script, join(tmp, 'scripts/release.sh'))
+    writeFileSync(join(tmp, 'src/shared/brand.ts'), "export const RELEASES_REPO = 'prueba/simulacion'\n")
+    writeFileSync(join(tmp, 'site/lazunox/index.html'), 'Lazunox-0.5.34-arm64.dmg')
+    writeFileSync(join(tmp, 'git'), '#!/bin/sh\necho prueba\n', { mode: 0o755 })
+    writeFileSync(join(tmp, 'dist/github/prueba'), '')
+    const digest = createHash('sha256').update('').digest('hex')
+    writeFileSync(
+      join(tmp, 'gh'),
+      `#!/bin/sh
+echo "$*" >> "${ghLog}"
+case "$*" in
+  *isDraft*) echo true ;;
+  *assets*) printf 'prueba\\tsha256:${digest}\\n' ;;
+esac
+`,
+      { mode: 0o755 }
+    )
+  })
+  beforeEach(() => {
+    writeFileSync(ghLog, '')
+    writeFileSync(join(tmp, 'scripts/verify-release.mjs'), "console.error('RECHAZO_SIMULADO'); process.exit(1)")
   })
   afterAll(() => rmSync(tmp, { recursive: true, force: true }))
 
@@ -81,21 +102,31 @@ describe.skipIf(!isMac)('scripts/release.sh', () => {
     expect(readFileSync(script, 'utf8')).toContain('ONYX_WIN_HOST:-Bentec@100.64.0.6')
   })
 
-  it('--dry-run draft y publish solo imprimen y no llaman a gh release create/edit', () => {
+  it.each(['prepare', 'draft', 'publish'])('%s se detiene antes de contactar con GitHub cuando falla verify:release', (phase) => {
+    const { code, out } = run([phase, '0.5.35'])
+    expect(code).toBe(1)
+    expect(out).toContain('RECHAZO_SIMULADO')
+    expect(calls()).toBe('')
+  })
+
+  it('--dry-run muestra la verificación antes de cada subida sin ejecutar el verificador ni gh', () => {
     const d = run(['--dry-run', 'draft', '0.5.35'])
-    expect(d.out).toContain('gh release create v0.5.35')
+    expect(d.code).toBe(0)
+    expect(d.out).toMatch(/node scripts\/verify-release\.mjs[\s\S]*gh release create v0\.5\.35/)
     expect(d.out).toContain('--draft')
     const p = run(['--dry-run', 'publish', '0.5.35'])
     expect(p.code, `release.sh --dry-run publish → ${p.out.slice(0, 400)}`).toBe(0)
+    expect(p.out).toMatch(/node scripts\/verify-release\.mjs[\s\S]*gh release edit v0\.5\.35/)
     expect(p.out).toContain('publicar v0.5.35')
     expect(p.out).toContain('Purgar Cloudflare')
-    expect(calls()).not.toMatch(/release (create|edit)/)
+    expect(calls()).toBe('')
   })
 
   it('publish sin terminal interactivo no publica aunque se le pase la frase por la entrada', () => {
-    writeFileSync(join(tmp, 'gh'), `#!/bin/sh\necho "$*" >> "${ghLog}"\ncase "$*" in *isDraft*) echo true;; esac\nexit 0\n`)
+    writeFileSync(join(tmp, 'scripts/verify-release.mjs'), 'process.exit(0)')
     const r = run(['publish', '0.5.35'], 'publicar v0.5.35\n')
     expect(r.code).not.toBe(0)
+    expect(r.out).toContain('publish exige un terminal interactivo')
     expect(calls()).not.toMatch(/release edit/)
   })
 

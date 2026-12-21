@@ -48,6 +48,44 @@ describe('doctor', () => {
     expect(r.items.find((i) => i.id === 'git')).toMatchObject({ level: 'warn', fix: 'xcodeSelect' })
   })
 
+  it.each([true, false])('sin respuesta válida del ayudante no atribuye los permisos de la app (%s) al control', async (granted) => {
+    const r = await runDoctor(
+      base({ computer: async () => ({ helperOk: false, accessibility: granted, screenRecording: granted, screens: [] }) })
+    )
+    expect(level(r, 'controlHelper')).toBe('fail')
+    expect(level(r, 'accessibility')).toBeUndefined()
+    expect(level(r, 'screenRecording')).toBeUndefined()
+    expect(r.items.some((i) => i.fix === 'requestPermissions')).toBe(false)
+  })
+
+  it.each(['accessibility', 'screenRecording'] as const)('no ofrece volver a conceder %s cuando la app ya lo reconoce', async (id) => {
+    const other = id === 'accessibility' ? 'screenRecording' : 'accessibility'
+    const macClient = { accessibility: false, screenRecording: false, [id]: true }
+    const r = await runDoctor(
+      base({ computer: async () => ({ helperOk: true, accessibility: false, screenRecording: false, macClient, screens: [] }) })
+    )
+    expect(r.items.find((i) => i.id === id)).toEqual({ id, level: 'fail', helperMismatch: true })
+    expect(r.items.find((i) => i.id === other)).toMatchObject({ level: 'fail', fix: 'requestPermissions' })
+  })
+
+  it('no ofrece un botón de permisos que no funcionará si la app está en un volumen montado', async () => {
+    const r = await runDoctor(
+      base({ computer: async () => ({ helperOk: true, accessibility: false, screenRecording: false, location: 'volume', screens: [] }) })
+    )
+    expect(level(r, 'accessibility')).toBe('fail')
+    expect(r.items.some((i) => i.fix === 'requestPermissions')).toBe(false)
+  })
+
+  it('muestra el acceso efectivo del ayudante aunque la app aún no registre los permisos', async () => {
+    const macClient = { accessibility: false, screenRecording: false }
+    const r = await runDoctor(
+      base({ computer: async () => ({ helperOk: true, accessibility: true, screenRecording: true, macClient, screens: [] }) })
+    )
+    expect(level(r, 'accessibility')).toBe('ok')
+    expect(level(r, 'screenRecording')).toBe('ok')
+    expect(r.items.some((i) => i.fix === 'requestPermissions')).toBe(false)
+  })
+
   it('la herramienta de teclado muestra la distribución en lenguaje llano, no el JSON', async () => {
     const r = await runDoctor(base())
     expect(r.items.find((i) => i.id === 'keyboardTool')?.detail).toBe('Distribución: US')
@@ -71,6 +109,19 @@ describe('doctor', () => {
         'keyboardTool'
       )
     ).toBe('warn')
+  })
+
+  it('el diagnóstico de Python mantiene el aislamiento y no escribe caché dentro de la app firmada', async () => {
+    const deps = base()
+    const calls: string[][] = []
+    await runDoctor({
+      ...deps,
+      run: (file, args) => {
+        if (file === deps.pythonBin) calls.push(args)
+        return deps.run(file, args)
+      }
+    })
+    expect(calls).toEqual([['-I', '-B', '-c', expect.stringContaining('pypdfium2')]])
   })
 
   it('Python incluido roto es un fallo; ausente, un aviso', async () => {
@@ -99,6 +150,9 @@ describe('doctor', () => {
       })
     )
     expect(r1.items.some((i) => i.id === 'accessibility')).toBe(false)
+    expect(level(r1, 'controlHelper')).toBe('fail')
+    expect(r1.overall).toBe('fail')
+    expect(level(await runDoctor(base({ computer: async () => null })), 'controlHelper')).toBeUndefined()
     const r2 = await runDoctor(base({ platform: 'win32', keysBin: null, craft: () => ({ state: 'unsupported' }) }))
     expect(r2.items.some((i) => i.id === 'macos')).toBe(false)
   })

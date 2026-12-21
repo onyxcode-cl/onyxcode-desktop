@@ -83,6 +83,8 @@ export function videoMcpServer(): VideoMcpServer {
       })) === 1 && !signal.aborted,
     install,
     photo: async (root, session, chat, origin) => {
+      // Sin sesión activa, Chat no puede tomar la carpeta de la composición como autoridad de fotos.
+      if (chat && !session) return null
       const { documentPhotoRegistry, chatPhotosMcp } = await import('../documents')
       const scope = chat && session ? await chatPhotosMcp.rootFor(session) : root
       return resolveVideoPhoto(documentPhotoRegistry, scope, origin)

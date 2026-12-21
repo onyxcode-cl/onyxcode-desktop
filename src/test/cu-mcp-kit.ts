@@ -157,7 +157,7 @@ export async function startSideChannel(opts: SideChannelOptions = {}): Promise<S
           res.end()
           return
         case '/teach-step':
-          return json(200, { action: 'next' })
+          return json(200, { action: (body as { pointOnly?: unknown })?.pointOnly === true ? 'point' : 'next' })
         default:
           res.statusCode = 204
           res.end()
@@ -255,6 +255,12 @@ export async function startMcp(o: McpOptions): Promise<McpProc> {
   if (o.image) writeFileSync(imageFile, o.image)
   const token = 'tok-' + 'x'.repeat(40)
   const binDir = fakeSystemTools(join(o.dir, 'bin'), o.sipsSize)
+  // En macOS `COMPUTER_TEST_BIN_DIR` se ignora (rutas del sistema): sin esto, la captura SIN apps que excluir llamaría al `screencapture` REAL
+  // (necesita Grabación de pantalla en quien lance las pruebas y fotografía la pantalla de verdad). Este lo sustituye por la copia de un PNG válido.
+  const fakeShotPng = join(o.dir, 'fake-screencapture.png')
+  const fakeScreencapture = join(o.dir, 'fake-screencapture.sh')
+  writeFileSync(fakeShotPng, o.image ?? makePng(800, 600))
+  writeFileSync(fakeScreencapture, `#!/bin/sh\nfor a; do last="$a"; done\ncp '${fakeShotPng}' "$last"\n`, { mode: 0o755 })
   const env: Record<string, string> = {
     PATH: process.env.PATH ?? '',
     HOME: o.dir,
@@ -267,6 +273,8 @@ export async function startMcp(o: McpOptions): Promise<McpProc> {
     FAKE_CU_SCRIPT: scriptFile,
     FAKE_CU_PLATFORM: o.platform ?? 'darwin',
     COMPUTER_TEST_BIN_DIR: binDir,
+    // Solo en macOS: en Linux el doble de `screencapture` ya llega por `COMPUTER_TEST_BIN_DIR`.
+    ...(process.platform === 'darwin' ? { COMPUTER_TEST_SCREENCAPTURE: fakeScreencapture } : {}),
     // El veredicto de acción (sondas antes/después en el modo de apps) va encendido en producción, pero añade llamadas al helper (frontmost,
     // windows-of, window-shot) que descuadran los guiones por llamada de las demás suites: aquí va APAGADO por defecto y
     // `mcp-bridge-effect.test.ts` lo enciende (`env: { COMPUTER_VERDICT: '1' }`).

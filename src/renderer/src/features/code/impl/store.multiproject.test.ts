@@ -72,6 +72,48 @@ describe('openProject con `fresh` (Nuevo proyecto / Agregar carpeta)', () => {
 })
 
 describe('openProject agrega en vez de reemplazar (escritorio)', () => {
+  it.each([null, 'sa'])('al reabrir el proyecto no revierte el agente elegido mientras carga la sesión %s', async (sessionID) => {
+    installClient({ [A]: sessionID ? [makeSession(sessionID, A)] : [] })
+    await st().openProject(A)
+    expect(st().agent).toBe('build')
+    const reopening = st().openProject(A)
+    st().setAgent('plan')
+    await reopening
+    expect(st().activeSessionID).toBe(sessionID)
+    expect(st().agent).toBe('plan')
+  })
+
+  it('no traslada el agente del borrador al cambiar de proyecto', async () => {
+    installClient()
+    await st().openProject(A)
+    st().setAgent('plan')
+    await st().openProject(B)
+    expect(st().agent).toBe('build')
+  })
+
+  it('si la sesión original desaparece, la siguiente conserva su propio modo', async () => {
+    const lists = { [A]: [makeSession('original', A)] }
+    installClient(lists)
+    await st().openProject(A)
+    st().setAgent('plan')
+    lists[A] = [makeSession('otra', A)]
+    await st().openProject(A)
+    expect(st().activeSessionID).toBe('otra')
+    expect(st().agent).toBe('build')
+  })
+
+  it('respeta una selección explícita de sesión y agente durante la recarga', async () => {
+    installClient({ [A]: [makeSession('sa', A), makeSession('sb', A)] })
+    await st().openProject(A)
+    await st().selectSession('sa')
+    const reopening = st().openProject(A)
+    const selecting = st().selectSession('sb')
+    st().setAgent('plan')
+    await Promise.all([reopening, selecting])
+    expect(st().activeSessionID).toBe('sb')
+    expect(st().agent).toBe('plan')
+  })
+
   it('abrir A y luego B: los dos quedan abiertos, el foco pasa a B, las sesiones de A siguen', async () => {
     installClient({ [A]: [makeSession('sa', A)], [B]: [makeSession('sb', B)] })
     await st().openProject(A)

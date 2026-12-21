@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { APP_ID } from './brand'
-import { classifyAppLocation, permsStage, permsStallDetail, tccResetCommands, tccResetText } from './mac-permissions'
+import { classifyAppLocation, permsStage, permsStallDetail } from './mac-permissions'
 
 describe('classifyAppLocation', () => {
   it('detecta App Translocation y volúmenes montados solo en macOS', () => {
@@ -15,23 +14,12 @@ describe('classifyAppLocation', () => {
 })
 
 describe('permsStage', () => {
-  it('distingue listo, reinicio y pendiente', () => {
+  it('distingue listo, solo pantalla y pendiente', () => {
     expect(permsStage({ accessibility: true, screenRecording: true })).toBe('ready')
-    expect(permsStage({ accessibility: true, screenRecording: false })).toBe('restart')
+    expect(permsStage({ accessibility: true, screenRecording: false })).toBe('screen')
+    expect(permsStage({ accessibility: true, screenRecording: true, helperOk: false })).toBe('pending')
     expect(permsStage({ accessibility: false, screenRecording: true })).toBe('pending')
     expect(permsStage({ accessibility: false, screenRecording: false })).toBe('pending')
-  })
-})
-
-describe('comandos de reparación', () => {
-  it('cubren la app y el helper, para Pantalla y Accesibilidad', () => {
-    const cmds = tccResetCommands()
-    expect(cmds).toContain(`tccutil reset ScreenCapture ${APP_ID}`)
-    expect(cmds).toContain(`tccutil reset Accessibility ${APP_ID}`)
-    expect(cmds).toContain(`tccutil reset ScreenCapture ${APP_ID}.cu-helper`)
-    expect(cmds).toContain(`tccutil reset Accessibility ${APP_ID}.cu-helper`)
-    expect(cmds).toHaveLength(4)
-    expect(tccResetText().split('\n')).toEqual(cmds)
   })
 })
 

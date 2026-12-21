@@ -6,11 +6,18 @@
  */
 import { useRejectionNotices, rejectedPermissionDetail } from '../../../stores/rejection-notices'
 import { create } from 'zustand'
-import { parseModelChanged } from '@shared/model-change'
+import { modelSelection, parseModelChanged, sameModel } from '@shared/model-change'
 import { modelChangeAnchor, type ModelChangeNotice } from '../../../lib/model-change-notes'
 import { deferWorkingChange } from '../../../lib/working-change'
+import {
+  compactacionConfirmada,
+  faseCompactacion,
+  iniciarCompactacion,
+  prepararEnvioCompactado,
+  recuperarCompactaciones
+} from '../../../lib/compactacion'
 import { useServer } from '../../../stores/server'
-import type { FilePart, Session, SessionStatus, TextPart } from '@opencode-ai/sdk/v2/client'
+import type { Command, FilePart, Session, SessionStatus, TextPart } from '@opencode-ai/sdk/v2/client'
 import { useProjectProfile } from '../../project-profile/store'
 import {
   isVerifying,
@@ -44,6 +51,7 @@ import { approvalSession, autoHelperEdit } from './helper-auto'
 import { ReviewTracker, decideAuto, requestReview } from '@shared/auto-review'
 import { NO_AI_ERROR } from '@shared/ai-errors'
 import { buildCodeSystemPrompt } from '@shared/code-prompt'
+import { withVideoPrompt } from '@shared/video-intent'
 import { t } from '@shared/i18n'
 import {
   listElicitations,
@@ -52,6 +60,7 @@ import {
   parseElicitationRequest,
   rejectionNeedsNotice,
   replyElicitation,
+  splitStillPending,
   type ElicitationAction,
   type ElicitationNotice,
   type ElicitationReplyResult,
@@ -72,13 +81,14 @@ import {
 import { mergeTurns, noticeFromResult, noticeFromUndo, type RewindNotice } from './rewind-logic'
 import { compactBlockReason, postSummarize, type CompactBlockReason } from '@shared/compaction'
 import type { ModelRef } from '@shared/types'
-import { chooseRoleModel, sameModel, withRoleModel, type PlanExecModels, type PlanExecRole } from '@shared/plan-exec-models'
+import { freeRequestParts, verifyFreeRequest } from '@shared/free-request'
+import { chooseRoleModel, withRoleModel, type PlanExecModels, type PlanExecRole } from '@shared/plan-exec-models'
 import { currentAiGate } from '../../../lib/ai-gate'
 import { useProviders } from '../../../stores/providers'
 import { useSettings } from '../../../stores/settings'
-import { resolveModelForMode, setModeModel, useExtrasPrefs } from '../../settings/impl/extras'
+import { resolveModelForMode, setModeModel, useExtrasPrefs } from '../../settings/preferences'
 import { loadCodeLearnedMemory, useCodeLearnedMemory } from './learned-memory-store'
-import { hasTasksBridge } from '../../tasks/impl/bridge'
+import { hasTasksBridge } from '../../tasks/bridge'
 import { sendNotification } from '../../../lib/notify'
 import { debounce } from '../../../lib/debounce'
 import { lruMax } from '../../../lib/lru'
@@ -92,7 +102,6 @@ import {
   evictMessages,
   forgetOrphansOf,
   markSeen,
-  isChildOfAny,
   mergeSnapshot,
   pickEvictions,
   pinClosure,
@@ -109,9 +118,10 @@ import {
 } from '../../../lib/session-reducer'
 import { nextSessionsLimit, SESSIONS_PAGE, sessionsMayHaveMore } from '../../../lib/session-paging'
 import { isRemoteSurface, platformCaps } from '../../../lib/platform'
+import { registerVideoReminderMode } from '../../../lib/video-reminder'
 import { phoneSafeAttachments } from './mobile-logic'
-import { codeAttachmentPart } from './attachments'
-import { mentionMime } from './mention-mime'
+import { codeAttachmentPart, codeMentionPart } from './attachments'
+import { rootOf as rootSessionID } from '../../../lib/session-root'
 import { backgroundBusyRoots, effectiveRun, isChildRequest, liveBackgroundChildIds, type RunStatus } from './child-sessions'
 import { acceptFilesIn, acceptSessionIn, parseReviewed, trimReviewed, withBaseline, type ReviewRecord } from './review-logic'
 import { noteRetryStatus } from '../../../lib/retry-info'
@@ -119,6 +129,18 @@ import { getClient, requireClient, sdkData, errorMessage, subscribeEvents, subsc
 import { ELEMENT_METADATA, elementPartsOf, elementTextsOf, isElementAttachment } from '../../browser/element-context'
 import { markFirstStepDone } from '../../../stores/first-steps'
 import { MAX_OPEN_PROJECTS, nextFocusAfterClose, parseOpenProjects, planOpen, sameDir } from './open-projects'
+import {
+  findOpenDir,
+  isFocusedProjectDir,
+  isOpenDir,
+  mergeProjectSessions,
+  openDirs,
+  projectForSession,
+  projectSessionIDs,
+  selectProjectIsLive,
+  sessionDirectory,
+  sessionToResume
+} from './project-sessions'
 import type {
   Attachment,
   FileAttachment,
@@ -330,7 +352,7 @@ export interface CodeState {
   newSession: () => Promise<string | null>
   /** Crea la sesión en `dir` en vez de `directory` (usado para worktrees nuevos). */
   newSessionAt: (dir: string, title?: string) => Promise<string | null>
-  selectSession: (sessionID: string | null) => Promise<void>
+  selectSession: (sessionID: string | null, opts?: { keepAgent?: boolean }) => Promise<void>
   deleteSession: (sessionID: string) => Promise<void>
   /** Envía un prompt. `files` = rutas relativas al proyecto mencionadas con @. */
   /** Devuelve `true` si el motor aceptó el mensaje (el compositor restaura el borrador si no). */
@@ -338,7 +360,7 @@ export interface CodeState {
   /** Envío normal del compositor: busy encola, retry interrumpe la espera y respeta FIFO. */
   submit: (text: string, files?: string[], attachments?: Attachment[]) => Promise<boolean>
   /** Ejecuta un comando del servidor (`/nombre args`). */
-  runCommand: (name: string, args: string) => Promise<void>
+  runCommand: (name: string, args: string, config?: Pick<Command, 'agent' | 'model'>) => Promise<void>
   abort: () => Promise<void>
   revertLast: () => Promise<void>
   /** Revierte la sesión hasta (e incluyendo) el mensaje de usuario indicado. */
@@ -535,8 +557,6 @@ function scheduleTurnsLoad(sessionID: string): void {
   )
 }
 
-const trimSlash = (p: string): string => (p.length > 1 ? p.replace(/[\\/]+$/, '') : p)
-
 /** Último foco por carpeta (contador monótono; sin registro = nunca tuvo el foco). Estado de módulo, sin `set`. */
 const focusAt = new Map<string, number>()
 let focusTick = 0
@@ -559,16 +579,35 @@ function withoutKey<V>(rec: Record<string, V>, key: string): Record<string, V> {
   return out
 }
 
-export const useCode = create<CodeState>((set, get) => {
-  /** `directory` cuenta como abierto aunque `openDirectories` no lo tenga (pruebas que hacen `setState({directory: D})`
-   *  directo, o estado a medio migrar). En escritorio, tras pasar por `openProject`, ya está incluido de por sí. */
-  const openDirs = (s: Pick<CodeState, 'directory' | 'openDirectories'>): string[] =>
-    s.directory && !s.openDirectories.some((d) => sameDir(d, s.directory!)) ? [...s.openDirectories, s.directory] : s.openDirectories
-  const isOpenDir = (s: Pick<CodeState, 'directory' | 'openDirectories'>, d: string): boolean => openDirs(s).some((x) => sameDir(x, d))
+/** La sesión y el paso actual mandan también en comandos y ayudas de Code. */
+export function codeSendModel(state: CodeState, sid = state.activeSessionID, agent = state.agent, model = state.model) {
+  const selection = sid ? state.sessionModels[sid] : undefined
+  const conversation = selection?.model ?? model ?? resolveModelForMode('code')
+  const choice = chooseRoleModel({
+    agent,
+    config: selection?.requested ? undefined : useExtrasPrefs.getState().prefs.planExecModels,
+    override: selection?.requested ? undefined : (state.roleModels[sid ?? ''] ?? state.roleModels['']),
+    conversation
+  })
+  const aiGate = currentAiGate(choice.model, { conversation: choice.source === 'conversation' ? undefined : conversation })
+  const effective = aiGate.effective
+  const keepVariant = sameModel(effective, conversation) && sameModel(effective, choice.model)
+  const error = choice.model.freeOnly
+    ? t('errors.freePrice')
+    : aiGate.unavailable
+      ? t('chat.modelUnavailable.send', { model: choice.model.modelID })
+      : NO_AI_ERROR
+  return { choice, effective, keepVariant, error, selection }
+}
 
-  /** ¿`dir` tiene alguna sesión trabajando, con cola pendiente o con un permiso/pregunta sin responder? Para no
-   *  desalojarlo al llegar al tope de proyectos abiertos (`selectProjectIsLive` es la misma lógica, exportada para la UI). */
+export const useCode = create<CodeState>((set, get) => {
   const projectIsLive = (dir: string): boolean => selectProjectIsLive(get(), dir)
+
+  const resumeProjectSession = (directory: string, previousSession?: string | null): Promise<void> => {
+    const last = lsGet(LS_SESSION + directory)
+    const sessionID = sessionToResume(get(), directory, last)
+    return get().selectSession(sessionID, { keepAgent: sessionID === previousSession })
+  }
 
   /** Desalojo agrupado: varios eventos en el mismo tick producen un único `evictIdle`. */
   const scheduleEvict = (): void => {
@@ -578,35 +617,6 @@ export const useCode = create<CodeState>((set, get) => {
       evictScheduled = false
       get().evictIdle()
     })
-  }
-
-  /** ¿El directorio del evento es el del proyecto CON FOCO o el de una de sus sesiones (worktrees)? Pf1 solo refresca
-   *  Cambios/Archivos del proyecto con foco (el único con paneles visibles): no hace falta mirar los demás abiertos. */
-  const isProjectDir = (eventDir: string): boolean => {
-    const s = get()
-    if (!s.directory || !eventDir) return false
-    const ev = trimSlash(eventDir)
-    if (ev === trimSlash(s.directory)) return true
-    for (const [sid, proj] of Object.entries(s.sessionProject)) {
-      if (proj !== s.directory) continue
-      const d = s.sessions[sid]?.directory
-      if (d && trimSlash(d) === ev) return true
-    }
-    return false
-  }
-
-  /** Proyecto al que pertenece una sesión reportada por el servidor (o null). Mira CUALQUIER proyecto abierto, no
-   *  solo el que tiene el foco: una sesión creada por la CLI en un proyecto abierto en segundo plano debe aparecer ahí. */
-  const projectFor = (info: Session): string | null => {
-    const s = get()
-    const known = s.sessionProject[info.id]
-    if (known) return known
-    if (info.parentID && s.sessionProject[info.parentID]) return s.sessionProject[info.parentID]
-    for (const [sid, proj] of Object.entries(s.sessionProject)) {
-      if (proj === info.directory || s.sessions[sid]?.directory === info.directory) return proj
-    }
-    const open = openDirs(s).find((d) => sameDir(d, info.directory))
-    return open ?? null
   }
 
   const known = (sessionID: string): boolean => sessionID in get().sessionProject
@@ -640,7 +650,7 @@ export const useCode = create<CodeState>((set, get) => {
   const adopt = (sessionID: string, eventDir: string): boolean => {
     if (known(sessionID)) return true
     const s = get()
-    const dir = openDirs(s).find((d) => sameDir(d, eventDir))
+    const dir = findOpenDir(s, eventDir)
     if (!dir) return false
     set((st) => ({ sessionProject: { ...st.sessionProject, [sessionID]: dir } }))
     return true
@@ -711,12 +721,21 @@ export const useCode = create<CodeState>((set, get) => {
 
   const setError = (sessionID: string, error: ConvError | null): void => set((s) => ({ errors: { ...s.errors, [sessionID]: error } }))
 
+  const setLocalModel = (model: ModelRef | null, variant: string | null): void =>
+    set(({ activeSessionID: id, sessionModels }) => ({
+      model,
+      variant,
+      ...(id && model
+        ? { sessionModels: { ...sessionModels, [id]: { model, variant, requested: sessionModels[id]?.requested ?? false } } }
+        : {})
+    }))
+
   /** Cargas de `loadMessages` en vuelo por sesión (F7-B11): una segunda llamada reutiliza la promesa. */
   const inflightLoads = new Map<string, Promise<void>>()
 
   const loadMessages = (sessionID: string, restoreModel = false): Promise<void> => {
     const client = getClient()
-    const dir = get().sessionProject[sessionID] ?? get().directory
+    const dir = sessionDirectory(get(), sessionID)
     if (!client || !dir) return Promise.resolve()
     // F7-B11: antes cada llamada abría su propio tracker (pisaba al anterior) y el `finally` de la que
     // terminaba antes apagaba `loadingMessages` de la otra.
@@ -751,8 +770,7 @@ export const useCode = create<CodeState>((set, get) => {
             info?.role === 'user' &&
             info.model
               ? {
-                  model: info.model,
-                  variant: 'variant' in info && typeof info.variant === 'string' ? info.variant : null,
+                  ...modelSelection(info, lastUser?.parts),
                   // Reabrir debe mostrar y usar el último modelo del motor, también con ajustes de Planear/Hacer.
                   requested: true
                 }
@@ -796,7 +814,7 @@ export const useCode = create<CodeState>((set, get) => {
    * confundía con un fin de ejecución nuevo (F7-B18). Se descarta como duplicado si es del OTRO tipo, llegó hace
    * menos de `IDLE_DUP_WINDOW_MS` y no hubo un `busy` confirmado por el servidor entre medias.
    */
-  const idleSeen = new Map<string, { kind: 'status' | 'idle'; at: number }>()
+  const idleSeen = new Map<string, { kind: 'status' | 'idle' | 'compact'; at: number }>()
   const isDupIdle = (sessionID: string, kind: 'status' | 'idle'): boolean => {
     const e = idleSeen.get(sessionID)
     return !!e && e.kind !== kind && Date.now() - e.at < IDLE_DUP_WINDOW_MS
@@ -953,6 +971,8 @@ export const useCode = create<CodeState>((set, get) => {
     }
     if (status?.data) {
       const map = status.data
+      const connection = useServer.getState().connection
+      if (connection && getClient() === client) recuperarCompactaciones(connection, dir, map)
       // Lo ausente del mapa en el proyecto pasa a idle: evita el `busy` pegado (F6-B5).
       set((s) => {
         // F7-B10: también las entradas de `runState` sin sesión (huérfanas: `loadSessions` ya las quitó), y solo las
@@ -1109,35 +1129,18 @@ export const useCode = create<CodeState>((set, get) => {
     /** Bloques de elemento ya armados (reintentar un mensaje que los llevaba): se reenvían tal cual. */
     keptElementTexts: string[] = []
   ): Promise<boolean> => {
+    if (faseCompactacion(sid)) return false
     lastAccess.set(sid, ++accessTick)
-    // Modelo efectivo: sin ninguna IA conectada no se envía (evita el error técnico del motor).
-    // Modelo pedido: el elegido en esta sesión de la app o el del modo Code (`modelsByMode.code`, si no el predeterminado).
-    const selection = get().sessionModels[sid]
-    const wanted = selection?.model ?? model ?? resolveModelForMode('code')
+    const { choice, effective: sendModel, keepVariant, error, selection } = codeSendModel(get(), sid, agent, model)
     const sendVariant = selection ? selection.variant : variant
-    const aiGate = currentAiGate(wanted)
-    if (aiGate.gate.blocked) {
-      setError(sid, NO_AI_ERROR)
+    if (!sendModel) {
+      setError(sid, error)
       return false
     }
-    const conversationModel = aiGate.avail === 'unknown' ? wanted : aiGate.effective
-    // D2: con «modelo para planear/ejecutar» definidos, el modelo sale según el agente. Si el elegido ya no existe o no tiene clave,
-    // se usa el de la conversación y queda un aviso visible (nunca en silencio).
-    const roleChoice =
-      conversationModel && !selection?.requested
-        ? chooseRoleModel({
-            agent,
-            config: useExtrasPrefs.getState().prefs.planExecModels,
-            override: get().roleModels[sid] ?? get().roleModels[''],
-            conversation: conversationModel,
-            isUnavailable: (m) => currentAiGate(m, { strict: true }).unavailable
-          })
-        : null
-    const sendModel = roleChoice?.model ?? conversationModel
     {
       const had = !!get().roleNotices[sid]
-      if (roleChoice?.fallback && conversationModel) {
-        const notice = { role: roleChoice.role, wanted: roleChoice.fallback, used: conversationModel }
+      if (choice.source !== 'conversation' && !sameModel(choice.model, sendModel)) {
+        const notice = { role: choice.role, wanted: choice.model, used: sendModel }
         set((s) => ({ roleNotices: { ...s.roleNotices, [sid]: notice } }))
       } else if (had) {
         get().dismissRoleNotice(sid)
@@ -1167,21 +1170,9 @@ export const useCode = create<CodeState>((set, get) => {
       }
     }
     set((s) => ({ runState: { ...s.runState, [sid]: 'busy' } }))
-    const base = dir.replace(/[/\\]+$/, '')
     const fileParts = [...new Set(files)].flatMap((rel) => {
-      const token = `@${rel}`
-      const start = trimmed.indexOf(token)
-      if (start < 0) return []
-      const abs = `${base}/${rel}`
-      return [
-        {
-          type: 'file' as const,
-          mime: mentionMime(rel),
-          filename: rel.split('/').pop() ?? rel,
-          url: `file://${abs}`,
-          source: { type: 'file' as const, path: abs, text: { value: token, start, end: start + token.length } }
-        }
-      ]
+      const start = trimmed.indexOf(`@${rel}`)
+      return start < 0 ? [] : [codeMentionPart(dir, rel, start)]
     })
     // Desde el celular solo salen adjuntos `data:` (nunca `file://`: el motor los leería del disco del Mac sin pasar por permisos).
     const fileAttachments = attachments.filter((a): a is FileAttachment => a.kind !== 'element')
@@ -1193,6 +1184,16 @@ export const useCode = create<CodeState>((set, get) => {
     // Memoria aprobada al día (de usuario y de este proyecto): se relee justo antes de enviar, así lo que se aprobó hace un
     // momento ya vale en este mensaje. Nunca desde el celular (ver el comentario de `system` más abajo).
     if (!remote && hasTasksBridge()) await loadCodeLearnedMemory(dir)
+    if (sendModel.freeOnly) {
+      try {
+        await verifyFreeRequest(client, dir, sendModel)
+      } catch (err) {
+        setError(sid, errorMessage(err))
+        set((s) => ({ runState: { ...s.runState, [sid]: 'idle' } }))
+        return false
+      }
+    }
+    if (faseCompactacion(sid)) return false
     const elementParts = [
       ...elementPartsOf(attachments.filter(isElementAttachment)),
       ...keptElementTexts.map((text) => ({ type: 'text' as const, text, synthetic: true as const, metadata: ELEMENT_METADATA }))
@@ -1204,24 +1205,33 @@ export const useCode = create<CodeState>((set, get) => {
           sessionID: sid,
           directory: dir,
           agent,
-          model: sendModel ? { providerID: sendModel.providerID, modelID: sendModel.modelID } : undefined,
-          // El esfuerzo de razonamiento es del modelo de la conversación: no se aplica a otro modelo (D2).
-          variant: sameModel(sendModel, conversationModel) ? (sendVariant ?? undefined) : undefined,
+          model: { providerID: sendModel.providerID, modelID: sendModel.modelID },
+          // El esfuerzo es del modelo elegido, nunca de un sustituto por disponibilidad o por rol.
+          variant: keepVariant ? (sendVariant ?? undefined) : undefined,
           // Memoria aprendida (decisión del dueño, 2026-10-07): nunca desde el celular. `PROMPT_KEYS` en
           // `remote/policy.ts` no incluye `system`, así que un `system` armado en el celular (con memoria
           // que ese mismo celular pudo manipular en su copia local de los ajustes) sería una forma de colar
           // instrucciones con el peso de "sistema" sin pasar por la aprobación del dueño en el Mac/PC.
           system: remote
             ? undefined
-            : buildCodeSystemPrompt({
-                learningEnabled: useSettings.getState().settings.learningEnabled,
-                instructions: useSettings.getState().settings.userInstructions,
-                learnedUser: useCodeLearnedMemory.getState().learnedUser,
-                learnedProject: useCodeLearnedMemory.getState().learnedProject,
-                projectName: dir.split(/[\\/]/).filter(Boolean).pop() ?? null
-              }),
+            : withVideoPrompt(
+                buildCodeSystemPrompt({
+                  learningEnabled: useSettings.getState().settings.learningEnabled,
+                  instructions: useSettings.getState().settings.userInstructions,
+                  learnedUser: useCodeLearnedMemory.getState().learnedUser,
+                  learnedProject: useCodeLearnedMemory.getState().learnedProject,
+                  projectName: dir.split(/[\\/]/).filter(Boolean).pop() ?? null
+                }),
+                trimmed,
+                agent === 'build' && sessionMode(get(), sid) !== 'plan' ? 'code' : undefined
+              ),
           // H1: un adjunto sin texto es un mensaje válido (solo partes `file`); no se manda un bloque de texto vacío.
-          parts: [...(trimmed ? [{ type: 'text' as const, text: trimmed }] : []), ...fileParts, ...elementParts, ...attachParts]
+          parts: freeRequestParts(sendModel, [
+            ...(trimmed ? [{ type: 'text' as const, text: trimmed }] : []),
+            ...fileParts,
+            ...elementParts,
+            ...attachParts
+          ])
         })
       )
       if (trimmed) {
@@ -1250,7 +1260,7 @@ export const useCode = create<CodeState>((set, get) => {
     const root = rootSessionID(s.sessions, sessionID)
     // La petición de un subagente se ve en la conversación de su raíz: si esa está abierta y con foco, no se avisa.
     if (s.activeSessionID === root && windowIsFocused()) return
-    const directory = s.sessionProject[root] ?? s.directory ?? undefined
+    const directory = sessionDirectory(s, root) ?? undefined
     // Una hija avisa con el título de la conversación (raíz) y dice que es un ayudante; el aviso abre la raíz.
     const isSub = root !== sessionID
     const body = s.sessions[isSub ? root : sessionID]?.title || t('code.store.sessionTitle')
@@ -1264,8 +1274,8 @@ export const useCode = create<CodeState>((set, get) => {
   const maybeAutoSend = (sessionID: string, selection?: Pick<CodeState, 'agent' | 'model' | 'variant'>): Promise<void> => {
     const s = get()
     const q = s.queue[sessionID]
-    if ((!selection && restartingQueue.has(sessionID)) || !q?.length) return Promise.resolve()
-    const dir = s.sessionProject[sessionID] ?? s.directory
+    if (faseCompactacion(sessionID) || (!selection && restartingQueue.has(sessionID)) || !q?.length) return Promise.resolve()
+    const dir = sessionDirectory(s, sessionID)
     const client = getClient()
     if (!dir || !client) return Promise.resolve()
     const [next, ...rest] = q
@@ -1289,8 +1299,8 @@ export const useCode = create<CodeState>((set, get) => {
   /** Retry es una espera, no trabajo: interrumpirla permite usar ya el modelo del selector. */
   const resumeRetryQueue = async (sessionID: string): Promise<void> => {
     const s = get()
-    if (restartingQueue.has(sessionID) || !s.queue[sessionID]?.length) return
-    const dir = s.sessionProject[sessionID] ?? s.directory
+    if (faseCompactacion(sessionID) || restartingQueue.has(sessionID) || !s.queue[sessionID]?.length) return
+    const dir = sessionDirectory(s, sessionID)
     const client = getClient()
     if (!dir || !client) return
     restartingQueue.add(sessionID)
@@ -1303,6 +1313,34 @@ export const useCode = create<CodeState>((set, get) => {
       return
     } finally {
       restartingQueue.delete(sessionID)
+    }
+  }
+
+  // Solo un envío explícito puede reanudar. El idle del resumen no debe sacar otro mensaje en paralelo.
+  const sendAfterCompaction = async (sid: string, text: string, files: string[], attachments: Attachment[]): Promise<boolean> => {
+    const trimmed = text.trim()
+    if ((!trimmed && !attachments.length) || restartingQueue.has(sid)) return false
+    const s = get()
+    const client = getClient()
+    const dir = sessionDirectory(s, sid)
+    if (!client || !dir) return false
+    restartingQueue.add(sid)
+    try {
+      if (!(await prepararEnvioCompactado(sid))) return false
+      const now = get()
+      if (now.activeSessionID !== sid || getClient() !== client || sessionDirectory(now, sid) !== dir) return false
+      if (faseCompactacion(sid)) return false
+      // La confirmación HTTP de fin puede adelantarse a los dos idle por SSE.
+      // El próximo busy confirmado por el motor abre el turno nuevo.
+      idleSeen.set(sid, { kind: 'compact', at: Date.now() })
+      if (now.queue[sid]?.length) {
+        if (!now.enqueue(sid, trimmed, files, attachments)) return false
+        await maybeAutoSend(sid, s)
+        return true
+      }
+      return await doSend(client, dir, sid, trimmed, files, attachments, s.agent, s.model, s.variant)
+    } finally {
+      restartingQueue.delete(sid)
     }
   }
 
@@ -1360,6 +1398,9 @@ export const useCode = create<CodeState>((set, get) => {
     reviewed: parseReviewed(lsGetJSON<unknown>(LS_REVIEWED, {})),
 
     openProject: async (directory, opts) => {
+      // Al volver de Ajustes se verifica y recarga la misma carpeta. El borrador (null) también conserva el agente.
+      const before = get()
+      const previousSession = before.directory && sameDir(before.directory, directory) ? before.activeSessionID : undefined
       // Celular: un solo proyecto a la vez, reemplaza (como siempre). Escritorio: agrega y da el foco.
       if (isRemoteSurface()) {
         touchFocus(directory)
@@ -1393,15 +1434,15 @@ export const useCode = create<CodeState>((set, get) => {
       }
       void window.api.invoke('settings:addRecentFolder', { path: directory }).catch(() => undefined)
       await get().loadSessions(directory)
+      // Una elección posterior de carpeta o sesión tiene prioridad sobre esta carga.
+      const current = get()
+      if (!current.directory || !sameDir(current.directory, directory) || current.activeSessionID !== null) return
       // Chat nuevo pedido por la persona: se queda sin sesión activa (el compositor listo; la sesión se crea al enviar el primer mensaje).
       if (opts?.fresh) {
         await get().selectSession(null)
         return
       }
-      const last = lsGet(LS_SESSION + directory)
-      const sessions = selectProjectSessions(get(), directory)
-      const pick = sessions.find((x) => x.id === last) ?? sessions[0]
-      await get().selectSession(pick?.id ?? null)
+      await resumeProjectSession(directory, previousSession)
     },
 
     closeProject: () => {
@@ -1414,11 +1455,7 @@ export const useCode = create<CodeState>((set, get) => {
       const s = get()
       if (!isOpenDir(s, directory)) return
       deltaQueue.flush()
-      const ids = new Set(
-        Object.entries(s.sessionProject)
-          .filter(([, p]) => sameDir(p, directory))
-          .map(([id]) => id)
-      )
+      const ids = projectSessionIDs(s, directory)
       const openDirectories = openDirs(s).filter((d) => !sameDir(d, directory))
       focusAt.delete(directory)
       codeSessionLimits.delete(directory)
@@ -1438,10 +1475,7 @@ export const useCode = create<CodeState>((set, get) => {
       writeOpenProjects(openDirectories, next)
       if (wasFocused && next) {
         touchFocus(next)
-        const last = lsGet(LS_SESSION + next)
-        const sessions = selectProjectSessions(get(), next)
-        const pick = sessions.find((x) => x.id === last) ?? sessions[0]
-        void get().selectSession(pick?.id ?? null)
+        void resumeProjectSession(next)
       }
     },
 
@@ -1461,10 +1495,7 @@ export const useCode = create<CodeState>((set, get) => {
       touchFocus(directory)
       writeOpenProjects(openDirs(s2), directory)
       set({ directory, activeSessionID: null, projectPickerOpen: false })
-      const last = lsGet(LS_SESSION + directory)
-      const sessions = selectProjectSessions(get(), directory)
-      const pick = sessions.find((x) => x.id === last) ?? sessions[0]
-      await get().selectSession(pick?.id ?? null)
+      await resumeProjectSession(directory)
     },
 
     restoreOpenProjects: async () => {
@@ -1516,23 +1547,7 @@ export const useCode = create<CodeState>((set, get) => {
         const limit = codeSessionLimits.get(dir) ?? SESSIONS_PAGE
         const list = sdkData(await client.session.list({ directory: dir, roots: true, limit }))
         set((s) => ({ moreSessionsByDir: { ...s.moreSessionsByDir, [dir]: sessionsMayHaveMore(list.length, limit) } }))
-        set((s) => {
-          const sessions = { ...s.sessions }
-          const sessionProject = { ...s.sessionProject }
-          // La lista es `roots:true`: las hijas (subagentes) cuya raíz sigue se conservan (F6-B4).
-          const rootIds = new Set(list.map((x) => x.id))
-          for (const [sid, proj] of Object.entries(sessionProject)) {
-            if (proj === dir && !rootIds.has(sid) && !isChildOfAny(s.sessions, sid, rootIds)) {
-              delete sessionProject[sid]
-              delete sessions[sid]
-            }
-          }
-          for (const sess of list) {
-            sessions[sess.id] = sess
-            sessionProject[sess.id] = dir
-          }
-          return { sessions, sessionProject }
-        })
+        set((s) => mergeProjectSessions(s, dir, list))
         await loadPending(dir)
       } catch (err) {
         set({ globalError: errorMessage(err) })
@@ -1595,7 +1610,7 @@ export const useCode = create<CodeState>((set, get) => {
       }
     },
 
-    selectSession: async (sessionID) => {
+    selectSession: async (sessionID, opts) => {
       const mode = sessionID ? sessionMode(get(), sessionID) : get().lastPermissionMode
       const sessionPermissionModes = sessionID ? { ...get().sessionPermissionModes, [sessionID]: mode } : get().sessionPermissionModes
       lsSetJSON(LS_SESSION_MODES, sessionPermissionModes)
@@ -1615,7 +1630,7 @@ export const useCode = create<CodeState>((set, get) => {
         sessionModels,
         model: selection?.model ?? null,
         variant: selection?.variant ?? null,
-        agent: mode === 'plan' ? 'plan' : 'build'
+        agent: opts?.keepAgent ? before.agent : mode === 'plan' ? 'plan' : 'build'
       })
       const dir = get().directory
       if (dir) lsSet(LS_SESSION + dir, sessionID)
@@ -1627,7 +1642,7 @@ export const useCode = create<CodeState>((set, get) => {
     },
 
     deleteSession: async (sessionID) => {
-      const dir = get().sessionProject[sessionID] ?? get().directory
+      const dir = sessionDirectory(get(), sessionID)
       try {
         const client = requireClient()
         sdkData(await client.session.delete({ sessionID, directory: dir ?? undefined }))
@@ -1642,6 +1657,7 @@ export const useCode = create<CodeState>((set, get) => {
 
     submit: async (text, files = [], attachments = []) => {
       const sid = get().activeSessionID
+      if (sid && faseCompactacion(sid)) return sendAfterCompaction(sid, text, files, attachments)
       if (
         sid &&
         (restartingQueue.has(sid) || get().runState[sid] === 'busy' || get().runState[sid] === 'retry' || get().queue[sid]?.length)
@@ -1657,6 +1673,7 @@ export const useCode = create<CodeState>((set, get) => {
       const trimmed = text.trim()
       if (!trimmed && attachments.length === 0) return false
       let sid = get().activeSessionID
+      if (sid && faseCompactacion(sid)) return sendAfterCompaction(sid, trimmed, files, attachments)
       if (!sid) sid = await get().newSession()
       if (!sid) return false
       const { client, dir } = activeDir()
@@ -1664,13 +1681,24 @@ export const useCode = create<CodeState>((set, get) => {
       return doSend(client, dir, sid, trimmed, files, attachments, agent, model, variant)
     },
 
-    runCommand: async (name, args) => {
+    runCommand: async (name, args, config) => {
       let sid = get().activeSessionID
       if (!sid) sid = await get().newSession()
-      if (!sid) return
+      if (!sid || faseCompactacion(sid)) return
       const { client, dir } = activeDir()
-      const { agent, model: picked } = get()
-      const model = picked ?? resolveModelForMode('code')
+      const { agent, variant } = get()
+      const { effective: model, error, keepVariant } = codeSendModel(get(), sid)
+      if (!model) {
+        setError(sid, error)
+        return
+      }
+      const modelID = `${model.providerID}/${model.modelID}`
+      // Un comando con agente propio puede elegir otro modelo dentro del motor.
+      const inheritsModel = config && !config.agent && (!config.model || config.model === modelID)
+      if (model.freeOnly && !inheritsModel) {
+        setError(sid, t('errors.freePrice'))
+        return
+      }
       setError(sid, null)
       // Igual que `doSend`: el comando `/…` también puede usar herramientas de los conectores de la carpeta, así que la sesión debe llevar ya
       // las reglas del modo y las `ask` de proyecto. Aquí, si no se pueden igualar, NO se ejecuta (falla cerrado en todos los modos).
@@ -1693,6 +1721,7 @@ export const useCode = create<CodeState>((set, get) => {
       }
       set((s) => ({ runState: { ...s.runState, [sid]: 'busy' } }))
       try {
+        if (model.freeOnly) await verifyFreeRequest(client, dir, model)
         useRejectionNotices.getState().clearConversation({ mode: 'code', directory: dir, sessionID: sid })
         sdkData(
           await client.session.command({
@@ -1701,7 +1730,8 @@ export const useCode = create<CodeState>((set, get) => {
             command: name,
             arguments: args,
             agent,
-            model: `${model.providerID}/${model.modelID}`
+            model: modelID,
+            ...(inheritsModel && keepVariant && variant ? { variant } : {})
           })
         )
       } catch (err) {
@@ -1738,12 +1768,22 @@ export const useCode = create<CodeState>((set, get) => {
         )
         // Lo mismo con los formularios de conectores: el motor ya los cancela al abortar la llamada, pero aquí se piden explícitamente
         // (`cancel`) para no depender de él ni dejar una tarjeta a la que se podría contestar tras «Detenido».
-        await Promise.allSettled(
-          Object.values(get().elicitations)
-            // Ayudantes en segundo plano vivos Y cualquier hija de la conversación (también las de primer plano).
-            .filter((e) => stopped.has(e.sessionID) || rootSessionID(get().sessions, e.sessionID) === sid)
-            .map((e) => get().replyElicitation(e, 'cancel'))
-        )
+        const mine = Object.values(get().elicitations)
+          // Ayudantes en segundo plano vivos Y cualquier hija de la conversación (también las de primer plano).
+          .filter((e) => stopped.has(e.sessionID) || rootSessionID(get().sessions, e.sessionID) === sid)
+        // Solo se cancelan los que el motor aún tiene pendientes: los que cerró al abortar ya no existen y contestarlos daría 404.
+        const conn = elicitationConn()
+        const { pending, closed } = conn
+          ? await splitStillPending(conn, mine, (e) => sessionDirectory(get(), e.sessionID) ?? undefined)
+          : { pending: mine, closed: [] }
+        if (closed.length) {
+          set((s) => {
+            const elicitations = { ...s.elicitations }
+            for (const e of closed) delete elicitations[e.id]
+            return { elicitations }
+          })
+        }
+        await Promise.allSettled(pending.map((e) => get().replyElicitation(e, 'cancel')))
       } catch (err) {
         set({ globalError: errorMessage(err) })
       }
@@ -1777,6 +1817,7 @@ export const useCode = create<CodeState>((set, get) => {
     editAndRetry: async (messageID, text) => {
       try {
         const { client, dir, sid } = activeDir()
+        if (faseCompactacion(sid)) return false
         const entry = (get().messages[sid] ?? []).find((m) => m.info.id === messageID && m.info.role === 'user')
         if (!entry) return false
         const trimmed = text.trim()
@@ -1859,7 +1900,7 @@ export const useCode = create<CodeState>((set, get) => {
 
     loadTurns: async (sessionID) => {
       const conn = elicitationConn()
-      const dir = get().sessionProject[sessionID] ?? get().directory ?? undefined
+      const dir = sessionDirectory(get(), sessionID) ?? undefined
       if (!conn || isRemoteSurface() || get().rewindSupport[sessionID] === false) return
       try {
         const r = await listTurns(conn, { sessionID, directory: dir })
@@ -1880,7 +1921,7 @@ export const useCode = create<CodeState>((set, get) => {
     loadTurnDiff: async (sessionID, messageID, file) => {
       const conn = elicitationConn()
       if (!conn) return { ok: false, kind: 'error', error: t('code.client.notConnected') }
-      const dir = get().sessionProject[sessionID] ?? get().directory ?? undefined
+      const dir = sessionDirectory(get(), sessionID) ?? undefined
       return fetchTurnDiff(conn, { sessionID, messageID, file, directory: dir })
     },
 
@@ -1896,14 +1937,14 @@ export const useCode = create<CodeState>((set, get) => {
     rewindReview: async (sessionID, messageID) => {
       const conn = elicitationConn()
       if (!conn) return { ok: false, kind: 'error', error: t('code.client.notConnected') }
-      const dir = get().sessionProject[sessionID] ?? get().directory ?? undefined
+      const dir = sessionDirectory(get(), sessionID) ?? undefined
       return fetchRewindReview(conn, { sessionID, messageID, directory: dir })
     },
 
     rewindTo: async (sessionID, messageID, modo, overwrite) => {
       const conn = elicitationConn()
       if (!conn) return { ok: false, kind: 'error', error: t('code.client.notConnected') }
-      const dir = get().sessionProject[sessionID] ?? get().directory ?? undefined
+      const dir = sessionDirectory(get(), sessionID) ?? undefined
       const res = await postRewind(conn, { sessionID, messageID, modo, sobrescribir: overwrite, directory: dir })
       if (!res.ok) return res
       set((s) => {
@@ -1978,7 +2019,7 @@ export const useCode = create<CodeState>((set, get) => {
       replyingPermissions.add(p.id)
       try {
         const client = requireClient()
-        const dir = get().sessionProject[p.sessionID] ?? get().directory ?? undefined
+        const dir = sessionDirectory(get(), p.sessionID) ?? undefined
         // «Siempre» desde un subagente NO se concede: el motor lo guardaría para todo el proyecto y ampliaría lo que la persona
         // permitió a la conversación. Una hija solo recibe «una vez» o «rechazar» (la tarjeta tampoco ofrece «siempre»).
         const reply =
@@ -2067,7 +2108,7 @@ export const useCode = create<CodeState>((set, get) => {
     replyQuestion: async (q, answers) => {
       try {
         const client = requireClient()
-        const dir = get().sessionProject[q.sessionID] ?? get().directory ?? undefined
+        const dir = sessionDirectory(get(), q.sessionID) ?? undefined
         sdkData(await client.question.reply({ requestID: q.id, answers, directory: dir }))
         set((s) => {
           const questions = { ...s.questions }
@@ -2096,7 +2137,7 @@ export const useCode = create<CodeState>((set, get) => {
     rejectQuestion: async (q) => {
       try {
         const client = requireClient()
-        const dir = get().sessionProject[q.sessionID] ?? get().directory ?? undefined
+        const dir = sessionDirectory(get(), q.sessionID) ?? undefined
         const root = get().sessions[q.sessionID] ? rootSessionID(get().sessions, q.sessionID) : (get().activeSessionID ?? q.sessionID)
         sdkData(await client.question.reject({ requestID: q.id, directory: dir }))
         set((s) => {
@@ -2121,7 +2162,7 @@ export const useCode = create<CodeState>((set, get) => {
     replyElicitation: async (e, action, content) => {
       const conn = elicitationConn()
       if (!conn) return { ok: false, error: t('code.client.notConnected') }
-      const dir = get().sessionProject[e.sessionID] ?? get().directory ?? undefined
+      const dir = sessionDirectory(get(), e.sessionID) ?? undefined
       const res = await replyElicitation(conn, e.id, action, content, dir)
       // Contestado, o ya no existe (caducó o se cerró en otro lado): la tarjeta se va. Con 400 u otro error queda abierta.
       if (res.ok || 'gone' in res) {
@@ -2154,18 +2195,7 @@ export const useCode = create<CodeState>((set, get) => {
 
     setModel: (model, remember = true) => {
       if (remember && deferCodeChange(() => get().setModel(model), false, true)) return
-      set((s) => ({
-        model,
-        variant: null,
-        ...(s.activeSessionID
-          ? {
-              sessionModels: {
-                ...s.sessionModels,
-                [s.activeSessionID]: { model, variant: null, requested: s.sessionModels[s.activeSessionID]?.requested ?? false }
-              }
-            }
-          : {})
-      }))
+      setLocalModel(model, sameModel(get().model, model) ? get().variant : null)
       if (remember) setModeModel('code', model)
     },
     setRoleModel: (role, model) => {
@@ -2182,21 +2212,9 @@ export const useCode = create<CodeState>((set, get) => {
       }),
     setVariant: (variant) => {
       if (deferCodeChange(() => get().setVariant(variant), variant === get().variant)) return
-      set((s) => ({
-        variant,
-        ...(s.activeSessionID && s.model
-          ? {
-              sessionModels: {
-                ...s.sessionModels,
-                [s.activeSessionID]: {
-                  model: s.model,
-                  variant,
-                  requested: s.sessionModels[s.activeSessionID]?.requested ?? false
-                }
-              }
-            }
-          : {})
-      }))
+      // El selector muestra el modelo efectivo incluso antes de la primera conversación.
+      const wanted = get().model ?? resolveModelForMode('code')
+      setLocalModel(variant ? (currentAiGate(wanted).effective ?? wanted) : get().model, variant)
     },
 
     // -- Cola de mensajes --
@@ -2228,6 +2246,7 @@ export const useCode = create<CodeState>((set, get) => {
       let sid = get().activeSessionID
       if (!sid) sid = await get().newSession()
       if (!sid) return false
+      if (faseCompactacion(sid)) return sendAfterCompaction(sid, trimmed, files, attachments)
       const run = get().runState[sid]
       if (run === 'busy' || run === 'retry') {
         try {
@@ -2280,7 +2299,7 @@ export const useCode = create<CodeState>((set, get) => {
       if (!trimmed) return
       try {
         const client = requireClient()
-        const dir = get().sessionProject[sessionID] ?? get().directory ?? undefined
+        const dir = sessionDirectory(get(), sessionID) ?? undefined
         const updated = sdkData(await client.session.update({ sessionID, directory: dir, title: trimmed }))
         set((s) => ({ sessions: { ...s.sessions, [updated.id]: updated } }))
       } catch (err) {
@@ -2288,7 +2307,7 @@ export const useCode = create<CodeState>((set, get) => {
       }
     },
     togglePin: (sessionID) => {
-      const dir = get().sessionProject[sessionID] ?? get().directory
+      const dir = sessionDirectory(get(), sessionID)
       if (!dir) return
       set((s) => {
         const list = s.pinned[dir] ?? []
@@ -2327,13 +2346,13 @@ export const useCode = create<CodeState>((set, get) => {
     },
     isPinned: (sessionID) => {
       const s = get()
-      const dir = s.sessionProject[sessionID] ?? s.directory
+      const dir = sessionDirectory(s, sessionID)
       return !!dir && (s.pinned[dir] ?? []).includes(sessionID)
     },
     archiveSession: async (sessionID) => {
       try {
         const client = requireClient()
-        const dir = get().sessionProject[sessionID] ?? get().directory ?? undefined
+        const dir = sessionDirectory(get(), sessionID) ?? undefined
         const updated = sdkData(await client.session.update({ sessionID, directory: dir, time: { archived: Date.now() } }))
         set((s) => ({
           sessions: { ...s.sessions, [updated.id]: updated },
@@ -2346,7 +2365,7 @@ export const useCode = create<CodeState>((set, get) => {
     unarchiveSession: async (sessionID) => {
       try {
         const client = requireClient()
-        const dir = get().sessionProject[sessionID] ?? get().directory ?? undefined
+        const dir = sessionDirectory(get(), sessionID) ?? undefined
         // `archived: 0` es un timestamp falsy: `selectProjectSessions`/la vista de archivadas lo tratan
         // como "no archivada" (mismo criterio `!x.time.archived` que ya usa el resto del código).
         const updated = sdkData(await client.session.update({ sessionID, directory: dir, time: { archived: 0 } }))
@@ -2360,7 +2379,7 @@ export const useCode = create<CodeState>((set, get) => {
     forkSession: async (sessionID, messageID) => {
       try {
         const client = requireClient()
-        const dir = get().sessionProject[sessionID] ?? get().directory ?? undefined
+        const dir = sessionDirectory(get(), sessionID) ?? undefined
         const forked = sdkData(await client.session.fork({ sessionID, directory: dir, messageID }))
         const targetDir = dir ?? get().directory
         if (targetDir) {
@@ -2377,23 +2396,29 @@ export const useCode = create<CodeState>((set, get) => {
       }
     },
     compactSession: async (sessionID) => {
+      if (faseCompactacion(sessionID)) return
+      const finalizar = iniciarCompactacion(sessionID)
       try {
         const { client, dir } = activeDir()
         setError(sessionID, null)
         set((s) => ({ runState: { ...s.runState, [sessionID]: 'busy' } }))
         // El motor publicado (hasta lazunox.9) EXIGE el modelo en `summarize`; sin él respondía 400 y «Compactar historial» no hacía nada.
         // Se manda el modelo elegido en esta sesión (o el de Code); los motores nuevos también aceptan que falte.
-        const m = get().model ?? resolveModelForMode('code')
+        const m = get().sessionModels[sessionID]?.model ?? get().model ?? resolveModelForMode('code')
+        if (m.freeOnly) await verifyFreeRequest(client, dir, m)
         sdkData(await client.session.summarize({ sessionID, directory: dir, providerID: m.providerID, modelID: m.modelID }))
       } catch (err) {
         set({ globalError: errorMessage(err) })
         set((s) => ({ runState: { ...s.runState, [sessionID]: 'idle' } }))
+      } finally {
+        finalizar()
       }
     },
 
     compactUpTo: async (sessionID, upTo) => {
+      if (faseCompactacion(sessionID)) return false
       const conn = elicitationConn()
-      const dir = get().sessionProject[sessionID] ?? get().directory ?? undefined
+      const dir = sessionDirectory(get(), sessionID) ?? undefined
       if (!conn || isRemoteSurface() || get().rewindSupport[sessionID] !== true) return false
       // Misma comprobación que hará el motor (409): si ya se sabe que no, no se molesta.
       const blocked = compactBlockOf(get(), sessionID)
@@ -2401,9 +2426,28 @@ export const useCode = create<CodeState>((set, get) => {
         set({ globalError: t(`code.compaction.upTo.blocked.${blocked}`) })
         return false
       }
-      const m = get().model ?? resolveModelForMode('code')
+      const m = get().sessionModels[sessionID]?.model ?? get().model ?? resolveModelForMode('code')
+      if (m.freeOnly) {
+        const client = getClient()
+        try {
+          if (!client) throw new Error(t('errors.freePrice'))
+          await verifyFreeRequest(client, dir, m)
+          if (getClient() !== client || faseCompactacion(sessionID) || compactBlockOf(get(), sessionID)) return false
+        } catch (err) {
+          set({ globalError: errorMessage(err) })
+          return false
+        }
+      }
       set((s) => ({ runState: { ...s.runState, [sessionID]: 'busy' } }))
-      const res = await postSummarize(conn, { sessionID, providerID: m.providerID, modelID: m.modelID, upTo, directory: dir })
+      const finalizar = iniciarCompactacion(sessionID)
+      const res = await postSummarize(conn, {
+        sessionID,
+        providerID: m.providerID,
+        modelID: m.modelID,
+        upTo,
+        directory: dir,
+        enCurso: () => compactacionConfirmada(sessionID)
+      }).finally(finalizar)
       if (res.ok) return true
       set((s) => ({ runState: { ...s.runState, [sessionID]: 'idle' } }))
       let text: string
@@ -2531,11 +2575,7 @@ export const useCode = create<CodeState>((set, get) => {
         const project = state.sessionProject[change.sessionID]
         // No adoptar sesiones desconocidas ni aceptar el id de otra carpeta/servidor.
         if (!project || !(sameDir(project, eventDir) || sameDir(state.sessions[change.sessionID]?.directory ?? '', eventDir))) return
-        const selection = {
-          model: { providerID: change.nuevo.providerID, modelID: change.nuevo.modelID },
-          variant: change.nuevo.variant ?? null,
-          requested: true
-        }
+        const selection = { ...modelSelection({ model: change.nuevo }), requested: true }
         set((s) => ({
           sessionModels: { ...s.sessionModels, [change.sessionID]: selection },
           modelChanges: {
@@ -2565,7 +2605,7 @@ export const useCode = create<CodeState>((set, get) => {
           const info = event.properties.info
           // Sesión efímera del flujo de PR (mensaje de commit, revisión…): nunca entra en la lista de Code.
           if ((info as { metadata?: { mode?: unknown } }).metadata?.mode === 'pr-helper') return
-          const proj = projectFor(info)
+          const proj = projectForSession(get(), info)
           if (!proj) return
           set((s) => ({
             sessions: { ...s.sessions, [info.id]: info },
@@ -2585,7 +2625,7 @@ export const useCode = create<CodeState>((set, get) => {
           if (!known(sessionID)) return
           noteRetryStatus(event as never)
           const next = toRunState(status)
-          const dir = get().sessionProject[sessionID] ?? get().directory
+          const dir = sessionDirectory(get(), sessionID)
           if (dir)
             useRejectionNotices
               .getState()
@@ -2607,7 +2647,7 @@ export const useCode = create<CodeState>((set, get) => {
         case 'session.idle': {
           const { sessionID } = event.properties
           if (!known(sessionID)) return
-          const dir = get().sessionProject[sessionID] ?? get().directory
+          const dir = sessionDirectory(get(), sessionID)
           if (dir)
             useRejectionNotices
               .getState()
@@ -2639,7 +2679,7 @@ export const useCode = create<CodeState>((set, get) => {
         case 'file.edited':
         case 'file.watcher.updated':
           // Pf1: solo eventos del proyecto (o del worktree de una de sus sesiones) y con debounce.
-          if (isProjectDir(eventDir)) bumpFsDebounced()
+          if (isFocusedProjectDir(get(), eventDir)) bumpFsDebounced()
           // «Cambios de este turno»: el diff de la sesión cambió, se vuelve a pedir la lista de turnos de esa sesión (con espera).
           if (event.type === 'session.diff' && known(event.properties.sessionID)) scheduleTurnsLoad(event.properties.sessionID)
           break
@@ -2651,7 +2691,7 @@ export const useCode = create<CodeState>((set, get) => {
           const cur = get()
           if (event.type === 'message.part.updated' && ['text', 'tool'].includes(event.properties.part.type)) {
             const sid = event.properties.part.sessionID
-            const dir = cur.sessionProject[sid] ?? cur.directory
+            const dir = sessionDirectory(cur, sid)
             if (dir)
               useRejectionNotices.getState().turnStatus({ mode: 'code', directory: dir, sessionID: rootSessionID(cur.sessions, sid) }, true)
           }
@@ -2787,15 +2827,7 @@ export function compactBlockOf(
   })
 }
 
-export function rootSessionID(sessions: Record<string, Session>, sessionID: string): string {
-  let id = sessionID
-  for (let i = 0; i < 20; i++) {
-    const parent = sessions[id]?.parentID
-    if (!parent) return id
-    id = parent
-  }
-  return id
-}
+export { rootSessionID }
 
 /** Raíces que figuran `idle` pero cuyas hijas (subagentes en segundo plano) siguen trabajando. Para `useShallow`. */
 export function selectCodeBackgroundBusyRoots(s: Pick<CodeState, 'sessions' | 'runState' | 'messages' | 'errors'>): string[] {
@@ -2831,35 +2863,7 @@ export function liveHelperCount(
   }).length
 }
 
-/** Sesiones raíz (no archivadas) del proyecto, más recientes primero. */
-export function selectProjectSessions(s: Pick<CodeState, 'sessions' | 'sessionProject'>, directory: string): Session[] {
-  return Object.values(s.sessions)
-    .filter((x) => s.sessionProject[x.id] === directory && !x.parentID && !x.time.archived)
-    .sort((a, b) => b.time.updated - a.time.updated)
-}
-
-/** ¿`directory` tiene alguna sesión trabajando, con cola pendiente o con un permiso/pregunta sin responder? Para avisar
- *  antes de cerrarlo (`closeOneProject` lo hace de todos modos; esto es solo para la confirmación en la UI). */
-export function selectProjectIsLive(
-  s: Pick<CodeState, 'sessionProject' | 'runState' | 'queue' | 'permissions' | 'questions'> & Partial<Pick<CodeState, 'elicitations'>>,
-  directory: string
-): boolean {
-  const ids = new Set(
-    Object.entries(s.sessionProject)
-      .filter(([, p]) => sameDir(p, directory))
-      .map(([id]) => id)
-  )
-  if (ids.size === 0) return false
-  for (const id of ids) {
-    const run = s.runState[id]
-    if (run === 'busy' || run === 'retry') return true
-    if ((s.queue[id]?.length ?? 0) > 0) return true
-  }
-  for (const p of Object.values(s.permissions)) if (ids.has(p.sessionID)) return true
-  for (const q of Object.values(s.questions)) if (ids.has(q.sessionID)) return true
-  for (const e of Object.values(s.elicitations ?? {})) if (ids.has(e.sessionID)) return true
-  return false
-}
+export { selectProjectSessions, selectProjectIsLive } from './project-sessions'
 
 /**
  * ¿Hay que mostrar el loader del historial de `sid`? Sesión conocida cuyo contenido no está en `messages` (nunca abierta
@@ -2971,3 +2975,35 @@ export function deferCodeChange(apply: () => void | Promise<void>, unchanged = f
     unchanged
   )
 }
+
+/**
+ * Recordatorio automático de video en Code (`lib/video-reminder`): solo conversaciones raíz de Code, en reposo, sin permiso,
+ * pregunta ni formulario en la interfaz, y con las reglas del modo de permisos AL DÍA en la sesión (si la persona cambió el
+ * modo después del turno, no se envía nada: el recordatorio no pasa por la actualización de reglas de `doSend`).
+ */
+registerVideoReminderMode(
+  {
+    name: 'code',
+    client: () => getClient(),
+    owns: (sid, _dir, agent) => {
+      const session = useCode.getState().sessions[sid]
+      return (agent === 'build' || agent === 'plan') && !!session && !session.parentID
+    },
+    ready: (sid, dir, agent) => {
+      const s = useCode.getState()
+      const of = (items: Record<string, { sessionID: string }>): boolean => Object.values(items).some((x) => x.sessionID === sid)
+      if (isRemoteSurface() || (s.runState[sid] ?? 'idle') !== 'idle') return false
+      if (of(s.permissions) || of(s.questions) || of(s.elicitations)) return false
+      const wanted = rulesetForState(sessionMode(s, sid), agent, linkedOf(dir), projectAskOf(dir, agent))
+      return sessionRulesUpToDate(sid, s.sessions[sid]?.permission, wanted)
+    },
+    // La puerta de IA se evalúa sobre el modelo del PEDIDO (con el que sale el recordatorio), no sobre el elegido ahora.
+    modelAllowed: (model) => {
+      const { effective, gate } = currentAiGate(model, { strict: true })
+      return !gate.blocked && !!effective && sameModel(effective, model)
+    },
+    markBusy: (sid) => useCode.setState((s) => ({ runState: { ...s.runState, [sid]: 'busy' } })),
+    markIdle: (sid) => useCode.setState((s) => ({ runState: { ...s.runState, [sid]: 'idle' } }))
+  },
+  (listener) => subscribeEvents(listener)
+)

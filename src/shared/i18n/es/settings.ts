@@ -283,7 +283,7 @@ export const settings = {
 
   // Acerca de
   'settings.about.title': 'Acerca de {app}',
-  'settings.about.subtitle': 'Cliente de escritorio con motor propio, basado en OpenCode (licencia MIT).',
+  'settings.about.subtitle': 'Cliente de escritorio con Lazunox Motor (licencia MIT).',
   'settings.about.devMode': 'Modo desarrollo',
   'settings.about.engine': 'Motor',
   'settings.about.server': 'Motor de IA (Lazunox Motor)',
@@ -291,7 +291,7 @@ export const settings = {
   'settings.about.system': 'Sistema',
   'settings.about.creators': 'Creadores',
   'settings.about.creatorsNames': 'Benjamín Sánchez · Sebastián Rodríguez',
-  'settings.about.disclaimer': 'Proyecto independiente, no afiliado a OpenCode ni a Anthropic.',
+  'settings.about.disclaimer': 'Proyecto independiente, no afiliado a Anthropic ni a otros servicios de IA.',
   'settings.about.license': 'Licencia y código fuente',
   'settings.about.licenseText':
     'El código de Lazunox es abierto. La traducción de PDF usa PyMuPDF (licencia AGPL-3.0), por eso el código fuente completo de cada versión es público.',
@@ -316,7 +316,7 @@ export const settings = {
   'settings.about.versionAvailable': 'Versión {version} disponible',
   'settings.about.update': 'Actualización',
   'settings.about.links': 'Enlaces',
-  'settings.about.docs': 'Documentación de OpenCode',
+  'settings.about.docs': 'Guía de Lazunox Motor',
   'settings.about.mcpServers': 'Conectores (MCP)',
   // Componentes opcionales: ArtCraft (presentaciones, documentos, hojas y PDF con diseño premium; bajo demanda)
   'settings.craft.title': 'Componentes opcionales',
@@ -437,7 +437,7 @@ export const settings = {
   'settings.doctor.item.controlHelper.title': 'Herramienta de control del Mac',
   'settings.doctor.item.controlHelper.title.win': 'Herramienta de control del PC',
   'settings.doctor.item.controlHelper.ok': 'Herramienta de control lista',
-  'settings.doctor.item.controlHelper.fail': 'La herramienta de control no arrancó',
+  'settings.doctor.item.controlHelper.fail': 'No se pudo comprobar el ayudante de control',
   'settings.doctor.item.keyboardTool.title': 'Herramienta de teclado remoto',
   'settings.doctor.item.keyboardTool.ok': 'Herramienta de teclado lista',
   'settings.doctor.item.keyboardTool.warn': 'Falta la herramienta de teclado para escritorios remotos: se usa un método más limitado',
@@ -546,9 +546,9 @@ export const settings = {
     'El archivo de ganchos no coincide con lo último que guardaste desde esta pantalla (por ejemplo, se editó a mano o con otro programa), o todavía no has guardado ninguno. Por seguridad el motor no ejecuta ningún gancho hasta que lo revises y pulses «Guardar».',
   'settings.engine.lastmile.web.title': 'Búsqueda web con cualquier IA',
   'settings.engine.lastmile.web.desc':
-    'Por defecto la búsqueda web solo está disponible con los servicios de OpenCode. Al encenderla, el agente puede buscar en internet con cualquier IA que hayas conectado.',
+    'Por defecto la búsqueda web solo está disponible con Zen y Go. Al encenderla, el agente puede buscar en internet con cualquier IA que hayas conectado.',
   'settings.engine.lastmile.web.warn':
-    'Las búsquedas se envían a Exa, un buscador externo que no es parte de Lazunox ni de tu servicio de IA. No pidas buscar nada que no quieras compartir con un tercero. Si usas OpenCode, sus búsquedas pasan a ir solo a Exa. En el Chat las búsquedas no piden permiso; en Code, según el modo de permisos, pueden pedirlo. No afecta a Overdrive.',
+    'Las búsquedas se envían a Exa, un buscador externo que no es parte de Lazunox ni de tu servicio de IA. No pidas buscar nada que no quieras compartir con un tercero. Si usas Zen o Go, sus búsquedas pasan a ir solo a Exa. En el Chat las búsquedas no piden permiso; en Code, según el modo de permisos, pueden pedirlo. No afecta a Overdrive.',
   'settings.engine.lastmile.web.toggle': 'Búsqueda web con cualquier IA',
   'settings.engine.lastmile.suggest.title': 'Sugerencia en las tarjetas de permiso',
   'settings.engine.lastmile.suggest.desc':

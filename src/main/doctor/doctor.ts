@@ -4,18 +4,20 @@
  * en un Mac sin las herramientas de Apple abre un instalador; por eso se pregunta a `xcode-select -p`, que no abre nada.)
  */
 import type { DoctorItem, DoctorReport } from '@shared/doctor'
+import type { MacPermissionState } from '@shared/mac-permissions'
 
 export interface DoctorDeps {
   platform: string
   /** `os.release()`: en macOS es la versión de Darwin (22 = macOS 13). */
   osRelease: string
   /** Estado de permisos del control del Mac; `null` si esta plataforma no lo ofrece. */
-  computer: () => Promise<{
-    helperOk: boolean
-    accessibility: boolean
-    screenRecording: boolean
-    screens: Array<{ width: number; height: number }>
-  } | null>
+  computer: () => Promise<
+    | (MacPermissionState & {
+        helperOk: boolean
+        screens: Array<{ width: number; height: number }>
+      })
+    | null
+  >
   /** Resultado de ejecutar una herramienta con argumentos (código, salida). Nunca debe lanzar. */
   run: (file: string, args: string[]) => Promise<{ code: number; out: string }>
   exists: (path: string) => boolean
@@ -55,13 +57,19 @@ export async function runDoctor(d: DoctorDeps, now: () => number = Date.now): Pr
     })
   }
 
-  const c = await d.computer().catch(() => null)
+  const c = await d.computer().catch(() => {
+    push({ id: 'controlHelper', level: 'fail' })
+    return null
+  })
   if (c) {
     push({ id: 'controlHelper', level: c.helperOk ? 'ok' : 'fail' })
-    // Accesibilidad y Grabación de pantalla son permisos de macOS: en Windows no existen y no deben contar como fallo.
-    if (d.platform === 'darwin') {
-      push({ id: 'accessibility', level: c.accessibility ? 'ok' : 'fail', fix: c.accessibility ? undefined : 'requestPermissions' })
-      push({ id: 'screenRecording', level: c.screenRecording ? 'ok' : 'fail', fix: c.screenRecording ? undefined : 'requestPermissions' })
+    // Sin una lectura del ayudante, los valores de la app no prueban ni descartan su acceso.
+    if (d.platform === 'darwin' && c.helperOk) {
+      for (const id of ['accessibility', 'screenRecording'] as const) {
+        if (c[id]) push({ id, level: 'ok' })
+        else if (c.macClient?.[id]) push({ id, level: 'fail', helperMismatch: true })
+        else push({ id, level: 'fail', ...(c.location ? {} : { fix: 'requestPermissions' }) })
+      }
     }
     push({
       id: 'screens',
@@ -87,7 +95,8 @@ export async function runDoctor(d: DoctorDeps, now: () => number = Date.now): Pr
   if (d.platform !== 'darwin') {
     // Sin Python incluido por diseño: las skills de oficina usan el del sistema si lo hay.
   } else if (d.pythonBin && d.exists(d.pythonBin)) {
-    const r = await d.run(d.pythonBin, ['-I', '-c', `${PY_LIBS}; print("ok-libs")`])
+    // -I ignora PYTHONDONTWRITEBYTECODE. -B evita modificar el paquete firmado al abrir Diagnóstico.
+    const r = await d.run(d.pythonBin, ['-I', '-B', '-c', `${PY_LIBS}; print("ok-libs")`])
     push({
       id: 'python',
       level: r.code === 0 && /ok-libs/.test(r.out) ? 'ok' : 'fail',

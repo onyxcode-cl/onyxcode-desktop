@@ -37,6 +37,10 @@ import {
   type LabeledApp
 } from '@shared/blocked-apps'
 import { type AppTier, type ComputerStatus } from '@shared/ipc-tasks'
+import { DISPLAY_NAME } from '@shared/brand'
+import { permissionsComponent } from '@shared/preflight'
+import { useMacSettingsReturn } from '../../../lib/useMacSettingsReturn'
+import { hintKey } from '../../onboarding/preflight-view'
 import type { ModelRef } from '@shared/types'
 import { Button } from '../../../components/Button'
 import { useT } from '../../../lib/i18n'
@@ -45,7 +49,7 @@ import { errorMessage } from '../../../lib/opencode'
 import { useProviders } from '../../../stores/providers'
 import { useServer } from '../../../stores/server'
 import { useSessions } from '../../../stores/sessions'
-import { useModeModel } from '../../settings/impl/extras'
+import { useModeModel } from '../../settings/preferences'
 import { AppLocationNotice, PermsHelp, ScreenRestartNotice } from '../../onboarding/PermsNotices'
 import {
   cancelFullAccess,
@@ -410,17 +414,18 @@ export function ComputerPermissionsCard(): React.JSX.Element | null {
   const [error, setError] = useState<string | null>(null)
   const full = conn?.fullAccess === true
 
-  // Volver a comprobar al regresar de Ajustes del Sistema.
+  const win = platformCaps().computerBackend === 'uia'
+  useMacSettingsReturn(() => void checkComputer(), full)
   useEffect(() => {
-    if (!full) return
+    if (!full || !win) return
     const onFocus = (): void => void checkComputer()
     window.addEventListener('focus', onFocus)
     return () => window.removeEventListener('focus', onFocus)
-  }, [full])
+  }, [full, win])
 
   if (!full || !conn) return null
   // Windows: sin permisos TCC; manda el consentimiento propio de la app (y que haya escritorio interactivo y no sea administrador).
-  if (platformCaps().computerBackend === 'uia') {
+  if (win) {
     return (
       <WinPermissionsCard
         status={status}
@@ -430,10 +435,12 @@ export function ComputerPermissionsCard(): React.JSX.Element | null {
       />
     )
   }
-  const helperOk = status ? status.helperOk : (conn.computerUse?.available ?? false)
-  const accessibility = status ? status.accessibility : (conn.computerUse?.accessibility ?? false)
-  const screenRecording = status ? status.screenRecording : (conn.computerUse?.screenRecording ?? false)
-  if (helperOk && accessibility && screenRecording) return null
+  if (!status) return null
+  const perms = permissionsComponent(status)
+  if (perms.ok) return null
+  const hint = hintKey(perms)
+  const { helperOk, accessibility, screenRecording, location } = status
+  const disagrees = perms.reason?.endsWith('-helper')
 
   const request = (): void => {
     setError(null)
@@ -444,30 +451,27 @@ export function ComputerPermissionsCard(): React.JSX.Element | null {
     <div className="mx-auto mt-4 w-full max-w-3xl px-6">
       <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm">
         <div className="mb-2 flex items-center gap-2 font-semibold text-amber-700 desk:text-warning [[data-theme=dark]_&]:text-amber-400">
-          <ShieldAlert size={16} /> {t('tasksComputer.perms.title')}
+          <ShieldAlert size={16} /> {t(perms.canRequestPermission ? 'tasksComputer.perms.title' : 'tasksComputer.perms.unverified')}
         </div>
-        <ul className="space-y-1.5">
-          <PermRow
-            ok={helperOk}
-            label={t('tasksComputer.perms.helper')}
-            hint={conn.computerUse?.reason ?? t('tasksComputer.perms.helperHint')}
-          />
-          <PermRow ok={accessibility} label={t('tasksComputer.perms.accessibility')} hint={t('tasksComputer.perms.accessibilityHint')} />
-          <PermRow ok={screenRecording} label={t('tasksComputer.perms.screen')} hint={t('tasksComputer.perms.screenHint')} />
-        </ul>
-        <p className="mt-3 text-xs text-muted">
-          {t('tasksComputer.perms.help1')} <code>{'npm run dev'}</code> (
-          <strong className="text-fg">{t('tasksComputer.perms.helpApps')}</strong>
-          {t('tasksComputer.perms.help2')}
-        </p>
-        <AppLocationNotice location={status?.location} />
-        {helperOk && accessibility && !screenRecording && <ScreenRestartNotice />}
-        <PermsHelp />
+        {helperOk && !location && !disagrees && (
+          <ul className="space-y-1.5">
+            <PermRow ok={accessibility} label={t('tasksComputer.perms.accessibility')} hint={t('tasksComputer.perms.accessibilityHint')} />
+            <PermRow ok={screenRecording} label={t('tasksComputer.perms.screen')} hint={t('tasksComputer.perms.screenHint')} />
+          </ul>
+        )}
+        {!location && hint && <p className="mt-3 text-xs text-muted">{t(hint, { app: DISPLAY_NAME })}</p>}
+        <AppLocationNotice location={location} />
+        {helperOk && !location && accessibility && !screenRecording && <ScreenRestartNotice />}
+        {helperOk && !location && (
+          <PermsHelp key={perms.reason} allowRepair={perms.canRepairPermission === true} recheck={() => void checkComputer()} />
+        )}
         {error && <p className="mt-2 text-xs text-danger">{error}</p>}
         <div className="mt-3 flex flex-wrap gap-2">
-          <Button variant="primary" onClick={request}>
-            <ShieldAlert size={14} /> {t('tasksComputer.perms.grant')}
-          </Button>
+          {perms.canRequestPermission && (
+            <Button variant="primary" onClick={request} disabled={checking}>
+              <ShieldAlert size={14} /> {t('tasksComputer.perms.grant')}
+            </Button>
+          )}
           <Button variant="secondary" onClick={() => void checkComputer()} disabled={checking}>
             {checking ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />} {t('tasksComputer.perms.recheck')}
           </Button>

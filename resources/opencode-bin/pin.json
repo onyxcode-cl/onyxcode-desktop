@@ -2,19 +2,19 @@
   "version": "1.19.0",
   "assets": {
     "darwin-arm64": {
-      "url": "https://github.com/onyxcode-cl/lazunox-motor/releases/download/v1.19.0-lazunox.34/lazunox-motor-darwin-arm64.zip",
-      "sha256": "991747a6bb3f85b12503ec54c1d2d1776a1fffe75e69ca36cee2c4ef3042bfa7",
-      "size": 35360248
+      "url": "https://github.com/onyxcode-cl/lazunox-motor/releases/download/v1.19.0-lazunox.41/lazunox-motor-darwin-arm64.zip",
+      "size": 35469378,
+      "sha256": "531dc31ccae1057387f13ed507f7a70c205f378f1abd0787f61e1372645461e1"
     },
     "win32-x64": {
-      "url": "https://github.com/onyxcode-cl/lazunox-motor/releases/download/v1.19.0-lazunox.34/lazunox-motor-windows-x64.zip",
-      "sha256": "71f9ee30885fdc9c78087bb6b037b1f58370b1d5970f5dd3c7ff2fa1f051ba54",
-      "size": 50793419
+      "url": "https://github.com/onyxcode-cl/lazunox-motor/releases/download/v1.19.0-lazunox.41/lazunox-motor-windows-x64.zip",
+      "size": 50670560,
+      "sha256": "b8936b3d6ce22ce20685e5ed3b909faea1a34fef14a45b3a1515e8c964974665"
     },
     "linux-x64": {
-      "url": "https://github.com/onyxcode-cl/lazunox-motor/releases/download/v1.19.0-lazunox.34/opencode-linux-x64.tar.gz",
-      "sha256": "257d85518c5ac60d42bfe863cc55c7141306f496b82fb1f1dd5618a868c94e81",
-      "size": 50922250
+      "url": "https://github.com/onyxcode-cl/lazunox-motor/releases/download/v1.19.0-lazunox.41/opencode-linux-x64.tar.gz",
+      "size": 50655730,
+      "sha256": "4a7eb77a429087447ea581b51aea5d751abf0ae9918efc4bf611272bf206179f"
     }
   },
   "wsl-rootfs": {

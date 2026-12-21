@@ -10,7 +10,7 @@ import { useAppTheme } from '../../../lib/useAppTheme'
 import { errorMessage } from '../../../lib/opencode'
 import { ChatDocPanel } from '../../chat/ChatDocPanel'
 import type { ChatDocProblem } from '../../chat/useChatDocPanel'
-import { cw } from './bridge'
+import { cw } from '../bridge'
 import { useTasks } from './store'
 import { baseName } from './util'
 

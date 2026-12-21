@@ -31,14 +31,14 @@ const RING = 'M16 5.6A10.4 10.4 0 1 0 26.4 16'
 const DOT = { cx: 22.6, cy: 7.6, r: 2.3 }
 const RING_WIDTH = 3.6
 
-export type LogoVariant = 'color' | 'mono' | 'tile'
+export type LogoVariant = 'color' | 'mono' | 'tile' | 'glass'
 
 interface MarkProps {
   size?: number
   className?: string
   /**
    * `color`: gema a color (fondos neutros) · `mono`: usa currentColor con opacidades ·
-   * `tile`: icono de app (gema blanca sobre azulejo con degradado).
+   * `tile`: icono de app (gema blanca sobre azulejo con degradado) · `glass`: bienvenida del Chat.
    */
   variant?: LogoVariant
   /** Anima la chispa (estados de "pensando"). */
@@ -61,31 +61,34 @@ export function LogoMark({ size = 24, className = '', variant = 'color', animate
       : { tl: '#ffffff', tr: '#e4eaff', bl: '#c4d0ff', br: '#9db0f8' }
   const opac = mono ? { tl: 1, tr: 0.72, bl: 0.5, br: 0.32 } : { tl: 1, tr: 1, bl: 1, br: 1 }
 
-  const mark = (
-    <>
-      <defs>
-        <clipPath id={clip}>
-          <rect x="11.3" y="11.3" width="9.4" height="9.4" rx="2.1" transform={GEM_CLIP} />
-        </clipPath>
-        <linearGradient id={blobGrad} x1="0.1" y1="0" x2="0.9" y2="1">
-          <stop offset="0" stopColor="#7a95ff" />
-          <stop offset="0.5" stopColor="#2f52dc" />
-          <stop offset="1" stopColor="#18277a" />
-        </linearGradient>
-      </defs>
-      {mono ? (
-        <path d={BLOB} fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" />
-      ) : (
-        <path d={BLOB} fill={tile ? '#ffffff' : `url(#${blobGrad})`} />
-      )}
-      <g clipPath={`url(#${clip})`} className={animated ? 'gem-breathe' : undefined}>
-        <polygon points={FACETS.tl} fill={fills.tl} fillOpacity={opac.tl} />
-        <polygon points={FACETS.tr} fill={fills.tr} fillOpacity={opac.tr} />
-        <polygon points={FACETS.bl} fill={fills.bl} fillOpacity={opac.bl} />
-        <polygon points={FACETS.br} fill={fills.br} fillOpacity={opac.br} />
-      </g>
-    </>
-  )
+  const mark =
+    variant === 'glass' ? (
+      <GlassMark uid={uid} animated={animated} />
+    ) : (
+      <>
+        <defs>
+          <clipPath id={clip}>
+            <rect x="11.3" y="11.3" width="9.4" height="9.4" rx="2.1" transform={GEM_CLIP} />
+          </clipPath>
+          <linearGradient id={blobGrad} x1="0.1" y1="0" x2="0.9" y2="1">
+            <stop offset="0" stopColor="#7a95ff" />
+            <stop offset="0.5" stopColor="#2f52dc" />
+            <stop offset="1" stopColor="#18277a" />
+          </linearGradient>
+        </defs>
+        {mono ? (
+          <path d={BLOB} fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" />
+        ) : (
+          <path d={BLOB} fill={tile ? '#ffffff' : `url(#${blobGrad})`} />
+        )}
+        <g clipPath={`url(#${clip})`} className={animated ? 'gem-breathe' : undefined}>
+          <polygon points={FACETS.tl} fill={fills.tl} fillOpacity={opac.tl} />
+          <polygon points={FACETS.tr} fill={fills.tr} fillOpacity={opac.tr} />
+          <polygon points={FACETS.bl} fill={fills.bl} fillOpacity={opac.bl} />
+          <polygon points={FACETS.br} fill={fills.br} fillOpacity={opac.br} />
+        </g>
+      </>
+    )
 
   return (
     <svg
@@ -114,6 +117,66 @@ export function LogoMark({ size = 24, className = '', variant = 'color', animate
         mark
       )}
     </svg>
+  )
+}
+
+/** La misma silueta de la marca con un canto iluminado y reflejos en el vidrio. */
+function GlassMark({ uid, animated }: { uid: string; animated?: boolean }): React.JSX.Element {
+  const base = `glass-base-${uid}`
+  const rim = `glass-rim-${uid}`
+  const light = `glass-light-${uid}`
+  const clip = `glass-cut-${uid}`
+  return (
+    <>
+      <defs>
+        <linearGradient id={base} x1=".32" y1="0" x2=".68" y2="1">
+          <stop stopColor="#a4deff" />
+          <stop offset=".3" stopColor="#4e88ff" />
+          <stop offset=".61" stopColor="#204de6" />
+          <stop offset=".85" stopColor="#182ca6" />
+          <stop offset="1" stopColor="#667fff" />
+        </linearGradient>
+        <linearGradient id={rim} x1="0" y1=".53" x2="1" y2=".27">
+          <stop stopColor="#a2c7ff" />
+          <stop offset=".45" stopColor="#394fff" stopOpacity=".2" />
+          <stop offset=".7" stopColor="#347bff" stopOpacity="0" />
+          <stop offset="1" stopColor="#7ee7ff" />
+        </linearGradient>
+        <linearGradient id={light} x1="0" y1="0" x2=".17" y2="1">
+          <stop stopColor="#c6f3ff" />
+          <stop offset=".46" stopColor="#516dff" stopOpacity=".28" />
+          <stop offset="1" stopColor="#2329ae" stopOpacity="0" />
+        </linearGradient>
+        <clipPath id={clip}>
+          <rect x="11.3" y="11.3" width="9.4" height="9.4" rx="1.7" transform={GEM_CLIP} />
+        </clipPath>
+      </defs>
+      <path d={BLOB} fill={`url(#${base})`} stroke="#b5d4ff" strokeWidth=".32" />
+      <path d={BLOB} fill={`url(#${rim})`} fillOpacity=".76" />
+      <path
+        d={BLOB}
+        fill={`url(#${light})`}
+        stroke="#d9efff"
+        strokeOpacity=".62"
+        strokeWidth=".22"
+        transform="translate(16 16) scale(.94) translate(-16 -16)"
+      />
+      <path
+        d="M6.2 10.7C7.8 8.5 10.7 8.2 13 6.4S16 3.8 19 5.7"
+        fill="none"
+        stroke="#fff"
+        strokeWidth=".54"
+        strokeLinecap="round"
+        opacity=".7"
+      />
+      <path d="M6.3 20.7Q14.2 25.2 25.6 13Q26.8 22.9 20.9 23.9L16 27.8Z" fill="#6384fc" opacity=".28" />
+      <g clipPath={`url(#${clip})`} className={animated ? 'gem-breathe' : undefined}>
+        <rect x="9" y="9" width="14" height="14" fill="#fff" />
+        <polygon points={FACETS.tr} fill="#d8edff" />
+        <polygon points={FACETS.bl} fill="#b5caff" />
+        <polygon points={FACETS.br} fill="#8aacff" />
+      </g>
+    </>
   )
 }
 

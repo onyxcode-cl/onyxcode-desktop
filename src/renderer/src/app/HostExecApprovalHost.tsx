@@ -16,7 +16,7 @@ import { TerminalSquare } from 'lucide-react'
 import type { HostExecApprovalRequest, HostExecDecision } from '@shared/ipc-tasks'
 import { Button } from '../components/Button'
 import { useT } from '../lib/i18n'
-import { cw, hasTasksBridge, onTasks } from '../features/tasks/impl/bridge'
+import { cw, hasTasksBridge, onTasks } from '../features/tasks/bridge'
 
 /** Margen antes de poder pulsar «Permitir esta vez», contado desde que la tarjeta se VE. */
 export const HOST_ALLOW_DELAY_MS = 1500

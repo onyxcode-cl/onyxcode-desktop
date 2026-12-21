@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TasksConnection } from '@shared/ipc-tasks'
 const m = vi.hoisted(() => ({ cw: vi.fn(), connect: vi.fn() }))
 vi.mock('../../../lib/notify', () => ({ sendNotification: vi.fn(), setAttentionCount: vi.fn() }))
-vi.mock('./bridge', () => ({ cw: m.cw, hasTasksBridge: () => false, onTasks: () => () => {} }))
+vi.mock('../bridge', () => ({ cw: m.cw, hasTasksBridge: () => false, onTasks: () => () => {} }))
 vi.mock('./store', async (original) => ({ ...(await original<typeof import('./store')>()), connectFolder: m.connect }))
 import { useTasks } from './store'
 import { setDeleteGrantAllowed } from './actions'

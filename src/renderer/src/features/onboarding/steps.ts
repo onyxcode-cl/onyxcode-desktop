@@ -41,6 +41,8 @@ export interface OnboardingInputs {
   server: ServerState
   /** Proveedores conectados según el servidor; `null` mientras no se conocen. */
   connected: ProviderState[] | null
+  /** El asistente se muestra aunque los datos informativos o la red sigan cargando. */
+  waitExpired?: boolean
 }
 
 export type OnboardingDecision =
@@ -78,6 +80,8 @@ export function hasConfiguredProvider(connected: ProviderState[]): boolean {
  */
 export function decideOnboarding(i: OnboardingInputs): OnboardingDecision {
   if (i.onboarded) return { kind: 'hidden' }
+  if (i.waitExpired && (i.binary === 'unknown' || (i.binary === 'found' && (i.server !== 'ready' || i.connected === null))))
+    return { kind: 'show', step: 'auth' }
   if (i.binary === 'unknown') return { kind: 'wait' }
   if (i.binary === 'missing') return { kind: 'show', step: 'opencode' }
   if (i.server !== 'ready' || i.connected === null) return { kind: 'wait' }
@@ -106,7 +110,11 @@ export function opencodeStepMode(info: Pick<OpencodeInfo, 'found' | 'source'> | 
 }
 
 export function stepTitle(step: OnboardingStep, mode: OpencodeStepMode): string {
-  if (step === 'opencode') return mode === 'bundled' ? t('wizard.stepTitle.bundled') : t('wizard.stepTitle.install')
+  if (step === 'opencode') {
+    if (mode === 'bundled') return t('wizard.stepTitle.bundled')
+    if (mode === 'found') return t('notices.engine.external')
+    return mode === 'loading' ? t('wizard.opencode.searching') : t('wizard.stepTitle.install')
+  }
   return {
     auth: t('wizard.stepTitle.auth'),
     model: t('wizard.stepTitle.model'),

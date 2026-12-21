@@ -1,7 +1,6 @@
 /**
- * Backend macOS del MCP de Control del PC: el comportamiento de SIEMPRE, movido de `mcp-server.ts` sin cambios de
- * comportamiento (helper Swift `cu-helper`, `screencapture` + ScreenCaptureKit, `sips`, Spotlight, bundle ids). Los comandos,
- * argumentos y textos son los mismos; `mcp-server.equivalence.test.ts` y `mcp-platform-darwin.test.ts` lo vigilan.
+ * Backend macOS del MCP de Control del PC (helper Swift `cu-helper`, `screencapture` + ScreenCaptureKit, `sips`, Spotlight).
+ * Contratos de comandos, argumentos y mensajes en `mcp-server.equivalence.test.ts` y `mcp-platform-darwin.test.ts`.
  *
  * Solo builtins de Node (es parte del bundle `computer-mcp`).
  */
@@ -73,12 +72,19 @@ const ISOLATED_MASK_FAIL_MSG =
   'No se pudo ocultar las apps sin acceso en la captura, así que por seguridad no se devuelve la pantalla. Reintenta en un momento o avisa al usuario.'
 
 /**
- * Herramientas del sistema de macOS. En macOS son SIEMPRE las rutas absolutas del sistema. Fuera de macOS este módulo no se usa en
- * producción; ahí (solo pruebas en Linux) `COMPUTER_TEST_BIN_DIR` apunta a una carpeta con `screencapture` y `sips` falsos.
+ * Herramientas del sistema de macOS. En macOS son las rutas absolutas del sistema, con UNA excepción solo de pruebas: `COMPUTER_TEST_SCREENCAPTURE`
+ * (ver abajo). Fuera de macOS este módulo no se usa en producción; ahí (solo pruebas en Linux) `COMPUTER_TEST_BIN_DIR` apunta a una carpeta con
+ * `screencapture` y `sips` falsos.
  */
 const sysTool = (abs: string): string =>
   process.platform !== 'darwin' && process.env.COMPUTER_TEST_BIN_DIR ? join(process.env.COMPUTER_TEST_BIN_DIR, basename(abs)) : abs
-const SCREENCAPTURE = sysTool('/usr/sbin/screencapture')
+/**
+ * Solo pruebas: `COMPUTER_TEST_SCREENCAPTURE` (el kit de pruebas solo la define en macOS) sustituye ÚNICAMENTE a `screencapture` (un script que copia un PNG de prueba), para que
+ * las pruebas del MCP no dependan del permiso de Grabación de pantalla del proceso que las lanza ni fotografíen la pantalla real. `main`
+ * (`mcpEnv` en service.ts) arma el entorno del MCP con una lista cerrada y NUNCA reenvía esta variable (lo vigila una prueba en
+ * service-bridge-round2.test.ts); sin ella es siempre la ruta del sistema. `sips` sigue siendo el real.
+ */
+const SCREENCAPTURE = process.env.COMPUTER_TEST_SCREENCAPTURE || sysTool('/usr/sbin/screencapture')
 const SIPS = sysTool('/usr/bin/sips')
 
 const BUNDLE_ID_RE = /^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)+$/
@@ -112,18 +118,20 @@ export function createDarwinBackend(host: PlatformHost, overrides: Partial<Darwi
 
   /** Procesos del helper en vuelo (para matarlos si se pulsa Detener a mitad de una acción). */
   const children = new Set<ChildProcess>()
+  let captureGeneration = 0
 
   /** SIGTERM (el helper suelta el botón del ratón si lo tenía pulsado) y SIGKILL a los 300 ms. */
   function killChildren(): void {
+    captureGeneration++
     for (const c of children) {
       c.kill('SIGTERM')
       setTimeout(() => c.exitCode === null && c.signalCode === null && c.kill('SIGKILL'), 300).unref()
     }
   }
 
-  function run(cmd: string, args: string[], timeout = 15_000): Promise<string> {
+  function run(cmd: string, args: string[], timeout = 15_000, killSignal: NodeJS.Signals = 'SIGTERM'): Promise<string> {
     return new Promise((resolve, reject) => {
-      const child = deps.execFile(cmd, args, { timeout, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
+      const child = deps.execFile(cmd, args, { timeout, killSignal, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
         children.delete(child)
         if (err) reject(new Error((stderr || err.message).toString().trim()))
         else resolve(stdout.toString())
@@ -401,7 +409,32 @@ export function createDarwinBackend(host: PlatformHost, overrides: Partial<Darwi
     }
   }
 
+  // Un monitor desconectado y un permiso ausente pueden producir el mismo error de screencapture.
+  // Solo al fallar, consulta el permiso efectivo del helper sin abrir diálogos ni enviar stderr al modelo.
+  async function captureFailure(): Promise<Error> {
+    const message = 'No se pudo capturar la pantalla.'
+    try {
+      if (HELPER && deps.existsSync(HELPER)) {
+        const status = JSON.parse(await run(HELPER, ['permissions'], 1500, 'SIGKILL'))
+        if (status?.screenRecording === false) {
+          return new Error(`${message} macOS no concede Grabación de pantalla a Lazunox. Revisa el permiso en Ajustes del Sistema.`)
+        }
+        if (status?.screenRecording === true) {
+          return new Error(`${message} El permiso está activo. Comprueba que el monitor esté conectado y la sesión desbloqueada.`)
+        }
+      }
+    } catch {
+      // Un error del diagnóstico no demuestra que falte un permiso.
+    }
+    return new Error(`${message} No se pudo verificar el permiso de Grabación de pantalla. Revisa el diagnóstico de Lazunox.`)
+  }
+
   async function captureScreen(req: CaptureRequest): Promise<{ width: number; height: number }> {
+    const generation = captureGeneration
+    // Si Detener interrumpe un proceso, jamás iniciar otro como respaldo o diagnóstico de esa captura.
+    const checkActive = (): void => {
+      if (generation !== captureGeneration) throw new Error('Captura detenida.')
+    }
     const { raw, out, session, screen, isolated } = req
     // F8-B150: si la app en primer plano está en OTRA pantalla, `screen` la trae — sin esto, "-m"
     // capturaba siempre la principal y el modelo se quedaba mirando el escritorio o lo que haya
@@ -412,6 +445,7 @@ export function createDarwinBackend(host: PlatformHost, overrides: Partial<Darwi
       await run('/bin/cp', [cfg.fakeShot, raw])
     } else {
       const exclude = await nonGrantedBundleIds(session, isolated === true)
+      checkActive()
       let sckOk = false
       if (exclude.length) {
         try {
@@ -423,26 +457,29 @@ export function createDarwinBackend(host: PlatformHost, overrides: Partial<Darwi
           await helper('screenshot-sck', ...sckArgs)
           sckOk = true
         } catch (err) {
+          checkActive()
           log('ScreenCaptureKit no disponible, uso screencapture + enmascarado:', err instanceof Error ? err.message : err)
         }
       }
       if (!sckOk) {
         // -x sin sonido, -C incluye el cursor; -m solo la principal, o -R<x,y,w,h> para otra pantalla.
         const regionFlags = notMain ? ['-R', `${screen!.x},${screen!.y},${screen!.width},${screen!.height}`] : ['-m']
-        try {
-          await run(SCREENCAPTURE, ['-x', '-C', ...regionFlags, '-t', 'png', raw])
-        } catch (err) {
-          throw new Error(
-            `No se pudo capturar la pantalla (${err instanceof Error ? err.message : err}). ` +
-              'Falta el permiso de Grabación de pantalla para Lazunox (aparece como Lazunox en Ajustes del Sistema).'
-          )
+        const captured = await run(SCREENCAPTURE, ['-x', '-C', ...regionFlags, '-t', 'png', raw]).then(
+          () => deps.existsSync(raw),
+          () => false
+        )
+        checkActive()
+        if (!captured) {
+          const error = await captureFailure()
+          checkActive()
+          throw error
         }
-        if (!deps.existsSync(raw)) throw new Error('No se pudo capturar la pantalla (¿permiso de Grabación de pantalla?)')
         // Fallback sin ScreenCaptureKit (macOS < 14 o SCK falló): enmascarar a mano las ventanas de
         // las apps no concedidas con un rectángulo negro (mejor que enseñarlas).
         if (exclude.length) {
           try {
             const s = notMain ? screen! : await host.mainScreen()
+            checkActive()
             const scale = s.scale || 1
             const originX = notMain ? (screen!.x ?? 0) : 0
             const originY = notMain ? (screen!.y ?? 0) : 0
@@ -455,12 +492,14 @@ export function createDarwinBackend(host: PlatformHost, overrides: Partial<Darwi
             // Las ventanas vienen en coordenadas GLOBALES; la imagen capturada arranca en el origen
             // de `s` (0,0 si es la principal) — hay que restarlo antes de escalar a píxeles.
             if (windows.length) {
+              checkActive()
               const rects = windows.map(
                 (w) => `${(w.x - originX) * scale},${(w.y - originY) * scale},${w.width * scale},${w.height * scale}`
               )
               await run(HELPER, ['mask-regions', raw, raw, ...rects])
             }
           } catch (err) {
+            checkActive()
             log('enmascarado de apps no concedidas:', err instanceof Error ? err.message : err)
             // Origen aislado: sin máscara no se devuelve la captura (llevaría Lazunox y otras apps sin conceder).
             if (isolated === true) throw new Error(ISOLATED_MASK_FAIL_MSG)
@@ -468,8 +507,11 @@ export function createDarwinBackend(host: PlatformHost, overrides: Partial<Darwi
         }
       }
     }
+    checkActive()
     await run(SIPS, ['-Z', String(MAX_LONG), '-s', 'format', 'jpeg', '-s', 'formatOptions', '70', raw, '--out', out])
+    checkActive()
     const dims = await run(SIPS, ['-g', 'pixelWidth', '-g', 'pixelHeight', out])
+    checkActive()
     const width = Number(/pixelWidth:\s*(\d+)/.exec(dims)?.[1] ?? 0)
     const height = Number(/pixelHeight:\s*(\d+)/.exec(dims)?.[1] ?? 0)
     return { width, height }
@@ -511,7 +553,8 @@ export function createDarwinBackend(host: PlatformHost, overrides: Partial<Darwi
     appKey: string,
     windowIndex: number,
     shot: WindowShotResult,
-    outPath: string
+    outPath: string,
+    jpeg?: { width: number; height: number } | null
   ): Promise<WindowLocation | null> {
     try {
       const frames = (await windowFrames(appKey))
@@ -526,6 +569,19 @@ export function createDarwinBackend(host: PlatformHost, overrides: Partial<Darwi
       // Comprobación cruzada: el helper captura a frame × 2 (config.width = frame.width * 2).
       if (!num(shot.width) || !num(shot.height)) return null
       if (Math.abs(shot.width - 2 * frame.width) > 2 || Math.abs(shot.height - 2 * frame.height) > 2) return null
+      // El JPEG ya leído conserva la proporción del PNG (±1 px de redondeo de sips). El lado largo debe coincidir
+      // con el límite de la conversión o, si la imagen es menor y no se amplió, con el original.
+      const long = jpeg && Math.max(jpeg.width, jpeg.height)
+      if (
+        jpeg &&
+        Number.isSafeInteger(jpeg.width) &&
+        Number.isSafeInteger(jpeg.height) &&
+        Math.min(jpeg.width, jpeg.height) > 0 &&
+        (long === MAX_LONG || long === Math.min(MAX_LONG, Math.max(shot.width, shot.height))) &&
+        Math.abs(jpeg.width * shot.height - jpeg.height * shot.width) <= Math.max(shot.width, shot.height)
+      ) {
+        return { rect: { ...frame }, frame: { ...frame }, imageWidth: jpeg.width, imageHeight: jpeg.height }
+      }
       const dims = await run(SIPS, ['-g', 'pixelWidth', '-g', 'pixelHeight', outPath])
       const imageWidth = Number(/pixelWidth:\s*(\d+)/.exec(dims)?.[1] ?? 0)
       const imageHeight = Number(/pixelHeight:\s*(\d+)/.exec(dims)?.[1] ?? 0)

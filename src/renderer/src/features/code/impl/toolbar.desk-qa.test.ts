@@ -9,7 +9,10 @@ const app = readFileSync(join(__dirname, '../../../app/App.tsx'), 'utf8')
 
 describe('barra superior de Code (escritorio, QA)', () => {
   it('la píldora de rama no reserva un ancho mínimo mayor que su contenido (antes 6,5 rem dejaban un hueco antes de «/»)', () => {
-    expect(ws).toContain('<Tip label={tip} className="no-drag desk:max-w-40 desk:shrink-0">')
+    const pill = readFileSync(join(__dirname, 'BranchPill.tsx'), 'utf8')
+    expect(ws).toContain('<BranchPill')
+    expect(pill).not.toContain('desk:min-w-[6.5rem]')
+    expect(pill).toContain('<Tip label={tip} className="no-drag desk:max-w-40 desk:shrink-0">')
     expect(ws).not.toContain('desk:min-w-[6.5rem]')
   })
   it('el título de la sesión depende del ancho de la barra (consulta de contenedor), no del punto de quiebre md de la ventana', () => {
@@ -43,8 +46,9 @@ describe('barra superior de Code (escritorio, QA)', () => {
     expect(ws).toMatch(/aria-label=\{[\s\S]{0,400}?: t\(p\.label\)\s*\}/)
     expect(ws).toContain("aria-label={t('code.toolbar.stop')}")
   })
-  it('con un aviso arriba no se reserva el hueco de los semáforos (mismo margen izquierdo que con la lista abierta)', () => {
-    expect(app).toContain("'--header-inset': !listInFlow && !noticeShown && isMacPlatform() ? '24px' : '0px'")
+  it('la barra no vuelve a descontar el ancho de los botones del Mac que ya cubre el riel', () => {
+    expect(app).not.toContain("'--header-inset':")
+    expect(app).toContain("'--controls-inset':")
     expect(app).toContain('data-testid="app-notices"')
   })
 })

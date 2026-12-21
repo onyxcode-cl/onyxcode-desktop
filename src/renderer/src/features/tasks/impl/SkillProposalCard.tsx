@@ -12,7 +12,7 @@ import { errorMessage } from '../../../lib/opencode'
 import type { MessageEntry } from '../../../stores/sessions'
 import { extractSkillProposal, type SkillProposal } from '@shared/skill-proposal'
 import { loadPendingLearned, subscribePendingLearned, usePendingLearned } from '../../routines/impl/pending-store'
-import { cw } from './bridge'
+import { cw } from '../bridge'
 import { lastAssistantEntry, lastAssistantText } from './EscalateCard'
 import { SkillProposalFields } from './SkillProposalFields'
 

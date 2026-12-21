@@ -8,16 +8,18 @@ export const mainErrors = {
   'merr.engine.noBinary':
     'No se encontró el motor de la IA en este equipo. Reinstala Lazunox o elige el programa a mano en el asistente de configuración.',
   'merr.engine.noBinaryShort': 'No se encontró el motor de la IA. Reinstala Lazunox o elígelo en el asistente de configuración.',
-  'merr.engine.flags.title': 'Funciones del motor',
-  'merr.engine.flags.pending': 'Cambiaste las funciones experimentales del motor. Se aplicarán en cuanto termine lo que está en curso.',
+  'merr.engine.flags.title': 'Ajustes del motor',
+  'merr.engine.flags.pending': 'El motor aplicará tus cambios cuando terminen las tareas en curso.',
+  'merr.engine.fallback.pending':
+    'El cambio de modelos de respaldo sigue pendiente. Espera a que terminen las tareas en curso y vuelve a enviar el mensaje.',
   'merr.engine.execute.title': 'Modo código detenido',
   'merr.engine.execute.time': 'Un programa del Modo código llevaba más de {seconds} s en marcha y se detuvo.',
   'merr.engine.execute.calls': 'Un programa del Modo código hizo más de {count} llamadas y se detuvo.',
   'merr.engine.execute.output': 'Un programa del Modo código produjo demasiada salida (más de {kb} KB) y se detuvo.',
-  'merr.engine.flags.restarted': 'Funciones experimentales aplicadas: el motor se reinició.',
+  'merr.engine.flags.restarted': 'El motor se reinició con los ajustes nuevos.',
   'merr.engine.mcp.pending':
-    'Los cambios en los conectores o en sus permisos se aplicarán en cuanto termine lo que está en curso (hace falta reiniciar el motor).',
-  'merr.engine.mcp.restarted': 'Cambios de conectores aplicados: el motor se reinició.',
+    'El motor se reiniciará cuando termine el trabajo en curso para aplicar los cambios en modelos, conectores o permisos.',
+  'merr.engine.mcp.restarted': 'El motor se reinició para aplicar los cambios en modelos, conectores o permisos.',
   'merr.engine.closed': 'El motor de la IA se cerró de forma inesperada.',
   'merr.engine.failedRepeatedly': 'El motor de la IA se cerró {max} veces seguidas. Reinicia la app; si sigue igual, reinstálala.',
   'merr.engine.retrying': '{reason}; reintentando…',
@@ -114,7 +116,8 @@ export const mainErrors = {
   'merr.routine.timeoutWaiting': 'Tiempo máximo excedido ({min} min) esperando tu aprobación.',
   'merr.routine.timeout': 'Tiempo máximo excedido ({min} min)',
   'merr.routine.noReply': 'La sesión terminó sin respuesta del asistente',
-  'merr.routine.noAi': 'No hay ninguna IA conectada para ejecutar la rutina. Conecta una en Ajustes › Modelos.',
+  'merr.routine.noAi':
+    'El modelo de la rutina no está disponible. Elige otro en la rutina o conecta el servicio de IA en Ajustes › Modelos.',
   'merr.routine.unattendedReject':
     'Ejecución programada desatendida: este permiso no está en la lista «Permitir sin preguntar» de la rutina. Continúa sin esta acción.',
   'merr.sched.badTime': 'Hora inválida "{time}" (usa HH:MM)',
@@ -392,7 +395,7 @@ export const mainErrors = {
   'merr.dialog.pick': 'Elegir',
   'merr.dialog.saveZip': 'Guardar los archivos creados como zip',
   'merr.dialog.exportMarkdown': 'Exportar la tarea a Markdown',
-  'merr.dialog.pickBinary': 'Elegir el binario de OpenCode',
+  'merr.dialog.pickBinary': 'Elegir el ejecutable del programa externo',
   'merr.dialog.savePreview': 'Guardar vista previa',
   'merr.dialog.saveFailed': 'No se pudo guardar',
   'merr.dialog.exportConversation': 'Guardar la conversación',
@@ -434,8 +437,7 @@ export const mainErrors = {
     'No se pudo guardar en la carpeta de la tarea: «{path}» no permite escribir (carpeta de solo lectura o sin permiso). Dale permiso de escritura a la carpeta y vuelve a intentarlo.',
   'merr.task.fileBusy':
     'No se pudo guardar «{path}»: otro programa (antivirus, OneDrive u otro) lo tiene abierto o no hay permiso. Ciérralo o espera unos segundos y vuelve a intentarlo.',
-  'merr.task.diskFull':
-    'No se pudo preparar la carpeta de la tarea: el disco está lleno. Libera espacio y vuelve a intentarlo.',
+  'merr.task.diskFull': 'No se pudo preparar la carpeta de la tarea: el disco está lleno. Libera espacio y vuelve a intentarlo.',
   'merr.task.pathTooLong':
     'No se pudo preparar la carpeta de la tarea: la ruta es demasiado larga. Usa una carpeta con una ruta más corta y vuelve a intentarlo.',
   'merr.task.linkInFolder':

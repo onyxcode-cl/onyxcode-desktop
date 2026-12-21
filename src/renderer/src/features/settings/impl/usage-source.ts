@@ -7,7 +7,7 @@
  */
 import type { GlobalSession, Session } from '@opencode-ai/sdk/v2/client'
 import { CHAT_AGENT_ID, COMPUTER_AGENT_ID, TASKS_AGENT_ID } from '@shared/agents'
-import { FREE_PROVIDER_ID } from '@shared/ai-availability'
+import { FREE_PROVIDER_ID, hasZeroCost, type ModelCost } from '@shared/ai-availability'
 import type { TasksUsageSummary } from '@shared/ipc-tasks'
 import type { UsageMode, UsageSession } from './usage-aggregate'
 
@@ -137,10 +137,9 @@ export async function readUsage(
 export function isFreeModel(
   providerID: string,
   modelID: string,
-  catalog: ReadonlyArray<{ id: string; models: Record<string, { cost?: { input: number; output: number } } | undefined> }>
+  catalog: ReadonlyArray<{ id: string; models: Record<string, { cost?: ModelCost } | undefined> }>
 ): boolean {
   if (providerID !== FREE_PROVIDER_ID) return false
   const cost = catalog.find((p) => p.id === providerID)?.models[modelID]?.cost
-  if (cost) return cost.input === 0 && cost.output === 0
-  return /-free$/.test(modelID)
+  return cost === undefined ? /-free$/.test(modelID) : hasZeroCost(cost)
 }

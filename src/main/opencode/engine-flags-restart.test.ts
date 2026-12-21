@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ENGINE_EXPERIMENTS_DEFAULTS } from '@shared/engine-experiments'
 import type { EngineLimits } from '@shared/engine-limits'
-import type { EngineExperiments, ServerState } from '@shared/types'
+import { modelFallbackKey } from '@shared/model-fallback'
+import type { EngineExperiments, ModelFallback, ServerState } from '@shared/types'
 import { installEngineFlagsRestart, type EngineFlagsLiveServer, type EngineFlagsRestartDeps } from './engine-flags-restart'
 
 // El disco real (¿existe la política del administrador en esta máquina?) no entra en las pruebas: se controla aquí.
@@ -21,6 +22,7 @@ type S = {
   permissionSuggestions?: boolean
   recentFolders?: string[]
   theme?: string
+  modelFallback?: ModelFallback
 }
 
 const on = (over: Partial<EngineExperiments>): EngineExperiments => ({ ...ENGINE_EXPERIMENTS_DEFAULTS, ...over })
@@ -46,7 +48,14 @@ function harness(
     getConnection: () => ({ baseUrl: 'http://main', authorization: 'a', username: 'u', chatDirectory: '/chat' })
   }
   const live = opts.live ?? []
-  const tasks = { liveServers: () => live, restartSandbox: vi.fn(async () => true) }
+  const tasks = {
+    liveServers: () => live,
+    restartSandbox: vi.fn(async () => true),
+    restartForFallback: vi.fn(async (s: EngineFlagsLiveServer) => {
+      s.fallbackKey = modelFallbackKey(current.modelFallback)
+      return true
+    })
+  }
   const isIdle = vi.fn(async (_url: string, _auth: string, _dirs: string[]) => idle.value)
   const notify = vi.fn()
   const deps: EngineFlagsRestartDeps = {
@@ -169,6 +178,55 @@ describe('reinicio al cambiar las funciones experimentales', () => {
     expect(h.tasks.restartSandbox).toHaveBeenLastCalledWith('/b')
     await vi.advanceTimersByTimeAsync(5000)
     expect(h.tasks.restartSandbox).toHaveBeenCalledTimes(2)
+  })
+
+  it('aplica la lista y la revocación a cada servidor al quedar libre, incluso con dos modos en la misma carpeta', async () => {
+    const live = [false, true].map((fullAccess) => ({
+      folder: '/a',
+      directory: '/a',
+      fullAccess,
+      baseUrl: fullAccess ? 'http://f' : 'http://a',
+      authorization: 'a',
+      startedAt: 10_000,
+      fallbackKey: modelFallbackKey(undefined)
+    }))
+    const h = harness(base, { live })
+    const modelFallback = { enabled: true, models: ['p/a', 'p/b'], otherProvider: true }
+    h.isIdle.mockImplementation(async (url) => url !== 'http://f')
+    await h.change({ ...base, modelFallback })
+    expect(h.tasks.restartForFallback).toHaveBeenCalledTimes(1)
+    expect(h.tasks.restartForFallback).toHaveBeenCalledWith(live[0])
+    expect(h.notify).toHaveBeenCalledWith('pending')
+    h.isIdle.mockResolvedValue(true)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(h.tasks.restartForFallback).toHaveBeenCalledTimes(2)
+    expect(live.every((s) => s.fallbackKey === modelFallbackKey(modelFallback))).toBe(true)
+    await h.change({ ...base, modelFallback: { ...modelFallback, otherProvider: false } })
+    expect(h.tasks.restartForFallback).toHaveBeenCalledTimes(4)
+    await h.change({ ...base, modelFallback: { enabled: true, models: ['p/b', 'p/a'], otherProvider: false } })
+    expect(h.tasks.restartForFallback).toHaveBeenCalledTimes(6)
+    expect(h.tasks.restartSandbox).not.toHaveBeenCalled()
+  })
+
+  it('si se deshace una lista aplicada a medias solo actualiza los servidores que llegaron a adoptarla', async () => {
+    const live = [false, true].map((fullAccess) => ({
+      folder: '/a',
+      directory: '/a',
+      fullAccess,
+      baseUrl: fullAccess ? 'http://f' : 'http://a',
+      authorization: 'a',
+      startedAt: 1,
+      fallbackKey: modelFallbackKey(undefined)
+    }))
+    const h = harness(base, { live })
+    h.isIdle.mockImplementation(async (url) => url === 'http://f')
+    await h.change({ ...base, modelFallback: { enabled: true, models: ['otro/a'], otherProvider: true } })
+    expect(h.tasks.restartForFallback).toHaveBeenCalledTimes(1)
+    await h.change(base)
+    expect(h.tasks.restartForFallback).toHaveBeenCalledTimes(2)
+    expect(live.every((s) => s.fallbackKey === modelFallbackKey(undefined))).toBe(true)
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(h.tasks.restartForFallback).toHaveBeenCalledTimes(2)
   })
 
   it('sidecar parado: no lo reinicia (el próximo arranque ya lee los Ajustes)', async () => {

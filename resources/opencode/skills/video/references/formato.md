@@ -2,7 +2,7 @@
 
 Lee esto para escribir o corregir la composición: dónde va, qué contrato cumple, cómo se arman las escenas, qué atributos existen, qué fuentes funcionan y cómo mover cosas con GSAP, CSS o canvas. Las guías de movimiento, estilo e historia dicen **qué** hacer; esta dice **cómo escribirlo** para que el motor lo dibuje igual en cada cuadro, en Mac y en Windows.
 
-Todo lo de este archivo se probó con el motor de la app (HyperFrames 0.9.64 + GSAP 3.15.0). Los tres ejemplos completos del final salen sin avisos de la app; solo quedan los avisos oficiales esperables de la sección 13 (estructura de un solo archivo y movimientos de transición o de cámara).
+Esta guía corresponde a HyperFrames 0.9.64 y GSAP 3.15.0. Si partes de uno de los ejemplos, revisa tus cuadros y comprueba los avisos con la sección 13.
 
 ## 1. Cómo dibuja el motor
 
@@ -11,6 +11,45 @@ Todo lo de este archivo se probó con el motor de la app (HyperFrames 0.9.64 + G
 - El motor es el mismo en Mac y en Windows. Lo único que cambia entre equipos son las fuentes instaladas en el sistema: usa solo las de la sección 8.
 
 ## 2. Dónde va y cómo se entrega
+
+### Gráfica animada por escenas
+
+Si se solicita una plantilla de tipografía y formas, `video_cuadros` puede construirla en Chat, Code y Overdrive. Envía `formato` (horizontal, vertical o cuadrado), `grafica` y una opción de revisión (`segundos` o `planos`). Solo en Code añade la `carpeta` absoluta del proyecto. Omite `composicion`, `html`, `archivos`, `montaje` y `fotos` en esta llamada.
+
+```json
+{
+  "formato": "vertical",
+  "segundos": [0, 1, 2, 3.5, 5, 7.9666666667],
+  "grafica": {
+    "duracion": 8,
+    "estilo": "pulso",
+    "paleta": ["#101321", "#FFFDF6", "#5EEBD8", "#F9A68A"],
+    "ritmo": "dinamico",
+    "tipografia": "palo",
+    "transicion": "barrido",
+    "escenas": [
+      {"texto": "Una voz.", "duracion": 2},
+      {
+        "texto": "Muchas frecuencias.",
+        "duracion": 3,
+        "capas": [
+          {"tipo": "reticula", "opacidad": 0.18},
+          {"tipo": "espectro", "velocidad": 1.2, "color": "#5EEBD8"},
+          {"tipo": "particulas", "escala": 0.7, "opacidad": 0.5}
+        ]
+      },
+      {"texto": "Pulso Norte", "detalle": "Un espacio para escuchar", "duracion": 3, "estilo": "tipografia", "entrada": "letras", "transicion": "corte"}
+    ]
+  }
+}
+```
+
+- En `grafica` solo son obligatorios `duracion` total en segundos y `escenas` (1 a 12). La duración se reparte entre los planos. Si das tiempos por escena, inclúyelos en **todas** y haz que sumen el total. Usa pasos de 1/30 s, al menos 1,5 s por escena y hasta 120 s en total. Deja tiempo para leer las frases.
+- Puedes añadir `marca` (solo texto, 1 a 24 caracteres) y `ritmo` (`suave` o `dinamico`) al conjunto. Cada escena requiere `texto` (1 a 64 caracteres) y acepta `detalle` (1 a 84), `posicion` (`izquierda`, `derecha`, `centro`), `entrada` (`enfoque`, `subir`, `deslizar`, `letras`) y `forma` (`espiral`, `onda`, `infinito`, `halo`, `orbita`, `flor`, `nudo`, `vortice`) para los filamentos.
+- Define `estilo`, `paleta`, `tipografia` y `transicion` en `grafica` o cámbialos en una escena. Los estilos son `luz`, `papel`, `geometrico`, `tipografia` y `pulso`. Elige `cobalto`, `aurora`, `solar`, `perla` o cuatro colores `#RRGGBB` en orden de fondo, tinta, primario y secundario. La relación de contraste entre tinta y fondo debe ser de al menos 4,5 a 1. Las tipografías son `editorial`, `palo` y `mono`. Las transiciones son `morfosis`, `barrido`, `fundido` y `corte`.
+- Para dirigir la ilustración de una escena puedes indicar hasta cuatro `capas`. Reemplazan el dibujo automático y se pintan de fondo a frente. Cada una requiere `tipo` entre `filamentos`, `recortes`, `modulos`, `particulas`, `reticula` y `espectro`. Opcionalmente ajusta `opacidad`, `x` e `y` de 0 a 1, `escala` de 0,4 a 2, `velocidad` de 0,25 a 3 y `color` en `#RRGGBB`. El espectro es una ilustración estilizada. Nunca lo presentes como una medición del audio.
+
+Revisa los cuadros y sus avisos. Si corriges algo, reenvía `grafica` completa sin `composicion`. En `video_render` pasa la última `composicion` devuelta, `formato`, `duracion`, `fps: 30` y `nombre`. En Code incluye `carpeta`. Añade aquí el audio pedido. Las reglas de escritura de archivos que siguen se aplican al diseño libre.
 
 ### Carpeta
 
@@ -213,49 +252,47 @@ Si la marca tiene una fuente propia y no hay archivo, usa la más parecida de la
 - Propiedades que se ven bien y son seguras: `x`, `y`, `scale`, `scaleX`, `scaleY`, `rotation`, `opacity`, `filter: "blur(8px)"`, `clipPath: "inset(…)"` o `"circle(…)"`, `color`, `backgroundColor`, `strokeDashoffset`.
 - Un `<span>` que se transforma necesita `display: inline-block` (o `block`).
 - Mide el diseño una vez, antes de crear los tweens; nunca dentro de `onUpdate`.
-- **Contadores y gráficos:** anima un objeto común y escribe el resultado en `onUpdate`. Es determinista porque solo depende del tiempo:
+- **Contadores y gráficos.** Los saltos de tiempo pueden omitir `onUpdate`. Para conservar la cifra en cualquier cuadro usa `window.lazunoxFrame(t)`. El motor la invoca de forma síncrona tras mover GSAP, con `t` en segundos. Reúne todos los cálculos del cuadro en una sola función.
 
 ```js
-const cuenta = { n: 0 };
-tl.fromTo(cuenta, { n: 0 }, { n: 100, duration: 1.2, ease: "expo.out", onUpdate: () => {
-  document.getElementById("numero").textContent = Math.round(cuenta.n);
-} }, 4.85);
+const curva = gsap.parseEase("expo.out");
+window.lazunoxFrame = (t) => {
+  const avance = Math.min(1, Math.max(0, (t - 4.85) / 1.2));
+  document.getElementById("numero").textContent = Math.round(100 * curva(avance));
+};
 ```
 
 - **Encuadre de cámara** (acercar, alejar, recorrer una foto): anima `scale` y `x`/`y` en un envoltorio **dentro** de la escena, nunca en el `.clip` ni en la foto con tiempo.
 - **Recortes y revelados:** anima `clipPath` en un envoltorio interior (`inset(0% 100% 0% 0%)` → `inset(0% 0% 0% 0%)` revela de izquierda a derecha; `circle(0% at 50% 40%)` → `circle(80% at 50% 40%)` es un iris).
 
-## 10. Animaciones CSS (`@keyframes`)
+## 10. Animaciones CSS (`@keyframes`) y Web Animations API
 
-Sirven para decoración simple y el motor las encuentra solo. Reglas:
-- un número finito de repeticiones (nunca `infinite`);
-- `animation-fill-mode: both` (o `both` en la forma corta);
-- el elemento lleva `class="clip"`, `data-start` y `data-duration`: la animación cuenta desde su `data-start`.
+Para sincronizar las animaciones del documento con el video, añade `data-lazunox-clock="css"` a la raíz `data-composition-id="main"`. El motor mueve GSAP, llama a `window.lazunoxFrame(t)` si existe y después pausa esas animaciones y fija `currentTime = t * 1000`. Conserva la línea de tiempo GSAP pausada por toda la duración.
+
+- Crea cada animación una sola vez y usa repeticiones finitas con `animation-fill-mode: both` o `fill: "both"`.
+- El tiempo es global. `data-start` controla la aparición del clip. Si la barra debe crecer desde los 0,5 s usa ese retraso en la animación de un hijo.
 
 ```html
 <style>
   #barra { position: absolute; left: 100px; top: 500px; width: 880px; height: 80px; background: #fc0;
-           transform-origin: 0 50%; animation: crecer 2s linear 1 both; }
+           transform-origin: 0 50%; animation: crecer 2s linear 0.5s 1 both; }
   @keyframes crecer { from { transform: scaleX(0); } to { transform: scaleX(1); } }
 </style>
-<div id="barra" class="clip" data-start="0.5" data-duration="2.5"></div>
+<div class="clip" data-start="0.5" data-duration="2.5"><div id="barra"></div></div>
 ```
 
 Para todo lo que cuenta una historia (títulos, transiciones, cifras), usa GSAP: se coordina mejor y se ajusta en un solo lugar.
 
 ## 11. Canvas: dibujar desde el tiempo
 
-Para partículas, texturas, gráficos dibujados o cualquier cosa generativa: escucha el evento `hf-seek` y dibuja el cuadro **solo** a partir de `e.detail.time`.
+Para partículas, texturas o gráficos generativos dibuja el cuadro a partir de `t`. Usa un solo mecanismo de dibujo. En una composición que ya escucha `hf-seek`, evita llamar al mismo dibujo por segunda vez.
 
 ```html
 <script>
   function dibujar(t) {
     /* borra y dibuja todo el cuadro para el segundo t, sin recordar nada del cuadro anterior */
   }
-  window.addEventListener("hf-seek", (e) => {
-    dibujar(e.detail.time);
-    // si hay trabajo asíncrono (decodificar una imagen): e.detail.waitUntil(promesa), llamado en este mismo instante
-  });
+  window.lazunoxFrame = dibujar;
   dibujar(0);
 </script>
 ```
@@ -270,12 +307,29 @@ Para partículas, texturas, gráficos dibujados o cualquier cosa generativa: esc
 
 ### Fotos
 
-- Fotos desde URL HTTPS del archivo original, o preparadas con `documentos_imagenes_buscar` → `documentos_imagenes_ver` → `documentos_imagenes_usar` (de cualquier licencia) o que entregó la persona.
-- Entran con `fotos` de `video_cuadros`, igual en los tres modos: `fotos: [{"origen": "<id de documentos_imagenes_usar, o nombre/id del adjunto en Chat, o ruta relativa en el proyecto>", "destino": "assets/fotos/huerta.jpg"}]`. `destino` va dentro de `assets/` y termina en `.jpg`, `.jpeg`, `.png`, `.webp` o `.gif`; hasta 24 fotos, 20 MiB por descarga web y 32 MiB por archivo local. La app las copia junto a la composición y las conserva para las llamadas siguientes.
+- En Chat usa `chat_fotos_imagenes_buscar` → `chat_fotos_imagenes_ver` → `chat_fotos_imagenes_usar`. En Code y Overdrive usa `documentos_imagenes_buscar` → `documentos_imagenes_ver` → `documentos_imagenes_usar`. Pasa `uso: "video"` al buscar y preparar. En Code incluye `carpeta` en los tres pasos.
+- En `fotos` de `video_cuadros` indica `origen` y `destino`. Para una candidata preparada usa el `source` de Chat (`imagen:ID`) o el `id` o `path` de Code y Overdrive. También puedes usar la URL HTTPS del archivo original verificado, un adjunto de Chat o una ruta relativa del proyecto. `destino` va dentro de `assets/` y termina en `.jpg`, `.jpeg`, `.png`, `.webp` o `.gif`. Hasta 24 fotos, 20 MiB por descarga web y 32 MiB por archivo local. La app las copia junto a la composición y las conserva para las llamadas siguientes.
 - `<img src="assets/fotos/huerta.jpg" alt="descripción de lo que se ve">`, con `object-fit: cover`, dentro de un envoltorio que define el recorte (`overflow: hidden`) y otro interior que se mueve. Nunca deformes la proporción.
 - Para que la revisión automática "vea" la foto, su caja debe medir lo que se ve: un panel de foto a la derecha es un elemento de ese tamaño, no una foto de pantalla completa recortada con `clip-path`.
 - Sin créditos ni pies de foto en el video, salvo que la persona los pida.
-- Sin foto válida, haz el video con formas, color y tipografía, y dilo al entregar.
+- Si es imprescindible una foto real de un sujeto específico, verifica la identidad y las exclusiones antes de usarla. Si no hay una coincidencia fiable, solicita un enlace o un adjunto. Cuando la foto sea opcional puedes continuar con una ilustración original. Consulta [Animación original](animacion.md) para integrar la foto en el diseño.
+
+### Montaje fotográfico sin escribir HTML
+
+Para un recorrido de cámara por una o más fotos, llama a `video_cuadros` con `formato`, `segundos`, `fotos` y `montaje`. En Code añade `carpeta`. En los tres modos omite `html`, `archivos` y `composicion` en esa llamada. Sustituye `imagen:ID` por la referencia que realmente obtuviste al preparar la foto.
+
+```json
+{
+  "formato": "horizontal",
+  "segundos": [0, 1.5, 3, 4.5, 5.9666666667],
+  "fotos": [{"origen": "imagen:ID", "destino": "assets/fotos/costa.jpg"}],
+  "montaje": [{"foto": "assets/fotos/costa.jpg", "duracion": 6, "focoX": 0.38, "focoY": 0.42}]
+}
+```
+
+Cada plano usa como `foto` el `destino` de su recurso. `focoX` y `focoY` indican el punto de interés entre 0 y 1 desde la esquina superior izquierda, con el centro en 0,5 y 0,5. Elige valores según la imagen. Si no puedes revisar la foto visualmente, conserva el centro y declara ese límite. Omite `titulo` y `detalle` si se pidió solo la foto. Cuando se soliciten, usa hasta 58 y 84 caracteres respectivamente y comprueba contraste y recortes.
+
+El montaje admite de 1 a 12 planos. Cada uno dura al menos 1 s en pasos de 1/30 s y el total no supera 120 s. Para corregir el foco o el tiempo genera los nuevos cuadros con `fotos` y `montaje` y conserva la última ruta devuelta. Tras revisar, usa esa `composicion` en `video_render` con el mismo `formato`, la suma de duraciones en `duracion`, `fps: 30` y `nombre`. Envía el audio pedido en ese paso.
 
 ### Video de la persona
 
@@ -292,7 +346,9 @@ Para partículas, texturas, gráficos dibujados o cualquier cosa generativa: esc
 
 ### Audio
 
-Prioriza el archivo de la persona. Si no hay, busca música adecuada con `video_musica_buscar` y pasa el origen HTTPS en `audio` de `video_render`. No generes voces ni descargues de plataformas que lo impiden.
+Prioriza el archivo de la persona. Si piden un video hablado, añade música de fondo solo si la piden. Cuando haga falta música usa `video_musica_buscar` y pasa el origen HTTPS en `audio` de `video_render`. No descargues de plataformas que lo impiden.
+
+Para locución sintética local añade `narracion` solo en `video_render`. Usa de 1 a 12 frases breves, con `texto` de 1 a 240 caracteres, `inicio` y `hasta` en segundos del video. Cada intervalo dura al menos 0,5 s. Ordénalos sin superponerlos y dentro de la duración total. El `idioma` opcional es `es` por defecto o `en`. Entre `audio` y `narracion` caben hasta 16 pistas. Consulta el ejemplo en `sonido.md`.
 
 La forma más simple, en los tres modos, es la lista `audio` de `video_render` (`origen`, `inicio`, `desde`, `hasta`, `volumen`, `fundidoEntrada`, `fundidoSalida`; ver `SKILL.md` y `sonido.md`). En Code y Overdrive también puedes dejar el archivo en `assets/audio/` y escribir un `<audio>` en la composición:
 
@@ -466,10 +522,11 @@ Tres escenas superpuestas. Muestra: título por palabras con desenfoque, un traz
 
   // Escena 2 (empieza en 4.6 s, ya con el mismo color de la taza). Su rótulo llega con la escena: ningún cuadro queda liso.
   tl.fromTo("#e2-kicker", { y: 40 }, { y: 0, duration: 0.5, ease: "power3.out" }, 4.6);
-  const cuenta = { n: 0 };
-  tl.fromTo(cuenta, { n: 0 }, { n: 100, duration: 1.2, ease: "expo.out", onUpdate: () => {
-    document.getElementById("e2-numero").textContent = Math.round(cuenta.n);
-  } }, 4.85);
+  const curva = gsap.parseEase("expo.out");
+  window.lazunoxFrame = (t) => {
+    const avance = Math.min(1, Math.max(0, (t - 4.85) / 1.2));
+    document.getElementById("e2-numero").textContent = Math.round(100 * curva(avance));
+  };
   tl.fromTo("#e2-cifra", { opacity: 0, scale: 0.9, transformOrigin: "0% 100%" }, { opacity: 1, scale: 1, duration: 0.6, ease: "expo.out" }, 4.85);
   tl.fromTo("#e2-barra", { scaleX: 0, transformOrigin: "0% 50%" }, { scaleX: 1, duration: 0.7, ease: "expo.out" }, 4.7);
   tl.fromTo("#e2-sub", { opacity: 0, filter: "blur(6px)" }, { opacity: 1, filter: "blur(0px)", duration: 0.2, ease: "power2.out" }, 5.3);
@@ -629,7 +686,7 @@ promo-huerta/
 
 ### Ejemplo 3: canvas dibujado desde el tiempo + GSAP, cuadrado, 6 s
 
-Barras que crecen y una línea de tendencia dibujadas en canvas desde el tiempo, grano de papel con azar con semilla, una fuente incluida por la app (`Inter`) y una cifra que cuenta con GSAP. Algo cambia hasta los 3,9 s y el cierre se sostiene 2 s. Las barras son formas de demostración, rotuladas como tales en pantalla. No representan ventas ni resultados de un negocio; sustituye por datos reales solo si la persona los aporta.
+Barras, una línea de tendencia y una cifra calculadas desde el mismo instante, con grano de papel generado a partir de una semilla y una fuente incluida por la app (`Inter`). Algo cambia hasta los 3,9 s y el cierre se sostiene 2 s. Las barras son formas de demostración, rotuladas como tales en pantalla. Sustituye los datos de muestra solo si la persona aporta datos reales.
 
 ```html
 <!doctype html>
@@ -702,18 +759,18 @@ Barras que crecen y una línea de tendencia dibujadas en canvas desde el tiempo,
     }
     ctx.fillStyle = "#c9d8cf"; ctx.fillRect(90, base, 490, 3);
   }
-  window.addEventListener("hf-seek", (e) => dibujar(e.detail.time));
-  dibujar(0);
+  window.lazunoxFrame = (t) => {
+    dibujar(t);
+    const avance = expoOut(clamp((t - 0.7) / 1.6));
+    document.getElementById("total-num").textContent = Math.round(100 * avance) + " %";
+  };
+  window.lazunoxFrame(0);
 
   const tl = gsap.timeline({ paused: true });
   // El cuadro 0 ya muestra el rótulo y el eje: nunca empieza vacío.
   tl.fromTo("#kicker", { x: -30 }, { x: 0, duration: 0.6, ease: "expo.out" }, 0);
   tl.fromTo("#titulo", { opacity: 0.3, filter: "blur(8px)" }, { opacity: 1, filter: "blur(0px)", duration: 0.2, ease: "power3.out" }, 0.1);
   tl.fromTo("#total", { opacity: 0.3, y: 30 }, { opacity: 1, y: 0, duration: 0.5, ease: "power3.out" }, 0.6);
-  const cifra = { v: 0 };
-  tl.fromTo(cifra, { v: 0 }, { v: 100, duration: 1.6, ease: "expo.out", onUpdate: () => {
-    document.getElementById("total-num").textContent = Math.round(cifra.v) + " %";
-  } }, 0.7);
   tl.fromTo("#nota", { opacity: 0, clipPath: "inset(0% 100% 0% 0%)" }, { opacity: 1, clipPath: "inset(0% 0% 0% 0%)", duration: 0.5, ease: "power2.inOut" }, 3.4);
   tl.to({}, { duration: D }, 0);
   window.__timelines = window.__timelines || {};

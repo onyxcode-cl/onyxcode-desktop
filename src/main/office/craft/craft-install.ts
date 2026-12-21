@@ -143,6 +143,16 @@ export function parseCraftPin(raw: unknown): CraftPin | null {
   return { version: o.version, tools, ...(web ? { web } : {}) }
 }
 
+/**
+ * Ruta del `pin.json` probando las raíces válidas en orden: la de la app (`app.getAppPath()`: `app.asar` empaquetado o la raíz del
+ * repo con `npm run dev`) y la que se deduce del código compilado (`out/main` → raíz del repo; es lo que ocurre si Electron se
+ * lanza sobre `out/main/index.js`, como hacen los E2E). Si ninguna lo tiene devuelve la primera: `loadCraftPin` falla cerrado.
+ */
+export function resolveCraftPinPath(roots: readonly string[], exists: (p: string) => boolean = existsSync): string {
+  const candidates = roots.map((r) => join(r, 'resources', 'craft', 'pin.json'))
+  return candidates.find((c) => exists(c)) ?? candidates[0]!
+}
+
 export function loadCraftPin(path: string): CraftPin | null {
   try {
     return parseCraftPin(JSON.parse(readFileSync(path, 'utf8')))

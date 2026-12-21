@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import * as fsMod from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join, matchesGlob, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -266,6 +266,15 @@ test('bandera encendida: EXACTAMENTE los tres bloques del plan, solo en win; mac
   assert.deepEqual(cfg.mac.extraResources, loadConfig({ flagLiteral: 'false' }).mac.extraResources)
   // con la función «apagada» esperada, esos bloques son un error
   assert.ok(checkWslBundlePackaging(cfg, false, realPin).length >= 1)
+})
+
+test('el paquete excluye las pruebas de las skills y conserva sus instrucciones y scripts', () => {
+  const { files } = loadConfig({ flagLiteral: 'true' })
+  const excluded = (file) => files.some((pattern) => pattern.startsWith('!') && matchesGlob(file, pattern.slice(1)))
+  assert.ok(excluded('resources/opencode/skills/_shared/tests/test_shared.py'))
+  assert.ok(excluded('resources/opencode/skills/docx/tests/legal_fixture.py'))
+  assert.ok(!excluded('resources/opencode/skills/docx/SKILL.md'))
+  assert.ok(!excluded('resources/opencode/skills/docx/scripts/build_docx.py'))
 })
 
 test('el filtro del lanzador nunca deja pasar pruebas, vectores ni rootfs/', () => {

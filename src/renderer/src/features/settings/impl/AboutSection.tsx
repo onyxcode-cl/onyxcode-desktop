@@ -237,10 +237,10 @@ export function AboutSection(): React.JSX.Element {
 
       <SubTitle>{t('settings.about.links')}</SubTitle>
       <div className="flex flex-wrap gap-2">
-        <Button onClick={() => open('https://opencode.ai/docs/')}>
+        <Button onClick={() => open(`https://github.com/${RELEASES_REPO}#el-motor`)}>
           <ExternalLink size={14} /> {t('settings.about.docs')}
         </Button>
-        <Button onClick={() => open('https://opencode.ai/docs/mcp-servers/')}>
+        <Button onClick={() => open('https://modelcontextprotocol.io/docs/learn/server-concepts')}>
           <ExternalLink size={14} /> {t('settings.about.mcpServers')}
         </Button>
       </div>

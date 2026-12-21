@@ -9,7 +9,10 @@ const callsOf = (f: ReturnType<typeof vi.fn>): Call[] => f.mock.calls as unknown
 describe('motor con confianza obligatoria (lazunox.16)', () => {
   const notTrusted = (): Response => json(403, { error: 'folder_not_trusted' })
   it('403 folder_not_trusted al listar: la carpeta aún no es de confianza; no es un error ni «motor sin función»', async () => {
-    expect(await fetchAlwaysRules(conn, { directory: '/a' }, (async () => notTrusted()) as never)).toEqual({ available: false, notTrusted: true })
+    expect(await fetchAlwaysRules(conn, { directory: '/a' }, (async () => notTrusted()) as never)).toEqual({
+      available: false,
+      notTrusted: true
+    })
   })
   it('403 folder_not_trusted al quitar una regla: igual', async () => {
     expect(await revokeAlwaysRule(conn, { directory: '/a', id: 'ab12' }, (async () => notTrusted()) as never)).toEqual({
@@ -18,7 +21,9 @@ describe('motor con confianza obligatoria (lazunox.16)', () => {
     })
   })
   it('un 403 de otro tipo sigue siendo un error', async () => {
-    await expect(fetchAlwaysRules(conn, { directory: '/a' }, (async () => json(403, { error: 'otra cosa' })) as never)).rejects.toThrow('403')
+    await expect(fetchAlwaysRules(conn, { directory: '/a' }, (async () => json(403, { error: 'otra cosa' })) as never)).rejects.toThrow(
+      '403'
+    )
   })
 })
 

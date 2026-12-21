@@ -26,12 +26,12 @@ it.each([
   {
     path: 'resources/opencode/agents/chat.md',
     end: '- Si eligen la opción HTML/CSS',
-    sha256: 'a85144fff49f385729afc6abb60ec5243af93964386c33857a9c354b3760b16a'
+    sha256: '93a9903c1bc3cdac9d25ac0cd49035f5dea56d15df357270a50553b51f162727'
   },
   {
     path: 'src/main/opencode/config.ts',
     end: "          'Si eligen la opción HTML/CSS",
-    sha256: 'd48313b510e8a87c6aca1725d90aa5df210e4724bdf24b83c7bbb59d540c8e3b'
+    sha256: '99b5c3dd3ad00308a7d52f1ef5a35a11ce81cfbd7371ddf9f7687db298c13604'
   }
 ])('$path: conserva el prefijo de guía aprobado en V26 y la regla de formato', ({ path, end, sha256 }) => {
   const source = readFileSync(resolve(root, path), 'utf8')
@@ -40,6 +40,8 @@ it.each([
   // V26 autoriza identidad y fotos preparadas (tres permisos específicos). Huellas del prefijo actualizado;
   // F8-B334 añade el bloque MCP video y su opción al prefijo de config; la guía de formato no cambia.
   // F8-B338 paso 10 importa path para las rutas relativas de video; no cambia ninguna frase de la guía.
+  // F8-B367 añade una marca de inicio antes del manual cuando hay MCP de video. Se conserva el texto.
+  // El cambio de marca en chat.md afecta solo a un comentario del encabezado YAML.
   // La pregunta original de formato se congela además por separado abajo.
   expect(createHash('sha256').update(source.slice(0, endIndex)).digest('hex')).toBe(sha256)
 })

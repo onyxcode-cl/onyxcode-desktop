@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { MODES, parseCodesignInfo, plannedCommands, verifySigned, main } from './verify-signed.mjs'
 
@@ -111,7 +111,10 @@ test(
       common.resignBundle({ appPath: app, identity: 'Local', ids, mode: 'self', run: (c, a) => calls.push([c, ...a]) })
       const signed = calls.filter((c) => c.includes('--force')).map((c) => c[c.length - 1])
       assert.deepEqual(signed.slice(-2), [motor, app], 'motor antes que la app')
-      assert.deepEqual(calls.find((c) => c.at(-1) === motor), ['/usr/bin/codesign', '--force', '--sign', 'Local', '--identifier', ids.motorId, motor])
+      assert.deepEqual(
+        calls.find((c) => c.at(-1) === motor),
+        ['/usr/bin/codesign', '--force', '--sign', 'Local', '--identifier', ids.motorId, motor]
+      )
       // Sin motorId explícito se deriva del appId.
       const calls2 = []
       common.resignBundle({ appPath: app, identity: 'Local', ids: IDS, mode: 'self', run: (c, a) => calls2.push([c, ...a]) })
@@ -236,6 +239,8 @@ test('A3 notarizeDmgs: notariza, graba y valida con la API key; Apple ID con @en
 
 const APP = '/d/Lazunox.app'
 const DMG = '/d/x.dmg'
+const PREVIOUS = '/anterior/Lazunox.app'
+const LEAF = 'a'.repeat(40)
 function info({ id, auth = [], team = 'not set', flags = '0x2(adhoc)', adhoc = false }) {
   return `Executable=/x\nIdentifier=${id}\nFormat=app bundle\nCodeDirectory v=20400 size=1 flags=${flags} hashes=1+3 location=embedded\n${adhoc ? 'Signature=adhoc\n' : ''}${auth.map((a) => `Authority=${a}`).join('\n')}\nTeamIdentifier=${team}\n`
 }
@@ -251,9 +256,10 @@ function fakeRun(kind, over = {}) {
   return (cmd, args) => {
     const last = args.at(-1)
     if (cmd === '/usr/bin/codesign' && args[0] === '--verify') return { code: over.verify ?? 0, stdout: '', stderr: 'v' }
-    if (cmd === '/usr/bin/codesign' && args[0] === '-dvv') {
+    if (cmd === '/usr/bin/codesign' && (args[0] === '-dvv' || args[0] === '-dvvv')) {
       const id = last.endsWith('cu-helper') ? ids.helperId : last.endsWith('lazunox-disclaim') ? ids.disclaimId : ids.appId
-      return { code: 0, stdout: '', stderr: info({ id, ...s }) }
+      const dr = kind === 'self' ? `designated => identifier "${id}" and certificate leaf = H"${LEAF}"\n` : ''
+      return { code: 0, stdout: '', stderr: info({ id, ...s }) + dr }
     }
     if (cmd === '/usr/sbin/spctl')
       return { code: over.spctl ?? 0, stdout: '', stderr: `${last}: accepted\nsource=${over.source ?? 'Notarized Developer ID'}\n` }
@@ -316,4 +322,109 @@ test('A4 parseCodesignInfo y --dry-run', () => {
   assert.match(out.join('\n'), /simulación/)
   assert.equal(main([], { err: () => undefined }), 2)
   assert.equal(main(['--expect', 'adhoc', '--app', '/no/existe.app'], { err: () => undefined }), 1)
+})
+
+// Dos paquetes simulados. Las firmas y los requisitos son independientes, como cuando codesign enseña una
+// autoridad sin cadena de confianza o cuando una versión acepta más de un hash de arquitectura.
+function compare(previous, current, { app = APP, baseline = PREVIOUS, expect = 'adhoc' } = {}) {
+  const calls = []
+  const run = (cmd, args) => {
+    assert.equal(cmd, '/usr/bin/codesign')
+    const file = args.at(-1)
+    const old = resolve(file).startsWith(resolve(baseline))
+    const part = resolve(file) === resolve(old ? baseline : app) ? 'app' : basename(file)
+    const suffix = {
+      'cu-helper': '.cu-helper',
+      'cu-keys': '.cu-keys',
+      'lazunox-disclaim': '.disclaim',
+      'Lazunox Motor.app': '.motor',
+      'lazunox-keybox': '.keybox',
+      app: ''
+    }[part]
+    assert.notEqual(suffix, undefined, file)
+    const id = IDS.appId + suffix
+    const shape = (old ? previous : current)?.(part) ?? {}
+    const adhoc = shape.adhoc ?? expect === 'adhoc'
+    const cd = shape.cd ?? 'c'.repeat(40)
+    const leaf = shape.leaf ?? LEAF
+    if (args[0] === '--verify') {
+      if (args.includes('--deep')) return { code: shape.invalid ? 1 : 0, stdout: '', stderr: '' }
+      assert.equal(args[1], '--strict')
+      const req = args[2].slice(3)
+      calls.push({ old, part, req })
+      const ok = req.startsWith('certificate leaf') ? !adhoc && req === `certificate leaf = H"${leaf}"` : !shape.reject
+      return { code: ok ? 0 : 3, stdout: '', stderr: '' }
+    }
+    assert.deepEqual(args.slice(0, 2), ['-dvvv', '-r-'])
+    const dr = shape.dr ?? (adhoc ? `cdhash H"${cd}"` : `identifier "${id}" and certificate leaf = H"${leaf}"`)
+    const detail = info({ id: shape.id ?? id, adhoc, flags: adhoc ? '0x2(adhoc)' : '0x0(none)' })
+    const stderr = detail + `CDHash=${cd}\n` + (dr && `${old ? '# ' : ''}designated => ${dr}\n`)
+    return { code: shape.unreadable ? 1 : 0, stdout: '', stderr }
+  }
+  const results = verifySigned({ app, baseline, expect, ids: IDS, run })
+  return { failures: failed(results), calls }
+}
+
+test('A4 baseline comprueba los dos sentidos, conserva el requisito completo y acepta «# designated»', (t) => {
+  const tmp = mkdtempSync(join(tmpdir(), 'firma-doble-'))
+  t.after(() => rmSync(tmp, { recursive: true, force: true }))
+  const app = join(tmp, 'nueva', 'Lazunox.app')
+  const baseline = join(tmp, 'anterior', 'Lazunox.app')
+  for (const p of [app, baseline]) mkdirSync(join(p, 'Contents/Resources/computer-use/bin/cu-keys'), { recursive: true })
+  const dr = `cdhash H"${'c'.repeat(40)}" or cdhash H"${'d'.repeat(40)}"`
+  const { failures, calls } = compare(() => ({ dr }), undefined, { app, baseline })
+  assert.deepEqual(failures, [])
+  assert.equal(calls.length, 12)
+  for (const part of ['app', 'cu-helper', 'cu-keys', 'lazunox-disclaim', 'Lazunox Motor.app', 'lazunox-keybox']) {
+    assert.deepEqual(
+      calls.filter((c) => c.part === part),
+      [
+        { old: false, part, req: dr },
+        { old: true, part, req: `cdhash H"${'c'.repeat(40)}"` }
+      ]
+    )
+  }
+})
+
+test('A4 baseline falla si un sentido no cumple, falta el requisito, la firma es inválida o cambia el identificador', () => {
+  const reject = (part) => ({ reject: part === 'Lazunox Motor.app' })
+  assert.deepEqual(compare(reject).failures, ['Lazunox Motor.app anterior cumple el requisito de la versión nueva'])
+  assert.deepEqual(compare(undefined, reject).failures, ['Lazunox Motor.app cumple el requisito de la versión anterior'])
+  for (const issue of [{ dr: '' }, { invalid: true }, { unreadable: true }, { id: 'otro.id' }]) {
+    const change = (part) => (part === 'app' ? issue : {})
+    assert.ok(compare(change).failures.length)
+    assert.ok(compare(undefined, change).failures.length)
+  }
+})
+
+test('A4 baseline exige CDHash idéntico y presente para Keybox incluso si se cumplen ambos requisitos', () => {
+  for (const cd of ['', 'f'.repeat(40)]) {
+    const previous = (part) => (part === 'lazunox-keybox' ? { cd } : {})
+    assert.ok(compare(previous, undefined, { expect: 'self' }).failures.includes('CDHash de Keybox sin cambios'))
+  }
+  const missing = (part) => (part === 'lazunox-keybox' ? { cd: '' } : {})
+  assert.ok(compare(missing, missing, { expect: 'self' }).failures.includes('CDHash de Keybox sin cambios'))
+})
+
+test('A4 self permite certificado local sin Authority solo si codesign comprueba la misma hoja para cada componente', () => {
+  const opts = { expect: 'self' }
+  assert.deepEqual(compare(undefined, undefined, opts).failures, [])
+  for (const issue of [{ adhoc: true }, { leaf: 'b'.repeat(40) }]) {
+    const different = (part) => (part === 'cu-helper' ? issue : {})
+    assert.ok(compare(different, undefined, opts).failures.some((n) => n.includes('cu-helper')))
+    assert.ok(compare(undefined, different, opts).failures.some((n) => n.includes('cu-helper')))
+  }
+  assert.ok(compare(undefined, () => ({ dr: 'always' }), opts).failures.length)
+  assert.ok(compare(undefined, () => ({ adhoc: true }), opts).failures.length)
+})
+
+test('A4 --baseline requiere una ruta y --dry-run enumera ambos sentidos sin ejecutar códigos de firma', () => {
+  const logs = []
+  const deps = { log: (line) => logs.push(line), err: () => undefined, run: () => assert.fail('no debe ejecutar nada') }
+  const args = ['--expect', 'self', '--app', APP, '--baseline']
+  assert.equal(main(args, deps), 2)
+  assert.equal(main([...args, '--dry-run'], deps), 2)
+  assert.equal(main([...args, PREVIOUS, '--dry-run'], deps), 0)
+  assert.ok(logs.some((line) => line.includes('-R=<requisito nuevo>') && line.includes(resolve(PREVIOUS))))
+  assert.ok(logs.some((line) => line.includes('-R=<requisito anterior>') && line.includes('lazunox-keybox')))
 })

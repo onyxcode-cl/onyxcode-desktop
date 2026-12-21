@@ -219,6 +219,7 @@ const SETTINGS_FIELDS: Record<string, PolicyClass> = {
   modoPlan: 'X', // bandera experimental del modo plan: solo el Mac
   // El resto no se toca desde el celular: ruta del binario, actualizaciones, carpetas recientes, onboarding, términos.
   opencodeBin: 'X',
+  preferBundledEngine: 'X',
   checkUpdates: 'X',
   recentFolders: 'X',
   onboarded: 'X',
@@ -440,6 +441,7 @@ export const CELULAR_POLICY: Record<string, IpcSpec> = {
   // ── Control del PC ──
   'computer:status': 'R',
   'computer:requestPermissions': 'X', // permisos TCC del sistema
+  'computer:repairPermissions': 'X', // solo en la ventana principal del Mac con confirmación nativa
   'computer:guideAppAccess': 'X', // abre Ajustes y Finder en el Mac
   'computer:reportPermsStall': 'X', // solo la ventana del Mac anota el diagnóstico de permisos
   'computer:winConsent': 'X', // el consentimiento de Windows solo se da en el propio PC (nunca desde el celular)
@@ -510,6 +512,8 @@ export const CELULAR_POLICY: Record<string, IpcSpec> = {
   'video:cancel': 'X',
   'video:remove': 'X',
   'preflight:run': 'X',
+  'preflight:wsl': 'X',
+  'preflight:wsl:restart': 'X',
   'preflight:fail': 'X',
   'preflight:trust': 'X',
   'preflight:trust:remove': 'X',
@@ -819,6 +823,7 @@ export const CELULAR_EVENTS: Record<string, EventPolicy> = {
   'computer:blockedApps': 'allow',
   'tasks:networkBlocked': 'allow',
   'tasks:activity': 'allow',
+  'preflight:updated': 'deny',
   'tasks:sandbox:progress': 'deny',
   'computer:assist': 'deny',
   'computer:recordDone': 'deny',
@@ -929,7 +934,16 @@ function partsOutcome(parts: unknown, dir: string, isChat: boolean): Outcome | u
   for (const raw of parts) {
     const part = rec(raw)
     if (part.type === 'text') {
-      if (!hasOnly(part, ['type', 'text']) || !isStr(part.text)) return deny('parts-invalid')
+      if (!isStr(part.text)) return deny('parts-invalid')
+      if (!hasOnly(part, ['type', 'text'])) {
+        // Solo un indicador restrictivo. La única parte sintética admitida es un marcador vacío e ignorado.
+        const meta = rec(part.metadata)
+        if (meta.lazunox_free_only !== true || !hasOnly(meta, ['lazunox_free_only'])) return deny('parts-invalid')
+        const empty = part.text === '' && part.synthetic === true && part.ignored === true
+        if (!hasOnly(part, empty ? ['type', 'text', 'metadata', 'synthetic', 'ignored'] : ['type', 'text', 'metadata'])) {
+          return deny('parts-invalid')
+        }
+      }
     } else if (part.type === 'file') {
       if (!hasOnly(part, ['type', 'mime', 'filename', 'url', 'source']) || !isStr(part.url)) return deny('parts-invalid')
       if (part.url.startsWith('data:')) {
@@ -1201,6 +1215,7 @@ const HTTP_X_ROUTES = [
   'GET /experimental/session/{sessionID}/turnos',
   'GET /experimental/session/{sessionID}/turnos/{messageID}/diff',
   'GET /experimental/session/{sessionID}/rebobinar/{messageID}',
+  'POST /experimental/session/{sessionID}/compactacion',
   'POST /experimental/session/{sessionID}/rebobinar',
   'POST /experimental/session/{sessionID}/rebobinar/deshacer',
   'GET /mcp/elicitation',

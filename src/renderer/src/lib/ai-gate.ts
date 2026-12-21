@@ -19,13 +19,15 @@ export interface AiGate {
   avail: AiAvailability
   /** Modelo gratuito que ofrece «Probar un modelo gratuito» (o `null`). */
   free: ModelRef | null
-  /** Solo con `strict`: el modelo elegido falta en la lista cargada (no se sustituye; ver `isChoiceUnavailable`). */
+  /** El modelo elegido falta y no hay una sustitución permitida. */
   unavailable: boolean
 }
 
 export interface AiGateOptions {
   /** La elección del usuario manda: si falta, se marca «no disponible» y se bloquea el envío en vez de cambiarla por otro modelo. */
   strict?: boolean
+  /** Si se eligió un modelo para el paso actual, el de la conversación solo lo reemplaza con coste cero. */
+  conversation?: ModelRef
 }
 
 /** Hook: dispara la carga de proveedores y resuelve el modelo efectivo y si se puede enviar. */
@@ -40,11 +42,13 @@ export function useAiGate(wanted: ModelRef, opts: AiGateOptions = {}): AiGate {
     if (client) void load(client)
   }, [client, load])
 
-  const { providerID, modelID } = wanted
+  const { providerID, modelID, freeOnly } = wanted
   const strict = opts.strict === true
+  const conversation = opts.conversation
   const result = useMemo(
-    () => computeAiGate({ providerID, modelID }, loaded ? providers : null, defaults, strict),
-    [providerID, modelID, providers, defaults, loaded, strict]
+    () =>
+      computeAiGate({ providerID, modelID, ...(freeOnly ? { freeOnly } : {}) }, loaded ? providers : null, defaults, strict, conversation),
+    [providerID, modelID, freeOnly, providers, defaults, loaded, strict, conversation]
   )
 
   // La lista pudo quedar vieja (cargada antes de conectar la IA o de que el servidor trajera sus modelos): antes de dar el
@@ -65,17 +69,18 @@ function computeAiGate(
   wanted: ModelRef,
   providers: Parameters<typeof aiAvailability>[0],
   defaults: Record<string, string>,
-  strict = false
+  strict = false,
+  conversation?: ModelRef
 ): AiGate {
   const avail = aiAvailability(providers)
-  const unavailable = strict && isChoiceUnavailable(wanted, providers)
-  // Con la elección no disponible no hay modelo efectivo: nunca se envía con otro y nada se persiste.
-  const effective = unavailable ? null : resolveModel(wanted, providers, defaults)
-  return { effective, gate: sendGate(avail, effective, unavailable), avail, free: firstFreeModel(providers), unavailable }
+  const missing = isChoiceUnavailable(conversation?.freeOnly ? conversation : wanted, providers)
+  const effective = strict && missing ? null : resolveModel(wanted, providers, defaults, conversation)
+  const unavailable = !effective && (missing || (avail === 'ready' && !!conversation))
+  return { effective, gate: sendGate(avail, effective, unavailable, providers), avail, free: firstFreeModel(providers), unavailable }
 }
 
 /** Igual que `useAiGate` pero no reactivo: para acciones (enviar) que leen el estado actual. */
 export function currentAiGate(wanted: ModelRef, opts: AiGateOptions = {}): AiGate {
   const { providers, defaults, loaded } = useProviders.getState()
-  return computeAiGate(wanted, loaded ? providers : null, defaults, opts.strict === true)
+  return computeAiGate(wanted, loaded ? providers : null, defaults, opts.strict === true, opts.conversation)
 }

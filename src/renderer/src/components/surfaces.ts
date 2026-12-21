@@ -8,5 +8,3 @@
 export const GROUP_LABEL = 'px-2.5 pt-3 pb-1 text-meta font-medium text-subtle'
 /** Metadato en una fila (tiempo, estado, atajo). */
 export const META = 'text-meta text-subtle tabular-nums'
-/** Separador horizontal dentro de un menú. */
-export const MENU_SEPARATOR = 'my-1 h-px bg-border'

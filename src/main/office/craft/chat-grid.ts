@@ -146,7 +146,8 @@ export function chatGridScript(spec: XlsxSpec): string {
     })
     for (const c of sheet.conditional ?? []) cmd('home.conditionalFormat', { range: c.range, rule: condRule(c) })
     for (const v of sheet.validations ?? []) {
-      if (v.type === 'list') cmd('data.validation', { range: v.range, type: 'list', formula1: v.values!.join(','), dropdown: true, errorStyle: 'stop' })
+      if (v.type === 'list')
+        cmd('data.validation', { range: v.range, type: 'list', formula1: v.values!.join(','), dropdown: true, errorStyle: 'stop' })
       else
         cmd('data.validation', {
           range: v.range,

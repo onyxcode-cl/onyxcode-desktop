@@ -11,6 +11,7 @@ import type { RightPanel } from '../features/code/impl/types'
 import { useUi } from '../stores/ui'
 import { MODES, MODES_BY_ID } from '../app/modes'
 import { currentFlags, currentPlatform } from '../lib/platform'
+import { currentEffective } from './bindings'
 import { dynamicHandler, type ActionHandler } from './registry'
 
 const inCodeProject = (): boolean => {
@@ -57,8 +58,12 @@ const BUILTIN: Record<string, ActionHandler> = {
   'palette.toggle': {
     run: () => {
       const ui = useUi.getState()
-      // ⌘K en Code con proyecto lo usa el buscador de sesiones (`code.sessionSwitcher`); la paleta sigue en ⌘⇧P.
-      if (!ui.paletteOpen && ui.mode === 'code' && useCode.getState().directory) return false
+      // La lista de sesiones no registra su buscador mientras está plegada o cargando.
+      if (!ui.paletteOpen && ui.mode === 'code' && useCode.getState().directory) {
+        const switcher = dynamicHandler('code.sessionSwitcher')
+        const bindings = currentEffective()
+        if (switcher && bindings['palette.toggle'] === bindings['code.sessionSwitcher'] && switcher.enabled?.() !== false) return false
+      }
       ui.setPaletteOpen(!ui.paletteOpen)
       return true
     }

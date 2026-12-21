@@ -9,7 +9,7 @@ vi.mock('../../../lib/notify', () => ({ sendNotification: vi.fn(), setAttentionC
 let C: typeof import('./store')
 let A: typeof import('./actions')
 let S: (typeof import('../../../stores/sessions'))['useSessions']
-let prefs: (typeof import('../../settings/impl/extras'))['useExtrasPrefs']
+let prefs: (typeof import('../../settings/preferences'))['useExtrasPrefs']
 let settings: (typeof import('../../../stores/settings'))['useSettings']
 const D = '/work/tasks'
 const engine = 'http://tasks.test'
@@ -36,7 +36,7 @@ beforeEach(async () => {
   C = await import('./store')
   A = await import('./actions')
   ;({ useSessions: S } = await import('../../../stores/sessions'))
-  ;({ useExtrasPrefs: prefs } = await import('../../settings/impl/extras'))
+  ;({ useExtrasPrefs: prefs } = await import('../../settings/preferences'))
   ;({ useSettings: settings } = await import('../../../stores/settings'))
   const { useProviders } = await import('../../../stores/providers')
   useProviders.setState({
@@ -68,7 +68,43 @@ beforeEach(async () => {
   })
 })
 
+it.each([false, true])('activación de video en Overdrive con control total %s', async (fullAccess) => {
+  const conn = C.useTasks.getState().conn!
+  C.useTasks.setState({ conn: { ...conn, fullAccess } })
+  await A.sendToTask('Genera un reel de un faro al amanecer')
+  expect(promptAsync).toHaveBeenCalledTimes(1)
+  const { system } = promptAsync.mock.calls[0][0] as { system?: string }
+  if (fullAccess) expect(system ?? '').not.toContain('video_render')
+  else {
+    expect(system).toContain('video_render')
+    expect(system).toContain('Omite carpeta')
+  }
+})
+
 describe('cambio de modelo pedido con palabras en Overdrive', () => {
+  it('comprueba la tarifa del motor de la tarea aunque el catálogo del escritorio siga a cero', async () => {
+    const { useProviders } = await import('../../../stores/providers')
+    const catalog = (output: number) => [{ id: 'p', models: { old: { cost: { input: 0, output } } } }]
+    useProviders.setState({ providers: catalog(0) as never })
+    const providers = vi
+      .fn()
+      .mockResolvedValueOnce({ data: { providers: catalog(1) } })
+      .mockResolvedValue({ data: { providers: catalog(0) } })
+    C.useTasks.setState({
+      taskModel: { ...old, freeOnly: true },
+      draft: 'genera un video',
+      client: { ...C.useTasks.getState().client, config: { providers } } as never
+    })
+    await expect(A.sendToTask('genera un video')).rejects.toThrow(/gratuito|free/)
+    expect(promptAsync).not.toHaveBeenCalled()
+    expect(C.useTasks.getState()).toMatchObject({ sending: false, draft: 'genera un video' })
+    await A.sendToTask('genera un video')
+    expect(providers).toHaveBeenCalledWith({ directory: D })
+    expect(promptAsync.mock.calls[0][0]).toMatchObject({
+      model: old,
+      parts: [{ type: 'text', text: 'genera un video', metadata: { lazunox_free_only: true } }]
+    })
+  })
   it('valida el contrato confirmado sin variante y actualiza solo esa tarea sin cambiar preferencias', async () => {
     expect(parseModelChanged(payload())).toEqual(payload())
     const beforePrefs = prefs.getState().prefs
@@ -81,6 +117,46 @@ describe('cambio de modelo pedido con palabras en Overdrive', () => {
     expect(settings.getState().settings).toBe(beforeSettings)
     await A.sendToTask('dale', C.currentTasksModel())
     expect(promptAsync).toHaveBeenCalledWith(expect.objectContaining({ sessionID: 's1', model: next }))
+    expect(promptAsync.mock.calls[0][0]).not.toHaveProperty('variant')
+  })
+  it('aplica el esfuerzo del nuevo modelo cuando lo incluye el evento del motor', async () => {
+    apply({ ...payload(), nuevo: { ...next, variant: 'high' } })
+    expect(C.currentTasksVariant()).toBe('high')
+    await A.sendToTask('dale')
+    expect(promptAsync).toHaveBeenCalledWith(expect.objectContaining({ sessionID: 's1', model: next, variant: 'high' }))
+  })
+  it('no transfiere el esfuerzo de la tarea a otro modelo seleccionado solo para este envío', async () => {
+    await A.sendToTask('dale', next)
+    expect(promptAsync).toHaveBeenCalledWith(expect.objectContaining({ model: next }))
+    expect(promptAsync.mock.calls[0][0]).not.toHaveProperty('variant')
+  })
+  it('no transfiere el esfuerzo a un proveedor de reemplazo gratuito si el modelo deja de estar disponible', async () => {
+    const { useProviders } = await import('../../../stores/providers')
+    useProviders.setState({ providers: [{ id: 'p', models: { old: { cost: { input: 0, output: 0 } } } }] as never })
+    C.useTasks.setState({ taskModel: { providerID: 'gone', modelID: 'old' }, taskVariant: 'high' })
+    await A.sendToTask('dale')
+    expect(promptAsync).toHaveBeenCalledWith(expect.objectContaining({ model: old }))
+    expect(promptAsync.mock.calls[0][0]).not.toHaveProperty('variant')
+  })
+  it('asocia el esfuerzo elegido al modelo que se muestra aunque sea un reemplazo', async () => {
+    const { useProviders } = await import('../../../stores/providers')
+    useProviders.setState({ providers: [{ id: 'p', models: { old: { cost: { input: 0, output: 0 } } } }] as never })
+    C.useTasks.setState({ taskModel: { providerID: 'gone', modelID: 'old' }, taskVariant: null })
+    C.setTaskVariant('high')
+    expect(C.currentTasksModel()).toEqual(old)
+    await A.sendToTask('dale')
+    expect(promptAsync).toHaveBeenCalledWith(expect.objectContaining({ model: old, variant: 'high' }))
+  })
+  it('si falta el modelo guardado, conserva el borrador y espera una elección antes de usar uno de pago', async () => {
+    const { useProviders } = await import('../../../stores/providers')
+    useProviders.setState({ providers: [{ id: 'p', models: { new: { cost: { input: 1, output: 0 } } } }] as never })
+    C.useTasks.setState({ taskModel: { providerID: 'opencode', modelID: 'retirado' }, taskVariant: 'high', draft: 'dale' })
+    await expect(A.sendToTask('dale')).rejects.toThrow('retirado')
+    expect(promptAsync).not.toHaveBeenCalled()
+    expect(C.useTasks.getState()).toMatchObject({ sending: false, draft: 'dale' })
+    C.setTaskModel(next)
+    await A.sendToTask('dale')
+    expect(promptAsync).toHaveBeenCalledWith(expect.objectContaining({ model: next }))
     expect(promptAsync.mock.calls[0][0]).not.toHaveProperty('variant')
   })
   it('otra tarea y un ayudante no mueven el selector ni el aviso de la activa', async () => {

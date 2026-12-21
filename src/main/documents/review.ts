@@ -89,7 +89,9 @@ function unescapeXml(s: string): string {
 }
 
 function textOf(xml: string): string {
-  return unescapeXml([...xml.matchAll(/<(?:w|a):t(?:\s[^>]*)?>([^<]*)<\/(?:w|a):t>/g)].map((m) => m[1]).join(''))
+  // Los tramos de estilo pueden partir una palabra. Solo un párrafo o salto explícito separa el texto.
+  const parts = xml.matchAll(/<(?:w|a):t(?:\s[^>]*)?>([^<]*)<\/(?:w|a):t>|<\/(?:w|a):p>|<(?:w|a):br\b[^>]*>/g)
+  return unescapeXml(Array.from(parts, (m) => m[1] ?? '\n').join('')).trim()
 }
 
 class Builder {
@@ -213,7 +215,7 @@ async function reviewDocx(zip: JSZip): Promise<ReviewResult> {
   const tiny = docxSmallRuns(doc, 8)
   r.check(
     tiny.length === 0,
-    'Ninguna letra de menos de 8 pt',
+    'Sin texto de menos de 8 pt entre los tamaños comprobados',
     `Letra demasiado chica (menos de 8 pt): ${short(tiny.map((t) => `«${t.text}» ${t.sizePt} pt`))}`
   )
   const low = docxContrastProblems(doc)
@@ -295,7 +297,7 @@ async function reviewPptx(zip: JSZip, spec?: unknown): Promise<ReviewResult> {
         .map((match) => unescapeXml(match[1]))
         .filter((text) => !/^\s*\d+(\s*\/\s*\d+)?\s*$/.test(text))
         .join(' ')
-    allText += ' ' + textOf(xml)
+    allText += '\n' + textOf(xml)
     for (const ts of textShapes) {
       if (ts.placeholder && FOOTER_PH.has(ts.placeholder)) continue
       for (const run of ts.runs) {
@@ -364,15 +366,19 @@ async function reviewPptx(zip: JSZip, spec?: unknown): Promise<ReviewResult> {
       `El subtítulo pedido de la portada («${wanted.slice(0, 40)}») no aparece en la diapositiva 1`
     )
   }
-  r.check(outside.length === 0, 'Nada fuera de los bordes', `Contenido fuera de los bordes en diapositiva ${short(outside)}`)
+  r.check(
+    outside.length === 0,
+    'Las cajas comprobadas quedan dentro de la diapositiva',
+    `Contenido fuera de los bordes en diapositiva ${short(outside)}`
+  )
   r.check(
     stacked.length === 0,
-    'Ningún texto montado sobre otro',
+    'Sin superposición aparente entre los textos comprobados',
     `Textos montados unos sobre otros en diapositiva ${short(stacked)}: sepáralos o acorta el contenido`
   )
   r.check(
     tiny.length === 0,
-    'Ninguna letra de menos de 12 pt',
+    'El texto del cuerpo comprobado tiene al menos 12 pt',
     `Letra demasiado chica (menos de 12 pt) en diapositiva ${short(tiny)}: usa 14 pt o más para el cuerpo; si una tabla o lista no cabe, pon menos filas o divídela en dos láminas, no achiques la letra`
   )
   if (smallFooters.length)
@@ -499,7 +505,7 @@ async function reviewXlsx(zip: JSZip, spec?: unknown): Promise<ReviewResult> {
       })
       const label = cells.find((c) => c.text && !c.f && TOTAL_LABEL.test(c.text))
       for (const c of cells) {
-        if (c.text) allText += ' ' + c.text
+        if (c.text) allText += '\n' + c.text
         if (c.text && isNaCell(c.text)) naCells.push(`${sheet}!${c.ref}`)
         // Número escrito como texto en una celda que no es un encabezado ni un código con ceros a la izquierda.
         if (c.text && c.type !== 'n' && !c.f && /^-?[1-9]\d{0,14}([.,]\d+)?$/.test(c.text.trim()) && Number(/\d+/.exec(c.ref)?.[0]) > 1)
@@ -612,8 +618,8 @@ async function reviewXlsx(zip: JSZip, spec?: unknown): Promise<ReviewResult> {
         ok: true,
         note: true,
         text:
-          `Las ${formulas} fórmula(s) llevan el valor que escribió el modelo: NO se recalculó (no hay GridCraft). No lo cites como verificado: ` +
-          'comprueba el total con una suma aparte (p. ej. con `bash`) y, si no puedes, dilo en «Para revisar»'
+          `El archivo guarda resultados para ${formulas} fórmula${formulas === 1 ? '' : 's'}. El valor de cada fórmula NO se recalculó en esta revisión. ` +
+          'Compruébalos por separado antes de citarlos como verificados. Indica en «Para revisar» los que no puedas comprobar.'
       })
   } else r.items.push({ ok: true, text: 'No hay fórmulas que recalcular' })
   return r.done()
@@ -703,9 +709,11 @@ export async function reviewSummary(
     const res = tipo === 'pdf' ? reviewPdf(spec as string, bytes) : await review(tipo, bytes, spec)
     const lines = res.items.map((i) => `  ${i.note ? 'ℹ' : i.ok ? '✔' : '✘'} ${i.text}`).join('\n')
     return (
-      `\nRevisión de calidad de la herramienta (salida de esta herramienta: puedes citarla en «Cómo se verificó»):\n${lines}\n` +
+      '\nRevisión de calidad de la herramienta (solo estructura). Cítala como revisión estructural en «Cómo se verificó». ' +
+      'La revisión visual requiere inspeccionar las imágenes de esta versión. Indica en «Para revisar» qué quedó sin ver.\n' +
+      `${lines}\n` +
       (res.ok
-        ? 'RESULTADO: OK'
+        ? 'RESULTADO: OK (solo estructura)'
         : 'RESULTADO: hay puntos ✘. Corrígelos creando el documento de nuevo con el MISMO nombre, tipo y subcarpeta (todo de una vez); solo se reemplaza el archivo propio sin cambios. En el cierre di qué corregiste.')
     )
   } catch {

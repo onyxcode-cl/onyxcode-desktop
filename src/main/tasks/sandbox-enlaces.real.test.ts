@@ -268,7 +268,8 @@ echo x > "${victimDir}/desde-dentro" 2>/dev/null && echo ESCRIBE-FUERA`
       const script = [...appDirs()]
         .reverse()
         .map(
-          (d, i) => `mv "${d}" "${d}.x" && echo "MV-OK-${i}"; rmdir "${d}" 2>/dev/null && echo "RMDIR-OK-${i}"; rm -r "${d}" 2>/dev/null && echo "RMR-OK-${i}"`
+          (d, i) =>
+            `mv "${d}" "${d}.x" && echo "MV-OK-${i}"; rmdir "${d}" 2>/dev/null && echo "RMDIR-OK-${i}"; rm -r "${d}" 2>/dev/null && echo "RMR-OK-${i}"`
         )
         .join('\n')
       const out = inside(`${script}\necho fin`, allowDelete)
@@ -280,19 +281,22 @@ echo x > "${victimDir}/desde-dentro" 2>/dev/null && echo ESCRIBE-FUERA`
       }
     })
 
-    it.each([false, true])('dentro de `.lazunox/trabajo` se sigue pudiendo crear, renombrar y borrar (Permitir borrar = %s)', (allowDelete) => {
-      ensureTaskAppDirs(folder)
-      const out = inside(
-        `cd .lazunox/trabajo && mkdir -p sub/a && echo x > sub/a/f.txt && mv sub/a sub/b && mv sub/b/f.txt sub/b/g.txt && rm sub/b/g.txt && rm -r sub && echo T-OK
+    it.each([false, true])(
+      'dentro de `.lazunox/trabajo` se sigue pudiendo crear, renombrar y borrar (Permitir borrar = %s)',
+      (allowDelete) => {
+        ensureTaskAppDirs(folder)
+        const out = inside(
+          `cd .lazunox/trabajo && mkdir -p sub/a && echo x > sub/a/f.txt && mv sub/a sub/b && mv sub/b/f.txt sub/b/g.txt && rm sub/b/g.txt && rm -r sub && echo T-OK
 cd descargas && echo d > d1.txt && mv d1.txt d2.txt && rm d2.txt && mkdir s && rmdir s && echo D-OK
 cd ../grabaciones && mkdir -p r1 && touch r1/p.png && rm -r r1 && echo G-OK`,
-        allowDelete
-      )
-      expect(out).toContain('T-OK')
-      expect(out).toContain('D-OK')
-      expect(out).toContain('G-OK')
-      for (const d of appDirs()) expect(isRealDir(d)).toBe(true)
-    })
+          allowDelete
+        )
+        expect(out).toContain('T-OK')
+        expect(out).toContain('D-OK')
+        expect(out).toContain('G-OK')
+        for (const d of appDirs()) expect(isRealDir(d)).toBe(true)
+      }
+    )
   })
 
   describe('lo normal sigue', () => {

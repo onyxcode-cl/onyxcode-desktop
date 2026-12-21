@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 const bridge = vi.fn()
-vi.mock('../tasks/impl/bridge', () => ({
+vi.mock('../tasks/bridge', () => ({
   hasTasksBridge: () => true,
   cw: (...a: unknown[]) => bridge(...a)
 }))

@@ -63,22 +63,14 @@ Verificar es gratis y tarda segundos.
 
 ## Los permisos no se activan (Mac)
 
-Activaste Accesibilidad y Grabación de pantalla en Ajustes del Sistema y Lazunox sigue diciendo que faltan. En orden:
+Si macOS muestra el interruptor activo pero Lazunox indica que falta el permiso, el sistema podría tener registrada la firma de una versión anterior.
 
-1. **Reinicia Lazunox** (botón «Reiniciar Lazunox», o ciérrala con Cmd+Q y ábrela). macOS aplica Grabación de pantalla solo al abrir la app de nuevo.
-2. **Que esté en Aplicaciones.** Si la abriste desde el `.dmg` o desde Descargas, macOS la corre desde un lugar temporal (App Translocation) y no guarda bien los permisos. Arrastra Lazunox a `/Applications`, expulsa el instalador, ciérrala y ábrela desde ahí. Lazunox avisa si detecta este caso.
-3. **Quita la cuarentena** de la copia ya instalada: `xattr -dr com.apple.quarantine /Applications/Lazunox.app`.
-4. **Reparar un permiso viejo** (de una versión anterior). Cierra Lazunox por completo y pega esto en Terminal; luego ábrela y vuelve a conceder los permisos:
+1. Abre Lazunox desde Aplicaciones. Si macOS te pidió volver a abrir la app, guarda tu trabajo y reiníciala. Pulsa **Revisar de nuevo**.
+2. Si el problema continúa, abre **Los permisos no se activan → Reparar permisos…** en la preparación o en Ajustes. Lee la lista de permisos pendientes en la ventana de confirmación. Puedes cancelar sin cambiar nada.
+3. **Restablecer** elimina la decisión anterior de macOS solo para los permisos que figuran en el aviso y siguen pendientes. No concede acceso. Pulsa **Dar permisos** y autoriza en macOS lo que quieras usar. Si falta otro permiso, vuelve a pulsar el botón.
+4. Si macOS impide la reparación, ve a **Privacidad y seguridad**. En la lista del permiso pendiente, quita solo Lazunox con el botón menos y vuelve a añadir la copia de Aplicaciones. Si la app informa de un fallo del ayudante, revisa primero el diagnóstico del ayudante.
 
-```sh
-tccutil reset ScreenCapture cl.bentec.lazunox
-tccutil reset Accessibility cl.bentec.lazunox
-tccutil reset ScreenCapture cl.bentec.lazunox.cu-helper
-tccutil reset Accessibility cl.bentec.lazunox.cu-helper
-```
-
-En la bienvenida, el asistente y Ajustes › Control del Mac hay un enlace «Los permisos no se activan» que explica esto y **copia** los comandos al portapapeles; Lazunox nunca los ejecuta por ti.
-Si tras ~90 s siguen faltando permisos, el motivo queda en Ajustes › Diagnóstico › «Problemas de la app» (qué dice el ayudante y si la app corre fuera de Aplicaciones).
+Para el control del Mac se revisan Accesibilidad (en algunas versiones, **Control de dispositivos y acceso a los datos**) y Grabación de pantalla. El acceso completo al disco es opcional y se gestiona por separado. La reparación no lo modifica.
 
 ## Desinstalar sin perder datos
 

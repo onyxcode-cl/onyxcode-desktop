@@ -1,7 +1,7 @@
 /** Recorrido MCP real: píxeles, autoridad por carpeta sin créditos automáticos en el archivo final. Sin proveedor ni Electron reales. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdtemp, realpath, readFile, rm, writeFile, copyFile, symlink, readdir, mkdir } from 'node:fs/promises'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import { tmpdir } from 'node:os'
 import JSZip from 'jszip'
 import { DocumentsMcpServer, type DocumentsBinding } from './mcp-server'
@@ -400,7 +400,7 @@ describe('fotos libres por MCP', () => {
   })
 
   it('guarda foto sin JSON sueltos; ruta WSL y DOCX sin crédito automático', async () => {
-    binding.toAgentPath = (host) => host.replace(root, '/win/c/Mis fotos')
+    binding.toAgentPath = (host) => host.replace(root, '/win/c/Mis fotos').split(sep).join('/')
     const saved = await prepare()
     expect(saved.agentPath).toBe(`/win/c/Mis fotos/${saved.path}`)
     expect(await readFile(join(root, saved.path))).toEqual(PNG)

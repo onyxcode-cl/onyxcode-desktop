@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { mount, type Mounted } from '../../../../../test/dom-render'
 
 const mock = vi.hoisted(() => ({ cw: vi.fn<(...args: unknown[]) => Promise<unknown>>() }))
-vi.mock('./bridge', () => ({ cw: mock.cw, onTasks: () => () => undefined }))
+vi.mock('../bridge', () => ({ cw: mock.cw, onTasks: () => () => undefined }))
 vi.mock('../../../lib/useAppTheme', () => ({ useAppTheme: () => 'light' }))
 vi.mock('../../../lib/i18n', () => ({ useT: () => (key: string) => key }))
 import { DocumentViewerPanel } from './DocumentViewerPanel'

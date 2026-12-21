@@ -14,7 +14,8 @@ import {
   textOf,
   tmpWork,
   type McpProc,
-  type SideChannel
+  type SideChannel,
+  type SideChannelOptions
 } from '../../test/cu-mcp-kit'
 import { BRIDGE_ORIGIN_HEADER, BRIDGE_SERVER_HEADER } from '../../shared/unified-bridge'
 import { posixOnly } from '../../test/platform'
@@ -38,12 +39,15 @@ const A = { writeImage: true, imageB64: PNG_A.toString('base64'), out: { ok: tru
 let seq = 0
 async function boot(
   responses: Record<string, unknown>,
-  isolated = true
+  isolated = true,
+  verdict = true,
+  access: Pick<SideChannelOptions, 'stopped' | 'tier'> = {}
 ): Promise<{ mcp: McpProc; side: SideChannel; done: () => Promise<void> }> {
   const side = await startSideChannel({
     planApproved: !isolated,
     bridgeCheck: () => (isolated ? { isolated: true, ok: true } : { isolated: false, ok: false }),
-    tier: () => 'full'
+    tier: () => 'full',
+    ...access
   })
   const mcp = await startMcp({
     bundle,
@@ -64,7 +68,7 @@ async function boot(
         ...responses
       }
     },
-    env: { COMPUTER_AUTO_SCREENSHOT: '0', COMPUTER_INSTANT: '1', COMPUTER_VERDICT: '1' }
+    env: { COMPUTER_AUTO_SCREENSHOT: '0', COMPUTER_INSTANT: '1', COMPUTER_VERDICT: verdict ? '1' : '0' }
   })
   return {
     mcp,
@@ -102,7 +106,97 @@ describe.skipIf(!posixOnly)('type_text: lectura de vuelta del campo enfocado', (
       const r = await call(mcp, 'type_text', { text: 'hola mundo', input: 'unicode' })
       expect(r.isError, textOf(r)).not.toBe(true)
       expect(firstLine(r)).toMatch(/^efecto: confirmed — el campo enfocado contiene el texto escrito/)
+      expect(r).toHaveProperty('metadata', { lazunoxControl: { version: 2, campo: true, id: expect.stringMatching(/^[0-9a-f]{32}$/) } })
       expect(calls(mcp, 'type')).toEqual([['hola mundo']])
+      // Solo las sondas previas. Ni esperar a los píxeles ni recorrer los demás campos después.
+      expect(calls(mcp, 'window-shot')).toHaveLength(1)
+      expect(calls(mcp, 'find-elements')).toHaveLength(1)
+      expect(calls(mcp, 'ax-tree')).toHaveLength(2)
+    } finally {
+      await done()
+    }
+  })
+
+  it('el texto en otro campo no prueba la edición del enfocado, aunque coincida la búsqueda general', async () => {
+    const { mcp, done } = await boot({
+      'ax-tree': [field('privado'), field('hola', { ref: 'w0.3' })],
+      'find-elements': [{ out: [] }, { out: [node({ value: 'hola' })] }]
+    })
+    try {
+      const r = await call(mcp, 'type_text', { text: 'hola', input: 'unicode' })
+      expect(firstLine(r)).toMatch(/^efecto: unverifiable .*el foco pasó a otro campo/)
+      expect(r).not.toHaveProperty('metadata')
+      expect(textOf(r)).not.toContain('privado')
+      expect(calls(mcp, 'type')).toHaveLength(1)
+      expect(calls(mcp, 'find-elements')).toHaveLength(1)
+    } finally {
+      await done()
+    }
+  })
+
+  it('texto reflejado con retraso conserva la espera y el máximo de tres relecturas', async () => {
+    const { mcp, done } = await boot({ 'ax-tree': [field(''), field(''), field('ho'), field('hola')] })
+    try {
+      const r = await call(mcp, 'type_text', { text: 'hola', input: 'unicode' })
+      expect(firstLine(r)).toMatch(/^efecto: confirmed — el campo enfocado contiene/)
+      expect(calls(mcp, 'window-shot').length).toBeGreaterThan(1)
+      expect(calls(mcp, 'ax-tree')).toHaveLength(4)
+      expect(calls(mcp, 'type')).toHaveLength(1)
+    } finally {
+      await done()
+    }
+  })
+
+  it('un cambio de app al verificar invalida una coincidencia exacta', async () => {
+    const { mcp, done } = await boot({
+      'ax-tree': [field(''), field('hola')],
+      frontmost: [NOTES, NOTES, NOTES, NOTES, { name: 'Otra', bundleId: 'test.otra' }].map((out) => ({ out }))
+    })
+    try {
+      const r = await call(mcp, 'type_text', { text: 'hola', input: 'unicode' })
+      expect(firstLine(r)).toMatch(/^efecto: unverifiable .*no se pudo confirmar la app/)
+      expect(calls(mcp, 'type')).toHaveLength(1)
+    } finally {
+      await done()
+    }
+  })
+
+  it.each(['detener', 'revocar'])('%s durante la lectura inmediata evita confirmar o seguir sondeando', async (mode) => {
+    const read = () => calls(mcp, 'ax-tree').length >= 2
+    const { mcp, done } = await boot({ 'ax-tree': [field(''), field('hola')] }, true, true, {
+      stopped: () => mode === 'detener' && read(),
+      tier: () => (mode === 'revocar' && read() ? 'click' : 'full')
+    })
+    try {
+      const r = await call(mcp, 'type_text', { text: 'hola', input: 'unicode' })
+      expect(textOf(r)).not.toContain('efecto:')
+      expect(calls(mcp, 'ax-tree')).toHaveLength(2)
+      expect(calls(mcp, 'window-shot')).toHaveLength(1)
+      expect(calls(mcp, 'type')).toHaveLength(1)
+    } finally {
+      await done()
+    }
+  })
+
+  it('la confirmación rápida conserva la advertencia de escritura repetida', async () => {
+    const { mcp, done } = await boot({ 'ax-tree': [field(''), field('hola'), field('hola'), field('holahola')] })
+    try {
+      const args = { text: 'hola', input: 'unicode' }
+      expect(firstLine(await call(mcp, 'type_text', args))).toMatch(/^efecto: confirmed/)
+      expect(firstLine(await call(mcp, 'type_text', args))).toMatch(/^efecto: confirmed .*ya se confirmó una acción igual/)
+      expect(calls(mcp, 'window-shot')).toHaveLength(2)
+    } finally {
+      await done()
+    }
+  })
+
+  it('el campo contiene caracteres adicionales ⇒ no confirma, no reescribe ni revela el contenido', async () => {
+    const { mcp, done } = await boot({ 'ax-tree': [field(''), field('holaextra-privado')] })
+    try {
+      const r = await call(mcp, 'type_text', { text: 'hola', input: 'unicode' })
+      expect(firstLine(r)).toMatch(/^efecto: unverifiable — .*NO coincide.*no borres ni repitas a ciegas/)
+      expect(textOf(r)).not.toContain('extra-privado')
+      expect(calls(mcp, 'type')).toEqual([['hola']])
     } finally {
       await done()
     }
@@ -137,6 +231,7 @@ describe.skipIf(!posixOnly)('type_text: lectura de vuelta del campo enfocado', (
     try {
       const r = await call(mcp, 'type_text', { text: 'hola mundo', input: 'unicode' })
       expect(firstLine(r)).toMatch(/^efecto: unverifiable — .*el valor del campo enfocado no cambió/)
+      expect(calls(mcp, 'ax-tree')).toHaveLength(4)
     } finally {
       await done()
     }
@@ -166,12 +261,24 @@ describe.skipIf(!posixOnly)('type_text: lectura de vuelta del campo enfocado', (
     }
   })
 
-  it('fuera del origen aislado no se lee el árbol', async () => {
-    const { mcp, done } = await boot({ 'ax-tree': field('') }, false)
+  it('Control total sin veredicto conserva la opción de no leer el árbol', async () => {
+    const { mcp, done } = await boot({ 'ax-tree': field('') }, false, false)
     try {
       const r = await mcp.call('type_text', { text: 'hola', input: 'unicode', lazunox_session: SES })
       expect(textOf(r)).not.toContain('efecto:')
       expect(calls(mcp, 'ax-tree')).toEqual([])
+    } finally {
+      await done()
+    }
+  })
+
+  it('Control total comprueba el campo de un formulario sin mostrar su valor', async () => {
+    const { mcp, done } = await boot({ 'ax-tree': [field('oculto'), field('oculto'), field('ocultohola')] }, false)
+    try {
+      const r = await mcp.call('type_text', { text: 'hola', input: 'unicode', lazunox_session: SES })
+      expect(textOf(r)).toContain('efecto: confirmed')
+      expect(textOf(r)).not.toContain('oculto')
+      expect(calls(mcp, 'ax-tree')).toHaveLength(3)
     } finally {
       await done()
     }

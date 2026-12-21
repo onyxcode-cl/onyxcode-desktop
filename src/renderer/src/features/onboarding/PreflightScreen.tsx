@@ -26,14 +26,16 @@ import { AUTO_INSTALL_IDS, CLICK_IDS, PERMS_IDS } from '@shared/preflight'
 import { Button } from '../../components/Button'
 import { LogoMark } from '../../components/Logo'
 import { call } from '../../lib/api'
-import { cw } from '../tasks/impl/bridge'
+import { cw } from '../tasks/bridge'
 import { useT } from '../../lib/i18n'
 import { ComponentPick } from './ComponentPick'
 import { AppAccessGuide, AppLocationNotice, PermsHelp, ScreenRestartNotice } from './PermsNotices'
 import { LABELS, STATE_LABELS, failureKey, hintKey, sizeParts } from './preflight-view'
+import { needsWslInstall } from './wsl-auto'
 import { officeMb } from '../settings/impl/component-install'
 
 export interface PreflightScreenProps {
+  wslNotice?: boolean
   report: PreflightReport
   runtime: RuntimeMap
   /** Hay una instalación en curso. */
@@ -99,6 +101,10 @@ export function PreflightScreen(p: PreflightScreenProps): React.JSX.Element {
   const anyFailed = Object.values(runtime).some((r) => r?.state === 'failed')
   const location = report.components.find((c) => c.id === 'location' && !c.ok)?.reason
   const perms = stage === 'install' ? undefined : report.components.find((c) => c.id === 'perms')
+  const temporary = location === 'translocated' || location === 'volume'
+  const canRequest =
+    perms && !perms.ok && !temporary && perms.reason !== 'unknown' && (perms.canRequestPermission ?? !perms.reason?.endsWith('-helper'))
+  const needsScreen = canRequest && perms.reason?.startsWith('screen')
   // «Ubicación de la app» es un aviso (tiene su propia nota), no una tarea pendiente: por sí sola no quita el botón «Continuar».
   const todo = optional.filter((c) => c.id !== 'location')
   const allDone =
@@ -110,10 +116,12 @@ export function PreflightScreen(p: PreflightScreenProps): React.JSX.Element {
   const guided = stage === 'install' && p.onAcceptAll !== undefined
   const permsPending = stage === 'perms' && report.components.some((c) => c.id === 'perms' && !c.ok)
   const size = sizeParts(bytes)
+  const reboot = report.components.some((c) => c.id === 'sandbox' && c.detail === 'restart') || runtime.sandbox?.error === 'wsl-restart'
 
   const stateText = (c: PreflightComponent): string => {
     const st = rowState(c, runtime)
     const pct = runtime[c.id]?.pct
+    if (st === 'pending' && ((c.id === 'perms' && !canRequest) || (c.id === 'files' && temporary))) return t('preflight.state.pending')
     if (st === 'pending' && CLICK_IDS.includes(c.id)) return t('preflight.state.click')
     return st === 'downloading' && pct !== undefined ? t('preflight.progress', { pct }) : t(STATE_LABELS[st])
   }
@@ -122,7 +130,7 @@ export function PreflightScreen(p: PreflightScreenProps): React.JSX.Element {
     const rt = runtime[c.id]
     if (rt?.state === 'failed') return t(failureKey(c.id, rt.error), { app: DISPLAY_NAME })
     // Translocada o desde el .dmg: el aviso de abajo (el mismo del asistente) lo explica.
-    if (c.id === 'location' && (c.reason === 'translocated' || c.reason === 'volume')) return null
+    if (temporary && (c.id === 'location' || PERMS_IDS.includes(c.id))) return null
     const k = hintKey(c)
     if (!k) return c.version ? t('preflight.version', { v: c.version }) : null
     return t(k, { app: DISPLAY_NAME, mb: officeMb(c.sizeBytes ?? 0) })
@@ -163,6 +171,11 @@ export function PreflightScreen(p: PreflightScreenProps): React.JSX.Element {
                     })}
         </p>
 
+        {p.wslNotice && (
+          <p className="mt-3 text-sm text-fg" role="status" data-testid="preflight-wsl-notice">
+            {t('preflight.wsl.notice')}
+          </p>
+        )}
         <ul className="mt-6 w-full space-y-2 text-left" aria-live="polite">
           {rows.map((c) => {
             const st = rowState(c, runtime)
@@ -202,24 +215,35 @@ export function PreflightScreen(p: PreflightScreenProps): React.JSX.Element {
                       {hint && <p className="text-muted">{hint}</p>}
                     </>
                   )}
-                  {st === 'failed' && (
+                  {c.id === 'sandbox' && reboot && (
                     <div className="mt-2 flex flex-wrap gap-2">
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        onClick={() => p.onInstall([c.id])}
-                        disabled={p.installing || (AUTO_INSTALL_IDS.includes(c.id) && p.backgroundInstalling)}
-                      >
-                        <RefreshCw size={13} /> {t('preflight.retry')}
+                      <Button variant="primary" size="sm" onClick={() => void cw('preflight:wsl:restart')}>
+                        {t('preflight.wsl.restartNow')}
                       </Button>
-                      {p.details[c.id] && (
-                        <Button variant="secondary" size="sm" onClick={() => p.onCopy(c.id)}>
-                          {p.copied === c.id ? <Check size={13} /> : <Copy size={13} />}{' '}
-                          {p.copied === c.id ? t('preflight.copied') : t('preflight.copy')}
-                        </Button>
-                      )}
+                      <Button variant="secondary" size="sm" onClick={p.onContinue}>
+                        {t('preflight.wsl.later')}
+                      </Button>
                     </div>
                   )}
+                  {(st === 'failed' || (c.id === 'sandbox' && needsWslInstall(report) && !runtime.sandbox)) &&
+                    !(c.id === 'sandbox' && reboot) && (
+                      <div className="mt-2 flex flex-wrap gap-2">
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => p.onInstall([c.id])}
+                          disabled={p.installing || (AUTO_INSTALL_IDS.includes(c.id) && p.backgroundInstalling)}
+                        >
+                          <RefreshCw size={13} /> {t('preflight.retry')}
+                        </Button>
+                        {p.details[c.id] && (
+                          <Button variant="secondary" size="sm" onClick={() => p.onCopy(c.id)}>
+                            {p.copied === c.id ? <Check size={13} /> : <Copy size={13} />}{' '}
+                            {p.copied === c.id ? t('preflight.copied') : t('preflight.copy')}
+                          </Button>
+                        )}
+                      </div>
+                    )}
                   {c.id === 'engine' && st === 'missing' && (
                     <div className="mt-2">
                       <Button variant="secondary" size="sm" onClick={p.onPickEngine}>
@@ -227,7 +251,7 @@ export function PreflightScreen(p: PreflightScreenProps): React.JSX.Element {
                       </Button>
                     </div>
                   )}
-                  {c.id === 'files' && st === 'pending' && (
+                  {c.id === 'files' && st === 'pending' && !temporary && (
                     <div className="mt-2 flex flex-wrap gap-2">
                       <Button variant="secondary" size="sm" onClick={() => p.onOpenFullDisk?.()}>
                         {t('preflight.perms.showApp', { app: DISPLAY_NAME })}
@@ -237,14 +261,12 @@ export function PreflightScreen(p: PreflightScreenProps): React.JSX.Element {
                       </Button>
                     </div>
                   )}
-                  {c.id === 'perms' && st === 'pending' && (
+                  {c.id === 'perms' && st === 'pending' && canRequest && (
                     <div className="mt-2 flex flex-wrap gap-2">
-                      {c.reason !== 'restart' && (
-                        <Button variant="secondary" size="sm" onClick={p.onGrantPerms} disabled={p.permsWaiting}>
-                          {p.permsWaiting ? <Loader2 size={13} className="animate-spin" /> : null} {t('preflight.perms.grant')}
-                        </Button>
-                      )}
-                      {c.reason !== 'accessibility' && c.reason !== 'accessibility-adhoc' && (
+                      <Button variant="secondary" size="sm" onClick={p.onGrantPerms} disabled={p.permsWaiting}>
+                        {p.permsWaiting ? <Loader2 size={13} className="animate-spin" /> : null} {t('preflight.perms.grant')}
+                      </Button>
+                      {needsScreen && (
                         <Button
                           variant="secondary"
                           size="sm"
@@ -262,12 +284,17 @@ export function PreflightScreen(p: PreflightScreenProps): React.JSX.Element {
           })}
         </ul>
 
-        {(location === 'translocated' || location === 'volume') && <AppLocationNotice location={location} />}
-        {perms && !perms.ok && perms.reason !== 'accessibility' && perms.reason !== 'accessibility-adhoc' && perms.reason !== 'unknown' && (
-          <AppAccessGuide />
+        {temporary && <AppLocationNotice location={location} />}
+        {needsScreen && <AppAccessGuide />}
+        {needsScreen && <ScreenRestartNotice />}
+        {perms && !perms.ok && !temporary && perms.reason !== 'unknown' && (
+          <PermsHelp
+            key={perms.reason}
+            stalled={p.permsStalled}
+            allowRepair={!!canRequest && perms.canRepairPermission === true && !perms.reason?.endsWith('-helper')}
+            recheck={p.onRecheck}
+          />
         )}
-        {perms && !perms.ok && perms.reason === 'restart' && <ScreenRestartNotice />}
-        {perms && !perms.ok && p.permsStalled && <PermsHelp />}
 
         {(p.installing || p.backgroundInstalling) && p.progress && p.progress.total > 0 && (
           <div className="mt-4 w-full" data-testid="preflight-progress">

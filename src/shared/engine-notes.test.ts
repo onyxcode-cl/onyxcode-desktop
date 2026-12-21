@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { engineNote, isBackgroundShell, liveShellCount } from './engine-notes'
+import { degradedSummaryNote, degradedSummaryNoteOf, engineNote, isBackgroundShell, liveShellCount } from './engine-notes'
 
 const bash = (meta: Record<string, unknown>, tool = 'bash') => ({ type: 'tool', tool, state: { status: 'completed', metadata: meta } })
 
@@ -57,5 +57,29 @@ describe('avisos de reintento y cambio de modelo', () => {
     expect(engineNote({ type: 'text' })).toBeNull()
     expect(engineNote({ type: 'text', metadata: { lazunox_cambio_modelo: 'basura' } })).toBeNull()
     expect(engineNote({ type: 'tool', metadata: { lazunox_reintento: '{}' } })).toBeNull()
+  })
+})
+
+describe('resumen de emergencia del motor (lazunox_resumen)', () => {
+  it('con la marca «degradado» devuelve la nota llana y no sustituye el texto', () => {
+    const part = { type: 'text', metadata: { lazunox_resumen: 'degradado' } }
+    const note = degradedSummaryNote(part)
+    expect(note).toBe(
+      'El modelo no pudo resumir esta conversación; Lazunox guardó un resumen automático con tu objetivo y los últimos pasos.'
+    )
+    // No es una anotación que reemplace el texto: `engineNote` sigue sin devolver nada para esta parte.
+    expect(engineNote(part)).toBeNull()
+  })
+  it('sin marca, con «incompleto», con otro valor o en otra parte: ninguna nota', () => {
+    expect(degradedSummaryNote({ type: 'text' })).toBeNull()
+    expect(degradedSummaryNote({ type: 'text', metadata: { lazunox_resumen: 'incompleto' } })).toBeNull()
+    expect(degradedSummaryNote({ type: 'text', metadata: { lazunox_resumen: 1 } })).toBeNull()
+    expect(degradedSummaryNote({ type: 'reasoning', metadata: { lazunox_resumen: 'degradado' } })).toBeNull()
+    expect(degradedSummaryNote({ type: 'text', metadata: 'degradado' })).toBeNull()
+  })
+  it('degradedSummaryNoteOf busca en todas las partes de los mensajes', () => {
+    const msgs = [{ parts: [{ type: 'text' }] }, { parts: [{ type: 'text', metadata: { lazunox_resumen: 'degradado' } }] }]
+    expect(degradedSummaryNoteOf(msgs)).toContain('resumen automático')
+    expect(degradedSummaryNoteOf([{ parts: [{ type: 'text' }] }])).toBeNull()
   })
 })

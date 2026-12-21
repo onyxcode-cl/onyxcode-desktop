@@ -9,7 +9,7 @@ vi.mock('../../lib/platform', async (original) => ({
   isRemoteSurface: () => mock.remote
 }))
 vi.mock('../../lib/chatFileView', () => ({ viewChatFile: mock.view }))
-vi.mock('../../features/tasks/impl/bridge', () => ({ cw: mock.task }))
+vi.mock('../../features/tasks/bridge', () => ({ cw: mock.task }))
 import { PptxFileActions } from './PptxFileActions'
 let view: Mounted | null = null
 const flush = async (): Promise<void> => {

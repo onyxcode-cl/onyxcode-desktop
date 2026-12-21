@@ -1,3 +1,6 @@
+/** Máximo de ejecuciones perdidas contadas por intervalo de revisión. */
+export const MISSED_RUNS_COUNT_CAP = 500
+
 /**
  * Contrato IPC tipado de Tareas + Rutinas (tareas programadas).
  *
@@ -10,7 +13,7 @@ import type { DoctorReport } from './doctor'
 import type { CraftInstallResult, CraftUiSnapshot } from './craft'
 import type { RuntimesInstallResult, RuntimesSnapshot } from './runtimes'
 import type { VideoInstallResult, VideoSnapshot, VideoImageProvider, VideoImageSearchStatus } from './video'
-import type { PreflightId, PreflightReport } from './preflight'
+import type { PreflightId, PreflightReport, WslInstallResult } from './preflight'
 import type { DocKind } from './doc-kind'
 import type { IpcResult } from './ipc'
 import type { PendingLearnedState } from './learned-pending'
@@ -298,6 +301,8 @@ export interface ComputerScreen {
   scale: number
 }
 
+export type MacRepairResult = 'reset' | 'partial' | 'cancelled' | 'ready' | 'unavailable' | 'failed' | 'busy'
+
 export interface ComputerStatus {
   helperOk: boolean
   accessibility: boolean
@@ -310,7 +315,9 @@ export interface ComputerStatus {
   win?: ComputerWinStatus
   /** Solo macOS: la app corre translocada (abierta desde un .dmg o Descargas) o desde un volumen; los permisos no se guardan bien ahí. */
   location?: 'translocated' | 'volume'
-  /** Solo macOS: la app lleva firma ad-hoc (sin certificado de Apple): cada versión nueva invalida los permisos aunque el interruptor siga encendido. */
+  /** Solo macOS. Los valores efectivos los comprueba el ayudante. Solo se envía el contraste si Electron discrepa. */
+  macClient?: { accessibility: boolean; screenRecording: boolean }
+  /** Solo macOS. La firma ad hoc cambia con el contenido de la app y los permisos anteriores pueden dejar de ser válidos. */
   adhoc?: boolean
 }
 
@@ -1073,9 +1080,13 @@ export interface SkillRecording {
   transcriptError?: string
 }
 
-/** Mensajes de main a la ventana `assist` (Teach mode y píldora de grabación). */
+/** Mensajes de main a la ventana `assist` (guía, marca temporal y grabación). */
 export type AssistMessage =
-  { type: 'teach'; step: TeachStep } | { type: 'teachClear' } | { type: 'recording'; state: SkillRecordingState } | { type: 'hide' }
+  | { type: 'point'; x: number; y: number }
+  | { type: 'teach'; step: TeachStep }
+  | { type: 'teachClear' }
+  | { type: 'recording'; state: SkillRecordingState }
+  | { type: 'hide' }
 
 // ───────────────────────────── Lote C: Modo auto ─────────────────────────────
 
@@ -1288,6 +1299,8 @@ export interface TasksInvokeContract {
   'computer:status': { req: void; res: ComputerStatus }
   /** Lanza los prompts de macOS y abre Ajustes › Privacidad (Accesibilidad / Grabación de pantalla). */
   'computer:requestPermissions': { req: void; res: void }
+  /** Solo la app instalada en macOS. Main calcula el alcance y exige confirmación nativa. Nunca concede permisos. */
+  'computer:repairPermissions': { req: void; res: MacRepairResult }
   /** La interfaz esperó ~90 s y siguen faltando permisos: main lo anota en el registro de problemas (con lo que dice el helper). */
   'computer:reportPermsStall': { req: void; res: void }
   /** Guía de un clic para permisos que no se conceden solos: abre el panel, muestra Lazunox.app en Finder y copia su ruta. */
@@ -1436,6 +1449,8 @@ export interface TasksInvokeContract {
 
   /** Revisión de arranque («Preparando Lazunox»): agrega motor, ArtCraft, permisos, ayudante, entorno aislado y disco. Solo mira, sin red. */
   'preflight:run': { req: void; res: PreflightReport }
+  'preflight:wsl': { req: void; res: WslInstallResult }
+  'preflight:wsl:restart': { req: void; res: { ok: boolean } }
   /** Una instalación de la pantalla falló: se anota en el registro de problemas y vuelve el detalle redactado para «Copiar detalle». */
   'preflight:fail': { req: { id: PreflightId; code?: string; message?: string }; res: { detail: string } }
   /** «Confiar en la firma» (solo macOS): `cancelled` = la persona canceló el aviso de macOS (no es un error). */
@@ -1581,6 +1596,7 @@ export interface TasksEventContract {
   /** Lote B: instantánea de actividad (tareas activas y servidores) del monitor de main. */
   'tasks:activity': TasksActivitySnapshot
   /** Avance de la instalación del entorno aislado y su estado final. */
+  'preflight:updated': PreflightReport
   'tasks:sandbox:progress': TasksSandboxStatus
 
   // ── Lote C ──
@@ -1676,6 +1692,7 @@ export const TASKS_INVOKE_CHANNELS = [
   'routines:inbox:resolve',
   'computer:status',
   'computer:requestPermissions',
+  'computer:repairPermissions',
   'computer:reportPermsStall',
   'computer:guideAppAccess',
   'computer:winConsent',
@@ -1726,6 +1743,8 @@ export const TASKS_INVOKE_CHANNELS = [
   'video:cancel',
   'video:remove',
   'preflight:run',
+  'preflight:wsl',
+  'preflight:wsl:restart',
   'preflight:fail',
   'preflight:trust',
   'preflight:trust:remove',
@@ -1794,6 +1813,7 @@ export const TASKS_EVENT_CHANNELS = [
   'computer:blockedApps',
   'tasks:networkBlocked',
   'tasks:activity',
+  'preflight:updated',
   'tasks:sandbox:progress',
   'computer:assist',
   'computer:recordDone',

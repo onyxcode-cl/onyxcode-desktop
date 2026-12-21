@@ -59,6 +59,16 @@ beforeEach(() => {
 })
 
 describe('instrucciones por conversación en el system', () => {
+  it('activación de video en Chat añade el flujo sin reemplazar las instrucciones de la conversación', async () => {
+    const { send, promptAsync, mod } = await setup()
+    mod.setConversationInstructions('c1', 'responde en inglés')
+    await send('Hazme un video animado de un cohete')
+    expect(systemAt(promptAsync, 0)).toContain('responde en inglés')
+    expect(systemAt(promptAsync, 0)).toContain('video_cuadros')
+    expect(systemAt(promptAsync, 0)).toContain('Omite carpeta')
+    expect(systemAt(promptAsync, 0)).not.toContain('cohete')
+  })
+
   it('llegan al system de esa conversación, en el marco de datos, junto con las globales', async () => {
     const { send, promptAsync, mod } = await setup()
     mod.setConversationInstructions('c1', 'responde en inglés')

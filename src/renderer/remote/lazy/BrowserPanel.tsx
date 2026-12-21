@@ -1,5 +1,5 @@
 import { Suspense, lazy, type ComponentProps } from 'react'
-import { PanelSkeleton } from './PanelSkeleton'
+import { PanelSkeleton } from '@renderer/components/PanelSkeleton'
 
 // PWA del celular: el navegador integrado casi nunca se muestra; su panel se baja al usarlo.
 const Real = lazy(() => import('@renderer/features/browser/BrowserPanel').then((m) => ({ default: m.BrowserPanel })))

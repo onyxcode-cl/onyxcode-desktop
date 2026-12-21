@@ -28,7 +28,7 @@ import {
 } from './usage-aggregate'
 import { USAGE_LIMIT, isFreeModel, readUsage, type UsageRead } from './usage-source'
 import type { TasksUsageSummary } from '@shared/ipc-tasks'
-import { cw, hasTasksBridge } from '../../tasks/impl/bridge'
+import { cw, hasTasksBridge } from '../../tasks/bridge'
 
 /** Resumen de Overdrive que calcula `main` (solo cifras de cada carpeta aprobada), o `null` si no se pudo pedir. */
 async function fetchTasksUsage(): Promise<TasksUsageSummary | null> {

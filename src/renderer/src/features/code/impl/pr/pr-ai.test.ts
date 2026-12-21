@@ -13,12 +13,16 @@ vi.mock('../client', () => ({
   requireClient: () => client,
   errorMessage: (e: unknown) => (e instanceof Error ? e.message : typeof e === 'string' ? e : JSON.stringify(e))
 }))
-let gate: { effective: { providerID: string; modelID: string } | null; gate: { blocked: boolean } } = {
+let gate: { effective: { providerID: string; modelID: string } | null; gate: { blocked: boolean; reason?: string } } = {
   effective: { providerID: 'opencode', modelID: 'deepseek-v4.1-flash-free' },
   gate: { blocked: false }
 }
 vi.mock('../../../../lib/ai-gate', () => ({ currentAiGate: () => gate }))
-vi.mock('../../../settings/impl/extras', () => ({ resolveModelForMode: () => ({ providerID: 'x', modelID: 'y' }) }))
+vi.mock('../store', () => ({
+  useCode: { getState: () => ({}) },
+  codeSendModel: () => ({ effective: gate.effective, error: gate.gate.reason === 'model-unavailable' ? 'Revisa el selector' : 'Sin IA' })
+}))
+vi.mock('../../../settings/preferences', () => ({ resolveModelForMode: () => ({ providerID: 'x', modelID: 'y' }) }))
 
 import { askModel, finishedAnswer } from './pr-ai'
 
@@ -95,6 +99,11 @@ describe('askModel', () => {
     await expect(askModel('/p', 'x', noWait)).rejects.toBeTruthy()
     expect(client.session.create).not.toHaveBeenCalled()
   })
+  it.each(['code', 'chat'] as const)('si falta la elección de %s pide elegir otro modelo antes de crear la sesión', async (mode) => {
+    gate = { effective: null, gate: { blocked: true, reason: 'model-unavailable' } }
+    await expect(askModel('/p', 'x', { ...noWait, mode })).rejects.toThrow('selector')
+    expect(client.session.create).not.toHaveBeenCalled()
+  })
 
   it('si el motor rechaza el mensaje, aborta y borra la sesión', async () => {
     client.session.promptAsync.mockResolvedValue({ error: { message: 'modelo no disponible' } })
@@ -116,10 +125,33 @@ describe('askModel', () => {
     expect(client.session.delete).toHaveBeenCalled()
   })
 
-  it('cancelación', async () => {
+  it('si ya se canceló, no crea ni envía una sesión', async () => {
     const ctl = new AbortController()
     ctl.abort()
     await expect(askModel('/p', 'x', { ...noWait, signal: ctl.signal })).rejects.toThrow('aborted')
+    expect(client.session.create).not.toHaveBeenCalled()
+    expect(client.session.promptAsync).not.toHaveBeenCalled()
+  })
+
+  it('cancelar durante la creación limpia la sesión sin enviar el mensaje', async () => {
+    const ctl = new AbortController()
+    client.session.create.mockImplementationOnce(async () => {
+      ctl.abort()
+      return { data: { id: 'ses_tarde' } }
+    })
+    await expect(askModel('/p', 'x', { ...noWait, signal: ctl.signal })).rejects.toThrow('aborted')
+    expect(client.session.promptAsync).not.toHaveBeenCalled()
+    expect(client.session.delete).toHaveBeenCalledWith({ sessionID: 'ses_tarde', directory: '/p' })
+  })
+
+  it('descarta la respuesta recibida tras cancelar una consulta en curso', async () => {
+    const ctl = new AbortController()
+    client.session.messages.mockImplementationOnce(async () => {
+      ctl.abort()
+      return { data: [assistant('no mostrar')] }
+    })
+    await expect(askModel('/p', 'x', { ...noWait, signal: ctl.signal })).rejects.toThrow('aborted')
+    expect(client.session.abort).toHaveBeenCalled()
     expect(client.session.delete).toHaveBeenCalled()
   })
 

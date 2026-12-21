@@ -1,4 +1,4 @@
-# Diseño: «Lazunox Motor.app» (motor OpenCode con identidad TCC propia, macOS)
+# Diseño: «Lazunox Motor.app» (Lazunox Motor con identidad TCC propia, macOS)
 
 Estado: **implementado y publicado en la 1.5.1** (2026-10-22), con UNA corrección importante al diseño original que se mide más abajo
 (§1 y §2 describen el diseño inicial; léase primero esta nota).

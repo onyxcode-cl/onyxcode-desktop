@@ -6,6 +6,7 @@
  * contenido concreto. Si el archivo cambia después (el agente lo vuelve a editar), la huella ya no coincide y vuelve a
  * aparecer como pendiente.
  */
+import type { Session } from '@opencode-ai/sdk/v2/client'
 import { diffStats } from '../../../components/DiffView'
 import type { SessionState } from '../../../components/SidebarTree'
 
@@ -50,16 +51,39 @@ export function matchesSessionFilter(filter: SessionFilter, i: Pick<SessionState
   return true
 }
 
-export interface SessionSummaryLike {
-  additions: number
-  deletions: number
-  files: number
+export type SessionSummaryLike = NonNullable<Session['summary']>
+
+// El store reemplaza los resúmenes al recibirlos. La lista, el inicio y el panel comparten la huella sin volver
+// a recorrer los parches en cada render ni retenerlos cuando se cierra el proyecto.
+const diffSignatures = new WeakMap<SessionSummaryLike, { hash: string; complete: boolean }>()
+
+function diffSignature(summary: SessionSummaryLike): { hash: string; complete: boolean } {
+  const cached = diffSignatures.get(summary)
+  if (cached) return cached
+  const diffs = Array.isArray(summary.diffs) ? summary.diffs : []
+  const paths = new Set<string>()
+  const parts = diffs.map((d) => {
+    const file = typeof d?.file === 'string' ? d.file : ''
+    const patch = typeof d?.patch === 'string' && d.patch ? fingerprint(d.patch) : null
+    if (file && patch) paths.add(file)
+    return JSON.stringify([file, d?.status, d?.additions, d?.deletions, patch])
+  })
+  const result = { hash: fingerprint(parts.sort().join('\n')), complete: paths.size === summary.files && diffs.length === summary.files }
+  diffSignatures.set(summary, result)
+  return result
 }
 
-/** Huella del resumen de cambios de la sesión (cambia cuando el agente edita más). `null` si no hay cambios. */
-export function summarySignature(summary: SessionSummaryLike | undefined): string | null {
+function validUpdate(updated?: number): updated is number {
+  return updated !== undefined && Number.isFinite(updated) && updated > 0
+}
+
+/** Sin todos los parches, la marca vale solo para esa actualización. Los contadores solos no identifican una revisión. */
+export function summarySignature(summary: SessionSummaryLike | undefined, updated?: number): string | null {
   if (!summary || summary.files <= 0) return null
-  return `${summary.files}:${summary.additions}:${summary.deletions}`
+  const { hash, complete } = diffSignature(summary)
+  const sig = `v2:${summary.files}:${summary.additions}:${summary.deletions}:${hash}`
+  if (complete) return sig
+  return validUpdate(updated) ? `${sig}:${updated}` : null
 }
 
 /**
@@ -71,12 +95,11 @@ export function summarySignature(summary: SessionSummaryLike | undefined): strin
 export function sessionNeedsReview(
   summary: SessionSummaryLike | undefined,
   record: ReviewRecord | undefined,
-  legacy?: { updated?: number; since?: number | null }
+  time?: { updated?: number; since?: number | null }
 ): boolean {
-  const sig = summarySignature(summary)
-  if (sig === null || record?.sig === sig) return false
-  if (!record && legacy?.since != null && legacy.updated !== undefined && legacy.updated <= legacy.since) return false
-  return true
+  if (!summary || summary.files <= 0) return false
+  if (!record) return !(time?.since != null && validUpdate(time.updated) && time.updated <= time.since)
+  return !record.sig || record.sig !== summarySignature(summary, time?.updated)
 }
 
 export interface SessionLike {
@@ -87,7 +110,7 @@ export interface SessionLike {
 
 /**
  * Migración: huellas a fijar como «ya revisado» para las sesiones anteriores al registro (sin registro propio, con cambios y
- * sin tocar desde `since`). Así una sesión antigua que luego solo recibe un mensaje sin cambios no pasa a «por revisar».
+ * sin tocar desde `since`). Si hay parches completos, un mensaje sin cambios conserva la marca.
  */
 export function legacyBaseline(
   sessions: SessionLike[],
@@ -97,8 +120,9 @@ export function legacyBaseline(
   const out: Record<string, string> = {}
   if (since == null) return out
   for (const s of sessions) {
-    const sig = summarySignature(s.summary)
-    if (sig !== null && !reviewed[s.id] && s.time.updated <= since) out[s.id] = sig
+    if (reviewed[s.id] || !validUpdate(s.time.updated) || s.time.updated > since) continue
+    const sig = summarySignature(s.summary, s.time.updated)
+    if (sig !== null) out[s.id] = sig
   }
   return out
 }

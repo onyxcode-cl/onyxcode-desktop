@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { makeSession } from '../../../../../test/fixtures/events'
 
 vi.mock('../../../lib/notify', () => ({ sendNotification: vi.fn(), setAttentionCount: vi.fn() }))
-vi.mock('./bridge', () => ({ cw: vi.fn(async () => undefined) }))
+vi.mock('../bridge', () => ({ cw: vi.fn(async () => undefined) }))
 
 const D = '/proj'
 const SRC = 'http://cw'

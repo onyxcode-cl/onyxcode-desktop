@@ -3,6 +3,7 @@ import type { gallery as es } from '../es/gallery'
 
 export const gallery = {
   'labels.mode.gallery': 'What you have created',
+  'gallery.short': 'Gallery',
   'gallery.title': 'What you have created',
   'gallery.subtitle': 'Documents, spreadsheets, presentations and pages made with Lazunox',
   'gallery.search.placeholder': 'Search by name',

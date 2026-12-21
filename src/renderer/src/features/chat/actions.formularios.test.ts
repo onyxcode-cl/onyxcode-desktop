@@ -123,7 +123,9 @@ describe('acciones del Chat', () => {
 
   it('Detener (abortChat) cancela los formularios de la conversación y de su ayudante, no los de otra', async () => {
     const { useChat, actions, session } = await setup()
-    fetchMock.mockImplementation(async () => json())
+    fetchMock.mockImplementation(async (_u: string, init?: RequestInit) =>
+      init?.method === 'POST' ? json() : json([asked('eli_root', 's1'), asked('eli_kid', 'kid'), asked('eli_otra', 's2')])
+    )
     for (const [id, sid] of [
       ['eli_root', 's1'],
       ['eli_kid', 'kid'],
@@ -132,9 +134,20 @@ describe('acciones del Chat', () => {
       useChat.getState().addElicitation(req(id, sid))
     await actions.abortChat('s1')
     expect(session.abort).toHaveBeenCalledTimes(1)
-    const sent = fetchMock.mock.calls.map((c) => ({ url: c[0] as string, body: JSON.parse((c[1] as RequestInit).body as string) }))
+    const sent = fetchMock.mock.calls
+      .filter((c) => (c[1] as RequestInit | undefined)?.method === 'POST')
+      .map((c) => ({ url: c[0] as string, body: JSON.parse((c[1] as RequestInit).body as string) }))
     expect(sent.map((p) => p.url.split('/mcp/elicitation/')[1]!.split('/reply')[0]).sort()).toEqual(['eli_kid', 'eli_root'])
     for (const p of sent) expect(p.body).toEqual({ action: 'cancel' })
     expect(Object.keys(useChat.getState().elicitations)).toEqual(['eli_otra'])
+  })
+
+  it('carrera Detener/rechazo: si el motor ya cerró el formulario, no se le contesta (sin 404) y la tarjeta se va', async () => {
+    const { useChat, actions } = await setup()
+    fetchMock.mockImplementation(async (_u: string, init?: RequestInit) => (init?.method === 'POST' ? json({}, 404) : json([])))
+    useChat.getState().addElicitation(req('eli_cerrado', 's1'))
+    await actions.abortChat('s1')
+    expect(fetchMock.mock.calls.filter((c) => (c[1] as RequestInit | undefined)?.method === 'POST')).toEqual([])
+    expect(useChat.getState().elicitations).toEqual({})
   })
 })

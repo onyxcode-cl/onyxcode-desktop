@@ -5,7 +5,7 @@ import { getExtras } from '../../lib/extrasApi'
 import { useT } from '../../lib/i18n'
 import { isRemoteSurface } from '../../lib/platform'
 import { viewChatFile } from '../../lib/chatFileView'
-import { cw } from '../../features/tasks/impl/bridge'
+import { cw } from '../../features/tasks/bridge'
 
 export type PptxSource = { kind: 'chat' | 'tasks'; path: string } | { kind: 'attachment'; name: string; base64: string }
 

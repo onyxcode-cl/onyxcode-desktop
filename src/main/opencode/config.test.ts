@@ -1,6 +1,7 @@
 import { posix, win32 } from 'node:path'
 import { readFileSync } from 'node:fs'
-import { modelFallbackInline } from '@shared/model-fallback'
+import { FREE_MODEL_PREFERENCE, modelFallbackInline } from '@shared/model-fallback'
+import { DEFAULT_SETTINGS } from '@shared/types'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { buildInlineConfig, CHAT_HELPER_AGENT, CHAT_READ_SENTINEL } from './config'
@@ -249,10 +250,16 @@ describe('ayudante general en Code (W-A3, D5=A)', () => {
 })
 
 describe('modelo de respaldo (B6): config del motor', () => {
-  it('sin modelos no se escribe `respaldo`', () => {
-    expect(buildInlineConfig()).not.toHaveProperty('respaldo')
-    expect(buildInlineConfig({ modelFallback: { models: [], otherProvider: true } })).not.toHaveProperty('respaldo')
-    expect(modelFallbackInline(undefined)).toBeNull()
+  it('por defecto (sin lista propia) escribe el modo automático con la preferencia de la app; apagado no escribe nada', () => {
+    const auto = { automatico: true, preferencia: [...FREE_MODEL_PREFERENCE] }
+    expect(buildInlineConfig({ modelFallback: DEFAULT_SETTINGS.modelFallback })).toMatchObject({ respaldo: auto })
+    // valor guardado antes de existir el interruptor (sin `enabled`): encendido
+    expect(buildInlineConfig({ modelFallback: { models: [], otherProvider: true } })).toMatchObject({ respaldo: auto })
+    expect(modelFallbackInline(undefined)).toEqual(auto)
+    expect(buildInlineConfig({ modelFallback: { enabled: false, models: ['a/b'], otherProvider: true } })).not.toHaveProperty('respaldo')
+    expect(modelFallbackInline({ enabled: false })).toBeNull()
+    // sin ajuste: el valor por defecto (encendido, automático)
+    expect(buildInlineConfig()).toMatchObject({ respaldo: auto })
   })
   it('con modelos escribe { modelos, otro_proveedor }', () => {
     expect(buildInlineConfig({ modelFallback: { models: ['opencode/big-free', 'opencode/x-free'], otherProvider: false } })).toMatchObject({
@@ -295,6 +302,19 @@ it('video en Chat se abre solo con su servidor; el resto de herramientas de arch
     video_musica_buscar: 'allow'
   })
   expect(cfg.agent.chat.prompt).toContain('video_cuadros')
+  const [base, manual, media] = cfg.agent.chat.prompt.split(/<\/?manual-documentos>/)
+  expect(base).toContain('No tienes acceso')
+  expect(manual).toContain('PLANILLA DE EXCEL')
+  expect(media).toContain('video_render')
+  expect(media).toContain('editar un Word')
+  expect(cfg.agent.chat.prompt).toContain('Diseña por defecto con html o archivos')
+  expect(cfg.agent.chat.prompt).toContain('grafica solo para una plantilla')
+  expect(cfg.agent.chat.prompt).toContain('montaje con fotos')
+  expect(cfg.agent.chat.prompt).toContain('narracion solo en video_render')
+  expect(cfg.agent.chat.prompt).toContain('html o archivos')
+  expect(cfg.agent.chat.prompt).toContain('references/animacion.md')
+  expect(cfg.agent.chat.prompt).toContain('composicion devuelta a video_render')
+  expect((buildInlineConfig() as typeof cfg).agent.chat.prompt).not.toContain('video_cuadros')
   expect((buildInlineConfig() as typeof cfg).agent.chat.permission).toMatchObject({
     video_cuadros: 'deny',
     video_render: 'deny',

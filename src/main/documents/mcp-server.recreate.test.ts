@@ -12,10 +12,11 @@ import {
   symlinkSync,
   writeFileSync
 } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import JSZip from 'jszip'
-import { activeDocumentSession, DocumentsMcpServer, type DocumentsBinding, type DocumentsDeps } from './mcp-server'
+import { activeDocumentSession, DocumentsMcpServer, rewriteCreated, type DocumentsBinding, type DocumentsDeps } from './mcp-server'
 import type { McpToolResult } from '../util/loopback-mcp'
 import { safeWriteOps } from '../tasks/safe-write'
 import { renderPreview } from './preview'
@@ -65,6 +66,22 @@ async function corrected(): Promise<Buffer> {
 }
 
 describe('documentos: correcciones sobre archivos reales', () => {
+  it('verifica también el último bloque parcial de un video antes de reemplazarlo', () => {
+    const rel = 'video.mp4'
+    const abs = join(folder, rel)
+    const previous = Buffer.alloc(2 * 64 * 1024 + 7, 1)
+    const entry = { rel, abs, sha: createHash('sha256').update(previous).digest('hex') }
+    const bytes = Buffer.from('nuevo')
+    previous[previous.length - 1] = 2
+    writeFileSync(abs, previous)
+    expect(rewriteCreated(folder, entry, bytes)).toBeNull()
+    expect(readFileSync(abs).equals(previous)).toBe(true)
+    previous[previous.length - 1] = 1
+    writeFileSync(abs, previous)
+    expect(rewriteCreated(folder, entry, bytes)?.abs).toBe(abs)
+    expect(readFileSync(abs)).toEqual(bytes)
+  })
+
   it('crea y corrige un Word válido con la misma ruta, bytes nuevos y huella de vista previa actualizada', async () => {
     deps.preview = vi.fn(async () => ({ images: [Buffer.from('PNG')], pages: 1, truncated: false }))
     const first = await server.invoke(binding, args)

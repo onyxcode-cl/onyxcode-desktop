@@ -75,6 +75,8 @@ describe('conexión propia de la app', () => {
     noDefaultProviders(userData)
     const app = await startApp({ userData, keepUserData: true, settings: { onboarded: false } })
     apps.push(app)
+    // La bienvenida del primer uso va antes del asistente aunque la IA ya esté conectada; tras «Empezar» el asistente se completa solo.
+    await passWelcome(app.page)
     await expect.poll(() => settingsOf(userData).onboarded, { timeout: 20_000 }).toBe(true)
     expect(((await app.fake.status()).authProviders as string[]).sort()).toEqual(['opencode-go'])
     await expectCount(app.page.getByRole('dialog'), 0)

@@ -197,7 +197,7 @@
       "funcion": "El agente de Control del PC en Windows sabe usar las skills de oficina",
       "estado": "IGUAL",
       "evidencia": [
-        "resources/opencode/agents-win/computer.win.md:407"
+        "resources/opencode/agents-win/computer.win.md:306"
       ],
       "nota": "W12.",
       "comprobacion": null
@@ -372,9 +372,11 @@
       "funcion": "Control del PC: buscar elementos y marcos de ventana propios",
       "estado": "FALTA TRABAJO",
       "evidencia": [
-        "src/main/computer/mcp-server.ts:2016"
+        "src/main/computer/mcp-server.ts:2088",
+        "src/main/computer/mcp-platform-win32.ts:912",
+        "src/main/computer/mcp-screen-elements.test.ts:161"
       ],
-      "nota": "Solo está hecho para macOS.",
+      "nota": "Hay búsqueda por accesibilidad y consulta de marcos también en Windows. Falta validar la revisión con ventanas reales superpuestas y varias escalas.",
       "comprobacion": null
     },
     {
@@ -382,7 +384,7 @@
       "funcion": "Control del PC: grabar skills y usar la voz",
       "estado": "FALTA TRABAJO",
       "evidencia": [
-        "resources/opencode/agents-win/computer.win.md:62"
+        "resources/opencode/agents-win/computer.win.md:126"
       ],
       "nota": "No se portó.",
       "comprobacion": null
@@ -1239,6 +1241,79 @@
         "src/renderer/src/features/chat/ChatFiles.test.tsx:1"
       ],
       "nota": "Descargas desde main también en Windows, sin WSL. Dobles de Chat, Code y Overdrive comprueban fotos/audio, assets, procedencia y AAC. Búsqueda y MP4 de 15 s reales en Mac como diagnóstico Node sin Seatbelt; sandbox-exec bloqueado por el entorno. Serper/Brave requieren clave y no se probaron con una real; Windows nativo e interacción en Electron pendientes. Paso 9: reemplazo por composición con versión aparte explícita, licencia musical exacta sin filtro, lectura acotada de skill/PNG en Chat, medición sin caché con umbral de tramo de 2 s y muestras densas en cortes, descargas verificadas reutilizadas y audio con 90 s. Separadores Windows cubiertos por unitarias; cambio del consentimiento Windows a hoja Electron con padre. Windows real posterior al arreglo sigue pendiente; no se tocó WSL. Paso 10: lecturas en rutas relativas al worktree (causa real del rechazo), references/**, adjuntos PNG individuales de hasta 256 KiB, avisos graves primero, revisión visual independiente de texto DOM, transiciones cuadro a cuadro y vacíos en MP4 final. Consentimiento de Mac/Windows limitado a ventanas principales registradas y tarjetas de Chat sincronizadas por ruta; pruebas con Windows inyectado. Windows real posterior al arreglo y hoja nativa siguen pendientes.",
+      "comprobacion": null
+    },
+    {
+      "id": "N22",
+      "funcion": "Preparación inicial y actualización: instala o actualiza WSL mediante UAC y continúa tras reiniciar (V32/V36)",
+      "estado": "NO VERIFICADO",
+      "evidencia": [
+        "src/main/preflight/wsl-install.ts:1",
+        "src/main/preflight/wsl-install.test.ts:1",
+        "src/main/preflight/v32-timing.test.ts:1",
+        "src/renderer/src/features/onboarding/FirstRunGate.test.tsx:1"
+      ],
+      "nota": "Solo Windows: instalador hijo elevado, app sin elevar, respaldo MSI oficial x64/arm64 con SHA fijado, VMP sin reinicio automático, reanudación por identidad del arranque. WSL no bloquea el inventario de entrada. macOS: N/A para WSL, conserva su preparación. V36 recuerda el intento por versión antes del IPC, avisa antes del UAC y permite reintento manual; rechazo/fallo no repiten UAC en la misma versión. Pruebas con dobles y reloj simulado; UAC, MSI y reinicio reales pendientes.",
+      "comprobacion": null
+    },
+    {
+      "id": "N30",
+      "funcion": "Sondeo local temprano y captura de una aplicación autorizada",
+      "estado": "NO VERIFICADO",
+      "evidencia": [
+        "src/main/computer/mcp-server.ts:2365",
+        "src/main/computer/mcp-server.ts:2401",
+        "src/main/computer/window-probe.ts:302",
+        "src/main/computer/mcp-bridge-effect.test.ts:1",
+        "src/main/computer/mcp-platform-darwin.test.ts:1"
+      ],
+      "nota": "Mac adelanta consultas independientes de la captura local. Windows conserva el orden de validación de la ventana. Las dos rutas comprueban pronto la respuesta al clic cuando el criterio lo permite. Se probaron ambas con ayudantes simulados en Mac. Falta medir con el ayudante nativo de Windows.",
+      "comprobacion": null
+    },
+    {
+      "id": "N32",
+      "funcion": "Locución sincronizada en el exportador de video (F8-B367)",
+      "estado": "NO VERIFICADO",
+      "evidencia": [
+        "src/main/video/narration.ts:1",
+        "src/main/video/narration.test.ts:1",
+        "src/main/video/mcp-server.test.ts:1",
+        "resources/video/render-worker.mjs:1"
+      ],
+      "nota": "En macOS se comprobó la voz de say en un MP4 con audio AAC. Windows usa System.Speech con una voz local del idioma pedido. Los argumentos y el procesamiento de audio tienen pruebas automatizadas. Falta exportar con una voz instalada en un equipo Windows.",
+      "comprobacion": null
+    },
+    {
+      "id": "N33",
+      "funcion": "Reparación de permisos pendientes de macOS vinculados a la firma anterior",
+      "estado": "DIFERENTE A PROPÓSITO",
+      "evidencia": [
+        "src/main/computer/repair-perms.ts:1",
+        "src/main/computer/repair-perms.test.ts:1",
+        "src/main/computer/service.ts:1",
+        "src/main/ipc/tasks-computer-wiring.ts:1",
+        "src/main/computer/service-win.test.ts:1"
+      ],
+      "nota": "macOS registra la firma al autorizar Accesibilidad y Grabación de pantalla. La reparación exige confirmación local y se limita a esos permisos pendientes. Windows mantiene su consentimiento propio y no ejecuta la herramienta de macOS.",
+      "comprobacion": null
+    },
+    {
+      "id": "N34",
+      "funcion": "Lectura de texto en pantalla y continuidad de acciones en la aplicación autorizada",
+      "estado": "NO VERIFICADO",
+      "evidencia": [
+        "src/main/computer/screen-text.ts:38",
+        "src/main/computer/screen-text-win.ts:1",
+        "src/main/computer/mcp-platform-darwin.ts:88",
+        "src/main/computer/mcp-server.ts:3659",
+        "src/main/computer/mcp-screen-elements.test.ts:1",
+        "src/main/computer/field-proof.ts:1",
+        "src/main/computer/field-proof.test.ts:1",
+        "src/main/computer/batch-progress.ts:1",
+        "src/main/computer/screen-text.test.ts:1",
+        "src/main/computer/batch-progress.test.ts:1"
+      ],
+      "nota": "Mac usa Vision y Windows usa el OCR de Windows para leer una imagen local. Se rechazan las coincidencias ambiguas y las ventanas que no se pueden validar. Las simulaciones de ambos sistemas cubren esperas en dos ventanas, identificación de campos y recuperación de cursor. Las pruebas nativas no cubren todas las configuraciones de escala y monitores.",
       "comprobacion": null
     }
   ]

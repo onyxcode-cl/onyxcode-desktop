@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   textFiles,
+  projectPath,
   photoInputs,
   audioInputs,
   readMedia,
@@ -24,6 +25,10 @@ it.each(['../a.html', '/a.html', 'C:/a.html', '~/.x.html', 'a/../b.html', 'a\\b.
     expect(() => textFiles({ [path]: 'texto' })).toThrow()
   }
 )
+it('una ruta con \\ (Windows) se rechaza diciendo qué separador usar', () => {
+  expect(() => projectPath('.lazunox\\trabajo\\promo\\index.html')).toThrow('Separa las carpetas con / (no con \\)')
+  expect(projectPath('trabajo/promo/index.html')).toBe('trabajo/promo/index.html')
+})
 it('archivos conserva HTML y escenas; solo extensiones de texto y topes contados en bytes', () => {
   expect(
     textFiles({ 'index.html': '<div>ñ</div>', 'compositions/uno.html': '<template></template>', 'assets/a.svg': '<svg/>' })

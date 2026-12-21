@@ -97,6 +97,8 @@ jsonver() { node -e "const j=require('./$1');process.stdout.write(String($2))"; 
 # ---------------------------------------------------------------- prepare
 phase_prepare() {
   say "Comprobaciones previas de $TAG (solo lectura)"
+  need_cmd node
+  node scripts/verify-release.mjs || die "falló verify:release."
   local fails=0
   bad() { printf '   FALLA: %s\n' "$*"; fails=$((fails + 1)); }
   ok()  { printf '   ok: %s\n' "$*"; }
@@ -117,7 +119,6 @@ phase_prepare() {
     bad "no pude hacer git fetch origin main (¿sin red?): no puedo asegurar que main esté al día."
   fi
 
-  need_cmd node
   local pv lv lv2
   pv="$(jsonver package.json 'j.version')" || pv=""
   lv="$(jsonver package-lock.json 'j.version')" || lv=""
@@ -278,12 +279,11 @@ draft_notes() {
   sed -i '' "s/X\.Y\.Z/$VERSION/g" "dist/notas-$VERSION.md"
 }
 draft_create() {
-  local state
-  state="$(gh release view "$TAG" --repo "$REPO" --json isDraft -q '.isDraft' 2>/dev/null || echo none)"
-  if [ "$state" = "false" ]; then die "$TAG ya está PUBLICADA: draft no la toca."; fi
-  if [ "$state" = "true" ]; then info "el borrador $TAG ya existe: no se vuelve a crear (se comparan sus assets abajo)."; return 0; fi
-  local assets=() n
+  local assets=() n state
   if [ "$DRY" -eq 0 ]; then
+    state="$(gh release view "$TAG" --repo "$REPO" --json isDraft -q '.isDraft' 2>/dev/null || echo none)"
+    if [ "$state" = "false" ]; then die "$TAG ya está PUBLICADA: draft no la toca."; fi
+    if [ "$state" = "true" ]; then info "el borrador $TAG ya existe: no se vuelve a crear (se comparan sus assets abajo)."; return 0; fi
     for n in dist/github/*; do assets+=("$n"); done
   else
     assets=("dist/github/*")
@@ -311,8 +311,15 @@ compare_digests() {
   info "los $seen assets coinciden."
 }
 
-phase_draft() {
+# draft y publish se pueden invocar por separado, incluso con pasos ya marcados.
+# Vuelve a verificar la identidad y el motor antes de contactar con GitHub.
+verify_before_upload() {
   need_cmd gh; need_cmd node; need_cmd shasum
+  run node scripts/verify-release.mjs
+}
+
+phase_draft() {
+  verify_before_upload
   draft_files
   step draft-stage "Borrador 1/3: carpeta dist/github con SHA256SUMS" draft_stage
   step draft-notes "Borrador 2/3: notas de release (release-notes.mjs)" draft_notes
@@ -324,7 +331,7 @@ phase_draft() {
 
 # ---------------------------------------------------------------- publish
 phase_publish() {
-  need_cmd gh; need_cmd shasum
+  verify_before_upload
   draft_files
   say "Publicar $TAG (IRREVERSIBLE para quien actualice: las apps empiezan a ofrecer la versión)"
   local state

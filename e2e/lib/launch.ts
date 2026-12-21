@@ -173,6 +173,8 @@ export async function startApp(opts: LaunchOptions = {}): Promise<E2EApp> {
     XDG_CACHE_HOME: xdg('cache'),
     XDG_STATE_HOME: xdg('state'),
     OPENCODE_SIDECAR_LOG: '1',
+    // Los E2E no dependen de la red: sin auto-instalación de DeckCraft/GridCraft (documents/engine.ts, ensureCraft).
+    LAZUNOX_CRAFT_AUTOINSTALL: '0',
     FAKE_OPENCODE_HEARTBEAT_MS: '0',
     // Sin ventanas visibles ni icono extra en el Dock (main/e2e-headless.ts). E2E_VISIBLE=1 lo desactiva.
     ...(process.env.E2E_VISIBLE === '1' ? {} : { LAZUNOX_E2E_HEADLESS: '1' }),

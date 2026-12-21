@@ -39,7 +39,7 @@
       "win32": 6
     },
     "src/main/computer/mcp-platform-darwin.ts": {
-      "darwin": 2,
+      "darwin": 3,
       "usrBin": 9
     },
     "src/main/computer/mcp-platform-win32.ts": {
@@ -50,12 +50,20 @@
       "win32": 3
     },
     "src/main/computer/mcp-server.ts": {
-      "darwin": 7,
-      "win32": 6
+      "darwin": 11,
+      "win32": 9
     },
     "src/main/computer/overlay.ts": {
       "darwin": 2,
       "isMac": 4
+    },
+    "src/main/computer/repair-perms.ts": {
+      "usrBin": 1
+    },
+    "src/main/computer/screen-text.ts": {
+      "darwin": 1,
+      "win32": 1,
+      "usrBin": 1
     },
     "src/main/computer/service-platform.ts": {
       "darwin": 3,
@@ -63,7 +71,7 @@
       "usrBin": 2
     },
     "src/main/computer/service.ts": {
-      "darwin": 7,
+      "darwin": 8,
       "win32": 3
     },
     "src/main/computer/stop-shortcut.ts": {
@@ -147,7 +155,7 @@
       "usrBin": 1
     },
     "src/main/ipc/tasks-computer-wiring.ts": {
-      "darwin": 2
+      "darwin": 3
     },
     "src/main/ipc/tasks-files-handlers.ts": {
       "darwin": 1,
@@ -207,6 +215,12 @@
     "src/main/preflight/trust.ts": {
       "darwin": 1,
       "usrBin": 3
+    },
+    "src/main/preflight/wsl-install.ts": {
+      "win32": 1
+    },
+    "src/main/preflight/wsl-real.ts": {
+      "win32": 2
     },
     "src/main/process/child-env.ts": {
       "win32": 3
@@ -439,6 +453,11 @@
     "src/main/video/install.ts": {
       "win32": 2
     },
+    "src/main/video/narration.ts": {
+      "darwin": 1,
+      "win32": 1,
+      "usrBin": 1
+    },
     "src/main/video/project-input.ts": {
       "darwin": 1
     },
@@ -458,17 +477,17 @@
     "src/renderer/src/features/compare/testkit.ts": {
       "darwin": 1
     },
-    "src/renderer/src/features/settings/impl/ShortcutsSection.tsx": {
-      "isMac": 3
+    "src/renderer/src/features/onboarding/PreflightGate.tsx": {
+      "win32": 2
+    },
+    "src/renderer/src/features/onboarding/wsl-auto.ts": {
+      "win32": 1
     },
     "src/renderer/src/lib/page-lang.ts": {
       "win32": 1
     },
     "src/renderer/src/lib/platform.ts": {
       "darwin": 3,
-      "win32": 1
-    },
-    "src/renderer/src/lib/window-controls.ts": {
       "win32": 1
     },
     "src/shared/catalogo.ts": {

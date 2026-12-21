@@ -23,7 +23,7 @@ entorno protegido `release`), con la mitigación de la sección 9.
 ## 1. Una sola vez (lo hace el dueño; no lo automatiza ningún agente)
 
 - [ ] Repositorio público de releases, entorno `release` con **Required reviewers** = tú, tags `v*` protegidos, verificación en dos pasos en la cuenta.
-- [ ] `RELEASES_REPO`, `AUTHOR_ALIAS` y `UPDATE_PUBLIC_KEY` definidos en `src/shared/brand.ts` (`npm run verify:release` los exige).
+- [ ] `RELEASES_REPO` y `UPDATE_PUBLIC_KEY` definidos en `src/shared/brand.ts`. Conserva el alias técnico `bentec` de `cl.bentec.lazunox` en `AUTHOR_ALIAS` y en el campo `author` de `package.json`. El crédito visible se define en `MADE_BY`.
 - [ ] Par de claves Ed25519 (`docs/DISTRIBUCION.md` §10.1) con copia de la privada en el gestor de contraseñas.
 - [ ] Alta en Apple Developer Program, certificado **Developer ID Application** exportado como `.p12`, clave API de App Store Connect (`docs/DISTRIBUCION.md` §1 y §2.1).
 - [ ] Secretos en **Settings › Environments › release** (no a nivel de repositorio): `MAC_CERT_P12_BASE64` (`base64 -i certificado.p12 | pbcopy`), `MAC_CERT_PASSWORD`,

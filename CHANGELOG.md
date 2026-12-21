@@ -4,6 +4,25 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). L
 Cada sección se usa tal cual como notas de la release en GitHub (`scripts/release-notes.mjs`), así que se escribe en lenguaje llano para
 quien usa la app. El detalle técnico de cada cambio está en `CHANGELOG-FASE6.md`, `CHANGELOG-FASE7.md` y `CHANGELOG-FASE8.md`.
 
+## [1.9.0] - 2026-12-21
+
+### Mejoras
+
+- **Permisos en Mac.** Lazunox vuelve a comprobar el acceso al regresar de Ajustes del Sistema. Si el ayudante tarda en responder, distingue entre un permiso pendiente y un acceso que todavía no se pudo verificar.
+- **Control del equipo.** Overdrive verifica qué aplicación y qué campo están activos, y comprueba el resultado de las acciones antes de seguir.
+- **Conversaciones largas.** El motor conserva objetivos y decisiones al resumir el historial. Puedes ver cuándo se está compactando la conversación y pausar el proceso.
+- **Video.** Chat, Code y Overdrive tienen más recursos para animar, revisar textos y encuadres, y exportar a MP4.
+- **Modelos gratuitos.** Mejoramos la elección de alternativas cuando el servicio elegido alcanza su límite. Puedes revisar las opciones en Ajustes.
+- **Interfaz.** Mejoramos el movimiento y la lectura en Mac y Windows. Retiramos el panel Live. El control del equipo sigue disponible en Overdrive.
+
+## [1.8.37] - 2026-11-19
+
+### Mejoras
+
+- **Videos donde el producto actúa de verdad:** Lazunox trae piezas de animación listas, probadas por nosotros: el pan se dora en el horno y echa vapor, la empanada se cierra, el café se sirve, el cartel pasa de CERRADO a ABIERTO, el reloj marca tu horario y el pin cae en el mapa. La IA las combina con tus fotos y textos, y las escenas llenan toda la pantalla.
+- **Lazunox no entrega videos con errores sin decírtelo:** si el video tiene texto cortado o tapado, escenas vacías, una promo sin música o datos que no diste (días, horarios, precios), la IA tiene que corregirlo antes de entregar. Si aun así queda algo, la tarjeta del video te lo muestra con sus palabras: «Avisos sin corregir».
+- **Windows instala WSL solo:** al instalar Lazunox o al actualizarlo, si falta WSL para Overdrive, Lazunox lo instala por ti. Windows te pide permiso una vez; si dices que no, sigues usando Lazunox y puedes reintentarlo cuando quieras.
+
 ## [1.8.36] - 2026-11-19
 
 ### Mejoras

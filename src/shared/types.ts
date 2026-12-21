@@ -10,6 +10,15 @@ export type ThemePreference = 'system' | 'light' | 'dark'
 export interface ModelRef {
   providerID: string
   modelID: string
+  /** Al elegir «Probar gratis», cada envío requiere una tarifa cero verificada. */
+  freeOnly?: true
+}
+
+/** Conserva la intención de la elección, sin arrastrar metadatos del catálogo o de la sesión. */
+export function modelChoice(ref: ModelRef): ModelRef {
+  const choice: ModelRef = { providerID: ref.providerID, modelID: ref.modelID }
+  if (ref.freeOnly === true) choice.freeOnly = true
+  return choice
 }
 
 /** Interruptor por modo (Overdrive = `tasks`). */
@@ -31,6 +40,8 @@ export interface ToolSearchFlags {
 
 /** Ajuste «Modelo de respaldo»; ver `model-fallback.ts`. */
 export interface ModelFallback {
+  /** Encendido por defecto (respaldo automático del mismo servicio); solo `false` exacto lo apaga. */
+  enabled?: boolean
   models: string[]
   otherProvider: boolean
 }
@@ -78,6 +89,8 @@ export interface Settings {
   language: LangPref
   /** Ruta absoluta del binario de OpenCode elegido por el usuario ('' = detección automática). Solo main la escribe. */
   opencodeBin: string
+  /** Elección explícita del motor incluido, independiente de su ruta tras actualizar. Solo main la escribe. */
+  preferBundledEngine?: boolean
   /** Buscar versiones nuevas en GitHub (una petición al día como mucho). */
   checkUpdates: boolean
   /**
@@ -163,6 +176,7 @@ export const DEFAULT_SETTINGS: Settings = {
   routinesTermsAcknowledged: false,
   language: 'system',
   opencodeBin: '',
+  preferBundledEngine: false,
   checkUpdates: true,
   learningEnabled: true,
   engineExperiments: ENGINE_EXPERIMENTS_DEFAULTS,
@@ -174,7 +188,7 @@ export const DEFAULT_SETTINGS: Settings = {
   userHooksReview: false,
   webSearchAnyProvider: false,
   permissionSuggestions: false,
-  modelFallback: { models: [], otherProvider: false },
+  modelFallback: { enabled: true, models: [], otherProvider: false },
   codeTrustedMcp: [],
   modoPlan: false
 }

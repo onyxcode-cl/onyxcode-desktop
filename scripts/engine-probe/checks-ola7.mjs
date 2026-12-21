@@ -2,7 +2,7 @@
 // Escrito por la sesión de armado del candidato lazunox.13 (no está en el repositorio de la app: viene en /tmp/motor-13/probe).
 //   PROBE_ONLY=o7-edicion      7.8  edición segura: no UTF-8 se rechaza, CRLF por región, U+FFFD en write.
 //   PROBE_ONLY=o7-reparar      7.13 reparación de la entrada (número y arreglo mal tipados).
-//   PROBE_ONLY=o7-sanitizar    7.5  sanitizador de secretos (lo guardado; lo que ve el modelo con LAZUNOX_SANITIZAR_MODELO=1; interruptor).
+//   PROBE_ONLY=o7-sanitizar    7.5  sanitizador de secretos en la sesión y en la salida al modelo, activo por defecto desde Q28.
 //   PROBE_ONLY=o7-politicas    7.20 políticas duras (deny de herramientas, archivo roto falla cerrado, archivo ausente = sin política).
 //   PROBE_ONLY=o7-ahorro       7.2  ahorro de tokens (herramientas y prompt más cortos; LAZUNOX_AHORRO_TOKENS=0 los restablece).
 //   PROBE_ONLY=o7-rutas        7.22 /permission/siempre (listar, borrar uno, borrar todos) y 7.18 /session/:id/uso.
@@ -114,9 +114,9 @@ export function registrarOla7({ bin, checkRun: registrar, runEngine }) {
   // ═══ 7.5 sanitizador ══════════════════════════════════════════════════════════════════════════════════════════
   const CLAVE = 'sk-ABCDEFGHIJKLMNOPQRSTUVWX0123456789'
   const eco = { name: 'bash', args: { command: `echo ${CLAVE}`, description: 'prueba' } }
-  checkRun('o7-sanitizar: lo guardado (comando de la parte) sale sin la clave; la orden ejecutada no cambia (la salida la lleva)', () =>
+  checkRun('o7-sanitizar: con LAZUNOX_SANITIZAR_MODELO=0 se protege el comando guardado y la salida conserva la clave de prueba', () =>
     conRaiz(async (root) => {
-      const r = await motor({ root, git: true, reply: 'once', ...unaVez(eco) })
+      const r = await motor({ root, git: true, reply: 'once', env: { LAZUNOX_SANITIZAR_MODELO: '0' }, ...unaVez(eco) })
       const p = r.toolParts[0]
       exige(p?.status === 'completed', 'bash no se completó', r.toolParts)
       exige(!JSON.stringify(p.input).includes(CLAVE), 'la clave quedó en el comando guardado', p.input)
@@ -125,16 +125,27 @@ export function registrarOla7({ bin, checkRun: registrar, runEngine }) {
       return true
     })
   )
-  checkRun('o7-sanitizar: con LAZUNOX_SANITIZAR_MODELO=1 el modelo recibe la salida con la marca y sin la clave', () =>
-    conRaiz(async (root) => {
-      const r = await motor({ root, git: true, reply: 'once', env: { LAZUNOX_SANITIZAR_MODELO: '1' }, ...unaVez(eco) })
-      const vistos = r.toolMessages.join('\n')
-      exige(vistos.length > 0, 'el modelo no recibió resultado de herramienta')
-      exige(!vistos.includes(CLAVE), 'la clave llegó al modelo', vistos.slice(0, 300))
-      exige(vistos.includes('REDACTED'), 'no hay marca en lo que ve el modelo', vistos.slice(0, 300))
-      return true
-    })
-  )
+  for (const [modo, env] of [
+    ['por defecto', {}],
+    ['con LAZUNOX_SANITIZAR_MODELO=1', { LAZUNOX_SANITIZAR_MODELO: '1' }]
+  ]) {
+    checkRun(`o7-sanitizar: ${modo} se protege la clave de prueba en el comando, la salida y la respuesta al modelo`, () =>
+      conRaiz(async (root) => {
+        const r = await motor({ root, git: true, reply: 'once', env, ...unaVez(eco) })
+        const p = r.toolParts[0]
+        exige(p?.status === 'completed', 'bash no se completó')
+        for (const [lugar, texto] of [
+          ['el comando guardado', JSON.stringify(p.input)],
+          ['la salida guardada', p.output],
+          ['el resultado que vio el modelo', r.toolMessages.join('\n')]
+        ]) {
+          exige(!texto.includes(CLAVE), `quedó la clave de prueba en ${lugar}`)
+          exige(texto.includes('REDACTED'), `falta la marca en ${lugar}`)
+        }
+        return true
+      })
+    )
+  }
   checkRun('o7-sanitizar: con LAZUNOX_SANITIZAR=0 todo queda como antes (la clave en el comando guardado)', () =>
     conRaiz(async (root) => {
       const r = await motor({ root, git: true, reply: 'once', env: { LAZUNOX_SANITIZAR: '0' }, ...unaVez(eco) })

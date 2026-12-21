@@ -1,13 +1,16 @@
+import { lazy, Suspense } from 'react'
 import { withEsRest } from './with-es-rest'
-import { Suspense, lazy, type ComponentProps } from 'react'
-import { MobileSkeleton } from '@renderer/components/mobile/Skeleton'
+import { PanelSkeleton } from '@renderer/components/PanelSkeleton'
+import type { SettingsViewProps } from '@renderer/features/settings/impl/SettingsView'
 
-const Real = lazy(() => withEsRest(import('@renderer/features/settings/impl/SettingsView').then((m) => ({ default: m.SettingsView }))))
+const Mobile = lazy(() =>
+  withEsRest(import('@renderer/features/settings/impl/MobileSettings')).then((m) => ({ default: m.MobileSettings }))
+)
 
-export function SettingsView(props: ComponentProps<typeof Real>): React.JSX.Element {
+export function SettingsView({ initial, mobile }: SettingsViewProps = {}): React.JSX.Element {
   return (
-    <Suspense fallback={<MobileSkeleton />}>
-      <Real {...props} />
+    <Suspense fallback={<PanelSkeleton />}>
+      <Mobile initial={initial} onOpen={mobile?.onOpen ?? (() => undefined)} />
     </Suspense>
   )
 }

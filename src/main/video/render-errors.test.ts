@@ -5,7 +5,7 @@ describe('errores de composición', () => {
     const error = parseRenderError({ error: { code, data: { width: 1920, height: 1080, duration: 9, time: 12 } } })!
     const message = explainRenderError(error, 'vertical', 1080, 1920, 15)
     expect(message).not.toContain('aislamiento')
-    if (!['tiempo_agotado', 'fallo_render', 'audio_invalido'].includes(code)) {
+    if (!['tiempo_agotado', 'sin_espacio', 'fallo_render', 'audio_invalido'].includes(code)) {
       expect(message).toContain('data-width="1080" data-height="1920" data-duration="15"')
       expect(message).toContain('gsap.timeline({paused:true})')
     }
@@ -33,4 +33,28 @@ it('el fallo de audio explica el recorte sin añadir un esqueleto HTML ajeno al 
   expect(message).toContain('recorte')
   expect(message).toContain('termina fuera')
   expect(message).not.toContain('Esqueleto')
+})
+
+// Ensayo lightning374 (vista previa 190747): el modelo usó tl.label() y recibió solo el error y un esqueleto
+// completo; reescribió la pieza y abandonó las etiquetas. Con una corrección concreta no se ofrece el esqueleto.
+it('un error con corrección concreta la entrega sin esqueleto para conservar el diseño', () => {
+  const error = parseRenderError({
+    error: {
+      code: 'no_inicializa',
+      data: {
+        console: 'index.html, línea 1, columna 2079. Uncaught TypeError: tl.label is not a function',
+        pista: 'tl.label() no existe en GSAP 3. Usa tl.addLabel("nombre", segundos)\n y luego úsala como posición.'
+      }
+    }
+  })!
+  expect(error.data.pista).not.toContain('\n')
+  const message = explainRenderError(error, 'vertical', 1080, 1920, 15)
+  expect(message).toContain('Corrección probable: tl.label() no existe en GSAP 3. Usa tl.addLabel')
+  expect(message).toContain('Corrige solo esa parte')
+  expect(message).not.toContain('Esqueleto')
+  // Sin pista se mantiene el esqueleto de referencia.
+  expect(explainRenderError(new VideoRenderError('no_inicializa', { console: 'x' }), 'vertical', 1080, 1920, 15)).toContain('Esqueleto')
+  // La pista es texto, nunca un número, y se recorta.
+  expect(parseRenderError({ error: { code: 'no_inicializa', data: { pista: 7 } } })!.data).not.toHaveProperty('pista')
+  expect(parseRenderError({ error: { code: 'no_inicializa', data: { pista: 'p'.repeat(2000) } } })!.data.pista).toHaveLength(700)
 })

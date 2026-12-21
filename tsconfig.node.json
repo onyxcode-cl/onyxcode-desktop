@@ -2,6 +2,7 @@
   "extends": "@electron-toolkit/tsconfig/tsconfig.node.json",
   "include": [
     "electron.vite.config.*",
+    "build/engine-sdk.ts",
     "vitest.config.ts",
     "src/main/**/*",
     "src/preload/**/*",

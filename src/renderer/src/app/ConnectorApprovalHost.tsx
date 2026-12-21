@@ -10,7 +10,7 @@ import { Plug } from 'lucide-react'
 import type { ConnectorApprovalRequest, ConnectorDecision } from '@shared/ipc-tasks'
 import { Button } from '../components/Button'
 import { useT } from '../lib/i18n'
-import { cw, hasTasksBridge, onTasks } from '../features/tasks/impl/bridge'
+import { cw, hasTasksBridge, onTasks } from '../features/tasks/bridge'
 import { commandPieces, commandStats, hostApprovalView, type ScrollState } from './HostExecApprovalHost'
 
 function measureScroll(el: HTMLElement): { overflows: boolean; atEnd: boolean } {

@@ -20,7 +20,7 @@ import { setTaskModel, setTaskVariant, useTasks } from '../features/tasks/impl/s
 import * as taskActions from '../features/tasks/impl/actions'
 import { AutoModeChip } from '../features/tasks/impl/AutoModeChip'
 import { useUnified } from '../features/tasks/impl/unified'
-import { useExtrasPrefs } from '../features/settings/impl/extras'
+import { useExtrasPrefs } from '../features/settings/preferences'
 import { useServer } from '../stores/server'
 import { useSessions } from '../stores/sessions'
 import { useUi } from '../stores/ui'
@@ -470,6 +470,20 @@ it.each(['darwin', 'win32'].flatMap((platform) => ['stop', 'wait', 'escape', 'id
     expect(host.querySelector('[aria-haspopup="menu"]')?.textContent).toContain('Automático')
   }
 )
+
+it.each(['tarea', 'carpeta', 'conexión'])('Overdrive descarta el cambio pendiente al cambiar de %s', async (field) => {
+  act(() => setTaskModel(next))
+  await click('Esperar a que termine')
+  act(() => {
+    if (field === 'tarea') useTasks.setState({ activeTaskId: 'other' })
+    else if (field === 'carpeta') useTasks.setState({ folder: '/work/other' })
+    else useTasks.setState({ conn: { ...useTasks.getState().conn! } })
+    idle()
+  })
+  await flush()
+  expect(useTasks.getState().taskModel).toEqual(first)
+  expect(abort).not.toHaveBeenCalled()
+})
 
 it('Overdrive Control total usa el kill-switch del botón Detener', async () => {
   useTasks.setState({ conn: { fullAccess: true } as never })

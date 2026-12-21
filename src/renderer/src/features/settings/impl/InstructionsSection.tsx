@@ -8,7 +8,7 @@ import { Markdown } from '../../../components/Markdown'
 import { useT } from '../../../lib/i18n'
 import { useSettings } from '../../../stores/settings'
 import { MAX_USER_INSTRUCTIONS } from '@shared/personal-context'
-import { cw, hasTasksBridge } from '../../tasks/impl/bridge'
+import { cw, hasTasksBridge } from '../../tasks/bridge'
 import { useCode } from '../../code/impl/store'
 import { Card, ErrorText, SectionHeader, Select, SubTitle } from './ui'
 

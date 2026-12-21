@@ -59,7 +59,15 @@ interface Pending {
   conflicts: ActionMeta[]
 }
 
-export function KeybindingsList(): React.JSX.Element {
+export function KeybindingsList({
+  recording,
+  setRecording,
+  disabled
+}: {
+  recording: string | null
+  setRecording: (action: string | null) => void
+  disabled: boolean
+}): React.JSX.Element {
   const t = useT()
   const overrides = useExtrasPrefs((s) => s.prefs.keybindings)
   const quick = useExtrasPrefs((s) => s.prefs.quickEntryShortcut)
@@ -67,7 +75,6 @@ export function KeybindingsList(): React.JSX.Element {
   const platform = kbPlatform()
   const effective = useMemo(() => effectiveBindings(overrides, platform), [overrides, platform])
   const [query, setQuery] = useState('')
-  const [recording, setRecording] = useState<string | null>(null)
   const [hint, setHint] = useState<string | null>(null)
   const [note, setNote] = useState<string | null>(null)
   const [pending, setPending] = useState<Pending | null>(null)
@@ -256,6 +263,7 @@ export function KeybindingsList(): React.JSX.Element {
                       aria-label={t('settings.shortcuts.changeFor', { action: name(a) })}
                       title={t('settings.shortcuts.change')}
                       aria-pressed={isRec}
+                      disabled={disabled}
                       onClick={() => {
                         setPending(null)
                         setNote(null)

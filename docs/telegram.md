@@ -83,7 +83,7 @@ Ajustes › Telegram ──IPC (clase X, esquema estricto)──▶ TelegramServ
                                                           │   │                  userData/telegram-token.bin   (safeStorage / Llavero)
                                                           │   │                  userData/telegram-audit.jsonl (sin secretos)
                                                           │   ├─ TelegramApi     https://api.telegram.org (fijo)  ◀── getUpdates (long polling)
-                                                          │   └─ EngineLink      SSE /global/event + permission.reply ──▶ motor OpenCode
+                                                          │   └─ EngineLink      SSE /global/event + permission.reply ──▶ Lazunox Motor
 ```
 
 Estados (`TelegramState.phase`): `off` (interruptor apagado, **por defecto**) → `no-bot` → `idle` → `linking` (código a la vista) → `linked`.
@@ -142,7 +142,7 @@ npx tsc --noEmit -p tsconfig.node.json && npx tsc --noEmit -p tsconfig.web.json
   `editMessageText`, `answerCallbackQuery`). Imita 401, 403, 409, 429 con `retry_after`, mensajes > 4096, `callback_data` > 64 bytes, HTML mal
   escapado y «message is not modified». Suelto: `node e2e/fake-telegram/server.mjs <token> [puerto]`.
 - `src/main/telegram/*.test.ts`: 84 pruebas (guardas, texto, API, normalización de eventos del motor y el servicio completo contra el servidor falso).
-- Escenarios `telegram*` de `scripts/shot-desktop.mjs` (app real de Electron, perfil y XDG temporales, `--use-mock-keychain`, motor falso de OpenCode,
+- Escenarios `telegram*` de `scripts/shot-desktop.mjs` (app real de Electron, perfil y XDG temporales, `--use-mock-keychain`, motor falso para las pruebas,
   servidor de Telegram falso, `LAZUNOX_TELEGRAM_API_BASE`): `docs/CAPTURAS-ESCRITORIO.md`.
 
 ## 5. Prueba contra Telegram REAL (la hace Ben cuando cree su bot)

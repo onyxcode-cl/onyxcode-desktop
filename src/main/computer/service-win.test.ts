@@ -143,6 +143,14 @@ describe('Windows: tarjeta de consentimiento (armado en main)', () => {
     expect(log).toContain('"reason":"revoked"')
   })
 
+  it('nunca intenta reparar permisos de macOS con el consentimiento propio de Windows', async () => {
+    const s = make('win32')
+    const confirm = vi.fn(async () => true)
+    expect(await s.repairPermissions(() => true, confirm)).toBe('unavailable')
+    expect(confirm).not.toHaveBeenCalled()
+    expect(h.helper).not.toHaveBeenCalled()
+  })
+
   it('requestPermissions en Windows no abre nada del sistema: rearma la tarjeta', async () => {
     const s = make('win32')
     s.winConsent('show')

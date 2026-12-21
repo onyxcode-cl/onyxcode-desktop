@@ -6,6 +6,7 @@
  * ella trabaja, la raíz figura `idle`. Aquí se resuelve: (a) cómo se llama el ayudante, (b) si una petición es de una hija y
  * (c) qué raíces siguen «ocupadas» por sus hijas en segundo plano (el trabajo vivo lo decide `selectBackgroundJobs`, sin duplicar lógica).
  */
+import { rootOf } from '../../../lib/session-root'
 import { t } from '@shared/i18n'
 import type { Part, Session } from '@opencode-ai/sdk/v2/client'
 import { selectBackgroundJobs } from './background-jobs'
@@ -18,17 +19,6 @@ type StatusMap = Record<string, RunStatus | undefined>
 
 const rec = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' ? (v as Record<string, unknown>) : {})
 const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : '')
-
-/** Sube por `parentID` hasta la raíz (tope de 20 niveles, como `rootSessionID`). */
-export function rootOf(sessions: SessionMap, sessionID: string): string {
-  let id = sessionID
-  for (let i = 0; i < 20; i++) {
-    const parent = sessions[id]?.parentID
-    if (!parent) return id
-    id = parent
-  }
-  return id
-}
 
 /**
  * ¿La petición (permiso o pregunta) es de una sesión hija de la conversación abierta?

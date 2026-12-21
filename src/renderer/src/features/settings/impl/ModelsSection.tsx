@@ -1,3 +1,4 @@
+import { providerLabel } from '../../../lib/provider-label'
 import { useEffect, useMemo, useRef, useState, type ComponentProps } from 'react'
 import { FlaskConical, Loader2, RefreshCw, Unplug } from 'lucide-react'
 import type { ModelMode } from '@shared/ipc-extras'
@@ -97,6 +98,7 @@ export function ModelsSection(): React.JSX.Element {
       <Card>
         <Row label={t('models.default.label')} description={t('models.default.description')} layout="stack-narrow">
           <ModelSelect
+            allowFreeOnly={!isRemoteSurface()}
             aria-label={t('models.default.aria')}
             className="w-80 desk:@max-[34rem]:w-full"
             providers={providers}
@@ -107,6 +109,7 @@ export function ModelsSection(): React.JSX.Element {
         {modes(t).map((m) => (
           <Row key={m.id} label={m.label} description={m.description} layout="stack-narrow">
             <ModelSelect
+              allowFreeOnly={!isRemoteSurface()}
               aria-label={t('models.forMode.aria', { mode: m.label })}
               className="w-80 desk:@max-[34rem]:w-full"
               providers={providers}
@@ -148,7 +151,7 @@ export function ModelsSection(): React.JSX.Element {
         </Button>
       </div>
 
-      {!isRemoteSurface() && <ModelFallbackBlock providers={providers} />}
+      {!isRemoteSurface() && <ModelFallbackBlock providers={providers} modelsByMode={modelsByMode} />}
 
       {/* Celular (PWA): las claves y cuentas de los proveedores se gestionan desde el Mac (no se ofrecen aquí). */}
       {!isRemoteSurface() && (
@@ -233,7 +236,7 @@ function ProvidersList({
             >
               <div className="min-w-48 flex-1">
                 <div className="flex flex-wrap items-center gap-2 text-sm font-medium">
-                  {p.name}
+                  {providerLabel(p.id, p.name)}
                   <Badge tone="ok">{t('models.badge.connected')}</Badge>
                   {p.id === 'opencode-go' && <Badge tone="accent">{t('models.badge.recommended')}</Badge>}
                 </div>
@@ -241,7 +244,7 @@ function ProvidersList({
                   {t('models.modelsSource', { count: Object.keys(p.models).length, source: sourceLabel(t, p.source) })}
                   <KeyTestNotice
                     providerID={p.id}
-                    providerName={p.name}
+                    providerName={providerLabel(p.id, p.name)}
                     className="mt-1"
                     action={
                       needsNewKey && changing !== p.id ? (
@@ -253,7 +256,7 @@ function ProvidersList({
                   />
                   {changing === p.id && (
                     <ChangeKeyInline
-                      providerName={p.name}
+                      providerName={providerLabel(p.id, p.name)}
                       busy={busy}
                       onCancel={() => setChanging(null)}
                       onSave={async (key) => {
@@ -268,7 +271,7 @@ function ProvidersList({
                 <Button
                   variant="ghost"
                   disabled={busy || entry?.phase === 'testing'}
-                  aria-label={t('models.test.aria', { name: p.name })}
+                  aria-label={t('models.test.aria', { name: providerLabel(p.id, p.name) })}
                   onClick={() => void useKeyTests.getState().run(p.id)}
                 >
                   {entry?.phase === 'testing' ? <Loader2 size={14} className="animate-spin" /> : <FlaskConical size={14} />}{' '}

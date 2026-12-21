@@ -6,11 +6,13 @@ import { join } from 'node:path'
 import type { Page } from 'playwright-core'
 import { afterAll, afterEach, describe, expect, it } from 'vitest'
 import { startApp, type E2EApp } from '../lib/launch'
-import { makeGitRepo, openCodeProject } from '../lib/fase6'
-import { setMode, storeCall } from '../lib/stores'
+import { codeProjectOpen, consumeErrors, makeGitRepo, openCodeProject } from '../lib/fase6'
+import { MODE_LABELS } from '../../src/shared/labels'
+import type { ModelRef, ModelFallback } from '../../src/shared/types'
 import { expectAttr, expectVisible } from '../lib/wait'
 
 const DEF = { providerID: 'opencode-go', modelID: 'fake-go-model' }
+const DEFAULT_LABEL = 'Predeterminado: Fake Go Model · OpenCode Go'
 const REASONER = { providerID: 'fake', modelID: 'fake-reasoner' }
 const FAKE = { providerID: 'fake', modelID: 'fake-model' }
 const GONE = { providerID: 'opencode-go', modelID: 'gpt-5.6-luna' }
@@ -23,6 +25,12 @@ const newUserData = (): string => {
   const d = realpathSync(mkdtempSync(join(tmpdir(), 'lazunox-e2e-mpm-')))
   dirs.push(d)
   return d
+}
+
+async function setMode(page: Page, mode: 'chat' | 'code' | 'routines'): Promise<void> {
+  const button = page.locator('nav[aria-label="Modo"]').getByRole('button', { name: MODE_LABELS[mode], exact: true })
+  await button.click()
+  await expectAttr(button, 'aria-current', 'page')
 }
 
 async function launch(userData: string, defaultModel: object = DEF): Promise<E2EApp> {
@@ -38,7 +46,13 @@ async function restart(app: E2EApp, userData: string): Promise<E2EApp> {
   return launch(userData)
 }
 
-const readJson = (userData: string, file: string): any => {
+interface StoredChoices {
+  defaultModel?: ModelRef
+  modelsByMode?: Record<string, ModelRef>
+  modelFallback?: ModelFallback
+}
+
+const readJson = (userData: string, file: string): StoredChoices => {
   try {
     return JSON.parse(readFileSync(join(userData, file), 'utf8'))
   } catch {
@@ -47,6 +61,8 @@ const readJson = (userData: string, file: string): any => {
 }
 const diskDefault = (u: string): unknown => readJson(u, 'settings.json').defaultModel
 const diskMode = (u: string, mode: string): unknown => readJson(u, 'extras.json').modelsByMode?.[mode]
+const setChatChoice = (page: Page, choice: ModelRef) =>
+  page.evaluate((chat) => window.api.extras.invoke('extras:setPrefs', { modelsByMode: { chat } }), choice)
 
 async function shot(page: Page, name: string): Promise<void> {
   if (!SHOTS) return
@@ -62,13 +78,13 @@ async function choose(page: Page, name: string): Promise<void> {
 }
 
 async function openModels(page: Page): Promise<void> {
-  await storeCall(page, 'useUi', 'openSettings', true)
+  await page.keyboard.press('ControlOrMeta+,')
   const nav = page.locator('nav[aria-label="Secciones de ajustes"]')
   await expectVisible(nav)
   await nav.getByRole('button', { name: 'Modelos', exact: true }).click()
   await expectVisible(page.getByRole('heading', { name: 'Modelos' }))
 }
-const closeSettings = (page: Page): Promise<unknown> => storeCall(page, 'useUi', 'openSettings', false)
+const closeSettings = (page: Page): Promise<void> => page.getByRole('button', { name: /Cerrar ajustes/ }).click()
 const modeRow = (page: Page, mode: string): ReturnType<Page['locator']> => page.getByRole('button', { name: `Modelo para ${mode}` })
 
 afterEach(async (ctx) => {
@@ -130,7 +146,9 @@ describe('cada modo recuerda su modelo sin tocar el predeterminado', () => {
 
     app = await restart(app, userData)
     await expectAttr(picker(app.page), 'title', 'fake/fake-model') // Chat
-    await openCodeProject(app, repo)
+    // La carpeta ya se aprobó. Al reiniciar, Code la restaura tras verificar su huella sin pedir confianza otra vez.
+    await app.page.locator('nav[aria-label="Modo"]').getByRole('button', { name: 'Code' }).click()
+    await expect.poll(() => codeProjectOpen(app, repo), { timeout: 15_000 }).toBe(true)
     await expectAttr(picker(app.page), 'title', 'fake/fake-reasoner') // Code
     await shot(app.page, 'b-code-tras-reiniciar')
     await setMode(app.page, 'chat')
@@ -138,7 +156,7 @@ describe('cada modo recuerda su modelo sin tocar el predeterminado', () => {
     expect(diskDefault(userData)).toEqual(DEF)
   })
 
-  it('(c) Ajustes › Modelos refleja y edita lo mismo que los selectores; «Usar el predeterminado» borra el override', async () => {
+  it('(c) Ajustes › Modelos refleja y edita lo mismo que los selectores; elegir el predeterminado borra el override', async () => {
     const userData = newUserData()
     const first = await launch(userData)
     const page = first.page
@@ -147,7 +165,7 @@ describe('cada modo recuerda su modelo sin tocar el predeterminado', () => {
 
     await openModels(page)
     await expect.poll(async () => (await modeRow(page, 'Chat').innerText()).includes('Fake Reasoner')).toBe(true)
-    expect(await modeRow(page, 'Code').innerText()).toContain('Usar el predeterminado')
+    expect(await modeRow(page, 'Code').innerText()).toBe(DEFAULT_LABEL)
     await shot(page, 'c1-ajustes-reflejan-chat')
 
     // Editar desde Ajustes cambia el selector de Chat.
@@ -158,10 +176,10 @@ describe('cada modo recuerda su modelo sin tocar el predeterminado', () => {
     await setMode(page, 'chat')
     await expectAttr(picker(page), 'title', 'fake/fake-model')
 
-    // «Usar el predeterminado» borra el override: Chat vuelve al predeterminado global.
+    // Elegir el predeterminado borra el override y Chat vuelve al modelo global.
     await openModels(page)
     await modeRow(page, 'Chat').click()
-    await page.getByRole('option', { name: /Usar el predeterminado/ }).click()
+    await page.getByRole('option', { name: DEFAULT_LABEL, exact: true }).click()
     await expect.poll(() => diskMode(userData, 'chat')).toBeUndefined()
     await shot(page, 'c2-usar-predeterminado')
     await closeSettings(page)
@@ -178,12 +196,124 @@ describe('cada modo recuerda su modelo sin tocar el predeterminado', () => {
     await expectAttr(picker(page), 'title', 'fake/fake-reasoner')
   })
 
+  it('F8-B369 muestra el respaldo gratuito automático para la elección de Chat, sin pago, y apagarlo se guarda y reinicia el motor', async () => {
+    const userData = newUserData()
+    const app = await launch(userData)
+    const { page } = app
+    await expectVisible(picker(page))
+    const chosen = { providerID: 'opencode', modelID: 'principal' }
+    await setChatChoice(page, chosen)
+    await expect.poll(() => diskMode(userData, 'chat')).toEqual(chosen)
+    await openModels(page)
+    const model = (id: string, name: string, image: boolean, output = 0) => ({
+      id,
+      name,
+      status: 'active',
+      cost: { input: 0, output, cache: { read: 0, write: 0 } },
+      capabilities: { toolcall: true, input: { image } }
+    })
+    const models = {
+      principal: model('principal', 'Principal', true),
+      texto: model('texto', 'Asistente de texto', false),
+      pago: model('pago', 'Con cargo', true, 0.01),
+      visual: model('visual', 'Asistente visual', true)
+    }
+    await page.route('**/config/providers*', (route) =>
+      route.fulfill({
+        json: { providers: [{ id: 'opencode', name: 'OpenCode', source: 'custom', models }], default: { opencode: 'principal' } }
+      })
+    )
+    await page.getByRole('button', { name: 'Actualizar lista' }).click()
+    const block = page.getByTestId('model-fallback')
+    // Desde motor-respaldo el respaldo está encendido por defecto: ya no hay que «activarlo»; se muestra qué haría con el modelo de Chat.
+    const enabled = block.getByRole('switch', { name: 'Cambiar solo a otro modelo gratuito' })
+    await expectVisible(enabled)
+    await expectAttr(enabled, 'aria-checked', 'true')
+    const group = block.getByTestId('model-fallback-auto-group')
+    await expectVisible(group)
+    expect(await block.getByRole('button', { name: 'Activar respaldo gratuito' }).count()).toBe(0)
+    const onlyFree = page.getByRole('checkbox', { name: 'Modelo para Chat · Usar solo si sigue gratis' })
+    await expectVisible(onlyFree)
+    expect(await onlyFree.isChecked()).toBe(false)
+    await onlyFree.check()
+    await expect.poll(() => diskMode(userData, 'chat')).toEqual({ ...chosen, freeOnly: true })
+    await shot(page, 'solo-gratis')
+    await onlyFree.uncheck()
+    await expect.poll(() => diskMode(userData, 'chat')).toEqual(chosen)
+    expect(await group.textContent()).toContain('Si falla Principal · OpenCode:')
+    // Orden del motor: preferencia de la app y luego catálogo; «Con cargo» (de pago) nunca aparece.
+    expect(await block.locator('li').allTextContents()).toEqual(['Asistente de texto · OpenCode', 'Asistente visual · OpenCode'])
+    expect(await block.textContent()).not.toContain('Con cargo')
+    // Mostrarlo no guarda nada: sin lista propia, el motor arma la suya con su catálogo.
+    expect(readJson(userData, 'settings.json').modelFallback?.models ?? []).toEqual([])
+    expect(readJson(userData, 'settings.json').modelFallback?.enabled).not.toBe(false)
+    await block.scrollIntoViewIfNeeded()
+    if (SHOTS) await block.screenshot({ path: join(SHOTS, 'respaldo-gratis.png') })
+    const port = (): Promise<string | null> =>
+      page.evaluate(async () => {
+        const connection = await window.api.invoke('opencode:connection')
+        return connection.ok && connection.data ? new URL(connection.data.baseUrl).port : null
+      })
+    const previous = await port()
+    expect(previous).toBeTruthy()
+    await enabled.click()
+    await expect.poll(() => readJson(userData, 'settings.json').modelFallback).toEqual({ enabled: false, models: [], otherProvider: false })
+    await expectAttr(enabled, 'aria-checked', 'false')
+    expect(await block.getByTestId('model-fallback-auto').count()).toBe(0)
+    // La configuración del respaldo reinicia el motor. Comprueba el nuevo canal antes de descontar el cierre del anterior.
+    await expect.poll(async () => (await port()) ?? previous, { timeout: 30_000 }).not.toBe(previous)
+    await app.connectFake()
+    await expect.poll(async () => Number((await app.fake.status()).sseClients)).toBeGreaterThan(0)
+    consumeErrors(app, new RegExp(`ERR_INCOMPLETE_CHUNKED_ENCODING \\(http://127\\.0\\.0\\.1:${previous}/global/event:`))
+    expect(diskDefault(userData)).toEqual(DEF)
+    expect(diskMode(userData, 'chat')).toEqual(chosen)
+  })
+
+  it('F8-B370 comprueba el precio al enviar, conserva el borrador y marca el turno al volver a cero', async () => {
+    const userData = newUserData()
+    const { page, fake } = await launch(userData)
+    await expectVisible(picker(page))
+    const chosen = { ...FAKE, freeOnly: true as const }
+    await setChatChoice(page, chosen)
+    await expectAttr(picker(page), 'title', 'fake/fake-model')
+    const box = page.getByPlaceholder('Escribe un mensaje…')
+    await box.fill('Conservar este mensaje')
+    let prompts = 0
+    page.on('request', (req) => {
+      if (req.method() === 'POST' && new URL(req.url()).pathname.endsWith('/prompt_async')) prompts++
+    })
+    const endpoint = '**/config/providers*'
+    await page.route(endpoint, (route) =>
+      route.fulfill({
+        json: {
+          providers: [{ id: FAKE.providerID, source: 'config', models: { [FAKE.modelID]: { cost: { input: 0, output: 1 } } } }],
+          default: { fake: FAKE.modelID }
+        }
+      })
+    )
+    const send = page.getByRole('button', { name: 'Enviar', exact: true })
+    await send.click()
+    await expectVisible(page.getByText(/No pudimos confirmar que este modelo/).first())
+    expect(prompts).toBe(0)
+    expect(await box.inputValue()).toBe('Conservar este mensaje')
+    expect(diskMode(userData, 'chat')).toEqual(chosen)
+    await page.unroute(endpoint)
+    await send.click()
+    const req = await fake.waitForRequest((r) => r.method === 'POST' && r.path.endsWith('/prompt_async'))
+    expect(req.body).toMatchObject({
+      model: FAKE,
+      parts: [{ type: 'text', text: 'Conservar este mensaje', metadata: { lazunox_free_only: true } }]
+    })
+    expect(prompts).toBe(1)
+    await expectVisible(page.getByText('Respuesta simulada: Conservar este mensaje'), 30_000)
+  })
+
   it('(d) el modelo del modo ausente de la lista: «no disponible», envío bloqueado y sin persistir sustituto', async () => {
     const userData = newUserData()
     const { page } = await launch(userData)
     await expectVisible(picker(page))
     // Se siembra la elección propia de Chat con un modelo que el servidor no ofrece.
-    await page.evaluate((m) => (window as any).api.extras.invoke('extras:setPrefs', { modelsByMode: { chat: m } }), GONE)
+    await setChatChoice(page, GONE)
     await expect.poll(() => diskMode(userData, 'chat')).toEqual(GONE)
     await expectAttr(picker(page), 'title', 'opencode-go/gpt-5.6-luna')
     await expect.poll(async () => (await picker(page).innerText()).includes('no disponible')).toBe(true)

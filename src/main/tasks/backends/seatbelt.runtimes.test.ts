@@ -23,14 +23,16 @@ describe('runtimes de Overdrive dentro de Seatbelt', () => {
       )
     state.dirs = []
     const missing = profile()
-    expect(missing).not.toContain(`(subpath "${node}")`)
+    expect(missing).not.toContain(`(subpath ${JSON.stringify(node)})`)
     state.dirs = [node, uv]
     const installed = profile()
-    expect(installed).toContain(`(allow file-read* (subpath "${config}") (subpath "${node}") (subpath "${uv}"))`)
-    expect(installed).toContain(`(deny file-read* file-write* (subpath "${userData}"))`)
-    expect(installed).not.toContain(`(allow file-read* file-write* (subpath "${node}")`)
+    expect(installed).toContain(
+      `(allow file-read* (subpath ${JSON.stringify(config)}) (subpath ${JSON.stringify(node)}) (subpath ${JSON.stringify(uv)}))`
+    )
+    expect(installed).toContain(`(deny file-read* file-write* (subpath ${JSON.stringify(userData)}))`)
+    expect(installed).not.toContain(`(allow file-read* file-write* (subpath ${JSON.stringify(node)})`)
     // Las únicas diferencias son dos subrutas en la concesión de lectura existente.
-    expect(installed.replace(` (subpath "${node}") (subpath "${uv}")`, '')).toBe(missing)
+    expect(installed.replace(` (subpath ${JSON.stringify(node)}) (subpath ${JSON.stringify(uv)})`, '')).toBe(missing)
     state.dirs = []
   })
 })

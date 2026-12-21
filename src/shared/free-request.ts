@@ -1,0 +1,44 @@
+import type { AgentPartInput, FilePartInput, SubtaskPartInput, TextPartInput } from '@opencode-ai/sdk/v2/client'
+import { isVerifiedFreeChoice, type ProviderLike } from './ai-availability'
+import { t } from './i18n'
+import type { ModelRef } from './types'
+
+interface CatalogClient {
+  config: {
+    providers(params: { directory?: string }): Promise<{ data?: { providers: ProviderLike[] }; error?: unknown }>
+  }
+}
+
+/**
+ * ¿El catálogo del motor de destino declara coste cero verificado (todas las tarifas) para este modelo? `null` si el catálogo no se
+ * pudo leer o está mal formado: tampoco confirma la tarifa.
+ */
+export async function catalogFreeCheck(client: CatalogClient, directory: string | undefined, model: ModelRef): Promise<boolean | null> {
+  try {
+    const { data, error } = await client.config.providers({ directory })
+    if (error || !data) return null
+    // El modelo ni siquiera está en el catálogo del motor de destino: no hay precio que verificar.
+    if (!data.providers.some((p) => p.id === model.providerID && Object.hasOwn(p.models, model.modelID))) return null
+    return isVerifiedFreeChoice(data.providers, model)
+  } catch {
+    return null
+  }
+}
+
+/** Usar el catálogo del motor de destino. Puede ser distinto al de la ventana, en especial en tareas aisladas. */
+export async function verifyFreeRequest(client: CatalogClient, directory: string | undefined, model: ModelRef): Promise<void> {
+  if (!model.freeOnly) return
+  if ((await catalogFreeCheck(client, directory, model)) === true) return
+  throw new Error(t('errors.freePrice'))
+}
+
+type PromptPart = TextPartInput | FilePartInput | AgentPartInput | SubtaskPartInput
+
+/** El motor guarda los metadatos con el turno. No se insertan instrucciones en el texto del usuario. */
+export function freeRequestParts(model: ModelRef | null | undefined, parts: PromptPart[]): PromptPart[] {
+  if (!model?.freeOnly) return parts
+  const index = parts.findIndex((part) => part.type === 'text')
+  const marker = { lazunox_free_only: true }
+  if (index < 0) return [...parts, { type: 'text', text: '', synthetic: true, ignored: true, metadata: marker }]
+  return parts.map((part, i) => (i === index && part.type === 'text' ? { ...part, metadata: { ...part.metadata, ...marker } } : part))
+}

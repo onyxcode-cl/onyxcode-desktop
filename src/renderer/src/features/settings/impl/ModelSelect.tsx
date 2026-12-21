@@ -1,6 +1,9 @@
+import { providerLabel, providerRefLabel } from '../../../lib/provider-label'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Provider } from '@opencode-ai/sdk/v2/client'
 import { Check, ChevronsUpDown, Search } from 'lucide-react'
+import { FREE_PROVIDER_ID, isVerifiedFreeChoice } from '@shared/ai-availability'
+import { sameModel } from '@shared/model-change'
 import type { ModelRef } from '@shared/types'
 import { useLocale, useT } from '../../../lib/i18n'
 
@@ -15,7 +18,7 @@ export function modelKey(ref: ModelRef): string {
 export function modelLabel(providers: Provider[], ref: ModelRef): string {
   const p = providers.find((x) => x.id === ref.providerID)
   const m = p?.models[ref.modelID]
-  return m ? `${m.name} · ${p?.name ?? ref.providerID}` : modelKey(ref)
+  return m ? `${m.name} · ${providerLabel(ref.providerID, p?.name)}` : providerRefLabel(modelKey(ref))
 }
 
 interface Props {
@@ -24,12 +27,22 @@ interface Props {
   onChange: (value: ModelRef | null) => void
   /** Texto de la opción "usar predeterminado" (si se da, se permite null). */
   defaultLabel?: string
+  /** Solo para la elección principal o de un modo, nunca para roles o la lista de respaldos. */
+  allowFreeOnly?: boolean
   className?: string
   'aria-label'?: string
 }
 
 /** Selector de modelo en popover (reemplaza al <select> nativo; misma API). */
-export function ModelSelect({ providers, value, onChange, defaultLabel, className = '', ...rest }: Props): React.JSX.Element {
+export function ModelSelect({
+  providers,
+  value,
+  onChange,
+  defaultLabel,
+  allowFreeOnly,
+  className = '',
+  ...rest
+}: Props): React.JSX.Element {
   const t = useT()
   const locale = useLocale()
   const [open, setOpen] = useState(false)
@@ -55,7 +68,14 @@ export function ModelSelect({ providers, value, onChange, defaultLabel, classNam
         provider: p,
         models: Object.values(p.models)
           .filter((m) => m.status !== 'deprecated' || modelKey({ providerID: p.id, modelID: m.id }) === current)
-          .filter((m) => !q || m.name.toLowerCase().includes(q) || m.id.toLowerCase().includes(q) || p.name.toLowerCase().includes(q))
+          .filter(
+            (m) =>
+              !q ||
+              m.name.toLowerCase().includes(q) ||
+              m.id.toLowerCase().includes(q) ||
+              providerLabel(p.id, p.name).toLowerCase().includes(q) ||
+              p.name.toLowerCase().includes(q)
+          )
           .sort((a, b) => a.name.localeCompare(b.name, locale))
       }))
       .filter((g) => g.models.length > 0)
@@ -68,7 +88,7 @@ export function ModelSelect({ providers, value, onChange, defaultLabel, classNam
     : (defaultLabel ?? t('models.select.choose'))
 
   const pick = (v: ModelRef | null): void => {
-    onChange(v)
+    onChange(value?.freeOnly && sameModel(v, value) ? value : v)
     setOpen(false)
     setQuery('')
   }
@@ -87,6 +107,21 @@ export function ModelSelect({ providers, value, onChange, defaultLabel, classNam
         <span className="min-w-0 flex-1 truncate">{label}</span>
         <ChevronsUpDown size={14} className="shrink-0 text-subtle" />
       </button>
+      {allowFreeOnly && value && (value.freeOnly || (value.providerID === FREE_PROVIDER_ID && isVerifiedFreeChoice(providers, value))) && (
+        <label className="mt-2 flex cursor-pointer items-center gap-2 text-xs text-muted">
+          <input
+            type="checkbox"
+            className="accent-accent"
+            checked={value.freeOnly === true}
+            aria-label={t('models.freeOnly.aria', { model: rest['aria-label'] ?? label })}
+            onChange={(event) => {
+              const { providerID, modelID } = value
+              onChange(event.currentTarget.checked ? { providerID, modelID, freeOnly: true } : { providerID, modelID })
+            }}
+          />
+          {t('models.freeOnly.label')}
+        </label>
+      )}
       {open && (
         <div
           className="absolute right-0 z-50 mt-1.5 w-full min-w-72 origin-top animate-pop-in overflow-hidden rounded-xl border border-border bg-elevated shadow-xl"
@@ -117,7 +152,9 @@ export function ModelSelect({ providers, value, onChange, defaultLabel, classNam
             {groups.map(({ provider, models }) => (
               <div key={provider.id}>
                 <div className="px-2.5 pt-2 pb-1 text-[11px] desk:text-meta font-semibold tracking-wide text-subtle uppercase">
-                  {provider.id === PREFERRED_PROVIDER ? `${provider.name} ★` : provider.name}
+                  {provider.id === PREFERRED_PROVIDER
+                    ? `${providerLabel(provider.id, provider.name)} ★`
+                    : providerLabel(provider.id, provider.name)}
                 </div>
                 {models.map((m) => {
                   const key = `${provider.id}/${m.id}`

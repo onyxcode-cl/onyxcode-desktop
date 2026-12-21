@@ -2,7 +2,21 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, mkdirSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-const mock = vi.hoisted(() => ({ servers: [] as Array<(s: unknown) => void>, views: [] as any[], userData: '' }))
+const mock = vi.hoisted(() => ({
+  servers: [] as Array<(s: unknown) => void>,
+  views: [] as Array<{
+    loaded: () => void
+    setBounds: ReturnType<typeof vi.fn>
+    webContents: {
+      on: ReturnType<typeof vi.fn>
+      loadURL: ReturnType<typeof vi.fn>
+      executeJavaScript: ReturnType<typeof vi.fn>
+      close: ReturnType<typeof vi.fn>
+      capturePage: ReturnType<typeof vi.fn>
+    }
+  }>,
+  userData: ''
+}))
 vi.mock('./web-server', () => ({ startWebServer: vi.fn(() => new Promise((resolve) => mock.servers.push(resolve))) }))
 vi.mock('electron', () => ({
   app: { isPackaged: false, getPath: () => mock.userData },
@@ -92,7 +106,7 @@ it('la caída o el error tardío de una vista cerrada no se atribuye a la nueva'
   const second = open()
   mock.servers[1]!(server(2))
   await Promise.resolve()
-  const callbacks = old.webContents.on.mock.calls as Array<[string, (...args: any[]) => void]>
+  const callbacks = old.webContents.on.mock.calls as Array<[string, (...args: unknown[]) => void]>
   callbacks.find(([name]) => name === 'render-process-gone')![1]()
   callbacks.find(([name]) => name === 'did-fail-load')![1]({}, -2, 'ERR_FAILED', '', true)
   expect(events).toEqual([])
@@ -225,7 +239,7 @@ it('dos capturas blancas devuelven false para el respaldo, conservan evidencia y
   mock.servers[0]!(server(1))
   await Promise.resolve()
   const view = mock.views[0]
-  const consoleMessage = view.webContents.on.mock.calls.find(([name]: [string]) => name === 'console-message')![1]
+  const consoleMessage = view.webContents.on.mock.calls.find(([name]) => name === 'console-message')![1]
   for (let i = 0; i < 60; i++) consoleMessage({}, 1, `línea ${i}\n`)
   view.webContents.capturePage.mockResolvedValue(screenshot(true))
   view.loaded()

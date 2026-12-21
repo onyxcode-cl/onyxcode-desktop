@@ -35,7 +35,7 @@ import { platformCaps } from '../../../lib/platform'
 import { openPath, reveal } from './actions'
 import { FileReview } from './FileReview'
 import { HtmlPreviewDialog } from './HtmlPreviewDialog'
-import { cw } from './bridge'
+import { cw } from '../bridge'
 import { requestViewerOpen, useTasks } from './store'
 import { baseName, extOf, formatSize, isViewerExt, relTime } from './util'
 

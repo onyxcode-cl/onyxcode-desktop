@@ -321,12 +321,25 @@ function DesktopSessionList({
     ) : null
   const shown = showArchived ? (archived ?? []) : sessions
   if (shown.length === 0) {
+    // La lista de escritorio ya trae título cuando existe alguna conversación archivada.
+    if (tree && !showArchived && !archivedCount) {
+      return (
+        <section className="flex flex-col gap-2 px-2 py-2">
+          <h3 className="sb-empty-title">{t('chat.list.title')}</h3>
+          <p className="sb-empty-hint text-muted">{t('app.sidebar.emptyHint.chat')}</p>
+        </section>
+      )
+    }
     const text = showArchived ? t('chat.list.emptyArchived') : (emptyText ?? t('chat.list.emptyDefault'))
     if (!isRemoteSurface())
       return (
         <>
           {toolsRow}
-          <SidebarEmpty icon={<MessagesSquare size={18} strokeWidth={1.75} />} text={text} hint={showArchived ? false : 'chat'} />
+          <SidebarEmpty
+            icon={<MessagesSquare size={18} strokeWidth={1.75} />}
+            text={text}
+            hint={showArchived || archivedCount ? false : 'chat'}
+          />
         </>
       )
     return (

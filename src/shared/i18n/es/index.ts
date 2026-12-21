@@ -31,6 +31,7 @@ import { telegram } from './telegram'
 import { pr } from './pr'
 import { helpers } from './helpers'
 import { presentation } from './presentation'
+import { interfazAjustes } from './interfazAjustes'
 
 export const es = {
   ...common,
@@ -65,7 +66,8 @@ export const es = {
   ...telegram,
   ...pr,
   ...helpers,
-  ...presentation
+  ...presentation,
+  ...interfazAjustes
 }
 
 export const AREAS = {
@@ -101,5 +103,6 @@ export const AREAS = {
   telegram,
   pr,
   helpers,
-  presentation
+  presentation,
+  interfazAjustes
 }

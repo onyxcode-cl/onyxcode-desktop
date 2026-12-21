@@ -232,7 +232,7 @@ export function evaluateReport(r: TasksWinReport, slot: 'elevated' | 'normal', d
   }
   if (deps.pin.rootfsSha === null) p.push('no hay pin de la imagen base (wsl-rootfs): no se puede comprobar rootfsSha')
   else if (r.build.rootfsSha !== deps.pin.rootfsSha) p.push('rootfsSha no coincide con el pin')
-  if (deps.pin.opencodeVersion === null) p.push('no hay pin de OpenCode')
+  if (deps.pin.opencodeVersion === null) p.push('no hay pin de Lazunox Motor')
   else if (r.build.opencodeVersion !== deps.pin.opencodeVersion) p.push('opencodeVersion no coincide con el pin')
 
   const gen = Date.parse(r.generatedAt)

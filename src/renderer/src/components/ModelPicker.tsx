@@ -1,7 +1,9 @@
+import { providerLabel } from '../lib/provider-label'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Brain, Check, ChevronDown, ChevronLeft, ChevronRight, Loader2, Search } from 'lucide-react'
 import type { ModelRef } from '@shared/types'
+import { sameModel } from '@shared/model-change'
 import { PREFERRED_PROVIDER, sortProviders, useProviders } from '../stores/providers'
 import { useServer } from '../stores/server'
 import { isSubmitKey } from '../lib/textarea'
@@ -96,7 +98,14 @@ export function ModelPicker({ value, onChange, placement = 'top', unavailable = 
         provider: p,
         models: Object.values(p.models)
           .filter((m) => m.status !== 'deprecated')
-          .filter((m) => !q || m.name.toLowerCase().includes(q) || m.id.toLowerCase().includes(q) || p.name.toLowerCase().includes(q))
+          .filter(
+            (m) =>
+              !q ||
+              m.name.toLowerCase().includes(q) ||
+              m.id.toLowerCase().includes(q) ||
+              providerLabel(p.id, p.name).toLowerCase().includes(q) ||
+              p.name.toLowerCase().includes(q)
+          )
           .sort((a, b) => a.name.localeCompare(b.name, 'es'))
       }))
       .filter((g) => g.models.length > 0)
@@ -165,7 +174,7 @@ export function ModelPicker({ value, onChange, placement = 'top', unavailable = 
   }
 
   const choose = (ref: ModelRef): void => {
-    onChange(ref)
+    onChange(value.freeOnly && sameModel(value, ref) ? value : ref)
     setOpen(false)
     setQuery('')
   }
@@ -299,7 +308,7 @@ export function ModelPicker({ value, onChange, placement = 'top', unavailable = 
                 {...(sheet ? { 'data-model-provider': '' } : {})}
                 className="flex items-center gap-1.5 px-2.5 pt-2 pb-1 text-[11px] font-semibold tracking-wide text-subtle uppercase desk:pt-3 desk:text-meta desk:font-medium desk:tracking-normal desk:normal-case"
               >
-                {provider.name}
+                {providerLabel(provider.id, provider.name)}
                 {provider.id === PREFERRED_PROVIDER && (
                   <span className="rounded-full bg-gold-soft px-1.5 text-[9.5px] desk:text-meta tracking-normal text-gold-text normal-case desk:rounded-md desk:bg-accent-soft desk:text-caption desk:text-accent">
                     {t('common.modelPicker.recommended')}

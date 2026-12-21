@@ -2,8 +2,6 @@
  * Lógica pura de los permisos de macOS (Accesibilidad y Grabación de pantalla) y de la ubicación de la app. Sin Electron ni React:
  * la comparten el proceso principal (estado, registro de problemas) y la interfaz (bienvenida, asistente, Ajustes).
  */
-import { APP_ID } from './brand'
-
 /** Dónde corre la app: `translocated` = App Translocation de macOS (abierta desde Descargas o un .dmg), `volume` = desde un volumen montado. */
 export type AppLocation = 'translocated' | 'volume'
 
@@ -18,38 +16,59 @@ export function classifyAppLocation(execPath: string, platform: string = process
   return null
 }
 
-/** Qué falta tras comprobar: `ready` = ambos; `restart` = Accesibilidad sí y Pantalla no (macOS exige reiniciar); `pending` = el resto. */
-export type PermsStage = 'ready' | 'restart' | 'pending'
-
-export function permsStage(s: { accessibility: boolean; screenRecording: boolean }): PermsStage {
-  if (s.accessibility && s.screenRecording) return 'ready'
-  if (s.accessibility && !s.screenRecording) return 'restart'
-  return 'pending'
+export interface MacPermissionState {
+  accessibility: boolean
+  screenRecording: boolean
+  helperOk?: boolean
+  location?: AppLocation
+  adhoc?: boolean
+  macClient?: { accessibility: boolean; screenRecording: boolean }
 }
 
-/** Identificadores cuyos permisos se pueden reparar: la app y su ayudante nativo. */
-export const TCC_BUNDLE_IDS: readonly string[] = [APP_ID, `${APP_ID}.cu-helper`]
-export const TCC_SERVICES: readonly string[] = ['ScreenCapture', 'Accessibility']
+/** No se puede deducir que hace falta reiniciar solo porque el permiso de pantalla todavía no consta. */
+export type PermsStage = 'ready' | 'screen' | 'pending'
 
-/** Comandos de reparación de permisos (se copian al portapapeles; la app NUNCA los ejecuta). */
-export function tccResetCommands(): string[] {
-  return TCC_BUNDLE_IDS.flatMap((id) => TCC_SERVICES.map((svc) => `tccutil reset ${svc} ${id}`))
+export function permsStage(s: MacPermissionState): PermsStage {
+  if (s.helperOk === false || !s.accessibility) return 'pending'
+  return s.screenRecording ? 'ready' : 'screen'
 }
 
-/** Texto a copiar: un comando por línea. */
-export function tccResetText(): string {
-  return tccResetCommands().join('\n')
+export type MacPermission = 'accessibility' | 'screenRecording'
+
+/** Pedir solo lo que falta a ambos procesos. La autorización efectiva sigue siendo la del ayudante. */
+export function nextMacPermission(s: MacPermissionState): MacPermission | null {
+  if (s.helperOk === false || s.location) return null
+  if (s.accessibility === false && !s.macClient?.accessibility) return 'accessibility'
+  if (s.screenRecording === false && !s.macClient?.screenRecording) return 'screenRecording'
+  return null
+}
+
+export function permissionIssue(s: MacPermissionState): string | undefined {
+  if (s.helperOk === false) return 'unknown'
+  const stage = permsStage(s)
+  if (stage === 'ready') return undefined
+  const missing = stage === 'screen' ? 'screen' : s.screenRecording ? 'accessibility' : 'both'
+  const different = (!s.accessibility && s.macClient?.accessibility) || (!s.screenRecording && s.macClient?.screenRecording)
+  if (different) return missing + '-helper'
+  return s.adhoc ? missing + '-adhoc' : missing
 }
 
 /** Datos para el registro de problemas cuando tras la espera siguen faltando permisos (sin rutas ni datos personales). */
 export function permsStallDetail(
-  s: { helperOk: boolean; accessibility: boolean; screenRecording: boolean },
+  s: MacPermissionState & { helperOk: boolean },
   location: AppLocation | null
 ): Record<string, string | number> {
   return {
     helperOk: s.helperOk ? 'sí' : 'no',
     accessibility: s.accessibility ? 'sí' : 'no',
     screenRecording: s.screenRecording ? 'sí' : 'no',
+    ...(s.macClient
+      ? {
+          appAccessibility: s.macClient.accessibility ? 'sí' : 'no',
+          appScreenRecording: s.macClient.screenRecording ? 'sí' : 'no'
+        }
+      : {}),
+    ...(s.adhoc ? { firma: 'ad hoc' } : {}),
     ubicacion: location ?? 'normal'
   }
 }

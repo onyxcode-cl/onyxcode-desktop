@@ -4,6 +4,7 @@
  * skill `pptx` use el diseño «dots» solo si el programa ya está instalado (si no, sigue con `build_pptx.py`).
  */
 import { app, net } from 'electron'
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import type { CraftInstallResult, CraftUiSnapshot } from '@shared/craft'
 import { unpacked } from '../../util/asar'
@@ -18,6 +19,7 @@ import {
   craftWebDir,
   installCraft,
   loadCraftPin,
+  resolveCraftPinPath,
   removeCraft,
   type CraftDeps,
   type CraftStatus
@@ -35,7 +37,7 @@ class CraftService {
   private deps(): CraftDeps {
     return {
       binDir: join(app.getPath('userData'), 'bin'),
-      pin: loadCraftPin(unpacked(join(app.getAppPath(), 'resources', 'craft', 'pin.json'))),
+      pin: loadCraftPin(unpacked(resolveCraftPinPath([app.getAppPath(), join(__dirname, '..', '..')], (p) => existsSync(unpacked(p))))),
       // La pila de red de Electron (proxy del sistema, certificados del Llavero); el `fetch` de Node las ignora. Cada salto de
       // redirección lo valida `downloadVerified` (https, tamaño, SHA-256), igual que antes.
       fetch: createManualFetch(net as unknown as NetLike)

@@ -20,8 +20,7 @@ const freePort = () =>
     })
   })
 /** Sustituto mínimo de `rg` (solo `--files`, con `--glob` y `--hidden`) para equipos sin ripgrep ni red (el contenedor del VPS): la herramienta `skill` lista así los archivos de la habilidad. */
-const RG_SHIM = (nodeBin) => `#!${nodeBin}
-const fs = require('node:fs'), path = require('node:path')
+const RG_SHIM = `const fs = require('node:fs'), path = require('node:path')
 const a = process.argv.slice(2)
 if (!a.includes('--files')) { process.stderr.write('rg de pruebas: solo --files\\n'); process.exit(2) }
 const hidden = a.includes('--hidden')
@@ -75,11 +74,12 @@ export async function runEngine(bin, sc) {
     mkdirSync(dirname(join(proj, rel)), { recursive: true })
     writeFileSync(join(proj, rel), texto)
   }
-  if (sc.rgShim) {
+  // El intérprete de un shebang no puede tener espacios. El Node de la app en macOS vive en Application Support.
+  // En Windows el motor necesita el ejecutable nativo de ripgrep y no usa este sustituto.
+  if (sc.rgShim && process.platform !== 'win32') {
     mkdirSync(join(root, 'bin'), { recursive: true })
-    writeFileSync(join(root, 'bin', 'rg'), RG_SHIM(process.execPath), { mode: 0o755 })
-    // En Windows el motor lanza `rg` sin shell y no ejecuta un script ni un .cmd: allí no se usa el sustituto y el motor descarga ripgrep solo
-    // (como en la app real; el PC de pruebas tiene red).
+    writeFileSync(join(root, 'bin', 'rg.cjs'), RG_SHIM)
+    writeFileSync(join(root, 'bin', 'rg'), '#!/bin/sh\nexec "$PROBE_RG_NODE" "$0.cjs" "$@"\n', { mode: 0o755 })
   }
   if (sc.git) {
     // Identidad y fechas fijas: el commit inicial no depende del equipo. Sin la configuración global de la persona.
@@ -163,6 +163,14 @@ export async function runEngine(bin, sc) {
         req.on('close', () => {})
         return
       }
+      // `step.cut`: corte de red a mitad de la respuesta: se envía el comienzo del texto y se destruye el socket sin cerrar el SSE.
+      if (step?.cut) {
+        res.writeHead(200, { 'content-type': 'text/event-stream' })
+        res.write('data: ' + JSON.stringify(chunk({ role: 'assistant', content: String(step.cut) })) + '\n\n')
+        return void setTimeout(() => res.destroy(), step.cutAfterMs ?? 50)
+      }
+      // `step.until`: promesa; la respuesta espera a que se resuelva (p. ej. un resumen retenido mientras se pausa la compactación).
+      if (step?.until) return void Promise.resolve(step.until).then(() => (step.delayMs ? setTimeout(responder, step.delayMs) : responder()))
       if (step?.delayMs) return void setTimeout(responder, step.delayMs)
       return responder()
       function responderLlamada() {
@@ -262,12 +270,15 @@ export async function runEngine(bin, sc) {
       : {}
   const env = {
     PATH: sc.rgShim ? `${join(root, 'bin')}:/usr/bin:/bin` : '/usr/bin:/bin',
+    ...(sc.rgShim && process.platform !== 'win32' ? { PROBE_RG_NODE: process.execPath } : {}),
     HOME: home,
     XDG_CONFIG_HOME: join(home, '.config'),
     XDG_DATA_HOME: join(home, '.local/share'),
     XDG_CACHE_HOME: join(home, '.cache'),
     XDG_STATE_HOME: join(home, '.local/state'),
     TMPDIR: root,
+    // Los plugins de prueba son locales. Evita que cada perfil vacío vuelva a descargar las dependencias de npm.
+    npm_config_offline: 'true',
     OPENCODE_DISABLE_AUTOUPDATE: '1',
     OPENCODE_DISABLE_MODELS_FETCH: '1',
     OPENCODE_DISABLE_LSP_DOWNLOAD: '1',
@@ -459,7 +470,8 @@ export async function runEngine(bin, sc) {
           await sleep(200)
         }
       }
-      out.http = await sc.http({ q, post, sessionID: s.id, prompt, restart, proj, root, home, bodies: seen.bodies, seen, log: () => log })
+      // `pid()`: proceso actual del motor (cambia tras `restart`), para medir su memoria.
+      out.http = await sc.http({ q, post, sessionID: s.id, prompt, restart, proj, root, home, bodies: seen.bodies, seen, log: () => log, pid: () => child.pid })
     }
     out.toolsOffered = seen.toolsOffered
     out.system = seen.system

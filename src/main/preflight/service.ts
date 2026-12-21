@@ -5,13 +5,15 @@
  * no se quede esperando para siempre. Nunca lanza: una comprobación que se rompe NO bloquea la app (se anota y se da por buena).
  */
 import type { PreflightComponent, PreflightReport } from '@shared/preflight'
-import { SANDBOX_APPROX_BYTES, DISK_FACTOR } from '@shared/preflight'
-import { permsStage } from '@shared/mac-permissions'
+import { SANDBOX_APPROX_BYTES, DISK_FACTOR, permissionsComponent } from '@shared/preflight'
+import type { MacPermissionState } from '@shared/mac-permissions'
 import type { CraftPart } from '../office/craft/craft-install'
 
 export const CHECK_TIMEOUT_MS = 1500
 /** El ejecutable embebido de Windows pesa más de 150 MB y puede tardar varios segundos en cargar. */
 export const ENGINE_CHECK_TIMEOUT_MS = 5_500
+/** Dos intentos de 2 s del ayudante y el tiempo de propagación de la concesión. */
+const MAC_PERMISSIONS_TIMEOUT_MS = 5_000
 
 export type AppPlacement = 'translocated' | 'volume' | 'elsewhere' | null
 
@@ -53,7 +55,7 @@ export interface PreflightDeps {
   helperPresent?: () => boolean
   /** Solo macOS: permisos, y dónde corre la app. */
   mac?: {
-    status: () => Promise<{ accessibility: boolean; screenRecording: boolean; adhoc?: boolean } | null>
+    status: () => Promise<MacPermissionState | null>
     placement: () => AppPlacement
   }
   /** Solo macOS: ¿tiene la app «Acceso total al disco»? (solo lectura, sin pedir nada). Opcional y silencioso. */
@@ -68,9 +70,11 @@ export interface PreflightDeps {
 /** Los dos comandos locales de WSL corren en paralelo con tope de 20 s. Se conserva su resultado también si llega tarde al renderer. */
 export const SANDBOX_TIMEOUT_MS = 21_000
 
-/** El botón instala el entorno si falta (`needsSetup`) o si su imagen está rota (`broken/payload`); lo demás pide cambios del sistema o de la organización. */
-const sandboxInstallable = (s: { state: string; detail?: string }): boolean =>
-  s.state === 'needsSetup' || (s.state === 'broken' && s.detail === 'payload')
+/** Incluye el requisito WSL y la distro; BIOS, organización y reinicio pendiente conservan su aviso. */
+export const sandboxInstallable = (s: { state: string; detail?: string }): boolean =>
+  s.detail !== 'org' &&
+  s.detail !== 'restart' &&
+  (s.state === 'needsWsl' || s.state === 'needsWsl2' || s.state === 'needsSetup' || (s.state === 'broken' && s.detail === 'payload'))
 const SANDBOX_IGNORED = new Set(['unsupported', 'policyDisabled'])
 
 function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | typeof TIMED_OUT> {
@@ -123,7 +127,10 @@ function runtimesComponent(r: RuntimesCheck): PreflightComponent | null {
   }
 }
 
-export async function runPreflightChecks(d: PreflightDeps): Promise<PreflightReport> {
+export async function runPreflightChecks(
+  d: PreflightDeps,
+  deferPermissions?: (task: Promise<MacPermissionState | null>) => void
+): Promise<PreflightReport> {
   const ms = d.timeoutMs ?? CHECK_TIMEOUT_MS
   const out: PreflightComponent[] = []
   const guard = async <T>(id: string, fn: () => T | Promise<T>, limit = ms): Promise<T | null> => {
@@ -140,15 +147,24 @@ export async function runPreflightChecks(d: PreflightDeps): Promise<PreflightRep
     }
   }
 
-  const [engine, craft, runtimes, sandbox, trust, mac, free, writable] = await Promise.all([
+  // La consulta sigue en curso después del plazo de arranque. Si termina mientras se comprueba
+  // el resto, su respuesta ya entra en el primer informe y no se envía un aviso aparte.
+  let mac: MacPermissionState | null | undefined
+  const permissions = d.mac
+    ? guard('perms', d.mac.status, d.timeoutMs ?? MAC_PERMISSIONS_TIMEOUT_MS).then((state) => {
+        mac = state
+        return state
+      })
+    : null
+  const [engine, craft, runtimes, sandbox, trust, free, writable] = await Promise.all([
     guard('engine', d.engine, d.timeoutMs === undefined ? ENGINE_CHECK_TIMEOUT_MS : ms),
     guard('craft', d.craft),
     d.runtimes ? guard('runtimes', d.runtimes) : Promise.resolve(null),
     d.sandbox ? guard('sandbox', d.sandbox, Math.max(ms, SANDBOX_TIMEOUT_MS)) : Promise.resolve(null),
     d.trust ? guard('trust', d.trust, Math.max(ms, 3000)) : Promise.resolve(null),
-    d.mac ? guard('perms', d.mac.status) : Promise.resolve(null),
     guard('disk', d.freeBytes),
-    guard('storage', d.userDataWritable)
+    guard('storage', d.userDataWritable),
+    permissions && deferPermissions ? withTimeout(permissions, ms) : permissions
   ])
   const fullDisk = d.fullDisk ? await guard('files', d.fullDisk, Math.max(ms, 3000)) : null
   const helper = d.helperPresent ? await guard('helper', d.helperPresent) : null
@@ -180,19 +196,8 @@ export async function runPreflightChecks(d: PreflightDeps): Promise<PreflightRep
   const rc = runtimes ? runtimesComponent(runtimes) : null
   if (rc) out.push(rc)
 
-  if (sandbox && !SANDBOX_IGNORED.has(sandbox.state)) {
-    const ok = sandbox.state === 'ready'
-    const installable = sandboxInstallable(sandbox)
-    out.push({
-      id: 'sandbox',
-      // Opcional: solo lo necesita el modo Tareas; se prepara aquí o cuando la persona lo abra.
-      essential: false,
-      ok,
-      installable,
-      ...(ok ? {} : { reason: sandbox.state, sizeBytes: installable ? SANDBOX_APPROX_BYTES : undefined }),
-      ...(sandbox.detail ? { detail: sandbox.detail } : {})
-    })
-  }
+  const sc = sandbox ? sandboxComponent(sandbox) : null
+  if (sc) out.push(sc)
 
   // Confiar en la firma (solo macOS con la firma fijada): no descarga nada; pide la contraseña del usuario una vez.
   if (trust && trust !== 'hidden')
@@ -222,13 +227,8 @@ export async function runPreflightChecks(d: PreflightDeps): Promise<PreflightRep
     out.push({ id: 'helper', essential: false, ok: helper, installable: false, ...(helper ? {} : { reason: 'not-found' }) })
 
   if (d.mac) {
-    if (mac) {
-      const stage = permsStage(mac)
-      const base = mac.screenRecording ? 'accessibility' : 'both'
-      // Firma ad-hoc: lo más probable es un permiso viejo (de otra versión) que sigue «encendido» en Ajustes; el texto lo explica.
-      const reason = stage === 'ready' ? undefined : stage === 'restart' ? 'restart' : mac.adhoc ? `${base}-adhoc` : base
-      out.push({ id: 'perms', essential: false, ok: stage === 'ready', installable: false, ...(reason ? { reason } : {}) })
-    } else out.push({ id: 'perms', essential: false, ok: false, installable: false, reason: 'unknown' })
+    if (helper !== false && permissions && mac === undefined) deferPermissions?.(permissions)
+    out.push(permissionsComponent(helper === false ? null : (mac ?? null)))
     const place = d.mac.placement()
     out.push({ id: 'location', essential: false, ok: place === null, installable: false, ...(place ? { reason: place } : {}) })
   }
@@ -287,4 +287,59 @@ export function failureDetail(o: {
   ]
     .filter(Boolean)
     .join('\n')
+}
+
+/** El inventario informa; esta pieza opcional nunca autoriza ejecutar Tareas. */
+function sandboxComponent(sandbox: { state: string; detail?: string }): PreflightComponent | null {
+  if (SANDBOX_IGNORED.has(sandbox.state)) return null
+  const ok = sandbox.state === 'ready'
+  const installable = sandboxInstallable(sandbox)
+  return {
+    id: 'sandbox',
+    essential: false,
+    ok,
+    installable,
+    ...(ok ? {} : { reason: sandbox.state, sizeBytes: installable ? SANDBOX_APPROX_BYTES : undefined }),
+    ...(sandbox.detail ? { detail: sandbox.detail } : {})
+  }
+}
+
+/** WSL y el ayudante de macOS pueden terminar después, sin repetir motor ni permisos. */
+export async function runResponsivePreflight(d: PreflightDeps, update: (report: PreflightReport) => void): Promise<PreflightReport> {
+  const sandbox =
+    d.sandbox &&
+    withTimeout(Promise.resolve().then(d.sandbox), SANDBOX_TIMEOUT_MS).catch((e: unknown) => {
+      d.onCheckError?.('sandbox', e)
+      return null
+    })
+  let deferred: Promise<MacPermissionState | null> | undefined
+  const base = await runPreflightChecks({ ...d, sandbox: undefined }, (task) => {
+    deferred = task
+  })
+  let current = base
+  const publish = (components: PreflightComponent[]): void => {
+    const next = { ...current, components }
+    current = next
+    setTimeout(() => update(next), 0).unref?.()
+  }
+  void deferred?.then((state) => {
+    if (!state || state.helperOk === false) return
+    publish(current.components.map((c) => (c.id === 'perms' ? permissionsComponent(state) : c)))
+  })
+  void sandbox?.then((late) => {
+    if (late === TIMED_OUT) {
+      d.onCheckError?.('sandbox', new Error('WSL timeout'))
+      return
+    }
+    const component = late ? sandboxComponent(late) : null
+    if (!component) return
+    const components = [...current.components, component]
+    const need = components.reduce((n, c) => n + (!c.ok && c.installable ? (c.sizeBytes ?? 0) * (DISK_FACTOR[c.id] ?? 1) : 0), 0)
+    publish(
+      components.map((c) =>
+        c.id === 'disk' && base.freeBytes !== null && base.freeBytes < need ? { ...c, ok: false, reason: 'low-space' } : c
+      )
+    )
+  })
+  return base
 }

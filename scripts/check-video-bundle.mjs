@@ -7,6 +7,10 @@ import { pathToFileURL } from 'node:url'
 export function checkVideoBundle(resources, platform) {
   if (!['darwin', 'win32'].includes(platform)) throw new Error(`Plataforma de video no soportada: ${platform}`)
   const dir = join(resources, 'app.asar.unpacked/resources/video')
+  // El worker necesita los módulos locales también fuera de app.asar en ambas plataformas.
+  for (const name of ['render-worker', 'inspect-frame', 'auto-fields', 'auto-focus', 'auto-layout', 'auto-rhythm', 'auto-timeline']) {
+    if (!readFileSync(join(dir, name + '.mjs')).length) throw new Error(`Video: módulo vacío ${name}.mjs`)
+  }
   const pin = JSON.parse(readFileSync(join(dir, 'pin.json'), 'utf8'))
   for (const part of ['chrome', 'ffmpeg', ...(platform === 'darwin' ? ['ffprobe'] : [])]) {
     if (!pin[part]?.assets?.[platform === 'darwin' ? 'darwin-arm64' : 'win32-x64']) {

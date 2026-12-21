@@ -12,7 +12,7 @@ import { useT } from '../../../lib/i18n'
 import { errorMessage } from '../../../lib/opencode'
 import { isRemoteSurface } from '../../../lib/platform'
 import { retryAfterNetworkAllow } from './actions'
-import { cw } from './bridge'
+import { cw } from '../bridge'
 import { dismissNetworkBlocked, resolveNetworkBlocked, useTasks, type NetworkBlockedEntry } from './store'
 
 type Busy = 'once' | 'always' | 'block' | null

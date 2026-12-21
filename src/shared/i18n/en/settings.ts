@@ -287,7 +287,7 @@ export const settings = {
 
   // About
   'settings.about.title': 'About {app}',
-  'settings.about.subtitle': 'Desktop client with its own engine, based on OpenCode (MIT license).',
+  'settings.about.subtitle': 'Desktop client with Lazunox Motor (MIT license).',
   'settings.about.devMode': 'Development mode',
   'settings.about.engine': 'Engine',
   'settings.about.server': 'AI engine (Lazunox Motor)',
@@ -295,7 +295,7 @@ export const settings = {
   'settings.about.system': 'System',
   'settings.about.creators': 'Creators',
   'settings.about.creatorsNames': 'Benjamín Sánchez · Sebastián Rodríguez',
-  'settings.about.disclaimer': 'Independent project, not affiliated with OpenCode or Anthropic.',
+  'settings.about.disclaimer': 'Independent project, not affiliated with Anthropic or other external providers.',
   'settings.about.license': 'License and source code',
   'settings.about.licenseText':
     'Lazunox code is open. PDF translation uses PyMuPDF (AGPL-3.0 license), so the complete source code of every version is public.',
@@ -320,7 +320,7 @@ export const settings = {
   'settings.about.versionAvailable': 'Version {version} available',
   'settings.about.update': 'Update',
   'settings.about.links': 'Links',
-  'settings.about.docs': 'OpenCode documentation',
+  'settings.about.docs': 'Lazunox Motor guide',
   'settings.about.mcpServers': 'Connectors (MCP)',
   // Optional components: ArtCraft (premium-design presentations, documents, spreadsheets and PDF; on demand)
   'settings.craft.title': 'Optional components',
@@ -441,7 +441,7 @@ export const settings = {
   'settings.doctor.item.controlHelper.title': 'Mac control tool',
   'settings.doctor.item.controlHelper.title.win': 'PC control tool',
   'settings.doctor.item.controlHelper.ok': 'Control tool ready',
-  'settings.doctor.item.controlHelper.fail': 'The control tool did not start',
+  'settings.doctor.item.controlHelper.fail': 'Could not check the control helper',
   'settings.doctor.item.keyboardTool.title': 'Remote keyboard tool',
   'settings.doctor.item.keyboardTool.ok': 'Keyboard tool ready',
   'settings.doctor.item.keyboardTool.warn': 'The keyboard tool for remote desktops is missing: a more limited method is used',
@@ -548,9 +548,9 @@ export const settings = {
     'The hooks file does not match what you last saved from this screen (for example, it was edited by hand or with another program), or you have not saved any yet. For safety the engine runs no hook until you review it and press “Save”.',
   'settings.engine.lastmile.web.title': 'Web search with any AI',
   'settings.engine.lastmile.web.desc':
-    'By default web search is only available with OpenCode services. When you turn it on, the agent can search the internet with any AI you have connected.',
+    'By default web search is only available with Zen and Go. When you turn it on, the agent can search the internet with any AI you have connected.',
   'settings.engine.lastmile.web.warn':
-    'Searches are sent to Exa, an external search engine that is not part of Lazunox or of your AI service. Do not ask it to search for anything you do not want to share with a third party. If you use OpenCode, its searches will go only to Exa. In Chat, searches do not ask for permission; in Code, depending on the permission mode, they may ask first. It does not affect Overdrive.',
+    'Searches are sent to Exa, an external search engine that is not part of Lazunox or of your AI service. Do not ask it to search for anything you do not want to share with a third party. If you use Zen or Go, their searches will go only to Exa. In Chat, searches do not ask for permission; in Code, depending on the permission mode, they may ask first. It does not affect Overdrive.',
   'settings.engine.lastmile.web.toggle': 'Web search with any AI',
   'settings.engine.lastmile.suggest.title': 'Suggestion on permission cards',
   'settings.engine.lastmile.suggest.desc':

@@ -43,7 +43,17 @@ export function languageIn(text: string): TranslateLangCode | null {
 
 export function detectTranslateIntent(text: string, files: readonly { mime: string }[], uiLang: 'es' | 'en'): TranslateIntent | null {
   const docs = files
-    .map((f, i) => ({ f, i, kind: (f.mime === 'application/pdf' ? 'pdf' : f.mime === DOCX_MIME ? 'docx' : f.mime === XLSX_MIME ? 'xlsx' : null) as TranslateKind | null }))
+    .map((f, i) => ({
+      f,
+      i,
+      kind: (f.mime === 'application/pdf'
+        ? 'pdf'
+        : f.mime === DOCX_MIME
+          ? 'docx'
+          : f.mime === XLSX_MIME
+            ? 'xlsx'
+            : null) as TranslateKind | null
+    }))
     .filter((x) => x.kind !== null)
   if (docs.length !== 1) return null
   const t = plain(text)

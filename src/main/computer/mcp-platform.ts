@@ -203,15 +203,22 @@ export interface PlatformBackend {
   windowShot: (appKey: string, raw: string, out: string, windowIndex: number, probePath?: string) => Promise<WindowShotResult>
   /**
    * Ubica en la pantalla la ventana que acaba de capturar `windowShot` (solo origen aislado: para convertir píxeles de la imagen en
-   * puntos). `shot` es lo que devolvió `windowShot` y `outPath` el JPEG final. Devuelve `null` si no se puede asegurar que el
+   * puntos). `shot` es lo que devolvió `windowShot`, `outPath` el JPEG final y `jpeg` el tamaño leído de los bytes que se enviarán.
+   * Devuelve `null` si no se puede asegurar que el
    * rectángulo corresponde a la imagen (falla cerrado: la captura sirve para mirar, no para clics).
    */
-  locateWindowShot: (appKey: string, windowIndex: number, shot: WindowShotResult, outPath: string) => Promise<WindowLocation | null>
+  locateWindowShot: (
+    appKey: string,
+    windowIndex: number,
+    shot: WindowShotResult,
+    outPath: string,
+    jpeg?: { width: number; height: number } | null
+  ) => Promise<WindowLocation | null>
   /**
    * Sonda de la ventana: captura SIN imagen para el modelo, un PNG en `outPath` que solo decodifica el MCP y borra.
    * macOS: el PNG a `frame × 2` de `window-shot`. Windows: `window-shot --max-long 256`. Lanza si falla.
    */
-  probeWindow: (appKey: string, windowIndex: number, outPath: string) => Promise<{ width: number; height: number }>
+  probeWindow: (appKey: string, windowIndex: number, outPath: string) => Promise<WindowShotResult>
   /**
    * Zoom de la ventana concedida (macOS: `zoom-image` sobre el PNG conservado + `sips -Z` si pasa del tope; Windows: `window-shot --crop`).
    * Lanza «no disponible» si el helper no lo soporta (helper viejo).

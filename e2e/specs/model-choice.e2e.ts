@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Page } from 'playwright-core'
 import { afterAll, afterEach, describe, expect, it } from 'vitest'
-import { startApp, type E2EApp } from '../lib/launch'
+import { MODE, startApp, type E2EApp } from '../lib/launch'
 import { setMode, storeCall, storeState } from '../lib/stores'
 import { expectAttr, expectCount, expectVisible } from '../lib/wait'
 
@@ -31,7 +31,13 @@ function newUserData(connected?: string[]): string {
 async function launch(userData: string, defaultModel: object = GO): Promise<E2EApp> {
   const app = await startApp({ userData, keepUserData: true, settings: { onboarded: true, defaultModel } })
   apps.push(app)
-  await setMode(app.page, 'chat')
+  if (MODE === 'dev') await setMode(app.page, 'chat')
+  else {
+    const chat = app.page.locator('nav[aria-label="Modo"]').getByRole('button', { name: 'Chat', exact: true })
+    await chat.click()
+    await expectAttr(chat, 'aria-current', 'page')
+    expect(await app.page.evaluate(() => '__lazunoxE2E' in window)).toBe(false)
+  }
   return app
 }
 
@@ -41,7 +47,7 @@ async function shot(page: Page, name: string): Promise<void> {
   await page.screenshot({ path: join(SHOTS, `${name}.png`) })
 }
 
-const picker = (page: Page): ReturnType<Page['locator']> => page.locator('button[aria-haspopup="listbox"]').first()
+const picker = (page: Page): ReturnType<Page['locator']> => page.locator('button[data-model-picker]:visible').first()
 const diskModel = (userData: string): unknown => JSON.parse(readFileSync(join(userData, 'settings.json'), 'utf8')).defaultModel
 const diskChat = (userData: string): unknown => {
   try {
@@ -72,35 +78,40 @@ afterAll(async () => {
 })
 
 describe('el modelo elegido en Chat persiste', () => {
-  it('(a) elegir un modelo no predeterminado, ir a otros modos y a Ajustes, y volver: sigue el mismo (disco, store y DOM)', async () => {
-    const userData = newUserData()
-    const { page } = await launch(userData)
-    await expectVisible(picker(page))
-    await choose(page, 'Fake Reasoner')
-    await expectAttr(picker(page), 'title', 'fake/fake-reasoner')
-    await shot(page, 'a1-elegido')
+  it.skipIf(MODE === 'prod')(
+    '(a) elegir un modelo no predeterminado, ir a otros modos y a Ajustes, y volver: sigue el mismo (disco, store y DOM)',
+    async () => {
+      const userData = newUserData()
+      const { page } = await launch(userData)
+      await expectVisible(picker(page))
+      await choose(page, 'Fake Reasoner')
+      await expectAttr(picker(page), 'title', 'fake/fake-reasoner')
+      await shot(page, 'a1-elegido')
 
-    for (const mode of ['code', 'tasks', 'routines', 'chat'] as const) {
-      await goTo(page, mode)
-      await page.waitForTimeout(300)
+      for (const mode of ['code', 'tasks', 'routines', 'chat'] as const) {
+        await goTo(page, mode)
+        await page.waitForTimeout(300)
+      }
+      await storeCall(page, 'useUi', 'openSettings', true)
+      await expectVisible(page.getByRole('heading', { name: 'Modelos' }).or(page.getByRole('button', { name: /Cerrar ajustes/ })))
+      await page.waitForTimeout(500)
+      await storeCall(page, 'useUi', 'openSettings', false)
+      await goTo(page, 'chat')
+
+      await expectAttr(picker(page), 'title', 'fake/fake-reasoner')
+      await expectText(picker(page), 'Fake Reasoner')
+      expect(await storeModel(page)).toEqual(GO) // el predeterminado global no se tocó
+      expect(diskModel(userData)).toEqual(GO)
+      await expect.poll(() => diskChat(userData)).toEqual(REASONER)
+      await shot(page, 'a2-tras-volver')
     }
-    await storeCall(page, 'useUi', 'openSettings', true)
-    await expectVisible(page.getByRole('heading', { name: 'Modelos' }).or(page.getByRole('button', { name: /Cerrar ajustes/ })))
-    await page.waitForTimeout(500)
-    await storeCall(page, 'useUi', 'openSettings', false)
-    await goTo(page, 'chat')
+  )
 
-    await expectAttr(picker(page), 'title', 'fake/fake-reasoner')
-    await expectText(picker(page), 'Fake Reasoner')
-    expect(await storeModel(page)).toEqual(GO) // el predeterminado global no se tocó
-    expect(diskModel(userData)).toEqual(GO)
-    await expect.poll(() => diskChat(userData)).toEqual(REASONER)
-    await shot(page, 'a2-tras-volver')
-  })
-
+  // En ambos modos se comprueba la selección por la interfaz y su persistencia al reiniciar.
   it('(b) cerrar y reabrir la app con el mismo userData: sigue el mismo modelo', async () => {
     const userData = newUserData()
     let app = await launch(userData)
+    await expectAttr(picker(app.page), 'title', 'opencode-go/fake-go-model')
     await choose(app.page, 'Fake Reasoner')
     await expectAttr(picker(app.page), 'title', 'fake/fake-reasoner')
     await expect.poll(() => diskChat(userData)).toEqual(REASONER)
@@ -115,7 +126,7 @@ describe('el modelo elegido en Chat persiste', () => {
     expect(diskChat(userData)).toEqual(REASONER)
   })
 
-  it('(c) la lista de modelos recargada o aún sin cargar no cambia la elección', async () => {
+  it.skipIf(MODE === 'prod')('(c) la lista de modelos recargada o aún sin cargar no cambia la elección', async () => {
     const userData = newUserData()
     const { page } = await launch(userData)
     await expectVisible(picker(page))
@@ -128,7 +139,7 @@ describe('el modelo elegido en Chat persiste', () => {
   })
 })
 
-describe('modelo que ya no está en la lista (o proveedor sin clave)', () => {
+describe.skipIf(MODE === 'prod')('modelo que ya no está en la lista (o proveedor sin clave)', () => {
   it('(d) se muestra el elegido como «no disponible», se avisa, no se cambia en silencio ni se persiste el sustituto', async () => {
     const userData = newUserData()
     const { page, fake } = await launch(userData, GONE)

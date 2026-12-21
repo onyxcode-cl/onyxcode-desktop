@@ -5,7 +5,7 @@ import { helperAgentLabel } from './child-sessions'
  *  - las ediciones se muestran como chip de archivo con +/- que se expande al diff,
  *  - bash muestra el comando y su salida plegable.
  */
-import { memo, useMemo, useState, type ReactNode } from 'react'
+import { createContext, memo, useContext, useMemo, useState, type ReactNode } from 'react'
 import type { ToolPart } from '@opencode-ai/sdk/v2/client'
 import { t, type MsgKey } from '@shared/i18n'
 import { splitPath } from '../../../lib/paths'
@@ -29,6 +29,7 @@ import {
   Globe,
   ListTodo,
   Loader2,
+  RotateCw,
   Search,
   SquareTerminal,
   Wrench,
@@ -132,8 +133,21 @@ function plural(n: number, key: MsgKey): string {
 
 type Status = ToolPart['state']['status']
 
+/** Ids de pasos con error que la IA corrigió volviendo a llamar a la misma herramienta (`lib/conversation/recovered.ts`). */
+export const RecoveredErrorsContext = createContext<ReadonlySet<string>>(new Set())
+/** Dentro de la fila de ESE paso: ¿es un error corregido? (Lo fija `ToolRow`; `Row` y `StatusMark` solo lo leen.) */
+const RecoveredRowContext = createContext(false)
+
 function StatusMark({ status }: { status: Status }): React.JSX.Element | null {
+  const recovered = useContext(RecoveredRowContext)
   if (status === 'completed') return null
+  if (status === 'error' && recovered)
+    return (
+      <span data-testid="tool-recovered" title={t('toolRecuperado.title')} className="inline-flex">
+        <RotateCw size={13} aria-hidden className="text-subtle" />
+        <span className="sr-only">{t('toolRecuperado.title')}</span>
+      </span>
+    )
   if (status === 'error') return <AlertCircle size={13} className="text-danger" />
   return <Loader2 size={13} className="animate-spin text-muted desk:text-accent" />
 }
@@ -154,6 +168,7 @@ function Row({ icon, verb, detail, extra, status, autoOpen = false, children }: 
   const open = userOpen ?? autoOpen
   const expandable = !!children
   const mobile = isRemoteSurface()
+  const recovered = useContext(RecoveredRowContext)
   return (
     <div {...m('meta')} className="text-[13px]">
       <button
@@ -162,7 +177,9 @@ function Row({ icon, verb, detail, extra, status, autoOpen = false, children }: 
         aria-expanded={expandable ? open : undefined}
         className={`group/row flex w-full min-w-0 items-center gap-2 desk:min-h-7 ${mobile ? 'min-h-11 rounded-lg px-1.5 py-2 active:bg-hover' : 'rounded-md px-1.5 py-1'} text-left text-muted ${expandable ? 'hover:bg-hover hover:text-fg' : 'cursor-default'}`}
       >
-        <span className={`shrink-0 ${status === 'error' ? 'text-danger' : 'text-subtle group-hover/row:text-muted'}`}>{icon}</span>
+        <span className={`shrink-0 ${status === 'error' && !recovered ? 'text-danger' : 'text-subtle group-hover/row:text-muted'}`}>
+          {icon}
+        </span>
         <span className="shrink-0 text-fg/90 desk:font-medium">{verb}</span>
         {detail && <span className="min-w-0 truncate">{detail}</span>}
         <span className="ml-auto flex shrink-0 items-center gap-2 pl-2">
@@ -361,6 +378,15 @@ function ExecuteRow({ part, errorBlock, output }: { part: ToolPart; errorBlock: 
 
 // Memoizada (F7-B44): `part` conserva su referencia en el store mientras no cambia.
 export const ToolRow = memo(function ToolRow({ part, root }: { part: ToolPart; root: string | null }): React.JSX.Element {
+  const recovered = useContext(RecoveredErrorsContext).has(part.id)
+  return (
+    <RecoveredRowContext.Provider value={recovered && part.state.status === 'error'}>
+      <ToolRowBody part={part} root={root} />
+    </RecoveredRowContext.Provider>
+  )
+})
+
+function ToolRowBody({ part, root }: { part: ToolPart; root: string | null }): React.JSX.Element {
   const t = useT()
   const { state } = part
   const input = state.input ?? {}
@@ -634,7 +660,7 @@ export const ToolRow = memo(function ToolRow({ part, root }: { part: ToolPart; r
       )
     }
   }
-})
+}
 
 // ---------------------------------------------------------------------------
 // Grupo de pasos

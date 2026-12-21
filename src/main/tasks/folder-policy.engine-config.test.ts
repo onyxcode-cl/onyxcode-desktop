@@ -1,3 +1,4 @@
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { t } from '@shared/i18n'
 import { engineConfigFolders, forbiddenFolderReason } from './folder-policy'
@@ -8,18 +9,18 @@ const reason = (p: string): string | null => forbiddenFolderReason(p, ctx, 'darw
 
 describe('H5: carpetas de configuración de los agentes (macOS)', () => {
   it('lista las tres carpetas', () => {
-    expect(engineConfigFolders(HOME)).toEqual([`${HOME}/.opencode`, `${HOME}/.claude`, `${HOME}/.config/opencode`])
+    expect(engineConfigFolders(HOME)).toEqual([join(HOME, '.opencode'), join(HOME, '.claude'), join(HOME, '.config', 'opencode')])
   })
 
   it('rechaza cada una, sus subcarpetas (sin distinguir mayúsculas) y las carpetas que las contienen', () => {
-    expect(reason(`${HOME}/.opencode`)).toBe(t('merr.folder.engineConfig', { path: '~/.opencode' }))
-    expect(reason(`${HOME}/.opencode/plugin`)).toBe(t('merr.folder.engineConfig', { path: '~/.opencode' }))
+    expect(reason(`${HOME}/.opencode`)).toBe(t('merr.folder.engineConfig', { path: join('~', '.opencode') }))
+    expect(reason(`${HOME}/.opencode/plugin`)).toBe(t('merr.folder.engineConfig', { path: join('~', '.opencode') }))
     // `~/.claude` y `~/.config` ya estaban entre las carpetas de datos privados: se rechazan con ese motivo (antes que este).
     expect(reason(`${HOME}/.claude/agents`)).not.toBeNull()
     expect(reason(`${HOME}/.Claude`)).not.toBeNull()
     expect(reason(`${HOME}/.config/opencode/plugin`)).not.toBeNull()
     expect(reason(`${HOME}/.config`)).not.toBeNull()
-    expect(reason(`${HOME}/.OPENCODE/tool`)).toBe(t('merr.folder.engineConfig', { path: '~/.opencode' }))
+    expect(reason(`${HOME}/.OPENCODE/tool`)).toBe(t('merr.folder.engineConfig', { path: join('~', '.opencode') }))
   })
 
   it('no rechaza carpetas normales ni nombres parecidos', () => {

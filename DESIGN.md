@@ -123,11 +123,17 @@ nunca renombrar ni eliminar. Cada token de color tiene utilidad Tailwind (`bg-*`
 
 Capa visual SOLO de escritorio (Mac y Windows); la paleta y todos los tokens de color no cambian y el celular (PWA) no cambia ni un píxel.
 
-**Cómo se aplica (Regla U).** `main.tsx` marca `<html data-shell="desktop" data-platform>` e importa `app/desktop/index.css` (un archivo por
-dueño: `tokens`, `base`, `shell`, `conversation`, `modes`; todo selector empieza por `:root[data-shell='desktop']`). En archivos COMPARTIDOS con la
+**Cómo se aplica (Regla U).** `main.tsx` marca `<html data-shell="desktop" data-platform>` e importa `app/desktop/index.css`. Cada archivo agrupa
+los estilos de una parte de la interfaz. Todo selector empieza por `:root[data-shell='desktop']`. En archivos COMPARTIDOS con la
 PWA solo se AÑADEN clases con la variante `desk:` detrás de una clase base; nunca se quita ni se sustituye una existente. Archivos solo de
 escritorio (barra lateral, paleta, onboarding, comparar): se pueden usar las utilidades nuevas sin `desk:`. El CSS `desk:`/`data-shell` lo quita de
 la PWA el plugin `lazunox-strip-desktop-css`. Las guardias `stripDesk()` ignoran las clases `desk:`.
+
+La bienvenida usa `inicio.css` y responde al ancho de la columna de Chat. La barra usa `lateral.css`. Su lista flotante se ancla al borde
+del riel, que mide 84 px en Mac y 74 px en Windows al 100 %. En macOS la franja de los botones nativos queda fuera del desplazamiento.
+En Windows las cabeceras reservan a la derecha `--controls-inset` y los paneles respetan `--controls-band`. La app conserva los botones
+nativos y el material del sistema. `lectura.css` agrupa los ajustes de Markdown y la entrada de la respuesta. La animación pertenece
+a la fila y se mantiene al recibir nuevos fragmentos.
 
 | Escala | Valores |
 |---|---|
@@ -136,7 +142,7 @@ la PWA el plugin `lazunox-strip-desktop-css`. Las guardias `stripDesk()` ignoran
 | Alturas | `xs` 24 · `sm` 28 · `md` 32 · `lg` 36; fila 32, ítem de menú 28 |
 | Elevación | `shadow-raised` (1) · `shadow-pop` (2, menús) · `shadow-modal` (3, diálogos) · `shadow-focus` (halo de campos) |
 | Velo | `--scrim` (oscurece en ambos temas); nunca `bg-fg/x` |
-| Movimiento | `--dur-instant` 80 · `fast` 120 · `base` 180 · `enter` 200 · `exit` 140; sin `transition-all`; solo el botón primario se encoge al presionar |
+| Movimiento | `--dur-instant` 80 · `fast` 120 · `base` 180 · `enter` 200 · `exit` 140 · `slow` 320. Evitar `transition-all` y respetar la reducción de movimiento. |
 | Iconos | lucide 12/14/16/20, trazo 1,75 (automático); color `currentColor` |
 
 **Componentes base** (`src/renderer/src/components`; el marcado de siempre + `desk:`; se importan, no se reinventan):

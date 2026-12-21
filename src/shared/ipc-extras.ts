@@ -130,6 +130,7 @@ export type ChatDocOpenResult = { ok: true; bytes?: number } | { ok: false; reas
 export type ChatFileKind = 'image' | 'pdf' | 'office' | 'html' | 'markdown' | 'text' | 'code' | 'other' | 'blocked'
 
 export interface VideoFilePreview {
+  warnings?: string[]
   duration: number
   poster?: string
 }
@@ -422,9 +423,7 @@ export interface IpcExtrasInvokeContract {
    * pantalla completa de verdad del sistema operativo, solo con el HTML escalado a toda la pantalla
    * — nada de la app alrededor (ver `presentSlides`, `artifact-window.ts`). */
   'extras:presentSlides': { req: ArtifactPayload; res: void }
-  /** Voz a texto 100% local (Whisper multilingüe vía `smart-whisper-electron`/whisper.cpp, ver
-   * `voice-transcribe.ts`) — `samples` es PCM mono de 16 kHz (el renderer graba/remuestrea a eso).
-   * El audio nunca sale de la máquina; devuelve el texto transcrito (`''` si no se entendió nada). */
+  /** Grabación completa en PCM mono a 16 kHz para el dictado local. */
   'extras:transcribeAudio': { req: { samples: Float32Array }; res: string }
   /** El archivo (PDF/Excel/PowerPoint) se genera y se guarda en una carpeta temporal propia de la sesión, mostrado en el visor nativo (panel lateral de Chat). */
   'extras:chatDoc:open': { req: ChatDocOpenRequest; res: ChatDocOpenResult }
@@ -530,7 +529,7 @@ export interface IpcExtrasInvokeContract {
 
 export interface IpcExtrasEventContract {
   /** Main → ventana principal: abrir Chat con este prompt. */
-  'extras:quick-prompt': QuickPromptEvent
+  'extras:quick-prompt': QuickPromptEvent | null
   /** Main → ventana principal: nueva conversación (bandeja). */
   'extras:new-conversation': void
   /** Main → ventana principal: abrir ajustes. */

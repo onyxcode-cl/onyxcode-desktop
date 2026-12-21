@@ -8,7 +8,7 @@ import { create } from 'zustand'
 import { markFirstStepDone } from '../../../stores/first-steps'
 import { t } from '@shared/i18n'
 import { DEFAULT_EXTRAS_PREFS, type ExtrasPrefs, type ExtrasPrefsState, type ModelMode } from '@shared/ipc-extras'
-import type { ModelRef } from '@shared/types'
+import { modelChoice, type ModelRef } from '@shared/types'
 import { useSettings } from '../../../stores/settings'
 
 import { getExtras, requireExtras } from '../../../lib/extrasApi'
@@ -76,7 +76,7 @@ export function withModeModel(
   value: ModelRef | null
 ): ExtrasPrefs['modelsByMode'] {
   const next = { ...modelsByMode }
-  if (value) next[mode] = { providerID: value.providerID, modelID: value.modelID }
+  if (value) next[mode] = modelChoice(value)
   else delete next[mode]
   return next
 }
@@ -117,29 +117,13 @@ export function adoptFreeModel(value: ModelRef): void {
   try {
     const extras = useExtrasPrefs.getState()
     let next = extras.prefs.modelsByMode
-    for (const mode of ['chat', 'code', 'tasks'] as ModelMode[]) if (!next?.[mode]) next = withModeModel(next, mode, value)
+    for (const mode of ['chat', 'code', 'tasks'] as ModelMode[]) {
+      if (!next?.[mode]) next = withModeModel(next, mode, { ...value, freeOnly: true })
+    }
     void extras.update({ modelsByMode: next }).catch(() => undefined)
   } catch {
     // sin puente "extras": vale solo para esta sesión de la app
   }
-}
-
-/** Espera a que las preferencias de extras estén cargadas (para no resolver un modo con el predeterminado por llegar antes). */
-export function whenExtrasLoaded(timeoutMs = 3000): Promise<void> {
-  return new Promise<void>((resolve) => {
-    if (useExtrasPrefs.getState().loaded) return resolve()
-    const timer = setTimeout(() => {
-      un()
-      resolve()
-    }, timeoutMs)
-    const un = useExtrasPrefs.subscribe((s) => {
-      if (s.loaded) {
-        clearTimeout(timer)
-        un()
-        resolve()
-      }
-    })
-  })
 }
 
 /** Carga inicial de prefs fuera de React (p.ej. desde App al arrancar). */

@@ -7,7 +7,7 @@ import { networkInterfaces } from 'node:os'
 import { app, net, powerMonitor } from 'electron'
 import { join } from 'node:path'
 import { createOpencodeClient, type OpencodeClient } from '@opencode-ai/sdk/v2/client'
-import type { OpencodeConnection } from '@shared/types'
+import type { ModelRef, OpencodeConnection } from '@shared/types'
 import type { RemotePairRequest, RemotePolicyView, RemoteState } from '@shared/ipc-remote'
 import type { RemoteCap } from '@shared/remote/protocol'
 import type { EnableApproveInfo } from './approve-setting'
@@ -45,7 +45,7 @@ export interface RemoteBootDeps {
   getRecentFolders: () => string[]
   /** Carpetas de Code abiertas con confianza vigente: las únicas por las que el celular consulta el motor por su cuenta (listar sesiones, permisos). */
   getLiveFolders?: () => string[]
-  modelFor: (kind: 'chat' | 'code') => { providerID: string; modelID: string } | undefined
+  modelFor: (kind: 'chat' | 'code') => ModelRef | undefined
   onChanged: (state: RemoteState) => void
   onPairRequest: (req: RemotePairRequest) => void
   /** Confirmaciones en el Mac (conexión nueva y acciones «D»). */

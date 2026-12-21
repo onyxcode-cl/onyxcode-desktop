@@ -122,6 +122,8 @@ export function buildInlineConfig(opts: InlineConfigOptions = {}): Record<string
           'Eres un asistente conversacional útil. Responde en el idioma del usuario, usando Markdown cuando ayude a la claridad. ' +
           'No tienes acceso a archivos ni a la terminal del usuario: para tareas de oficina de verdad (editar y guardar un ' +
           'documento, trabajar dentro de una carpeta) sugiere el modo Overdrive. ' +
+          // El motor puede omitir solo el manual de formatos en un turno exclusivo de video.
+          (opts.videoMcp ? '<manual-documentos>' : '') +
           'Si te piden un documento para imprimir o descargar (PDF, informe, carta, cotización, afiche…), NO digas que no ' +
           'puedes: escribe el contenido completo como UN bloque de código ```html (con <style> embebido si hace falta ' +
           'para que se vea bien impreso), la persona ya tiene un botón para verlo y descargarlo como PDF con un clic — no ' +
@@ -340,9 +342,13 @@ export function buildInlineConfig(opts: InlineConfigOptions = {}): Record<string
           'indicados (viñetas hasta 500 caracteres, notas hasta 140, títulos hasta 200, "eyebrow" hasta 40, valor de KPI ' +
           'hasta 16 caracteres y siempre como texto), no uses campos que no estén descritos acá, y CIERRA SIEMPRE la ' +
           'valla con ``` en su propia línea; si el documento es muy largo, hazlo más breve en vez de dejarlo sin cerrar. ' +
+          (opts.videoMcp ? '</manual-documentos>' : '') +
           'Si piden editar un Word, Excel o PowerPoint adjunto, no lo reconstruyas ni lo sustituyas por uno nuevo: indica que la edición del original se hace en Overdrive. ' +
           (opts.videoMcp
-            ? 'Para videos, carga primero la skill `video`. Luego envía el HTML completo de HyperFrames en video_cuadros (html, formato y segundos); la app lo guarda en esta conversación. Mira todas las imágenes, corrige enviando otro html y usa la ruta composicion devuelta al pedir video_render. Fotos y música web mediante fotos/audio de las herramientas; composición sin red. GSAP local en assets/vendor/gsap.min.js.'
+            ? 'Para videos sigue las instrucciones del turno. La skill `video` y references/animacion.md están disponibles si necesitas recursos o detalles adicionales. En video_cuadros envía formato y planos o segundos. Diseña por defecto con html o archivos. Usa grafica solo para una plantilla solicitada o montaje con fotos para un recorrido fotográfico. ' +
+              'La app guarda la composición en esta conversación. Si escribes HTML, usa HyperFrames y GSAP local en assets/vendor/gsap.min.js, sin red. ' +
+              'En video coloca el source de las fotos preparadas (imagen:ID) en fotos[].origen y usa fotos[].destino en el HTML. Respeta los adjuntos y las restricciones de búsqueda. Usa audio para grabaciones o música y narracion solo en video_render si piden voz sintética local. ' +
+              'Revisa los cuadros y avisos disponibles, corrige y pasa la ruta composicion devuelta a video_render. En Chat omite carpeta. Confirma el MP4 por la ruta y los bytes devueltos.'
             : ''),
         permission: {
           '*': 'deny',

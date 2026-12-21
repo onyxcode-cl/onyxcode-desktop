@@ -65,8 +65,11 @@ describe('revisión de calidad de documentos_crear', () => {
   it('el resumen para el agente trae la lista ✔/✘ y dice cuándo no se corrió', async () => {
     const ok = await reviewSummary('pptx', fx('bueno.pptx'))
     expect(ok).toContain('✔ Las 1 diapositivas tienen marcador de título')
-    expect(ok).toContain('RESULTADO: OK')
+    expect(ok).toContain('RESULTADO: OK (solo estructura)')
+    expect(ok).toContain('La revisión visual requiere inspeccionar las imágenes de esta versión')
     const mal = await reviewSummary('docx', fx('malo.docx'))
+    expect(mal).toContain('revisión estructural')
+    expect(mal).toContain('qué quedó sin ver')
     expect(mal).toContain('✘')
     expect(mal).toContain('MISMO nombre')
     expect(await reviewSummary('docx', Buffer.from('no es un zip'))).toContain('NO corrida')

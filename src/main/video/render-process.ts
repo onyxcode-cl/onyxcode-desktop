@@ -11,6 +11,8 @@ export interface RenderJob {
   height: number
   seconds?: number
   times: number[]
+  planEnd?: number
+  refinement?: { rhythm: boolean; hidePicker: boolean }
   paths: VideoPaths
   node: string
   audio?: (import('./project-input').AudioInput & { file: string })[]
@@ -19,14 +21,25 @@ export interface RenderOutput {
   duration?: number
   mp4?: string
   images: string[]
+  reviewedTimes?: number[]
   imagenesOriginalesBytes?: number[]
   contactSheet?: string
+  ajustes?: {
+    encuadres: number
+    entradas: number
+    listas: number
+    campos: number
+    selectores: number
+    acercamientos?: number
+    /** Entradas from() que iban de opacidad 0 a 0 y se completaron hacia 1. */
+    entradasNulas?: number
+  }
   revision?: { oficial: boolean; hojaOficial: boolean; fuentesLocales?: number; alcance: string }
   movimiento?: { porcentajeQuieto: number; tramos: { inicio: number; fin: number }[]; intervalo: number; aviso: string | null }
   audio?: { codec: string; duration: number }
   ownedPids?: number[]
   avisos?: string[]
-  cobertura?: { segundo: number; proporcion: number }[]
+  cobertura?: { segundo: number; proporcion: number; inferior?: number; textoInferior?: number }[]
 }
 export type RenderProcess = (job: RenderJob, signal: AbortSignal) => Promise<RenderOutput>
 

@@ -17,7 +17,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { loadConfigFromFile } from 'electron-vite'
-import { createServer } from 'vite' // el createServer de electron-vite arranca la app entera; este es el de Vite
+import { createServer, loadConfigFromFile as loadViteConfig } from 'vite' // el createServer de electron-vite arranca la app entera; este es el de Vite
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const rendererRoot = join(root, 'src/renderer')
@@ -43,12 +43,17 @@ if (!loaded?.config?.renderer) {
   process.exit(1)
 }
 const renderer = loaded.config.renderer
+// También se recorren los archivos de la PWA. Usa su módulo virtual real para detectar imports rotos.
+const mobile = await loadViteConfig({ command: 'build', mode: 'production' }, join(root, 'pwa/vite.full.config.ts'))
+const translations = mobile?.config.plugins?.find((plugin) => plugin?.name === 'lazunox-i18n-split')
+if (!translations) throw new Error('Falta el plugin de traducción de la PWA')
 
 const errors = []
 let server
 try {
   server = await createServer({
     ...renderer,
+    plugins: [...(renderer.plugins ?? []), translations],
     configFile: false,
     root: rendererRoot,
     server: { ...(renderer.server ?? {}), middlewareMode: true },
@@ -58,11 +63,8 @@ try {
   const vite = server
 
   const rel = (f) => relative(root, f)
-  // Los módulos `virtual:lazunox-*` solo los registra el plugin de la build de la PWA (`pwa/vite.full.config.ts`, que `npm run build` ya
-  // compila): esta config del renderer de escritorio no los conoce, así que su import sin resolver no es un fallo de transformación.
   const record = (f, e) => {
     const msg = String(e?.message ?? e)
-    if (/Failed to resolve import "virtual:lazunox-[\w-]+"/.test(msg)) return
     errors.push({ file: rel(f), msg: msg.split('\n').slice(0, 4).join('\n    ') })
   }
 

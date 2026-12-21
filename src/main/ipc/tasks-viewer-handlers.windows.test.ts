@@ -52,7 +52,7 @@ vi.mock('../diagnostics/problem-log', () => ({ recordProblem: mock.problem }))
 vi.mock('./sender-window', () => ({ windowOfSender: () => null }))
 import { registerTasksViewerHandlers, viewerLogPath } from './tasks-viewer-handlers'
 
-let handlers: Record<string, (req: any, event?: any) => any>
+let handlers: Record<string, (req: unknown, event?: unknown) => unknown>
 beforeEach(() => {
   vi.clearAllMocks()
   mock.header = [0x50, 0x4b, 3, 4]
@@ -60,7 +60,7 @@ beforeEach(() => {
   mock.classic.mockResolvedValue(true)
   handlers = {}
   registerTasksViewerHandlers({
-    handle: (ch: string, fn: any) => {
+    handle: (ch: string, fn: (req: unknown, event?: unknown) => unknown) => {
       handlers[ch] = fn
     },
     tasks: {
@@ -75,7 +75,7 @@ beforeEach(() => {
   } as never)
 })
 const open = (path = 'C:\\Trabajo\\sub\\Informe #1 ñ.DOCX') =>
-  handlers['tasks:viewer:open']({ path, openingId: 'win', lang: 'es', theme: 'light' })
+  Promise.resolve(handlers['tasks:viewer:open']({ path, openingId: 'win', lang: 'es', theme: 'light' }))
 
 describe('camino del visor con win32 inyectado', () => {
   it.each([

@@ -6,6 +6,8 @@
  */
 export const viewer = {
   'viewer.video.ready': 'Video listo. Pulsa reproducir para verlo.',
+  'viewer.video.unsupplied': 'Dato que no diste:',
+  'viewer.video.warnings': 'Avisos sin corregir: {warnings}',
   'viewer.video.kind': 'MP4',
   'viewer.video.preview': 'Ver video',
   'viewer.pptx.present': 'Presentar',

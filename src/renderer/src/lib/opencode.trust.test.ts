@@ -10,6 +10,14 @@ describe('errorMessage con la confianza obligatoria del motor', () => {
     expect(msg).not.toContain('folder_not_trusted')
     expect(errorMessage({ error: 'folder_not_trusted' })).toBe(t('common.error.folderNotTrusted'))
   })
+  it('presenta el error HTML del cliente sin atribuir el motor a otro producto', () => {
+    const original = 'Request is not supported by this version of OpenCode Server (Server responded with text/html)'
+    const packaged = 'The engine returned HTML instead of an API response. Check the engine version.'
+    for (const value of [new Error(original), { data: { message: packaged } }]) {
+      expect(errorMessage(value)).toBe(t('common.error.engineHtml'))
+    }
+    expect(errorMessage('ruta: .opencode/agents')).toBe('ruta: .opencode/agents')
+  })
   it('los demás errores no cambian', () => {
     expect(errorMessage(new Error('boom'))).toBe('boom')
     expect(errorMessage({ data: { message: 'x' } })).toBe('x')

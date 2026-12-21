@@ -48,10 +48,10 @@ describe.skipIf(!DEV || IS_WIN)('Tareas: modo unificado (Chat sin carpeta)', () 
   it('la portada de Tareas no pide carpeta y el selector de acceso antiguo no está', async () => {
     const { page } = app()
     await page.locator('nav[aria-label="Modo"]').getByRole('button', { name: MODE_LABELS.tasks }).click()
-    // Si el onboarding está, se descarta (no estorba a lo que sigue).
+    // Esperar a que se monte también la guía antes de descartar su botón «Elegir carpeta».
+    await expectVisible(page.getByPlaceholder('Describe la tarea que quieres delegar…'))
     const skip = page.getByRole('button', { name: 'Entendido, no mostrar más' })
     if (await skip.isVisible().catch(() => false)) await skip.click()
-    await expectVisible(page.getByPlaceholder('Describe la tarea que quieres delegar…'))
     expect(await storeState(page, 'useTasks', 'folder')).toBeNull()
     expect(await page.getByRole('button', { name: 'Elegir carpeta' }).count()).toBe(0)
     expect(await page.getByRole('radiogroup', { name: 'Modo de acceso' }).count()).toBe(0)

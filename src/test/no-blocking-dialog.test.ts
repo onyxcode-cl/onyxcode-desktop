@@ -14,6 +14,7 @@ const ROOT = join(process.cwd(), 'src', 'main')
 
 /** Usos revisados a mano: el motivo de cada uno. Ruta relativa a `src/main`. */
 const REVIEWED: Record<string, string> = {
+  'ipc/tasks-computer-wiring.ts': 'reparación de permisos con hoja asíncrona, padre principal enfocado y cancelación predeterminada',
   'video/consent.ts': 'solo hoja asíncrona con padre vivo; sin ventana cancela, probado en video/consent.test.ts',
   'util/native-dialog.ts': 'es el sitio que decide: usa el diálogo de Electron solo de respaldo',
   'index.ts': 'confirmación de SALIR de la app: la app ya se cierra, no hay nada que congelar',
@@ -30,6 +31,17 @@ function walk(dir: string): string[] {
 }
 
 describe('diálogos que no congelan la app', () => {
+  it('la reparación usa una única hoja en la ventana principal y cancelar es la opción segura', () => {
+    const src = readFileSync(join(ROOT, 'ipc/tasks-computer-wiring.ts'), 'utf8')
+    expect(src.match(/\bshowMessageBox(?:Sync)?\([^\n]*/g)).toEqual(['showMessageBox(parent, {'])
+    const repair = src.slice(src.indexOf("handle('computer:repairPermissions'"), src.indexOf("handle('computer:reportPermsStall'"))
+    expect(repair).toContain('!parent.isDestroyed()')
+    expect(repair).toContain('parent.webContents === event.sender && parent.isFocused()')
+    expect(repair).toContain("buttons: [t('common.cancel')")
+    expect(repair).toContain('defaultId: 0')
+    expect(repair).toContain('cancelId: 0')
+    expect(repair).toContain('answer.response === 1')
+  })
   it('no hay `showMessageBox` sin ventana padre fuera de los usos revisados', () => {
     const offenders: string[] = []
     for (const file of walk(ROOT)) {

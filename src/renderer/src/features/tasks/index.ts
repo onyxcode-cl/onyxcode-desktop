@@ -4,8 +4,11 @@ import { MODE_LABELS } from '@shared/labels'
 import type { ModeDefinition } from '../../app/types'
 import { chooseFolder, newTask } from './impl/actions'
 import { TasksSearchBox } from './impl/TasksSearchBox'
-import { TasksSidebar } from './impl/TasksSidebar'
-import { TasksWorkspace } from './impl/TasksWorkspace'
+import { TasksSidebar, TasksWorkspace } from './views'
+import { startTasksVideoReminder } from './impl/video-reminder-tasks'
+
+// Recordatorio automático de video en Overdrive: escucha el stream de la carpeta conectada desde el arranque.
+startTasksVideoReminder()
 
 export const tasksMode: ModeDefinition = {
   id: 'tasks',
@@ -25,5 +28,4 @@ export const tasksMode: ModeDefinition = {
   }
 }
 
-/** Inicio de Tareas del celular (aprobaciones + «En curso»). La PWA lo sustituye por un trozo perezoso (`remote/swaps.ts`). */
-export { MobileTasksHome } from './impl/MobileTasksHome'
+export { MobileTasksHome } from './views'

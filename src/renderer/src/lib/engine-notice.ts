@@ -2,7 +2,7 @@
  * Lógica pura del aviso del motor: qué motor se usa y cuándo avisar de que no es el probado.
  * Sin React ni IPC (se prueba con `engine-notice.test.ts`).
  */
-import { DISPLAY_NAME } from '@shared/brand'
+import { DISPLAY_NAME, MOTOR_DISPLAY_NAME } from '@shared/brand'
 import { t } from '@shared/i18n'
 import type { OpencodeInfo, OpencodeSource } from '@shared/types'
 
@@ -16,11 +16,11 @@ export function engineSourceLabel(source: OpencodeSource | null): string | null 
   return null
 }
 
-/** «Lazunox Motor 1.19.0 (incluido)» (el propio) u «OpenCode 1.19.0 (tu CLI)» (uno externo), o null si no hay motor. */
+/** «Lazunox Motor 1.19.0 (incluido)» (el propio) u «Motor externo 1.19.0 (tu CLI)» (uno externo), o null si no hay motor. */
 export function engineSummary(info: EngineInfo | null): string | null {
   if (!info || !info.found) return null
   const origin = engineSourceLabel(info.source)
-  const name = info.source === 'bundled' ? 'Lazunox Motor' : 'OpenCode'
+  const name = info.source === 'bundled' ? MOTOR_DISPLAY_NAME : t('notices.engine.external')
   return `${name}${info.version ? ` ${info.version}` : ''}${origin ? ` (${origin})` : ''}`
 }
 

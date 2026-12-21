@@ -22,11 +22,9 @@ async function openPdf(
 ): Promise<
   { ok: true; doc: import('pdfjs-dist').PDFDocumentProxy; close: () => void } | { ok: false; reason: 'encrypted' | 'unreadable' }
 > {
-  const pdfjs = await import('pdfjs-dist')
-  const worker = (await import('pdfjs-dist/build/pdf.worker.mjs?url')).default
-  pdfjs.GlobalWorkerOptions.workerSrc = worker
   try {
-    const task = pdfjs.getDocument({ data: dataUrlToBytes(url), enableXfa: false, verbosity: 0 })
+    const { loadPdfDocument } = await import('./pdf-api')
+    const task = loadPdfDocument(dataUrlToBytes(url))
     const doc = await task.promise
     return { ok: true, doc, close: () => void task.destroy() }
   } catch (e) {

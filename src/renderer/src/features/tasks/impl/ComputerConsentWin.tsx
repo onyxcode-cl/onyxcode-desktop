@@ -14,7 +14,7 @@ import type { ComputerWinConsentAction, ComputerWinConsentResult } from '@shared
 import { Button } from '../../../components/Button'
 import { useT } from '../../../lib/i18n'
 import { errorMessage } from '../../../lib/opencode'
-import { cw } from './bridge'
+import { cw } from '../bridge'
 import { refreshComputerStatus } from './store'
 
 /** Tiempo de armado del botón (el mismo que `CONSENT_ARM_MS` de main y `ARM_MS` de `perm-guard`). */

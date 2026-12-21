@@ -4,7 +4,7 @@ import { officeEditFiles, chatOfficeAvailable } from './office-overdrive'
 import type { ChatAttachment } from '../../lib/attachments'
 const env = vi.hoisted(() => ({ remote: false, tasks: true, bridge: true, cw: vi.fn() }))
 vi.mock('../../lib/platform', () => ({ isRemoteSurface: () => env.remote, platformCaps: () => ({ tasks: env.tasks }) }))
-vi.mock('../tasks/impl/bridge', () => ({ hasTasksBridge: () => env.bridge, cw: env.cw }))
+vi.mock('../tasks/bridge', () => ({ hasTasksBridge: () => env.bridge, cw: env.cw }))
 const invoke = vi.fn()
 beforeEach(() => {
   env.remote = false

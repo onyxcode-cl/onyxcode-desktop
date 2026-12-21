@@ -51,6 +51,9 @@ function UnifiedModeChip(): React.JSX.Element {
       icon={<Zap size={14} aria-hidden />}
       value={auto ? 'auto' : 'manual'}
       testId="auto-mode-chip"
+      // Con la fila angosta queda el ícono (el nombre sigue en el aria-label y el title): el botón de enviar no pisa a ningún control.
+      collapseClass="inline desk:@max-[34rem]:sr-only"
+      chevronClass="block desk:@max-[34rem]:hidden"
       allowReselect
       options={[
         { id: 'manual', label: t('tasksComputer.scope.manual'), hint: t('tasksComputer.scope.manual.desc') },

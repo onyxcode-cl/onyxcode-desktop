@@ -14,9 +14,8 @@ export const MADE_BY = 'Onyx Code'
  */
 export const INTERNAL_NAME = 'Lazunox'
 
-// TODO(alias): cambiar AUTHOR_ALIAS y los literales; ver docs (plan «Identidad»).
-// Punto de cambio ÚNICO de la identidad. Hoy los valores derivados son EXACTAMENTE los históricos
-// (cambiar el appId haría que macOS pidiera de nuevo Accesibilidad/Grabación de pantalla).
+// Alias técnico de la identidad instalada, independiente del crédito visible MADE_BY.
+// Cambiarlo requiere migrar la identidad de las actualizaciones y los permisos de macOS.
 // Literales que NO pueden importar esto y deben cambiarse a la vez (los comprueba
 // src/test/brand-consistency.test.ts): electron-builder.js, package.json `author`,
 // resources/computer-use/build.sh y resources/launcher/build.sh.
@@ -29,10 +28,11 @@ export const HELPER_ID = `cl.${AUTHOR_ALIAS}.lazunox.cu-helper`
 export const DICTATE_ID = `cl.${AUTHOR_ALIAS}.lazunox.dictate`
 /** Firma del lanzador «disclaim». */
 export const DISCLAIM_ID = `${APP_ID}.disclaim`
-/** Id de la mini-app «Lazunox Motor» (macOS): el motor OpenCode vive como ejecutable de este bundle para tener identidad propia ante TCC. */
+/** Id de la mini-app «Lazunox Motor» (macOS): el motor vive como ejecutable de este bundle para tener identidad propia ante TCC. */
 export const MOTOR_ID = `${APP_ID}.motor`
 /** Nombre de esa mini-app dentro de `Resources/opencode`. */
-export const MOTOR_APP_NAME = 'Lazunox Motor.app'
+export const MOTOR_DISPLAY_NAME = `${DISPLAY_NAME} Motor`
+export const MOTOR_APP_NAME = `${MOTOR_DISPLAY_NAME}.app`
 /** Slug en minúsculas, útil para usuarios/identificadores técnicos. */
 export const APP_SLUG = 'lazunox'
 

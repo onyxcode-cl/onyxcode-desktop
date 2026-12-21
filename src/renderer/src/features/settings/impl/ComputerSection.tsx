@@ -8,12 +8,13 @@ import { Check, Eye, EyeOff, Loader2, MonitorCog } from 'lucide-react'
 import { DEFAULT_COMPUTER_PREFS, type ComputerControlMode, type ComputerPrefs } from '@shared/ipc-tasks'
 import { MODE_LABELS, UI_LABELS } from '@shared/labels'
 import { TASKS_TERMS } from '@shared/tasks-glossary'
-import { cw, hasTasksBridge } from '../../tasks/impl/bridge'
+import { cw, hasTasksBridge } from '../../tasks/bridge'
 import { ComputerGrantsList } from '../../tasks/impl/ComputerAccess'
 import { Card, ErrorText, SectionHeader, SubTitle, Toggle } from './ui'
 import { errText } from '../../../lib/format'
 import { useT } from '../../../lib/i18n'
 import { isWindowsPlatform, platformCaps } from '../../../lib/platform'
+import { ComputerMacPermissions } from './ComputerMacPermissions'
 import { ComputerWinSettings } from './ComputerWinPanels'
 
 /** Fila-botón de una opción del modo (como un radio, pero con la descripción bajo el título). */
@@ -91,6 +92,7 @@ export function ComputerSection(): React.JSX.Element {
     <div>
       <SectionHeader title={UI_LABELS.computer} description={t('misc.computer.desc')} />
 
+      {platformCaps().computerBackend === 'ax' && <ComputerMacPermissions />}
       {/* Windows (UI Automation): permiso de la app, estado en este PC y registro. En macOS no se pinta nada de esto. */}
       {platformCaps().computerBackend === 'uia' && <ComputerWinSettings />}
 

@@ -3,6 +3,7 @@
  * Usa `window.api.code.git` (preload); si no está disponible, cae al estado de archivos de OpenCode.
  */
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { Session } from '@opencode-ai/sdk/v2/client'
 import { t as tg, type MsgKey } from '@shared/i18n'
 import { GIT_MAX_DISCARD_FILES } from '@shared/ipc-code'
 import type { GitBranch as GitBranchInfo, GitChangeKind, GitDiscardResult, GitWorktreeDetailed } from '@shared/ipc-code'
@@ -64,6 +65,7 @@ const PrDialog = lazy(() => import('../pr/PrDialog').then((m) => ({ default: m.P
 
 /** Igual que la barra sobre la caja de entrada: un diff mayor que esto no se trocea (solo se pierden los +/− por fila). */
 const ALL_DIFF_MAX_CHARS = 4_000_000
+const EMPTY_INFOS = new Map<string, FileDiffInfo>()
 
 interface ChangedFile {
   path: string
@@ -720,7 +722,7 @@ export function ChangesPanel({ directory }: { directory: string }): React.JSX.El
   const ib = mobile ? 'h-11 w-11' : 'h-6 w-6'
   // Cambios hechos fuera de la app (editor, terminal): el vigilante sube `fsVersion` con debounce, sin polling.
   useProjectWatch(directory)
-  const [status, setStatus] = useState<StatusInfo | null>(null)
+  const [status, setStatus] = useState<(StatusInfo & { checkedSession?: Session; fsVersion: number }) | null>(null)
   /** Carpeta a la que corresponde `status` (al cambiar de proyecto, el anterior sigue a la vista hasta que llega el nuevo). */
   const [statusDir, setStatusDir] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -739,22 +741,27 @@ export function ChangesPanel({ directory }: { directory: string }): React.JSX.El
   // Revisión («Aceptar»): estado de interfaz por sesión, no toca el disco. Solo escritorio y con una sesión activa.
   const sessionID = useCode((s) => s.activeSessionID)
   const record = useCode((s) => (sessionID ? s.reviewed[sessionID] : undefined))
-  const summary = useCode((s) => (sessionID ? s.sessions[sessionID]?.summary : undefined))
+  const session = useCode((s) => (sessionID ? s.sessions[sessionID] : undefined))
   const acceptFiles = useCode((s) => s.acceptFiles)
   const acceptSession = useCode((s) => s.acceptSession)
   const sessionDir = useCode((s) => (sessionID ? s.sessionProject[sessionID] : undefined))
   const sessionBusy = useCode((s) => (sessionID ? s.runState[sessionID] === 'busy' || s.runState[sessionID] === 'retry' : false))
   const canReview = !mobile && !!sessionID
-  const [infos, setInfos] = useState<Map<string, FileDiffInfo>>(() => new Map())
+  const [loadedDiff, setLoadedDiff] = useState<{ directory: string; fsVersion: number; infos: Map<string, FileDiffInfo> } | null>(null)
+  // El estado y el diff se cargan en paralelo. Hasta tener ambos de esta carpeta y versión no se puede aceptar.
+  const currentStatus = status && statusDir === directory && status.fsVersion === fsVersion && !error
+  const infos = currentStatus && loadedDiff?.directory === directory && loadedDiff.fsVersion === fsVersion ? loadedDiff.infos : EMPTY_INFOS
 
   const refreshGen = useRef(0)
   const refresh = useCallback(async () => {
     const gen = ++refreshGen.current
+    const { activeSessionID, sessions, fsVersion: version } = useCode.getState()
+    const checkedSession = activeSessionID ? sessions[activeSessionID] : undefined
     setLoading(true)
     try {
       const next = await loadStatus(directory)
       if (gen !== refreshGen.current) return
-      setStatus(next)
+      setStatus({ ...next, checkedSession, fsVersion: version })
       setStatusDir(directory)
       setError(null)
     } catch (err) {
@@ -772,13 +779,15 @@ export function ChangesPanel({ directory }: { directory: string }): React.JSX.El
   const fileCount = status?.files.length ?? 0
   useEffect(() => {
     if (mobile || !native || fileCount === 0) {
-      setInfos((prev) => (prev.size ? new Map() : prev))
+      setLoadedDiff(null)
       return
     }
     let cancelled = false
     void sharedFullDiff(directory, fsVersion, () => native.git.diff({ cwd: directory }))
-      .then((patch) => !cancelled && setInfos(patch.length > ALL_DIFF_MAX_CHARS ? new Map() : splitPatchByFile(patch)))
-      .catch(() => !cancelled && setInfos(new Map()))
+      .then((patch) => {
+        if (!cancelled) setLoadedDiff(patch.length > ALL_DIFF_MAX_CHARS ? null : { directory, fsVersion, infos: splitPatchByFile(patch) })
+      })
+      .catch(() => !cancelled && setLoadedDiff(null))
     return () => {
       cancelled = true
     }
@@ -787,8 +796,9 @@ export function ChangesPanel({ directory }: { directory: string }): React.JSX.El
 
   // Sin archivos cambiados (commit por terminal, «Revertir todo», nada que mirar): la sesión activa deja de estar «por
   // revisar». Si no, el punto se quedaba para siempre, porque «Aceptar todo» solo aparece con archivos.
-  const sig = summarySignature(summary)
-  const cleanNow = !!status && status.isRepo && status.files.length === 0 && statusDir === directory && !error
+  // Un resultado limpio anterior a una edición no acredita la revisión del nuevo resumen.
+  const sig = summarySignature(session?.summary, session?.time.updated)
+  const cleanNow = currentStatus && status.isRepo && status.files.length === 0 && status.checkedSession === session
   useEffect(() => {
     if (mobile || !sessionID || !cleanNow || sig === null || record?.sig === sig) return
     if (sessionDir && !sameDir(sessionDir, directory)) return
@@ -805,7 +815,7 @@ export function ChangesPanel({ directory }: { directory: string }): React.JSX.El
     const entries = acceptEntries(paths, infos)
     if (!Object.keys(entries).length) return
     const rest = pendingPaths(allPaths, acceptFilesIn(record, entries), infos)
-    if (rest.length === 0) acceptSession(sessionID, summarySignature(summary), entries)
+    if (rest.length === 0) acceptSession(sessionID, sig, entries)
     else acceptFiles(sessionID, entries)
   }
   /** «Aceptar todo»: igual que aceptar cada pendiente; la sesión solo pasa a «revisada» si de verdad no queda ninguno. */

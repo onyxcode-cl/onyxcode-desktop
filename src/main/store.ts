@@ -7,7 +7,7 @@ import { normalizeEngineLimits } from '@shared/engine-limits'
 import { normalizeModelFallback } from '@shared/model-fallback'
 import { normalizeCodeTrustedMcp } from '@shared/mcp-permissions'
 import { isLangPref, migrateLanguage } from '@shared/i18n'
-import { DEFAULT_SETTINGS, type Settings } from '@shared/types'
+import { DEFAULT_SETTINGS, modelChoice, type Settings } from '@shared/types'
 import { HOOKS_DIR_NAME, HOOKS_FILE_NAME, HOOKS_MAX_FILE_BYTES, normalizeHooksSha256 } from '@shared/user-hooks'
 
 const MAX_RECENT = 10
@@ -92,8 +92,8 @@ class SettingsStore {
       // Cada movimiento manda solo su modo: conserva el otro incluso si el renderer aún no se hidrató.
       summaryCardOrder: { ...current.summaryCardOrder, ...patch.summaryCardOrder }
     })
-    this.cache = next
     this.write(next)
+    this.cache = next
     for (const l of this.listeners) l(next)
     return next
   }
@@ -121,7 +121,8 @@ function normalize(s: Settings): Settings {
   const theme = s.theme === 'light' || s.theme === 'dark' ? s.theme : 'system'
   const sidebarGlass = s.sidebarGlass === 'solid' || s.sidebarGlass === 'soft' ? s.sidebarGlass : 'glass'
   const dm = s.defaultModel
-  const defaultModel = dm && typeof dm.providerID === 'string' && typeof dm.modelID === 'string' ? dm : DEFAULT_SETTINGS.defaultModel
+  const defaultModel =
+    dm && typeof dm.providerID === 'string' && typeof dm.modelID === 'string' ? modelChoice(dm) : DEFAULT_SETTINGS.defaultModel
   const recentFolders = Array.isArray(s.recentFolders)
     ? s.recentFolders.filter((p): p is string => typeof p === 'string').slice(0, MAX_RECENT)
     : []
@@ -153,6 +154,7 @@ function normalize(s: Settings): Settings {
     routinesTermsAcknowledged,
     language: isLangPref(s.language) ? s.language : 'system',
     opencodeBin,
+    preferBundledEngine: !opencodeBin && s.preferBundledEngine === true,
     checkUpdates: s.checkUpdates !== false,
     learningEnabled: s.learningEnabled !== false,
     engineExperiments: normalizeEngineExperiments(s.engineExperiments),

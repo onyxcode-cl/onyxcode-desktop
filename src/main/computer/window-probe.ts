@@ -286,6 +286,14 @@ export function captureIsStale(captured: ProbeSignature, now: ProbeSignature, th
 // ───────────────────────────────────────── Sondeo con espera ─────────────────────────────────────────
 
 export const PROBE_INTERVAL_MS = 400
+export const EARLY_OBSERVATION_MS = 120
+/** Solo para la primera lectura local. Si ya hay una coincidencia estable por confirmar,
+ * el trabajo de consultar y validar la ventana cuenta para el intervalo entre lecturas. */
+export function earlyTextDelay(elapsed: number, candidate: boolean): number | undefined {
+  if (elapsed >= EARLY_OBSERVATION_MS && !candidate) return
+  return Math.max(0, EARLY_OBSERVATION_MS - elapsed)
+}
+
 export const PROBE_TIMEOUT_LOCAL_MS = 1500
 export const PROBE_TIMEOUT_REMOTE_MS = 4000
 
@@ -295,18 +303,44 @@ export const probeTimeoutMs = (remote: boolean): number => (remote ? PROBE_TIMEO
 export type PollResult = { kind: 'diff'; diff: ProbeDiff } | { kind: 'failed' }
 
 /**
- * Sondea cada ~400 ms hasta que la ventana cambie o se agote el tiempo. `takeProbe` devuelve la firma actual o `null` si falló;
- * `sleep` y `now` se inyectan (las pruebas no esperan). Si la primera sonda falla, devuelve `failed`.
+ * En local, una sonda breve adicional permite informar de un cambio visual temprano. Los plazos habituales arrancan al terminar
+ * la acción. Si se tarda en leer la ventana, se saltan las muestras vencidas. En remoto se conserva el intervalo entre lecturas.
  */
 export async function pollProbe(opts: {
   before: ProbeSignature
-  takeProbe: () => Promise<ProbeSignature | null>
+  takeProbe: (remainingMs?: number) => Promise<ProbeSignature | null>
   remote: boolean
+  early?: boolean
   sleep: (ms: number) => Promise<void>
   now: () => number
 }): Promise<PollResult> {
-  const deadline = opts.now() + probeTimeoutMs(opts.remote)
+  const start = opts.now()
+  const deadline = start + probeTimeoutMs(opts.remote)
   let last: ProbeDiff | null = null
+  if (!opts.remote) {
+    // Hasta cinco lecturas en 1,5 s. La última solo se intenta si cabe otra del coste observado.
+    let cost = 0
+    for (let n = opts.early === false ? 1 : 0; n <= 4; n++) {
+      const target = n === 0 ? start + EARLY_OBSERVATION_MS : Math.min(start + n * PROBE_INTERVAL_MS, deadline - 100)
+      const delay = target - opts.now()
+      if (delay < 0 || target + cost > deadline) continue
+      if (delay > 0) await opts.sleep(delay)
+      const at = opts.now()
+      if (at >= deadline) break
+      const sig = await opts.takeProbe(deadline - at)
+      cost = opts.now() - at
+      const d = sig && diffSignatures(opts.before, sig)
+      if (!d) {
+        if (n === 0) continue // Un fallo de la lectura anticipada deja vigente la primera lectura normal.
+        break
+      }
+      last = d
+      if (hasChanged(d)) return { kind: 'diff', diff: d }
+    }
+    const left = deadline - opts.now()
+    if (last && left > 0) await opts.sleep(left)
+    return last ? { kind: 'diff', diff: last } : { kind: 'failed' }
+  }
   for (;;) {
     await opts.sleep(PROBE_INTERVAL_MS)
     const sig = await opts.takeProbe()
@@ -372,6 +406,8 @@ export interface VerdictInput {
 }
 
 export interface Verdict {
+  /** Edición exacta comprobada en el mismo campo. No se deduce del cambio de píxeles. */
+  fieldConfirmed?: true
   effect: Effect
   reason: string
   escalation?: string
@@ -490,8 +526,6 @@ export function normField(s: string): string {
     .trim()
 }
 
-const countOf = (hay: string, needle: string): number => (needle ? hay.split(needle).length - 1 : 0)
-
 export interface ValueVerdictInput {
   /** `set`: reemplaza todo el valor; `insert`: agrega al final. */
   kind: 'set' | 'insert'
@@ -554,18 +588,19 @@ export function computeValueVerdict(i: ValueVerdictInput): Verdict {
     )
   }
 
-  // insert: el campo debe haber CAMBIADO y el texto agregado aparecer al final.
+  // ax-insert-text agrega al final sin reemplazar nada. Comprueba también el contenido anterior:
+  // un sufijo idéntico podría ser una duplicación o haber estado allí desde el principio.
   if (!w) return unv('se entregó; el texto agregado es solo espacios y no se puede comprobar')
+  const expected = normField(i.before.value + i.written)
   if (!clipped1) {
     if (unchanged) return noop('el valor del campo no cambió tras agregar el texto', 'app_set_value')
-    if (a1.endsWith(w) || countOf(a1, w) > countOf(a0, w))
-      return { effect: 'confirmed', reason: 'el valor leído del campo contiene el texto agregado' }
-    return unv('se entregó; el campo cambió pero no se ve el texto agregado al final')
+    if (!clipped0 && a1 === expected) return { effect: 'confirmed', reason: 'el valor leído del campo contiene el texto agregado' }
+    return unv('se entregó; el campo cambió pero no coincide con la adición esperada. Comprueba el campo antes de corregirlo')
   }
   if (!clipped0 && a1.startsWith(a0)) {
     // El campo creció más allá de lo visible: lo agregado que se ve debe ser el comienzo de lo escrito.
     const extra = a1.slice(a0.length).trim()
-    if (extra.length >= 3 && (w.startsWith(extra) || extra.startsWith(w)))
+    if (extra.length >= 3 && expected.startsWith(a1))
       return { effect: 'confirmed', reason: 'el campo creció y lo agregado que se ve coincide con el texto (campo largo)' }
   }
   return unv('se entregó; el campo es largo y su final no se puede leer')

@@ -5,7 +5,7 @@ import { ApprovalNotice } from '../../app/mobile/ApprovalNotice'
 import { ChatComposer } from './ChatComposer'
 import { TranslateJobs } from '../translate-pdf/TranslateJobs'
 import { SessionsBackgroundJobs } from '../code/impl/BackgroundJobsConnectors'
-import { rootOf } from '../code/impl/child-sessions'
+import { rootOf } from '../../lib/session-root'
 import { ErrorNotice } from '../../components/conversation/ErrorNotice'
 import { LogoMark } from '../../components/Logo'
 import { ChatMessageList } from './ChatMessageList'
@@ -18,12 +18,13 @@ import { t as tr, type MsgKey } from '@shared/i18n'
 import { isRemoteSurface } from '../../lib/platform'
 import { useAiGate } from '../../lib/ai-gate'
 import { useT } from '../../lib/i18n'
+import { useFaseCompactacion } from '../../lib/compactacion'
 import { useRetryLabel } from '../../lib/retry-info'
 import { onStreamReconnect, useServer } from '../../stores/server'
 import { ExportMenuButton } from '../../components/ExportConversation'
 import { exportChatConversation } from './export'
 import { useSessions, type MessageEntry } from '../../stores/sessions'
-import { useModeModel } from '../settings/impl/extras'
+import { useModeModel } from '../settings/preferences'
 import type { ChatAttachment } from '../../lib/attachments'
 import {
   CompareConfirmDialog,
@@ -129,6 +130,7 @@ export function ChatView(): React.JSX.Element {
   const busy = useSessions((s) => (activeId ? (s.status[activeId] ?? 'idle') !== 'idle' : false))
   /** El motor está reintentando (p. ej. el modelo no está disponible): se dice en vez de quedarse en «Pensando…». */
   const retrying = useSessions((s) => (activeId ? s.status[activeId] === 'retry' : false))
+  const compacting = !!useFaseCompactacion(activeId)
   const retryLabel = useRetryLabel(activeId)
   const error = useSessions((s) => (activeId ? s.errors[activeId] : null))
   const docPanel = useChatDocPanel(activeId, entries)
@@ -137,10 +139,10 @@ export function ChatView(): React.JSX.Element {
   const model = useModeModel('chat')
   const variant = useChat((s) => (s.activeSessionId ? (s.variants[s.activeSessionId] ?? null) : s.lastVariant))
   const providers = useProviders((s) => s.providers)
-  useEffect(() => {
-    reconcileChatVariant(model)
-  }, [model, activeId, providers])
   const { effective, gate, free, unavailable } = useAiGate(model, { strict: true })
+  useEffect(() => {
+    if (effective) reconcileChatVariant(effective)
+  }, [effective, activeId, providers])
   const [sendError, setSendError] = useState<unknown>(null)
   const [insert, setInsert] = useState<{ text: string; key: number; attachments?: ChatAttachment[] } | null>(null)
   // «Comparar modelos» (solo texto): activo únicamente en escritorio.
@@ -170,21 +172,17 @@ export function ChatView(): React.JSX.Element {
   const send = async (text: string, files: ChatAttachment[] = []): Promise<boolean> => {
     setSendError(null)
     // Con una comparación armada el envío lo hace la comparación (con su diálogo previo); si se cancela, el borrador vuelve.
-    if (useCompare.getState().armed['chat:']) {
+    if (!compacting && useCompare.getState().armed['chat:']) {
       const started = await requestCompare({ mode: 'chat', directory: null, text, attachments: files })
       if (!started) setInsert({ text, key: Date.now(), attachments: files })
       return started
     }
+    const id = useChat.getState().activeSessionId
     try {
-      const ok = await sendChatMessage(text, chatSendFiles(files))
-      if (!ok) setInsert({ text, key: Date.now(), attachments: files })
-      return ok
+      return await sendChatMessage(text, chatSendFiles(files))
     } catch (err) {
-      const id = useChat.getState().activeSessionId
       if (id) useSessions.getState().setError(id, typeof err === 'object' && err ? err : String(err))
-      else setSendError(err)
-      // Al crear la conversación la vista cambia de pantalla y el compositor se remonta: el texto vuelve por `insert`.
-      setInsert({ text, key: Date.now(), attachments: files })
+      else if (!useChat.getState().activeSessionId) setSendError(err)
       return false
     }
   }
@@ -367,27 +365,22 @@ export function ChatView(): React.JSX.Element {
   if (!activeId) {
     return (
       <div ref={rootRef} className="relative flex h-full">
-        <div className={`flex h-full min-w-0 flex-1 flex-col ${docFullscreen ? 'hidden' : ''}`}>
+        <div className={`chat-home flex h-full min-w-0 flex-1 flex-col ${docFullscreen ? 'hidden' : ''}`}>
           <div className="drag h-12 shrink-0" data-mobile="hide" />
-          <div className="flex min-h-0 flex-1 flex-col items-center [justify-content:safe_center] overflow-y-auto pb-20">
-            <div className="mb-8 flex animate-rise-in flex-col items-center gap-4 px-6 text-center">
-              <div className="relative isolate desk:hidden">
-                <div
-                  className="pointer-events-none absolute inset-0 -z-10 scale-[3] rounded-full bg-[radial-gradient(closest-side,var(--accent-soft),transparent)]"
-                  aria-hidden
-                />
-                <LogoMark size={44} />
+          <div
+            className="chat-home-scroll flex min-h-0 flex-1 flex-col items-center [justify-content:safe_center] overflow-y-auto"
+            data-history={home.hasChats || undefined}
+          >
+            <div className="chat-home-greeting flex flex-col items-center px-6 text-center">
+              <div className="chat-home-gem">
+                <LogoMark size={76} variant="glass" />
               </div>
-              <div>
-                <h1 className="font-display text-[32px] leading-tight font-semibold tracking-[-0.02em] desk:font-[var(--font-title)] desk:leading-10">
-                  {greeting()}
-                </h1>
-                <p className="mt-1.5 text-[15px] text-muted">{t('chat.empty.prompt')}</p>
-              </div>
+              <h1>{greeting()}</h1>
+              <p className="text-muted">{t('chat.empty.prompt')}</p>
             </div>
-            <div className="w-full animate-rise-in [animation-delay:60ms]">
+            <div className="chat-home-input w-full">
               {home.working.length > 0 && (
-                <div className="mx-auto w-full max-w-3xl px-6 desk:max-w-[calc(var(--measure-prose)+48px)]">
+                <div className="chat-home-block">
                   <ChatHomeBlocks home={home} part="working" />
                 </div>
               )}
@@ -395,41 +388,40 @@ export function ChatView(): React.JSX.Element {
               {composerEl(true)}
             </div>
             {home.recent.length > 0 && (
-              <div className="mx-auto w-full max-w-3xl px-6 desk:max-w-[calc(var(--measure-prose)+48px)]">
+              <div className="chat-home-block">
                 <ChatHomeBlocks home={home} part="resume" />
               </div>
             )}
-            <HomeIdeas
-              storageKey="chat.hideIdeas"
-              className="mx-auto max-w-3xl px-6 desk:max-w-[calc(var(--measure-prose)+48px)]"
-              secondary={home.hasChats}
-              label={t('chat.home.ideas')}
-              showLabel={t('chat.home.ideas.show')}
-              hideLabel={t('chat.home.ideas.hide')}
-            >
-              <div className="mt-1 flex max-w-2xl animate-rise-in flex-wrap justify-center gap-2 px-6 [animation-delay:120ms] desk:mt-2 desk:grid desk:w-full desk:max-w-[calc(var(--measure-prose)+48px)] desk:grid-cols-4 desk:gap-3">
-                {SUGGESTIONS.slice(0, 4).map(({ icon: Icon, label, prompt }) => (
-                  <button
-                    key={label}
-                    type="button"
-                    disabled={!ready}
-                    title={t(prompt)}
-                    onClick={() => setInsert({ text: t(prompt), key: Date.now() })}
-                    className="no-drag inline-flex items-center gap-1.5 rounded-full border border-border bg-elevated px-3 py-1.5 text-[13px] text-muted shadow-xs transition-[color,border-color,background-color,transform] duration-150 hover:-translate-y-px hover:border-accent/40 hover:text-fg active:translate-y-0 disabled:opacity-50 desk:h-auto desk:flex-col desk:items-start desk:gap-2.5 desk:rounded-card desk:border-transparent desk:p-4 desk:text-left desk:shadow-sm desk:duration-[var(--dur-base)] desk:hover:translate-y-0 desk:hover:border-transparent desk:hover:bg-hover"
-                  >
-                    <span className="shrink-0 desk:flex desk:h-8 desk:w-8 desk:items-center desk:justify-center desk:rounded-ctl desk:bg-active">
-                      <Icon size={14} className="text-accent desk:h-4 desk:w-4" />
-                    </span>
-                    <span className="min-w-0 desk:flex desk:flex-col">
-                      <span className="block desk:text-sm desk:leading-5 desk:font-medium desk:text-fg">{t(label)}</span>
-                      <span className="hidden desk:block desk:text-meta desk:font-normal desk:text-muted">
-                        {t(`${label}.desc` as MsgKey)}
+            <div className="chat-home-block">
+              <HomeIdeas
+                storageKey="chat.hideIdeas"
+                secondary={home.hasChats}
+                label={t('chat.home.ideas')}
+                showLabel={t('chat.home.ideas.show')}
+                hideLabel={t('chat.home.ideas.hide')}
+              >
+                <div className="chat-home-ideas" role="group" aria-label={t('chat.home.ideas')}>
+                  {SUGGESTIONS.slice(0, 4).map(({ icon: Icon, label, prompt }) => (
+                    <button
+                      key={label}
+                      type="button"
+                      disabled={!ready}
+                      title={t(prompt)}
+                      onClick={() => setInsert({ text: t(prompt), key: Date.now() })}
+                      className="chat-home-idea no-drag flex items-start text-left disabled:opacity-50"
+                    >
+                      <span className="chat-home-icon">
+                        <Icon size={19} aria-hidden="true" />
                       </span>
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </HomeIdeas>
+                      <span className="min-w-0">
+                        <span className="chat-home-label block">{t(label)}</span>
+                        <span className="chat-home-description block text-muted">{t(`${label}.desc` as MsgKey)}</span>
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </HomeIdeas>
+            </div>
           </div>
         </div>
 
@@ -448,7 +440,7 @@ export function ChatView(): React.JSX.Element {
           <span className="min-w-0 flex-1 truncate text-left text-[13.5px] font-medium">
             {displayTitle(session?.title, t('chat.newConversation'))}
           </span>
-          <ChatProgressHud entries={entries} busy={busy} />
+          {!compacting && <ChatProgressHud entries={entries} busy={busy} />}
           <div
             className={`hidden h-12 shrink-0 items-center justify-end gap-1.5 desk:flex ${docPanel.open && narrowRoot ? ' desk:hidden!' : ''}`}
           >

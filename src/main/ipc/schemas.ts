@@ -143,7 +143,8 @@ const engineLimitsShape = obj(
     Validator<number | undefined>
   >
 )
-const modelRef = obj({ providerID: str({ max: 200, min: 1 }), modelID: str({ max: 200, min: 1 }) })
+const modelRef = obj({ providerID: id, modelID: id })
+const modelChoice = obj({ providerID: id, modelID: id, freeOnly: optional(literal(true)) })
 const cwdReq = obj({ cwd: absPath })
 const folderReq = obj({ folder: absPath })
 const pathReq = obj({ path: absPath })
@@ -758,7 +759,7 @@ const APP_SCHEMAS: { [C in IpcInvokeChannel]: Validator<IpcRequest<C>> } = {
   'rating:list': obj({ sessionId: str({ pattern: RATING_ID_RE }) }),
   'settings:get': none,
   'settings:set': partial({
-    defaultModel: modelRef,
+    defaultModel: modelChoice,
     theme: literal('system', 'light', 'dark'),
     sidebarGlass: literal('solid', 'soft', 'glass'),
     summaryCardOrder: partial({
@@ -785,6 +786,8 @@ const APP_SCHEMAS: { [C in IpcInvokeChannel]: Validator<IpcRequest<C>> } = {
     permissionSuggestions: bool,
     // Paquete B6: modelos de respaldo (hasta 3, `proveedor/modelo`) y consentimiento para otro proveedor (apagado por defecto).
     modelFallback: obj({
+      // Ausente = encendido (valores guardados antes del interruptor); `normalizeModelFallback` lo resuelve.
+      enabled: (value: unknown, path = '') => (value === undefined ? true : bool(value, path)),
       models: arr(str({ min: 3, max: MODEL_FALLBACK_REF_MAX, pattern: MODEL_FALLBACK_REF_RE }), MODEL_FALLBACK_MAX),
       otherProvider: bool
     }),
@@ -1066,7 +1069,7 @@ const TASKS_SCHEMAS: { [C in TasksInvokeChannel]: Validator<TasksRequest<C>> } =
     prompt: str({ max: 100_000, min: 1 }),
     mode: literal('chat', 'tasks', 'code'),
     folder: optional(nullable(absPath)),
-    model: modelRef,
+    model: modelChoice,
     schedule,
     enabled: bool,
     originSessionId: optional(nullable(id)),
@@ -1087,6 +1090,7 @@ const TASKS_SCHEMAS: { [C in TasksInvokeChannel]: Validator<TasksRequest<C>> } =
   'routines:inbox:resolve': obj({ id, action: literal('approve', 'dismiss', 'run', 'skip') }),
   'computer:status': none,
   'computer:requestPermissions': none,
+  'computer:repairPermissions': none,
   'computer:reportPermsStall': none,
   'computer:guideAppAccess': obj({ pane: literal('screen', 'allFiles') }),
   'computer:winConsent': obj({ action: literal('show', 'check', 'uncheck', 'confirm', 'revoke') }),
@@ -1158,6 +1162,8 @@ const TASKS_SCHEMAS: { [C in TasksInvokeChannel]: Validator<TasksRequest<C>> } =
   'video:cancel': none,
   'video:remove': none,
   'preflight:run': none,
+  'preflight:wsl': none,
+  'preflight:wsl:restart': none,
   'preflight:trust': none,
   'preflight:trust:remove': none,
   'preflight:fail': obj({ id: literal(...PREFLIGHT_ORDER), code: optional(str({ max: 80 })), message: optional(str({ max: 1000 })) }),
@@ -1282,7 +1288,7 @@ const EXTRAS_SCHEMAS: { [C in IpcExtrasInvokeChannel]: Validator<ExtrasReq<C>> }
   'extras:getPrefs': none,
   'extras:setPrefs': partial({
     quickEntryShortcut: str({ max: 100 }),
-    modelsByMode: partial({ chat: modelRef, code: modelRef, tasks: modelRef }),
+    modelsByMode: partial({ chat: modelChoice, code: modelChoice, tasks: modelChoice }),
     planExecModels: partial({ plan: modelRef, exec: modelRef }),
     showTray: bool,
     notificationsEnabled: bool,

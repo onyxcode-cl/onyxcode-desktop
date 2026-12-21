@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { expect } from 'vitest'
 import type { ElectronApplication } from 'playwright-core'
 import { FakeClient } from './fake'
-import { ROOT, type E2EApp } from './launch'
+import { MODE, ROOT, type E2EApp } from './launch'
 import { FAKE_BIN_NAME } from './proc'
 import { MODE_LABELS } from '../../src/shared/labels'
 import { stubDialog } from './dialogs'
@@ -14,7 +14,9 @@ import { storeState } from './stores'
 
 /** Directorio de Chat tal como lo ve el renderer (`connection.chatDirectory`). */
 export async function chatDirectory(app: E2EApp): Promise<string> {
-  await expect.poll(() => storeState<string | undefined>(app.page, 'useServer', 'connection.chatDirectory'), { timeout: 30_000 }).toBeTruthy()
+  await expect
+    .poll(() => storeState<string | undefined>(app.page, 'useServer', 'connection.chatDirectory'), { timeout: 30_000 })
+    .toBeTruthy()
   return (await storeState<string>(app.page, 'useServer', 'connection.chatDirectory'))!
 }
 
@@ -75,7 +77,10 @@ export async function fakeApi(app: E2EApp, method: string, path: string, directo
  * Cuenta las invocaciones de un canal `ipcMain.handle` envolviendo su handler en main (API interna
  * `ipcMain._invokeHandlers`, estable en Electron 3x-4x). Devuelve funciones para leer/reiniciar el contador.
  */
-export async function countIpc(electronApp: ElectronApplication, channel: string): Promise<{ count(): Promise<number>; reset(): Promise<void> }> {
+export async function countIpc(
+  electronApp: ElectronApplication,
+  channel: string
+): Promise<{ count(): Promise<number>; reset(): Promise<void> }> {
   await electronApp.evaluate(({ ipcMain }, ch) => {
     const g = globalThis as unknown as { __e2eIpcCount?: Record<string, number>; __e2eIpcWrapped?: Record<string, boolean> }
     g.__e2eIpcCount ??= {}
@@ -92,8 +97,16 @@ export async function countIpc(electronApp: ElectronApplication, channel: string
     })
   }, channel)
   return {
-    count: () => electronApp.evaluate((_e, ch) => (globalThis as unknown as { __e2eIpcCount: Record<string, number> }).__e2eIpcCount[ch] ?? 0, channel),
-    reset: () => electronApp.evaluate((_e, ch) => void ((globalThis as unknown as { __e2eIpcCount: Record<string, number> }).__e2eIpcCount[ch] = 0), channel)
+    count: () =>
+      electronApp.evaluate(
+        (_e, ch) => (globalThis as unknown as { __e2eIpcCount: Record<string, number> }).__e2eIpcCount[ch] ?? 0,
+        channel
+      ),
+    reset: () =>
+      electronApp.evaluate(
+        (_e, ch) => void ((globalThis as unknown as { __e2eIpcCount: Record<string, number> }).__e2eIpcCount[ch] = 0),
+        channel
+      )
   }
 }
 
@@ -117,18 +130,43 @@ export function consumeErrors(app: E2EApp, re: RegExp): number {
   return n
 }
 
+/** La compilación de distribución no expone los stores del entorno de desarrollo. */
+export async function codeProjectOpen(app: E2EApp, dir: string): Promise<boolean> {
+  if (MODE === 'dev') return (await storeState<string | null>(app.page, 'useCode', 'directory')) === dir
+  return app.page.getByTitle(dir, { exact: true }).first().isVisible()
+}
+
 /** Abre `dir` como proyecto de Code por la UI: `stubDialog` para el selector nativo y confirmación de confianza. */
 export async function openCodeProject(app: E2EApp, dir: string): Promise<void> {
   await stubDialog(app.electronApp, { openPaths: [dir] })
   await app.page.locator('nav[aria-label="Modo"]').getByRole('button', { name: 'Code' }).click()
-  const current = await storeState<string | null>(app.page, 'useCode', 'directory')
-  if (current !== dir) {
-    await app.page.getByRole('button', { name: /Abrir carpeta/ }).first().click()
+  if (!(await codeProjectOpen(app, dir))) {
+    await app.page
+      .getByRole('button', { name: /Abrir carpeta/ })
+      .first()
+      .click()
     const trust = app.page.getByRole('button', { name: 'Confiar y continuar' })
-    await expect.poll(() => trust.isVisible(), { timeout: 15_000 }).toBe(true)
-    await trust.click()
+    // Al reiniciar se conserva la confianza. En ese caso se abre directamente la misma carpeta.
+    // En producción «abierto» se deduce del título de la carpeta en la barra lateral, que aparece ANTES del diálogo de confianza: se da por
+    // abierta (sin diálogo) solo si lleva 3 s visible sin que el diálogo salga.
+    let openSince = 0
+    await expect
+      .poll(
+        async () => {
+          if (await trust.isVisible()) return true
+          if (!(await codeProjectOpen(app, dir))) return (openSince = 0) > 0
+          if (MODE === 'dev') return true // el store da la verdad al instante
+          openSince ||= Date.now()
+          return Date.now() - openSince >= 3000
+        },
+        { timeout: 20_000 }
+      )
+      .toBe(true)
+    if (await trust.isVisible()) await trust.click()
   }
-  await expect.poll(() => storeState<string | null>(app.page, 'useCode', 'directory'), { timeout: 15_000 }).toBe(dir)
+  await expect
+    .poll(async () => (await codeProjectOpen(app, dir)) && (MODE === 'dev' || !(await app.page.getByRole('button', { name: 'Confiar y continuar' }).isVisible())), { timeout: 15_000 })
+    .toBe(true)
 }
 
 // ───────────── Tareas real (sidecar sandboxeado + OpenCode falso propio) ─────────────
@@ -140,7 +178,10 @@ export async function openCodeProject(app: E2EApp, dir: string): Promise<void> {
 export function prepareFakeBin(): { env: Record<string, string>; cleanup: () => void } {
   const dir = mkdtempSync(join(process.platform === 'darwin' ? '/private/tmp' : tmpdir(), 'lazunox-e2e-f6bin-'))
   for (const f of ['opencode', 'server.mjs']) cpSync(join(ROOT, 'e2e', 'fake-opencode', f), join(dir, f))
-  return { env: { OPENCODE_BIN: join(dir, FAKE_BIN_NAME) }, cleanup: () => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 }) }
+  return {
+    env: { OPENCODE_BIN: join(dir, FAKE_BIN_NAME) },
+    cleanup: () => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 })
+  }
 }
 
 /** Carpeta temporal DENTRO del home (Tareas rechaza `/private`, `/tmp`… como carpeta del sistema). */
@@ -166,7 +207,10 @@ export async function connectTasksFolderReady(app: E2EApp): Promise<{ conn: Task
 export async function connectTasksFolder(app: E2EApp, folder: string): Promise<{ conn: TasksConn; fake: FakeClient }> {
   await app.page.locator('nav[aria-label="Modo"]').getByRole('button', { name: MODE_LABELS.tasks }).click()
   // Idempotente: una app que ya conectó esa carpeta (varios tests por app) no vuelve a ofrecer «Elegir carpeta».
-  if ((await storeState<string | null>(app.page, 'useTasks', 'folder')) === folder && (await storeState(app.page, 'useTasks', 'phase')) === 'ready') {
+  if (
+    (await storeState<string | null>(app.page, 'useTasks', 'folder')) === folder &&
+    (await storeState(app.page, 'useTasks', 'phase')) === 'ready'
+  ) {
     return connectTasksFolderReady(app)
   }
   await stubDialog(app.electronApp, { openPaths: [folder] })
@@ -186,6 +230,8 @@ export async function setLocalAndReload(app: E2EApp, entries: Record<string, str
     }
   }, entries)
   await app.page.reload({ waitUntil: 'domcontentloaded' })
-  await app.page.waitForFunction(() => Boolean((window as unknown as { __lazunoxE2E?: object }).__lazunoxE2E), undefined, { timeout: 60_000 })
+  await app.page.waitForFunction(() => Boolean((window as unknown as { __lazunoxE2E?: object }).__lazunoxE2E), undefined, {
+    timeout: 60_000
+  })
   await app.page.locator('nav[aria-label="Modo"]').waitFor()
 }
