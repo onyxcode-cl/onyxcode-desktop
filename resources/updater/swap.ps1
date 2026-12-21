@@ -168,6 +168,9 @@ function Set-DisplayVersion([string]$keyPath, [string]$v) {
 function Launch([string]$dir, [bool]$isNew) {
   $exe = Join-Path $dir $ExeName
   try {
+    # No conectar el proceso principal de Electron a la consola del actualizador.
+    # Se aplica tanto a la nueva versión como a la que restauramos si falla el arranque.
+    $env:ELECTRON_NO_ATTACH_CONSOLE = '1'
     $argList = @()
     if ($Test) {
       $env:LAZUNOX_SWAP_TEST_DIR = $MarkerDir

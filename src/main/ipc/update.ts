@@ -187,7 +187,7 @@ export function registerUpdateHandlers(ipcMain: IpcMain): UpdateChecker {
       const extraEnv = IS_TEST_BUILD ? testEnv(process.env) : undefined
       const ctx = { userData, currentApp, currentVersion: app.getVersion(), pid: process.pid }
       if (isWin) {
-        startSwapWin(
+        await startSwapWin(
           { scriptSource: join(process.resourcesPath, 'updater', 'swap.ps1'), ctx, systemRoot, extraEnv, quit: () => app.quit() },
           ready.stagedApp,
           ready.version

@@ -65,6 +65,7 @@ import { clampBounds } from './window-bounds'
 import { syncTitleBarOverlay, themeOf } from './window-overlay'
 import { titleBarOptions } from '@shared/window-chrome'
 import { bringToFront, consumeJustUpdated } from './update/front'
+import { handoffLegacyUpdate } from './update/legacy-console-win'
 import { applyE2eHeadless, E2E_HEADLESS, presentWindow } from './e2e-headless'
 import { describeError, initProblemLog, recordProblem } from './diagnostics/problem-log'
 
@@ -113,7 +114,9 @@ const bootMarkers = (): ReturnType<UpdateBoot['bootMarkers']> | null => updateBo
 // killStaleServers, handlers, ventanas). Electron deriva el lock del userData ('Lazunox'), que el
 // modo dev comparte con la app instalada: si la empaquetada está abierta, `npm run dev` saldrá aquí
 // (y viceversa). Sin lock, esta instancia no ejecuta nada más.
-const gotSingleInstanceLock = app.requestSingleInstanceLock()
+// La copia que entrega el arranque a una instancia sin consola nunca escribe booting ni adquiere el lock.
+const handedOff = process.platform === 'win32' && app.isPackaged && handoffLegacyUpdate(app.getPath('userData'), app.getVersion())
+const gotSingleInstanceLock = !handedOff && app.requestSingleInstanceLock()
 if (!gotSingleInstanceLock) app.quit()
 
 // Esquema `lazunox://app` para el renderer de producción (antes de `ready`).

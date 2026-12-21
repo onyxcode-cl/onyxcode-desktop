@@ -38,11 +38,6 @@ export function bakDirWin(target: string, currentVersion: string): string {
 
 const SAFE = /^[^\x00-\x1f"/<>|?*]+$/
 
-/** ¿Un argumento puede pasar por `cmd.exe` sin que éste le dé un significado especial? (sin `& ^ % ! ( ) ; , = ' ` ni saltos). */
-export function cmdSafeArg(x: string): boolean {
-  return typeof x === 'string' && !/[&^%!();,='`\x00-\x1f]/.test(x)
-}
-
 function cleanAbsWin(p: string): boolean {
   if (typeof p !== 'string' || !/^[A-Za-z]:\\[^\\]/.test(p) || !SAFE.test(p)) return false
   if (p.slice(2).includes(':')) return false // flujos ADS
@@ -79,8 +74,8 @@ export interface SwapDepsWin {
   spawn?: (
     cmd: string,
     args: string[],
-    opts: { detached: true; stdio: 'ignore'; windowsHide: true; cwd: string; env: Record<string, string> }
-  ) => Pick<ChildProcess, 'unref'>
+    opts: { detached: true; stdio: 'ignore'; windowsHide: true; timeout: number; cwd: string; env: Record<string, string> }
+  ) => Pick<ChildProcess, 'once'>
   /** Variables de entorno que se pasan al script (solo las de prueba en un build de prueba). */
   extraEnv?: Record<string, string>
   quit: () => void
@@ -146,7 +141,7 @@ export function psArgs(script: string, a: SwapArgsWin): string[] {
  * en array) y cierra la app. Lanza si los argumentos no son válidos. NO verifica nada del staging: eso ya lo hizo
  * `UpdateInstaller.beginInstall` (firma Ed25519 del manifiesto, SHA-256 del ZIP y `verifyApp`).
  */
-export function startSwapWin(deps: SwapDepsWin, stagedApp: string, version: string): string {
+export async function startSwapWin(deps: SwapDepsWin, stagedApp: string, version: string): Promise<string> {
   const { ctx } = deps
   const args: SwapArgsWin = {
     pid: ctx.pid,
@@ -174,27 +169,33 @@ export function startSwapWin(deps: SwapDepsWin, stagedApp: string, version: stri
     USERPROFILE: process.env.USERPROFILE ?? '',
     LOCALAPPDATA: process.env.LOCALAPPDATA ?? '',
     APPDATA: process.env.APPDATA ?? '',
-    ...deps.extraEnv
+    ...deps.extraEnv,
+    ELECTRON_NO_ATTACH_CONSOLE: '1'
   }
-  // Lanzamiento: `powershell.exe` suelto con `detached` NO arranca el script en Windows (verificado en un PC real y con el mismo Electron:
-  // PowerShell sin consola termina sin hacer nada) y sin `detached` muere con la app. Lo que sí arranca y sobrevive a que la app termine es
-  // `cmd.exe /c start "" /B powershell …`. Como cmd interpreta `& ^ % ! ( ) ; , =`, ningún argumento puede llevarlos (si no, no se lanza).
-  const psArguments = psArgs(copy, args)
-  const bad2 = [ps, ...psArguments].find((x) => !cmdSafeArg(x))
-  if (bad2 !== undefined) throw new Error('argumentos de reemplazo no aptos para cmd.exe')
-  const cmd = win32.join(sr, 'System32', 'cmd.exe')
+  // Un PowerShell desacoplado directamente puede salir antes de ejecutar el script. Con
+  // cmd /c start, en cambio, Windows Terminal podía abrir una consola que Electron conservaba.
+  // El Python incluido crea PowerShell sin consola y sale antes de mover la carpeta de la app.
+  // El programa es constante. Todas las rutas viajan como argumentos, sin intérprete de comandos.
+  const python = win32.join(ctx.currentApp, 'resources', 'python-bin', 'win-x64', 'python', 'python.exe')
+  const launch =
+    'import subprocess,sys;subprocess.Popen(sys.argv[1:],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,close_fds=True,creationflags=subprocess.CREATE_NO_WINDOW)'
   const run = deps.spawn ?? ((c, a, o) => nodeSpawn(c, a, o))
-  // `cwd` FUERA de la carpeta de la app: si el proceso del reemplazo heredara como carpeta de trabajo la de instalación (así abre Windows
-  // la app desde el acceso directo del menú Inicio o del escritorio), Windows no deja renombrar esa carpeta («el archivo está siendo
-  // utilizado por otro proceso») y la actualización fallaba siempre tras 20 s de reintentos.
-  const child = run(cmd, ['/d', '/c', 'start', '""', '/B', ps, ...psArguments], {
-    detached: true,
-    stdio: 'ignore',
-    windowsHide: true,
-    cwd: sr,
-    env
+  await new Promise<void>((resolve, reject) => {
+    const child = run(python, ['-I', '-S', '-B', '-c', launch, ps, ...psArgs(copy, args)], {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+      timeout: 15_000,
+      // Un cwd dentro del destino impide a Windows renombrar la carpeta.
+      cwd: sr,
+      env
+    })
+    child.once('error', reject)
+    child.once('exit', (code, signal) => {
+      if (code === 0) resolve()
+      else reject(new Error(`No se pudo iniciar el actualizador de Windows (${signal ?? code})`))
+    })
   })
-  child.unref()
   updating = true
   deps.quit()
   return copy

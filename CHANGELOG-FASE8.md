@@ -1,5 +1,11 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B456 — Reinicio de Windows sin consola al actualizar
+
+El lanzador usa el Python incluido para abrir PowerShell sin consola y confirma la creación del proceso antes de cerrar la app. Electron queda separado de PowerShell al abrir la nueva versión y al restaurar una copia. Los saltos desde el actualizador anterior se reconocen antes del bloqueo de instancia única.
+
+Pruebas en `swap-win.test.ts` y `legacy-console-win.test.ts`.
+
 ## F8-B450 — Permisos al instalar y actualización 1.9.0
 
 El primer arranque incorpora las lecturas tardías del ayudante y descarta respuestas de una revisión anterior. Ajustes, Diagnóstico y Overdrive distinguen una lectura fallida de un permiso que falta. El paquete de producción fija Lazunox Motor .41 y comprueba la identidad antes de empaquetar Windows.

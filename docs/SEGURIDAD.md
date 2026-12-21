@@ -660,6 +660,7 @@ Lo que cambia respecto al Mac:
 | Defender pone en cuarentena un fichero tras extraer                                  | El conteo y los tamaños no cuadran: no se instala.                                               |
 | `app.asar` de otra versión dentro de un ZIP bien firmado                             | Versión del asar frente al manifiesto, en los scripts y en la app.                               |
 | Argumentos hostiles a `swap.ps1`                                                     | Validación en `swap-win.ts` y otra vez en el script (probado en un PC real, ver abajo).          |
+| Consola heredada al instalar o restaurar en Windows | Python del paquete en modo aislado, orden fija sin shell, argumentos separados y PowerShell sin consola. Si el lanzador falla, la aplicación permanece abierta. |
 | PowerShell bloqueado (AppLocker, modo restringido)                                   | No aparece `result.json`: la app lo detecta y deja «Descargar».                                  |
 
 **Verificado:** pruebas en macOS (`src/test/update-scripts-win.test.ts`, `installer-win.test.ts`, `zip-index.test.ts`,

@@ -4,6 +4,12 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). L
 Cada sección se usa tal cual como notas de la release en GitHub (`scripts/release-notes.mjs`), así que se escribe en lenguaje llano para
 quien usa la app. El detalle técnico de cada cambio está en `CHANGELOG-FASE6.md`, `CHANGELOG-FASE7.md` y `CHANGELOG-FASE8.md`.
 
+## [1.9.1] - 2026-12-21
+
+### Correcciones
+
+- **Actualizaciones en Windows.** Al reiniciar, Lazunox evita que una terminal de PowerShell quede abierta mostrando mensajes internos. Al actualizar desde una versión anterior todavía puede aparecer brevemente la ventana del actualizador antiguo.
+
 ## [1.9.0] - 2026-12-21
 
 ### Mejoras

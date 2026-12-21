@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -10,8 +11,7 @@ import {
   startSwapWin,
   validateSwapArgsWin,
   type SwapArgsWin,
-  type SwapContextWin,
-  cmdSafeArg
+  type SwapContextWin
 } from './swap-win'
 
 // Pruebas de lógica pura con rutas de Windows (node:path/win32): corren igual en macOS y en Windows.
@@ -98,15 +98,13 @@ describe('startSwapWin', () => {
   function deps(over: Partial<Parameters<typeof startSwapWin>[0]> = {}) {
     const calls: { cmd: string; args: string[]; opts: Record<string, unknown> }[] = []
     let quit = 0
-    let unref = 0
+    const child = new EventEmitter()
     return {
       calls,
       get quit() {
         return quit
       },
-      get unref() {
-        return unref
-      },
+      child,
       d: {
         scriptSource: 'C:\\app\\resources\\updater\\swap.ps1',
         ctx: ctx(),
@@ -114,7 +112,7 @@ describe('startSwapWin', () => {
         copyScript: (_s: string, runDir: string, v: string) => `${runDir}\\swap-${v}-abc.ps1`,
         spawn: (cmd: string, args: string[], opts: Record<string, unknown>) => {
           calls.push({ cmd, args, opts })
-          return { unref: () => void unref++ }
+          return child
         },
         quit: () => void quit++,
         ...over
@@ -122,19 +120,26 @@ describe('startSwapWin', () => {
     }
   }
 
-  it('lanza cmd.exe /c start /B powershell.exe (rutas absolutas, sin shell, argumentos en array) y cierra la app', () => {
+  it('abre PowerShell sin consola y solo cierra tras confirmar que ha arrancado', async () => {
     const x = deps()
-    const copy = startSwapWin(x.d, good(ctx()).staged, '0.5.1')
+    const started = startSwapWin(x.d, good(ctx()).staged, '0.5.1')
+    expect(x.quit).toBe(0)
+    expect(isUpdatingWin()).toBe(false)
+    x.child.emit('exit', 0, null)
+    const copy = await started
     expect(copy).toBe('C:\\Users\\Ana Maria\\AppData\\Roaming\\Lazunox\\update\\run\\swap-0.5.1-abc.ps1')
     expect(x.calls).toHaveLength(1)
     const c = x.calls[0]
-    // `powershell.exe` suelto + `detached` no arranca en Windows; con `cmd /c start /B` sí y sobrevive a la app (verificado en un PC real).
-    expect(c.cmd).toBe('C:\\Windows\\System32\\cmd.exe')
+    expect(c.cmd).toBe(TARGET + '\\resources\\python-bin\\win-x64\\python\\python.exe')
     expect(c.opts).toMatchObject({ detached: true, stdio: 'ignore', windowsHide: true })
     // La carpeta de trabajo NO puede ser la de la app (si no, Windows no deja renombrarla): es SystemRoot.
     expect(c.opts.cwd).toBe('C:\\Windows')
     expect(c.opts).not.toHaveProperty('shell')
-    expect(c.args.slice(0, 6)).toEqual(['/d', '/c', 'start', '""', '/B', 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe'])
+    expect(c.args.slice(0, 4)).toEqual(['-I', '-S', '-B', '-c'])
+    expect(c.args[4]).toContain('subprocess.CREATE_NO_WINDOW')
+    expect(c.args[4]).toContain('sys.argv[1:]')
+    expect(c.args[4]).not.toContain(TARGET)
+    expect(c.args[5]).toBe('C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe')
     const ps = c.args.slice(6)
     expect(ps.slice(0, 8)).toEqual([
       '-NoLogo',
@@ -161,41 +166,49 @@ describe('startSwapWin', () => {
       '-Version',
       '0.5.1'
     ])
-    expect(x.unref).toBe(1)
     expect(x.quit).toBe(1)
     expect(isUpdatingWin()).toBe(true)
   })
 
-  it('cmdSafeArg: acepta rutas normales (con espacios) y rechaza lo que cmd.exe interpretaría', () => {
-    for (const ok of ['C:\\Users\\Ana Maria\\AppData\\Local\\Programs\\Lazunox', '-ExecutionPolicy', '0.5.1', 'C:\\Users\\José\\x'])
-      expect(cmdSafeArg(ok)).toBe(true)
-    for (const bad of ['C:\\a&b', 'C:\\a^b', 'C:\\%TEMP%\\x', 'C:\\a!b', 'C:\\a(1)', 'a;b', 'a,b', 'a=b', "a'b", 'a`b', 'a\nb'])
-      expect(cmdSafeArg(bad)).toBe(false)
-  })
-
-  it('una ruta con caracteres que cmd interpretaría no se lanza ni cierra la app', () => {
-    const c = { ...ctx(), userData: 'C:\\Users\\Juan & Co\\AppData\\Roaming\\Lazunox' }
+  it('pasa los nombres con espacios, acentos y caracteres de shell como argumentos literales', async () => {
+    const c = { ...ctx(), userData: 'C:\\Users\\José & Co (local)\\AppData\\Roaming\\Lazunox' }
     const x = deps({ ctx: c })
-    expect(() => startSwapWin(x.d, good(c).staged, '0.5.1')).toThrow()
-    expect(x.calls).toHaveLength(0)
-    expect(x.quit).toBe(0)
+    const started = startSwapWin(x.d, good(c).staged, '0.5.1')
+    x.child.emit('exit', 0, null)
+    await started
+    expect(x.calls[0].args).toContain(c.userData + '\\update')
+    expect(x.calls[0].args[4]).not.toContain(c.userData)
   })
 
-  it('el entorno del script es mínimo y fija PATH a System32', () => {
+  it.each(['error', 'exit', 'timeout'])('si falla el lanzador (%s), la app queda abierta', async (kind) => {
+    const x = deps()
+    const started = startSwapWin(x.d, good(ctx()).staged, '0.5.1')
+    if (kind === 'error') x.child.emit('error', new Error('ENOENT'))
+    else if (kind === 'exit') x.child.emit('exit', 1, null)
+    else x.child.emit('exit', null, 'SIGTERM')
+    await expect(started).rejects.toThrow()
+    expect(x.quit).toBe(0)
+    expect(isUpdatingWin()).toBe(false)
+  })
+
+  it('el entorno del script es mínimo y fija PATH a System32', async () => {
     const x = deps({ extraEnv: { LAZUNOX_SWAP_WAIT_BOOT: '5' } })
-    startSwapWin(x.d, good(ctx()).staged, '0.5.1')
+    const started = startSwapWin(x.d, good(ctx()).staged, '0.5.1')
+    x.child.emit('exit', 0, null)
+    await started
     const env = x.calls[0].opts.env as Record<string, string>
+    expect(env.ELECTRON_NO_ATTACH_CONSOLE).toBe('1')
     expect(env.PATH).toBe('C:\\Windows\\System32;C:\\Windows')
     expect(env.SystemRoot).toBe('C:\\Windows')
     expect(env.LAZUNOX_SWAP_WAIT_BOOT).toBe('5')
     expect(Object.keys(env)).not.toContain('OPENAI_API_KEY')
   })
 
-  it('con argumentos no válidos lanza, no ejecuta nada ni cierra la app', () => {
+  it('con argumentos no válidos lanza, no ejecuta nada ni cierra la app', async () => {
     const x = deps()
-    expect(() => startSwapWin(x.d, 'C:\\Temp\\.Lazunox.staging-0.5.1', '0.5.1')).toThrow(/no válidos/)
-    expect(() => startSwapWin(x.d, good(ctx()).staged, '0.5.1; calc')).toThrow(/no válidos/)
-    expect(() => startSwapWin(deps({ systemRoot: 'C:\\Win"dows' }).d, good(ctx()).staged, '0.5.1')).toThrow()
+    await expect(startSwapWin(x.d, 'C:\\Temp\\.Lazunox.staging-0.5.1', '0.5.1')).rejects.toThrow(/no válidos/)
+    await expect(startSwapWin(x.d, good(ctx()).staged, '0.5.1; calc')).rejects.toThrow(/no válidos/)
+    await expect(startSwapWin(deps({ systemRoot: 'C:\\Win"dows' }).d, good(ctx()).staged, '0.5.1')).rejects.toThrow()
     expect(x.calls).toHaveLength(0)
     expect(x.quit).toBe(0)
     expect(isUpdatingWin()).toBe(false)
@@ -205,6 +218,14 @@ describe('startSwapWin', () => {
 // El script no se puede ejecutar en macOS (no hay PowerShell): estas comprobaciones son estáticas, NO sustituyen la prueba real.
 describe('resources/updater/swap.ps1 (comprobación estática)', () => {
   const ps = readFileSync(resolve(__dirname, '../../../resources/updater/swap.ps1'), 'utf8')
+
+  it('desconecta tanto el arranque nuevo como la restauración antes de abrir Electron', () => {
+    const launch = ps.slice(ps.indexOf('function Launch('), ps.indexOf('# 1. Esperar'))
+    expect(launch).toContain("$env:ELECTRON_NO_ATTACH_CONSOLE = '1'")
+    expect(launch.indexOf('ELECTRON_NO_ATTACH_CONSOLE')).toBeLessThan(launch.indexOf('Start-Process'))
+    expect(ps).toContain('Launch $Target $false')
+    expect(ps).toContain('Launch $Target $true')
+  })
 
   it('se sale de la carpeta de la app antes de renombrarla (si hereda la de instalación, Windows no deja renombrarla) y guarda el motivo si falla', () => {
     const idx = (t: string): number => ps.indexOf(t)

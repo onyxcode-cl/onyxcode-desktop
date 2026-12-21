@@ -1,7 +1,7 @@
 {
   "name": "lazunox",
   "productName": "Lazunox",
-  "version": "1.9.0",
+  "version": "1.9.1",
   "description": "Lazunox Motor para Chat, Code, Overdrive y Rutinas",
   "main": "./out/main/index.js",
   "author": "bentec",
