@@ -63,7 +63,8 @@ describe('instantánea api-routes.json', () => {
   it('coincide en número de rutas con el SDK fijado (detecta desalineación al subir el pin)', () => {
     expect(sdk.routes.size).toBe(188)
     expect(snapshot.routeCount).toBe(snapshot.routes.length)
-    // El motor propio de Lazunox añade dos rutas que el SDK oficial no conoce (panel de trabajos); el resto debe coincidir con el SDK.
+    // Las rutas privadas de Lazunox se comprueban por separado de las del SDK oficial.
+    const COMPACTACION = 'POST /experimental/session/{sessionID}/compactacion'
     // Formularios de conectores (`elicitation`): rutas del motor propio; entran en la instantánea al regenerarla con el motor nuevo (antes no están).
     const FORMULARIOS = ['GET /mcp/elicitation', 'POST /mcp/elicitation/{requestID}/reply']
     // Rebobinar por turno: cinco rutas propias del motor (`/turnos` y `/rebobinar`).
@@ -95,6 +96,7 @@ describe('instantánea api-routes.json', () => {
     const propias = snapshot.routes.filter(
       (r: string) =>
         /\/experimental\/session\/[^\s]*\/trabajos/.test(r) ||
+        r === COMPACTACION ||
         CONFIANZA.includes(r) ||
         REVISION.includes(r) ||
         FORMULARIOS.includes(r) ||
@@ -106,6 +108,7 @@ describe('instantánea api-routes.json', () => {
     expect(enSnapshot.length === 0 || enSnapshot.length === FORMULARIOS.length).toBe(true) // las dos o ninguna
     expect(propias.filter((r: string) => !FORMULARIOS.includes(r)).sort()).toEqual(
       [
+        COMPACTACION,
         ...REBOBINAR,
         ...OBJETIVO,
         ...OLA7,

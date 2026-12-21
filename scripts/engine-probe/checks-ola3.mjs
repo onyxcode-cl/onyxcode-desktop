@@ -796,7 +796,14 @@ export function registrarOla3({ bin, checkRun: registrar, runEngine }) {
   checkRun('objetivo (h): con un Stop que siempre bloquea y el objetivo en su tope (2), el Stop no pasa por encima del tope (3 turnos y estado tope o bloqueado)', () =>
     conRaiz(async (root) => {
       const file = archivoGanchos(join(root, 'g'), { Stop: [{ js: SALIDA({ decision: 'block', reason: 'di OK' }) }] })
-      const r = await objetivoMotor({ objetivo: { condicion: 'x', tope: 2 }, juez: ['SIGUE'], obrero: ({ messages }) => (ultimo(messages).n === 0 ? shellDe('echo n') : null), extra: { root, env: GANCHOS_ENV(file), firstTimeoutMs: 60_000 } })
+      const r = await objetivoMotor({
+        objetivo: { condicion: 'x', tope: 2 },
+        juez: ['SIGUE'],
+        // Dos pasos por turno, incluso si el motor añade un aviso de repetición con rol de usuario.
+        obrero: (_, k) => (k % 2 === 0 ? shellDe('echo n') : null),
+        extra: { root, env: GANCHOS_ENV(file), firstTimeoutMs: 60_000 }
+      })
+      exige(r.promptStatus === 200, 'el turno con objetivo no se completó', r.promptStatus)
       exige(['tope', 'bloqueado'].includes(r.http.estado?.estado), 'el estado no es tope ni bloqueado', r.http.estado)
       exige(r.http.obreros.length === 6, `se esperaban 6 peticiones de trabajo (3 turnos de 2 pasos) y hubo ${r.http.obreros.length}`, r.http.estado)
       return true

@@ -284,9 +284,16 @@ export function registrarOla6({ bin, checkRun: registrar, runEngine }) {
 
   for (const [etiqueta, env, espera] of [['con la variable', { LAZUNOX_RESUMEN_ROBUSTO: '1' }, true], ['SIN la variable', {}, false]])
     checkRun(`resumen (e): ${etiqueta}, con ventana pequeña y mensajes enormes el bloque <contexto-vigente> ${espera ? 'dice «N mensajes antiguos no entraron en este resumen»' : 'NO lleva esa sección'}`, async () => {
-      const GRANDE = (k) => `TURNO_GRANDE_${k} ` + 'palabra '.repeat(7000)
+      const GRANDE = (k) => `TURNO_GRANDE_${k} ` + 'palabra '.repeat(2400)
       const r = await motorResumen(
-        { env, modelLimit: { context: 16000, output: 2000 }, turnos: [GRANDE(1), GRANDE(2), GRANDE(3), GRANDE(4)] },
+        {
+          env,
+          // Forzamos un único resumen manual de los cuatro turnos. Una compactación automática
+          // previa podría descartar los mensajes antes del resumen que se está comprobando.
+          globalConfig: { compaction: { auto: false, tail_turns: 0 } },
+          modelLimit: { context: 16000, output: 2000 },
+          turnos: [GRANDE(1), GRANDE(2), GRANDE(3), GRANDE(4)]
+        },
         () => VALIDO,
         {},
         async (h) => {
@@ -294,8 +301,11 @@ export function registrarOla6({ bin, checkRun: registrar, runEngine }) {
           return { final: textoDe(detrabajo(h.bodies).at(-1)) }
         }
       )
+      exige(r.http.res.status === 200 && r.http.resumenes.length === 1, 'se esperaba una sola petición de resumen manual', r.http.resumenes.length)
+      const omitidos = /\[Omitted: ([1-9]\d*) messages?\]/.exec(textoDe(r.http.resumenes[0]))
+      exige(omitidos, 'el resumen de prueba debe omitir parte de los mensajes antiguos')
       const m = /(\d+) mensajes antiguos no entraron en este resumen/.exec(r.http.final)
-      if (espera) exige(m && Number(m[1]) >= 1, 'el bloque reinyectado no dice cuántos mensajes antiguos no entraron en el resumen', r.http.final.slice(-1200))
+      if (espera) exige(m && m[1] === omitidos[1], 'el aviso no coincide con el número de mensajes omitidos del resumen', r.http.final.slice(-1200))
       else exige(!m && /RESUMEN|Objective|## Next Move/.test(r.http.final), 'sin la variable el bloque dice o la petición no lleva ni el resumen que hay mensajes fuera del resumen', m?.[0])
       return true
     })
