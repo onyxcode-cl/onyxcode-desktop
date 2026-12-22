@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { cerrarArbol } from './procesos.mjs'
 
 const bin = process.argv[2]
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -57,11 +58,7 @@ async function boot() {
       await fetch(url + '/path')
       return {
         url,
-        stop: () => {
-          try {
-            process.kill(-child.pid, 'SIGKILL')
-          } catch {}
-        }
+        stop: () => cerrarArbol(child)
       }
     } catch {
       await sleep(200)
@@ -79,7 +76,7 @@ await fetch(`${a.url}/session?directory=${encodeURIComponent(dir)}`, {
 })
 await sleep(2500)
 out.push(`fase A (crear sesión en la carpeta): complemento cargado = ${existsSync(marker) ? 'SI' : 'no'}`)
-a.stop()
+await a.stop()
 await sleep(1000)
 rmSync(marker, { force: true })
 // Fase B: motor nuevo, misma base
@@ -100,7 +97,7 @@ await probe('GET /session/status?directory=<reciente>', `/session/status?directo
 // El código real de la app sobre un motor RECIÉN arrancado (la carpeta reciente aún NO está cargada): fetchSessionsIdle con la carpeta no dada
 // no debe cargarla; el control (misma carpeta pedida con directory=) sí la carga en ese mismo motor. Se importa con vite-node:
 // `npx vite-node --config vitest.config.ts scripts/engine-probe/probe-reinicio.mjs <motor>`.
-b.stop()
+await b.stop()
 await sleep(1000)
 const c = await boot()
 const { fetchSessionsIdle } = await import('../../src/main/opencode/engine-flags-restart.ts')
@@ -115,6 +112,6 @@ await sleep(3000)
 out.push(
   `control en ese mismo motor: GET /session/status?directory=<reciente> -> complemento_cargado=${existsSync(marker) ? 'SI' : 'no'}   (esperado: SI)`
 )
-c.stop()
+await c.stop()
 console.log(out.join('\n'))
 rmSync(root, { recursive: true, force: true })

@@ -180,9 +180,10 @@ export function resolveModel(
 export { FREE_MODEL_PREFERENCE }
 
 /**
- * Lo que hará el respaldo AUTOMÁTICO del motor con `current` (mismo criterio que `automaticos` de `respaldo.ts`): hasta 3 modelos de tarifa
- * cero verificada, con herramientas, vigentes y del MISMO servicio, por `FREE_MODEL_PREFERENCE` y luego en el orden del catálogo. Vacío si
- * el modelo actual no es gratuito verificado (el motor nunca conmuta desde uno de pago). Solo para mostrarlo en Ajustes.
+ * Los PRIMEROS que prueba el respaldo AUTOMÁTICO del motor con `current` (criterio de `automaticos` de `respaldo.ts`): 3 modelos de tarifa
+ * cero verificada, con herramientas, vigentes y del MISMO servicio, por `FREE_MODEL_PREFERENCE` y luego en el orden del catálogo. El motor
+ * fijado no pasa de ahí; uno posterior puede seguir hasta 12 si el rechazo es por cuota. Vacío si el modelo actual no es gratuito verificado
+ * (el motor nunca conmuta desde uno de pago). Solo para mostrarlo en Ajustes.
  */
 export function automaticFallbacks(providers: ProviderLike[], current: ModelRef): string[] {
   const p = providers.find((x) => x.id === current.providerID)

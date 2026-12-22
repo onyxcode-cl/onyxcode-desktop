@@ -1,5 +1,10 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B471 — Ajustes explica bien los respaldos gratuitos
+
+- El límite de modelos vale solo para la lista elegida a mano, y ahora el texto lo dice. En automático se muestran los primeros por preferencia: el motor puede probar más si el rechazo es por cuota.
+- Las sondas del motor cierran el árbol completo de procesos con una sola función, también en Windows.
+
 ## F8-B470 — Documentos con nombre corto de Windows
 
 - Un archivo abierto por su nombre corto (`INFORM~1.DOC`) se ofrecía para ver y luego se rechazaba. La app resuelve la ruta y el nombre reales antes de decidir, y sigue bloqueando un ejecutable aunque solo lo sea por el nombre pedido.

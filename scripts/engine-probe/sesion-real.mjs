@@ -10,7 +10,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSyn
 import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { rssKiB } from './procesos.mjs'
+import { cerrarArbol, rssKiB } from './procesos.mjs'
 
 const args = process.argv.slice(2)
 const opt = (k, d) => (args.includes(k) ? args[args.indexOf(k) + 1] : d)
@@ -118,14 +118,10 @@ const q = (p, init = {}) => fetch(url + p + (p.includes('?') ? '&' : '?') + 'dir
 const post = (o) => ({ method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(o) })
 const resumen = { modelo: `${providerID}/${modelID}`, contexto: CONTEXTO, salida: SALIDA, inicio: new Date().toISOString(), turnos: [], controles: [], detenido: null }
 const guardar = () => writeFileSync(join(out, 'resumen.json'), JSON.stringify(resumen, null, 2))
-const fin = () => {
-  try {
-    process.kill(-child.pid, 'SIGKILL')
-  } catch {
-    /* terminado */
-  }
+const fin = async () => {
+  await cerrarArbol(child)
   writeFileSync(join(out, 'motor.log'), log.replace(/(api[_-]?key|authorization|token)[^\n]{0,200}/gi, '$1 [omitido]').slice(-200_000))
-  rmSync(root, { recursive: true, force: true })
+  rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 })
 }
 try {
   for (let i = 0; i < 150; i++) {
@@ -257,5 +253,5 @@ try {
   guardar()
   console.error(e)
 } finally {
-  fin()
+  await fin()
 }

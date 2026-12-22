@@ -15,6 +15,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { cerrarArbol } from './procesos.mjs'
 
 const args = process.argv.slice(2)
 const opt = (k, d) => (args.includes(k) ? args[args.indexOf(k) + 1] : d)
@@ -154,11 +155,7 @@ async function fase(nombre) {
   } catch (e) {
     reg.errorArnes = String(e?.message ?? e)
   } finally {
-    try {
-      process.kill(-child.pid, 'SIGKILL')
-    } catch {
-      /* terminado */
-    }
+    await cerrarArbol(child)
     await sleep(500)
     writeFileSync(join(out, `motor-${nombre}.log`), log.replace(/(api[_-]?key|authorization|token)[^\n]{0,200}/gi, '$1 [omitido]').slice(-400_000))
     rmSync(root, { recursive: true, force: true })

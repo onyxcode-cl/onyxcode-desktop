@@ -20,9 +20,9 @@ export const models = {
     'Encendido por defecto. Si el modelo gratuito se queda sin cuota, su servicio falla o no empieza a responder en 4 minutos, el turno sigue con otro modelo gratuito y verás cuál respondió. Nunca cambia a un modelo de pago ni desde uno de pago.',
   'models.fallback.label': 'Modelos de respaldo',
   'models.fallback.description':
-    'Lazunox prueba hasta {max} modelos gratuitos en orden. Solo cambia si el modelo falla antes de responder o de usar herramientas.',
+    'Puedes elegir hasta {max} modelos gratuitos a mano; se prueban en orden. Solo se cambia si el modelo falla antes de responder o de usar herramientas.',
   'models.fallback.auto':
-    'Automático: si un modelo gratuito falla, se prueban en este orden otros modelos gratuitos del mismo servicio. Puedes elegirlos a mano abajo.',
+    'Automático: si un modelo gratuito falla, se prueban otros modelos gratuitos del mismo servicio. Estos son los primeros por orden de preferencia. Puedes elegirlos a mano abajo.',
   'models.fallback.auto.none':
     'Automático: con tus modelos actuales no hay otro modelo gratuito del mismo servicio para usar como respaldo.',
   'models.fallback.auto.for': 'Si falla {model}:',

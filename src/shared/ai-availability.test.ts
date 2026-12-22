@@ -1,4 +1,6 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
+import { setLang, t } from './i18n'
+import { MODEL_FALLBACK_MAX } from './model-fallback'
 import { DEFAULT_MODEL } from './types'
 import {
   aiAvailability,
@@ -360,5 +362,21 @@ describe('respaldo automático y preferencia (motor-respaldo)', () => {
     // nunca desde un modelo de pago o desconocido
     expect(automaticFallbacks(providers, { providerID: 'opencode', modelID: 'caro' })).toEqual([])
     expect(automaticFallbacks(providers, { providerID: 'acme', modelID: 'acme-1' })).toEqual([])
+  })
+})
+
+describe('textos del respaldo en Ajustes', () => {
+  afterEach(() => setLang('es'))
+  // El tope de MODEL_FALLBACK_MAX es el de la lista elegida a mano. El automático depende del motor (3 el fijado, hasta 12 por cuota uno
+  // posterior): no se promete un número y la lista mostrada se presenta como «los primeros».
+  it.each([
+    ['es', /^Puedes elegir hasta 3 modelos gratuitos a mano/, /primeros/, /Lazunox prueba hasta/],
+    ['en', /^You can choose up to 3 free models yourself/, /first/, /Lazunox tries up to/]
+  ] as const)('%s: el límite de 3 se refiere a la elección propia', (lang, chosen, first, promise) => {
+    setLang(lang)
+    const description = t('models.fallback.description', { max: MODEL_FALLBACK_MAX })
+    expect(description).toMatch(chosen)
+    expect(description).not.toMatch(promise)
+    expect(t('models.fallback.auto')).toMatch(first)
   })
 })

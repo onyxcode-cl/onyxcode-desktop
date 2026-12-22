@@ -53,3 +53,32 @@ export function descendientes(raiz, lista = procesos()) {
   vistos.delete(raiz)
   return [...vistos]
 }
+
+/**
+ * Cierra un motor que lanzó la sonda (con `detached: true`) y todo lo que cuelga de él, y espera a que salga. En Windows no hay grupos de
+ * procesos con pid negativo: `taskkill /T /F` mata el árbol (equivale a SIGKILL), y solo mientras el hijo siga vivo, para no tocar un pid ya
+ * reutilizado. `false` si no salió dentro del tope.
+ */
+export async function cerrarArbol(
+  child,
+  { signal = 'SIGKILL', platform = process.platform, run = spawnSync, kill = process.kill, topeMs = 10_000 } = {}
+) {
+  if (!child?.pid) return true
+  const salio = child.exitCode !== null || child.signalCode !== null
+  let tope
+  const salida = salio
+    ? true
+    : new Promise((resolve) => {
+        tope = setTimeout(() => resolve(false), topeMs)
+        child.once('exit', () => resolve(true))
+      })
+  try {
+    if (platform !== 'win32') kill(-child.pid, signal)
+    else if (!salio) run('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' })
+  } catch {
+    /* ya había terminado */
+  }
+  const resultado = await salida
+  clearTimeout(tope)
+  return resultado
+}

@@ -22,7 +22,7 @@ import http from 'node:http'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { descendientes, procesos, rssKiB } from './procesos.mjs'
+import { cerrarArbol, descendientes, procesos, rssKiB } from './procesos.mjs'
 
 const args = process.argv.slice(2)
 const opt = (k, d) => (args.includes(k) ? args[args.indexOf(k) + 1] : d)
@@ -379,16 +379,12 @@ const resumen = {
   observaciones: []
 }
 const guardar = () => writeFileSync(join(out, 'resumen.json'), JSON.stringify(resumen, null, 2))
-const fin = () => {
-  try {
-    if (child?.pid) process.kill(-child.pid, 'SIGKILL')
-  } catch {
-    /* terminado */
-  }
+const fin = async () => {
+  await cerrarArbol(child)
   proxy.close()
   upstreamFalso?.close()
   writeFileSync(join(out, 'motor.log'), log.replace(/(api[_-]?key|authorization|token)[^\n]{0,200}/gi, '$1 [omitido]').slice(-200_000))
-  rmSync(root, { recursive: true, force: true })
+  rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 })
 }
 
 let sid = null
@@ -903,7 +899,7 @@ try {
 } catch (e) {
   console.error('error al clasificar', e)
 } finally {
-  fin()
+  await fin()
   // Sin procesos propios vivos: los hijos del motor y el propio motor.
   const restos = procesos()
     .filter((p) => p.pid !== process.pid && p.orden.includes(root))

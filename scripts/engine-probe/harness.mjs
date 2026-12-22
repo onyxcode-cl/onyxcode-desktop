@@ -9,6 +9,7 @@ import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { cerrarArbol } from './procesos.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const freePort = () =>
@@ -443,13 +444,7 @@ export async function runEngine(bin, sc) {
       }
       const restart = async ({ signal = 'SIGKILL' } = {}) => {
         events.abort()
-        try {
-          // En Windows no hay grupos de procesos con pid negativo: taskkill /T /F mata el árbol (equivale a SIGKILL).
-          if (process.platform === 'win32') spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' })
-          else process.kill(-child.pid, signal)
-        } catch {
-          /* ya había muerto */
-        }
+        await cerrarArbol(child, { signal })
         await sleep(1500)
         startChild()
         let vivo = false
@@ -491,13 +486,7 @@ export async function runEngine(bin, sc) {
     out.log = log.slice(-3000)
   } finally {
     events.abort()
-    try {
-      // En Windows no existen los grupos de procesos con pid negativo: taskkill /T mata el árbol (el motor y sus hijos).
-      if (process.platform === 'win32') spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' })
-      else process.kill(-child.pid, 'SIGKILL')
-    } catch {
-      /* ya terminó */
-    }
+    await cerrarArbol(child)
     provider.close()
     // Windows suelta los archivos del motor (.node extraídos) unos instantes después de morir: se reintenta y, si no se puede,
     // la comprobación ya tiene su resultado y la carpeta temporal queda para el sistema.

@@ -1,9 +1,10 @@
 // Los procesos que miden las sondas del motor, contra procesos reales del sistema donde corre la prueba.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { once } from 'node:events'
+import { EventEmitter, once } from 'node:events'
+import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
-import { descendientes, kibDeTasklist, procesos, rssKiB } from './engine-probe/procesos.mjs'
+import { cerrarArbol, descendientes, kibDeTasklist, procesos, rssKiB } from './engine-probe/procesos.mjs'
 
 test('kibDeTasklist: entiende el separador de miles de cada idioma', () => {
   assert.equal(kibDeTasklist('"node.exe","12","Services","0","123.456 KB"'), 123456)
@@ -40,4 +41,47 @@ test('descendientes: recorre varios niveles y no se cuelga con un ciclo', () => 
     { pid: 9, padre: 8 }
   ]
   assert.deepEqual(descendientes(1, lista).sort(), [2, 3])
+})
+
+test('cerrarArbol: cierra al hijo lanzado y a sus descendientes, y vuelve cuando ya salió', async () => {
+  const nieto =
+    "require('node:child_process').spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});setInterval(()=>{},1000)"
+  const hijo = spawn(process.execPath, ['-e', nieto], { stdio: 'ignore', detached: true })
+  await once(hijo, 'spawn')
+  let nietos = []
+  for (let i = 0; i < 100 && !nietos.length; i++) {
+    await new Promise((r) => setTimeout(r, 50))
+    nietos = descendientes(hijo.pid)
+  }
+  assert.ok(nietos.length, 'el nieto no llegó a arrancar')
+  assert.equal(await cerrarArbol(hijo), true)
+  assert.ok(hijo.exitCode !== null || hijo.signalCode !== null)
+  for (let i = 0; i < 100 && nietos.some((p) => procesos().some((x) => x.pid === p)); i++) await new Promise((r) => setTimeout(r, 50))
+  assert.ok(!procesos().some((x) => nietos.includes(x.pid)))
+})
+
+test('cerrarArbol en Windows: taskkill del árbol propio, nunca de un PID que ya salió', async () => {
+  const llamadas = []
+  const falso = Object.assign(new EventEmitter(), { pid: 4321, exitCode: null, signalCode: null })
+  const run = (cmd, args) => {
+    llamadas.push([cmd, ...args])
+    setImmediate(() => {
+      falso.exitCode = 1
+      falso.emit('exit', 1, null)
+    })
+  }
+  const opciones = { platform: 'win32', run, kill: () => assert.fail('en Windows no hay grupos de procesos') }
+  assert.equal(await cerrarArbol(falso, opciones), true)
+  assert.deepEqual(llamadas, [['taskkill', '/PID', '4321', '/T', '/F']])
+  assert.equal(await cerrarArbol(falso, opciones), true)
+  assert.equal(llamadas.length, 1)
+  assert.equal(await cerrarArbol(undefined, opciones), true)
+})
+
+test('las sondas no cierran grupos de procesos por su cuenta', async () => {
+  for (const nombre of ['harness', 'sesion-real', 'sesion-real-reinicios', 'diag-resumen-vacio', 'probe-reinicio']) {
+    const codigo = await readFile(new URL(`./engine-probe/${nombre}.mjs`, import.meta.url), 'utf8')
+    assert.match(codigo, /cerrarArbol\(/, nombre)
+    assert.doesNotMatch(codigo, /process\.kill\(-child/, nombre)
+  }
 })
