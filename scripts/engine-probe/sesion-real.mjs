@@ -130,7 +130,7 @@ const fin = () => {
 try {
   for (let i = 0; i < 150; i++) {
     try {
-      if ((await fetch(url + '/global/health')).ok) break
+      if ((await fetch(url + '/global/health', { signal: AbortSignal.timeout(2000) })).ok) break
     } catch {
       /* aún no */
     }

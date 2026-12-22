@@ -1,5 +1,10 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B467 — La primera comprobación de salud del motor podía no contestarse nunca
+
+- El motor abre el puerto un instante antes de registrar quién atiende; una petición en ese hueco quedaba abierta para siempre. La app ya se protege con un tope de 2 s por intento, así que solo alargaba algunos arranques. La prueba real de `rg` esperaba sin tope y se colgaba 180 s: ahora usa el mismo.
+- La corrección de fondo está en el motor (rama `fix/continuidad-sesiones`, `25dec01`) y llegará cuando la app use un motor posterior a la .41. Con carga: 9 cuelgues en 40 arranques con la .41 y 0 en 160 con el arreglo.
+
 ## F8-B466 — Pruebas del túnel y del motor que se colgaban con el repositorio en Documentos
 
 - En macOS, el túnel remoto y el motor de Overdrive se lanzan sin heredar los permisos de la app. En las pruebas esos programas estaban dentro del repositorio: si este vive en `~/Documents`, macOS les pide permiso propio y los deja detenidos hasta que alguien contesta. Fallaban a ratos hasta 38 pruebas por tiempo agotado.

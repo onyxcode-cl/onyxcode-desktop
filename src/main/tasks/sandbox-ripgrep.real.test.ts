@@ -217,7 +217,7 @@ async function scenario(withRg: boolean, catalog: CatalogMode = 'none'): Promise
   const url = (p: string): string => `http://127.0.0.1:${port}${p}`
   try {
     for (let i = 0; i < 100; i++) {
-      const ok = await fetch(url('/global/health'), { headers })
+      const ok = await fetch(url('/global/health'), { headers, signal: AbortSignal.timeout(2000) }) // mismo tope que `waitForHealth`
         .then((r) => r.ok)
         .catch(() => false)
       if (ok) break
