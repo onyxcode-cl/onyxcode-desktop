@@ -1,5 +1,10 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B466 — Pruebas del túnel y del motor que se colgaban con el repositorio en Documentos
+
+- En macOS, el túnel remoto y el motor de Overdrive se lanzan sin heredar los permisos de la app. En las pruebas esos programas estaban dentro del repositorio: si este vive en `~/Documents`, macOS les pide permiso propio y los deja detenidos hasta que alguien contesta. Fallaban a ratos hasta 38 pruebas por tiempo agotado.
+- Las pruebas usan ahora una copia en su carpeta temporal. Sin cambios en el producto: en la app instalada esos programas no están en Documentos. Verificado en el registro de permisos del sistema: ya no hay peticiones de `node` ni de `opencode`.
+
 ## F8-B465 — La sonda del nombre de archivo hostil también en Windows
 
 - La comprobación «cambios (d)» crea un archivo cuyo nombre parte la línea e imita una marca del sistema. Windows no admite ese nombre (ni salto de línea ni «<» «>»), así que fallaba al crearlo sin llegar a probar el motor.

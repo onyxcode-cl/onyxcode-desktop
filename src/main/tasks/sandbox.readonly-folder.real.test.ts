@@ -4,7 +4,18 @@
  * no crear nada en la carpeta. Se salta sin macOS, sin binario del motor (`OPENCODE_BIN` o resources/opencode-bin/bin/opencode) o sin
  * el lanzador compilado (`npm run build:launcher`). Los permisos se restauran al terminar para poder borrar la carpeta temporal.
  */
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  constants,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  writeFileSync
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -37,9 +48,12 @@ describe.skipIf(!READY || isRoot)('motor real sobre una carpeta de solo lectura 
   const prevDisclaim = process.env.LAZUNOX_NO_DISCLAIM
 
   beforeAll(() => {
-    process.env.OPENCODE_BIN = BIN
     delete process.env.LAZUNOX_NO_DISCLAIM // lanzador real
     root = realpathSync(mkdtempSync(join(tmpdir(), 'lazunox-ro-real-')))
+    // Copia fuera del repositorio: sin los permisos de la app, macOS detiene un binario que esté en ~/Documents hasta que alguien conteste.
+    const bin = join(root, 'opencode')
+    copyFileSync(BIN, bin, constants.COPYFILE_FICLONE)
+    process.env.OPENCODE_BIN = bin
     state.userData = join(root, 'userData')
     mkdirSync(join(state.userData, 'opencode-config'), { recursive: true })
     writeFileSync(join(state.userData, 'opencode-config', '.gitignore'), 'node_modules\n')
