@@ -73,6 +73,23 @@ export function missingRequestedWarning(missing: readonly string[]): string {
   return `El pedido menciona ${list} y no aparece escrito en ningún momento del video. Si la persona espera verlo, añádelo a un tamaño legible.`
 }
 
+/**
+ * El análisis no cupo entero (mucho texto en pantalla). `unverified`: lo que el pedido nombra y no está en la parte leída. No es un aviso
+ * del video: puede verse perfectamente en un instante que quedó fuera.
+ */
+export function trimmedReviewNote(recortes: { textos?: boolean; avisos?: number }, unverified: readonly string[]): string {
+  return [
+    'El video tiene más texto o avisos de los que caben en la revisión automática, así que se analizó una parte.',
+    ...(unverified.length
+      ? [
+          `No se pudo comprobar si se lee ${unverified.map((t) => `"${t.slice(0, 60)}"`).join(', ')}: compruébalo en tu composición y no lo des por ausente.`
+        ]
+      : []),
+    ...(recortes.avisos ? [`Quedaron fuera ${recortes.avisos} avisos: pueden aparecer al corregir los que ves.`] : []),
+    'Este recorte no es un defecto del video ni un motivo para rehacerlo.'
+  ].join(' ')
+}
+
 /** Siguiente paso tras una vista previa sin bloqueos: exportar, salvo que falte un dato del pedido o el video se quede en texto sin dibujo. */
 export function previewReadyAction(missing: readonly string[], warnings: readonly string[]): string {
   const pending = [

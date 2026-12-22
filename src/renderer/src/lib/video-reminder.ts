@@ -62,6 +62,8 @@ export interface VideoReminderRequest {
   agent: string
   model: { providerID: string; modelID: string; freeOnly?: true }
   variant?: string
+  /** Ese esfuerzo lo puso la app en el pedido: se conserva para este turno, marcado igual. */
+  autoVariant?: true
   /** Texto del recordatorio (con su encabezado de mensaje automático). */
   text: string
   /** Marca de la parte de texto: el recordatorio se pinta como nota automática, nunca como texto de la persona. */
@@ -226,6 +228,7 @@ export function createVideoReminder(modes: () => readonly VideoReminderMode[], o
         agent: decision.agent,
         model,
         ...(decision.variant ? { variant: decision.variant } : {}),
+        ...(decision.autoVariant ? { autoVariant: true as const } : {}),
         text: decision.text,
         metadata: { lazunox: VIDEO_REMINDER_KEY },
         request: requestText(again, decision.requestID),
@@ -244,7 +247,11 @@ export function createVideoReminder(modes: () => readonly VideoReminderMode[], o
         ...(decision.variant ? { variant: decision.variant } : {}),
         ...(decision.system ? { system: decision.system } : {}),
         ...(decision.tools ? { tools: decision.tools } : {}),
-        parts: freeRequestParts(model, [{ type: 'text', text: decision.text, metadata: { lazunox: VIDEO_REMINDER_KEY } }])
+        parts: freeRequestParts(
+          model,
+          [{ type: 'text', text: decision.text, metadata: { lazunox: VIDEO_REMINDER_KEY } }],
+          decision.autoVariant
+        )
       })) as { error?: unknown }
     } catch (err) {
       // Sin respuesta del motor la conversación no puede quedarse «ocupada» y la persona no provocó ningún error.

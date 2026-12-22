@@ -1,6 +1,7 @@
 import type { AgentPartInput, FilePartInput, SubtaskPartInput, TextPartInput } from '@opencode-ai/sdk/v2/client'
 import { isVerifiedFreeChoice, type ProviderLike } from './ai-availability'
 import { t } from './i18n'
+import { AUTO_VARIANT_KEY } from './model-change'
 import type { ModelRef } from './types'
 
 interface CatalogClient {
@@ -34,11 +35,14 @@ export async function verifyFreeRequest(client: CatalogClient, directory: string
 
 type PromptPart = TextPartInput | FilePartInput | AgentPartInput | SubtaskPartInput
 
-/** El motor guarda los metadatos con el turno. No se insertan instrucciones en el texto del usuario. */
-export function freeRequestParts(model: ModelRef | null | undefined, parts: PromptPart[]): PromptPart[] {
-  if (!model?.freeOnly) return parts
+/**
+ * El motor guarda los metadatos con el turno. No se insertan instrucciones en el texto del usuario. `autoVariant`: el esfuerzo lo puso la
+ * app solo para este turno (`videoEffort`); sin la marca, al reabrir parecería una elección de la persona (`modelSelection`).
+ */
+export function freeRequestParts(model: ModelRef | null | undefined, parts: PromptPart[], autoVariant = false): PromptPart[] {
+  if (!model?.freeOnly && !autoVariant) return parts
   const index = parts.findIndex((part) => part.type === 'text')
-  const marker = { lazunox_free_only: true }
+  const marker = { ...(model?.freeOnly ? { lazunox_free_only: true } : {}), ...(autoVariant ? { [AUTO_VARIANT_KEY]: true } : {}) }
   if (index < 0) return [...parts, { type: 'text', text: '', synthetic: true, ignored: true, metadata: marker }]
   return parts.map((part, i) => (i === index && part.type === 'text' ? { ...part, metadata: { ...part.metadata, ...marker } } : part))
 }

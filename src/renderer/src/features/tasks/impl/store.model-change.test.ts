@@ -254,3 +254,66 @@ describe('cambio de modelo pedido con palabras en Overdrive', () => {
     expect(C.useTasks.getState().modelChanges).toEqual({})
   })
 })
+
+describe('esfuerzo automático de un pedido de video en Overdrive', () => {
+  const pedido = 'hazme un video vertical de 15 segundos de un faro'
+  beforeEach(async () => {
+    const { useProviders } = await import('../../../stores/providers')
+    const tight = { id: 'old', name: 'Anterior', limit: { context: 200_000, output: 32_000 }, variants: { low: {}, high: {} } }
+    useProviders.setState({ loaded: true, providers: [{ id: 'p', name: 'Proveedor', models: { old: tight } }] as never })
+    const { client } = C.useTasks.getState()
+    const create = async () => ({ data: makeSession('nueva', D) })
+    C.useTasks.setState({ client: { ...client, session: { ...client!.session, create } } as never })
+  })
+  /** Lo que el motor guarda de ese envío: el modelo con su esfuerzo y las partes tal cual. */
+  const saved = (id: string): MessageEntry => {
+    const body = promptAsync.mock.calls.at(-1)![0] as { variant?: string; parts: { text: string }[] }
+    return {
+      info: userMessage(id, 's1', { model: { ...old, ...(body.variant ? { variant: body.variant } : {}) } }),
+      parts: body.parts.map((p, i) => ({ ...textPart(`${id}-${i}`, id, 's1', p.text), ...p }) as never)
+    }
+  }
+  const last = (): unknown => promptAsync.mock.calls.at(-1)![0]
+  /** Envía con la tarea en reposo: un turno en curso descarta el envío en silencio. */
+  const send = async (text: string): Promise<void> => {
+    S.getState().setStatus('s1', 'idle')
+    const before = promptAsync.mock.calls.length
+    await A.sendToTask(text)
+    expect(promptAsync).toHaveBeenCalledTimes(before + 1)
+  }
+
+  it('al reabrir no aparece como elección, ni lo hereda el siguiente mensaje ni una tarea nueva', async () => {
+    C.useTasks.setState({ taskVariant: null })
+    await send(pedido)
+    expect(last()).toMatchObject({ variant: 'low' })
+    const first = saved('m1')
+    const engine = { ...saved('m3'), parts: [{ ...textPart('p3', 'm3', 's1', 'sigue'), synthetic: true } as never] }
+    for (const history of [[first], [first, { info: assistantMessage('m2', 's1'), parts: [] }, engine]]) {
+      messages.mockResolvedValue({ data: history })
+      await A.openTask('s1')
+      expect(C.currentTasksModel()).toEqual(old)
+      expect(C.currentTasksVariant()).toBeUndefined()
+      await send('gracias, ahora ordena la carpeta')
+      expect(last()).not.toHaveProperty('variant')
+    }
+    await A.continueInNewTask('s1')
+    expect(last()).toMatchObject({ sessionID: 'nueva' })
+    expect(C.useTasks.getState().taskVariant).toBeNull()
+  })
+  it('el mismo nivel elegido por la persona sí se conserva', async () => {
+    await send(pedido)
+    messages.mockResolvedValue({ data: [saved('m1')] })
+    await A.openTask('s1')
+    expect(C.currentTasksVariant()).toBe('low')
+    await send('gracias, ahora ordena la carpeta')
+    expect(last()).toMatchObject({ variant: 'low' })
+  })
+  it('el evento del motor que repite ese nivel tampoco lo vuelve una elección', async () => {
+    C.useTasks.setState({ taskVariant: null })
+    await send(pedido)
+    S.setState((s) => ({ messages: { ...s.messages, s1: [saved('m1')] } }))
+    apply({ sessionID: 's1', anterior: next, nuevo: { ...old, variant: 'low' }, motivo: 'La persona lo pidió' })
+    expect(C.currentTasksModel()).toEqual(old)
+    expect(C.currentTasksVariant()).toBeUndefined()
+  })
+})

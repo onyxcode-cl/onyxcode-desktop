@@ -182,4 +182,24 @@ describe('Instrucción durante el control del equipo', () => {
     expect(session.abort).not.toHaveBeenCalled()
     expect(useTasks.getState()).toMatchObject({ draft, attachments: [file], elements: [element], sending: false })
   })
+
+  it.each([true, false])('conserva el esfuerzo del turno en curso; si lo puso la app (%s), sigue sin ser una elección', async (auto) => {
+    const { useSessions, session, send } = await setup()
+    const [entry] = useSessions.getState().messages[sid]!
+    const metadata = { lazunox_free_only: true, ...(auto ? { lazunox_auto_variant: true } : {}) }
+    useSessions.setState({
+      messages: {
+        [sid]: [
+          {
+            info: { ...entry!.info, model: { ...model, variant: 'low' } },
+            parts: [{ type: 'text', text: 'Haz un video', metadata }]
+          } as never
+        ]
+      }
+    })
+    expect(await send()).toBe(true)
+    const body = session.promptAsync.mock.calls[0][0] as { parts: { metadata: unknown }[] }
+    expect(body).toMatchObject({ variant: 'low' })
+    expect(body.parts[0]!.metadata).toEqual(metadata)
+  })
 })

@@ -1,5 +1,5 @@
 import { suggestsSpokenVideo, wantsVideo } from '@shared/video-intent'
-import { expectsSoundtrack, seriousWarning } from './content-review'
+import { expectsSoundtrack, seriousWarning, withoutCitations } from './content-review'
 import type { RenderOutput } from './render-process'
 
 const plainText = (text: string): string =>
@@ -44,7 +44,7 @@ export function repairAdvice(
   duration?: number,
   previousStill?: number
 ): string[] | undefined {
-  const messages = issues.join('\n')
+  const messages = issues.map(withoutCitations).join('\n')
   const steps = []
   if (/área segura/.test(messages))
     steps.push(
@@ -114,11 +114,12 @@ const WEIGHT: Record<WarningCategory, number> = { ejecucion: 400, visibilidad: 3
 // ellos no pueden hacer pasar por peor una versión sin bloqueos que otra con el texto tapado.
 const INFORMATIVE = 1 / 100
 const warningWeight = (warning: string): number =>
-  /cuadro casi vac|sin contenido visible/.test(warning)
+  /cuadro casi vac|sin contenido visible/.test(withoutCitations(warning))
     ? 1000
     : WEIGHT[warningCategory(warning)] * (seriousWarning(warning) || warning.startsWith('NO SE') ? 1 : INFORMATIVE)
 
-export function warningCategory(warning: string): WarningCategory {
+export function warningCategory(cited: string): WarningCategory {
+  const warning = withoutCitations(cited)
   if (/Revisión oficial \((?:escaped_container|panel_out_of_canvas)\)/.test(warning)) return 'visibilidad'
   // No cambian lo que se exporta: recortes de cámara a propósito, ids para otro editor y movimientos redondeados al píxel.
   if (/Revisión oficial \((?:container_overflow|studio_missing|gsap_non_transform_motion)/.test(warning)) return 'pulido'
@@ -138,6 +139,7 @@ export function warningCategory(warning: string): WarningCategory {
 /** Identidad estable entre intentos: sin tiempos, porcentajes ni selectores, que cambian al reescribir. */
 export function warningKey(warning: string): string {
   const category = warningCategory(warning)
+  const type = withoutCitations(warning)
   const quoted = /"((?:[^"\\]|\\.)*)"/.exec(warning)?.[1]
   const body =
     category === 'tiempos' || category === 'visibilidad'
@@ -152,13 +154,7 @@ export function warningKey(warning: string): string {
           .replace(/^[\d.]+(?:–[\d.]+)? s: /, '')
           .replace(/\[[^\]]*\]\s*$/, '')
           .replace(/\d+(?:[.,]\d+)?/g, '#'))
-  const kind = /tapado|overlap|occlu/i.test(warning)
-    ? 'tapado'
-    : /recortado/.test(warning)
-      ? 'recortado'
-      : /Dato que/.test(warning)
-        ? 'dato'
-        : ''
+  const kind = /tapado|overlap|occlu/i.test(type) ? 'tapado' : /recortado/.test(type) ? 'recortado' : /Dato que/.test(type) ? 'dato' : ''
   return `${category}:${kind}:${body.trim().slice(0, 140)}`
 }
 
@@ -248,7 +244,8 @@ export interface Progress {
   resueltos: string[]
   persisten: number
   nuevos: string[]
-  mejor?: { intento: number; composicion: string; avisos: number }
+  /** `composicion` solo si esa versión sigue en su ruta; si otro intento la reescribió, ya no se puede volver a ella. */
+  mejor?: { intento: number; composicion?: string; avisos: number }
   sinProgreso: number
   detener: boolean
   accion?: string
@@ -271,6 +268,8 @@ export function reviewAttempt(
     previousStill?: number
     /** La herramienta admite corregir una composición anterior con cambios (Chat). */
     patchable?: boolean
+    /** Versiones anteriores que el servidor buscó en disco y ya no son las revisadas. */
+    gone?: ReadonlySet<AttemptRecord>
     /** La pieza es HTML libre y la herramienta ofrece componentes gráficos como alternativa. */
     graphicsAvailable?: boolean
   }
@@ -279,6 +278,8 @@ export function reviewAttempt(
   progress: Progress
   /** Versión ya revisada que la app ordena exportar tal cual (detenerse o volver a la mejor). Solo esa huella exacta. */
   order?: { digest: string; composition: string }
+  /** Versión anterior a la que remite la respuesta. Quien pueda leer el disco debe comprobar que sigue intacta. */
+  target?: AttemptRecord
 } {
   const prior = history?.attempts ?? []
   const previous = prior.at(-1)
@@ -293,7 +294,13 @@ export function reviewAttempt(
   }
   const attempts = [...prior, record].slice(-MAX_HISTORY)
   const repeated = prior.some((a) => a.digest === record.digest)
-  const best = attempts.reduce((b, a) => (a.score < b.score ? a : b))
+  const better = (b: AttemptRecord, a: AttemptRecord): AttemptRecord => (a.score < b.score ? a : b)
+  const best = attempts.reduce(better)
+  // Un intento posterior pudo escribir en la misma ruta: de cada una solo queda la última versión.
+  const available = attempts.filter(
+    (a) => !input.gone?.has(a) && attempts.findLast((b) => b.composition === a.composition)!.digest === a.digest
+  )
+  const final = available.reduce(better)
   const resolved = previous ? previous.keys.filter((k) => !keys.includes(k)) : []
   const added = previous ? keys.filter((k) => !previous.keys.includes(k)) : []
   const estado: Progress['estado'] = !previous
@@ -315,32 +322,37 @@ export function reviewAttempt(
   const plan = priorityPlan(input.warnings, input.motion, input.duration, input.previousStill)
   const first = plan[0]
   const detener = record.n >= MAX_ATTEMPTS && record.score > 0
-  const backTo = best.n !== record.n ? best : undefined
-  // En un proyecto cada intento reescribe el mismo archivo: la mejor versión ya no existe y solo se puede exportar la actual.
-  const overwritten = best.digest !== record.digest && best.composition === record.composition
-  const final = overwritten ? record : best
+  // Se compara con una versión a la que se pueda volver; sin ninguna, con la mejor, aunque solo sirva de referencia.
+  const backTo = final.n !== record.n ? final : best.n !== record.n ? best : undefined
+  let target: AttemptRecord | undefined
   let accion: string | undefined
   let volverA: string | undefined
-  if (detener)
-    accion = `Llevas ${record.n} intentos sin cerrar los avisos. No repitas: entrega ${overwritten ? 'la versión actual' : 'la mejor versión'} (intento ${final.n}, ${final.composition}). Llama a video_render con composicion "${final.composition}" sin modificarla: la app la exporta con sus avisos pendientes. Di con claridad qué avisos persisten, o pide a la persona una decisión.`
-  else if (estado === 'repetido')
+  if (detener) {
+    if (final !== record) target = final
+    const which = final === best ? 'la mejor versión' : final === record ? 'la versión actual' : 'la mejor versión que se conserva'
+    accion = `Llevas ${record.n} intentos sin cerrar los avisos. No repitas: entrega ${which} (intento ${final.n}, ${final.composition}). Llama a video_render con composicion "${final.composition}" sin modificarla: la app la exporta con sus avisos pendientes. Di con claridad qué avisos persisten, o pide a la persona una decisión.`
+  } else if (estado === 'repetido')
     accion = `La composición es idéntica a la del intento anterior. No la reenvíes: cambia ${first ? `lo indicado en el punto 1 (${first.categoria})` : 'el contenido'} antes de volver a llamar.`
   else if (backTo && (estado === 'empeora' || stalled >= STALL_AFTER)) {
-    const gap = record.total >= best.total ? `${record.total} avisos frente a ${best.total}` : 'menos avisos, pero más graves'
+    const gap = record.total >= backTo.total ? `${record.total} avisos frente a ${backTo.total}` : 'menos avisos, pero más graves'
     const point = `el punto 1${first ? ` (${first.categoria})` : ''}`
     // En Chat la versión anterior sigue en su carpeta y se corrige con cambios; en un proyecto el archivo es el mismo.
-    if (input.patchable) volverA = best.composition
-    const how = input.patchable
-      ? `Parte de la del intento ${best.n}: llama a video_cuadros con composicion "${best.composition}" y cambios [{antes, despues}] para corregir solo ${point}. No reenvíes el HTML entero.`
-      : best.composition === record.composition
-        ? `Deshaz en ${best.composition} lo que cambiaste después del intento ${best.n} y corrige solo ${point}.`
-        : `Vuelve a la composición del intento ${best.n} (${best.composition}) y corrige solo ${point}.`
+    if (backTo === final) target = final
+    if (target && input.patchable) volverA = target.composition
+    const how =
+      target && input.patchable
+        ? `Parte de la del intento ${target.n}: llama a video_cuadros con composicion "${target.composition}" y cambios [{antes, despues}] para corregir solo ${point}. No reenvíes el HTML entero.`
+        : target
+          ? `Vuelve a la composición del intento ${target.n} (${target.composition}) y corrige solo ${point}.`
+          : backTo.composition === record.composition
+            ? `Deshaz en ${record.composition} lo que cambiaste después del intento ${backTo.n} y corrige solo ${point}.`
+            : `Aquella versión ya no se conserva: sigue desde la actual y corrige solo ${point}.`
     // Tras varios intentos sin avance en HTML libre, los componentes gráficos son una salida general, no una plantilla.
     const alt =
       input.graphicsAvailable && stalled >= STALL_AFTER
         ? ' Si el HTML libre no avanza, puedes rehacer la pieza con grafica en video_cuadros: tú decides escenas, textos, estilo y paleta.'
         : ''
-    accion = `Esta versión no supera a la del intento ${best.n} (${gap}). ${how} No rehagas el resto.${alt}`
+    accion = `Esta versión no supera a la del intento ${backTo.n} (${gap}). ${how} No rehagas el resto.${alt}`
   } else if (estado === 'mejora' && first)
     accion = `Mejoró: ${resolved.length} resueltos, quedan ${record.total}. Conserva lo ya resuelto y corrige solo el punto 1 (${first.categoria}).`
   // La orden de la app autoriza exportar sin aceptar_avisos solo la versión señalada, con la misma huella de contenido,
@@ -349,6 +361,7 @@ export function reviewAttempt(
   const order = detener ? { digest: final.digest, composition: final.composition } : undefined
   return {
     ...(order ? { order } : {}),
+    ...(target ? { target } : {}),
     history: { attempts },
     progress: {
       intento: record.n,
@@ -357,7 +370,7 @@ export function reviewAttempt(
       persisten: keys.length - added.length,
       nuevos: added.slice(0, 3).map(short),
       ...(best.n !== record.n || attempts.length > 1
-        ? { mejor: { intento: best.n, composicion: best.composition, avisos: best.total } }
+        ? { mejor: { intento: best.n, ...(available.includes(best) ? { composicion: best.composition } : {}), avisos: best.total } }
         : {}),
       sinProgreso: stalled,
       detener,

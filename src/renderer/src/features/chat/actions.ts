@@ -436,7 +436,11 @@ async function sendChatPrompt(
       ...(effort ? { variant: effort } : {}),
       system,
       // Un mensaje sin texto es válido si lleva adjuntos (reintento de un mensaje solo con archivos).
-      parts: freeRequestParts(model, [...(text || files.length === 0 ? [{ type: 'text' as const, text }] : []), ...fileParts])
+      parts: freeRequestParts(
+        model,
+        [...(text || files.length === 0 ? [{ type: 'text' as const, text }] : []), ...fileParts],
+        !!effort && !variant && !isRemoteSurface()
+      )
     })
     error = (res as { error?: unknown }).error
   } catch (err) {

@@ -27,7 +27,7 @@ export function visibleFacts(text: string): string[] {
   const s = normalized(text)
   const patterns = [
     /\bdiario\b/g,
-    /\b(?:lunes|martes|miercoles|jueves|viernes|sabados?|domingos?)(?:\s+(?:a|y|al|hasta)\s+(?:lunes|martes|miercoles|jueves|viernes|sabados?|domingos?))?\b/g,
+    /\b(?:lunes|martes|miercoles|jueves|viernes|sabados?|domingos?)(?:(?:\s+(?:a|y|al|hasta)\s+|\s*[–-]\s*)(?:lunes|martes|miercoles|jueves|viernes|sabados?|domingos?))?\b/g,
     /\b\d{1,2}:\d{2}(?:\s*(?:a|hasta|–|-)\s*(?:las\s+)?\d{1,2}:\d{2})?\b/g,
     /[\w.+-]+@[\w.-]+\.[a-z]{2,}/g,
     /(?:\+\d[\d ()-]{6,}\d)/g,
@@ -191,12 +191,12 @@ const WEEK = ['lunes', 'martes', 'miercoles', 'jueves', 'viernes', 'sabado', 'do
 function namedDays(source: string): Set<string> {
   const days = new Set<string>()
   for (const m of source.matchAll(
-    /\b(lunes|martes|miercoles|jueves|viernes|sabado|domingo)\b(?:\s+(?:a|al|hasta)\s+(lunes|martes|miercoles|jueves|viernes|sabado|domingo)\b)?/g
+    /\b(lunes|martes|miercoles|jueves|viernes|sabado|domingo)s?\b(?:(?:\s+(?:a|al|hasta)\s+|\s*[–-]\s*)(lunes|martes|miercoles|jueves|viernes|sabado|domingo)s?\b)?/g
   )) {
+    // La semana da la vuelta: «viernes a lunes» pasa por el sábado y el domingo, y «lunes a lunes» son los siete días.
     const from = WEEK.indexOf(m[1]!)
-    const to = m[2] ? WEEK.indexOf(m[2]) : from
-    for (let i = from; i <= to; i++) days.add(WEEK[i]!)
-    if (m[2]) days.add(m[2])
+    const span = m[2] ? (WEEK.indexOf(m[2]) - from + 7) % 7 || 7 : 0
+    for (let i = 0; i <= span; i++) days.add(WEEK[(from + i) % 7]!)
   }
   return days
 }
@@ -339,23 +339,24 @@ type Caption = NonNullable<ReturnType<typeof parseCaption>>
 /**
  * Insignias numeradas de un tutorial por escenas: «1», «2», «3»… solos, cada uno en su elemento y uno detrás de otro en el tiempo.
  * Un contador cambia dentro del mismo elemento y las cifras de una gráfica se ven a la vez: ninguno cumple, y se siguen avisando.
+ * Devuelve las posiciones de esas apariciones: otra cifra que pase después por el mismo elemento no es un paso.
  */
-function sceneBadges(captions: readonly (Caption | null)[]): Set<string> {
+function sceneBadges(captions: readonly (Caption | null)[]): Set<number> {
   const shown = captions
-    .flatMap((c) => {
+    .flatMap((c, index) => {
       const value = c && /^0?([1-9]|[1-9]\d)$/.exec(c.text)?.[1]
       const start = c && /^ \(([\d.]+)–[\d.]+ s\)/.exec(c.suffix)?.[1]
-      return c?.selector && value && start ? [{ selector: c.selector, value: Number(value), start: Number(start) }] : []
+      return c?.selector && value && start ? [{ index, selector: c.selector, value: Number(value), start: Number(start) }] : []
     })
     .sort((a, b) => a.start - b.start)
-  const badges = new Set<string>()
+  const badges = new Map<string, number>()
   let last = -1
-  for (const { selector, value, start } of shown) {
+  for (const { index, selector, value, start } of shown) {
     if (value !== badges.size + 1 || start <= last || badges.has(selector)) continue
-    badges.add(selector)
+    badges.set(selector, index)
     last = start
   }
-  return badges.size >= 3 ? badges : new Set()
+  return new Set(badges.size >= 3 ? badges.values() : [])
 }
 
 export function contentWarnings(warnings: readonly string[], evidence: string): string[] {
@@ -368,7 +369,7 @@ export function contentWarnings(warnings: readonly string[], evidence: string): 
     const { text, suffix, selector } = caption
     let visible = text
     if (!suffix.includes('en narración')) {
-      if (/^\d{1,2}$/.test(text) && selector && badges.has(selector)) return []
+      if (badges.has(i)) return []
       // Un valor que se ve menos de 0,4 s es un paso intermedio (reloj o contador que avanza).
       const range = /\(([\d.]+)–([\d.]+) s\)/.exec(suffix)
       if (range && Number(range[2]) - Number(range[1]) < 0.4) return []
@@ -465,10 +466,16 @@ export function coverageWarnings(
   flush()
   return warnings
 }
+/**
+ * El aviso sin lo que cita: los textos del video o del pedido entre comillas y el selector final. Su tipo lo dicen las palabras de la app;
+ * un negocio llamado «El Vacío» no es un cuadro vacío.
+ */
+export const withoutCitations = (warning: string): string =>
+  warning.replace(/(^|[\s(,:])".*?"(?=$|[\s,.;:)\]])/g, '$1""').replace(/ \[[^\n]{1,200}\]$/, '')
 export const seriousWarning = (text: string): boolean =>
   !/^(?:[\d.]+(?:–[\d.]+)? s: )?el contenido ocupa solo/.test(text) &&
   // container_overflow de la revisión oficial marca recortes de cámara, vapor o piezas que salen de su capa a propósito; el texto que se sale lo cubre la revisión propia.
   !/Revisión oficial \(container_overflow\)/.test(text) &&
   /vacío|sin contenido visible|tapado|casi ilegible|recortado|se sale|overflow|overlap|occlu|Dato que la persona no dio|sin pista de audio/i.test(
-    text
+    withoutCitations(text)
   )

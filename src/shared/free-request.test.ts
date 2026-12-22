@@ -70,3 +70,12 @@ describe('la intención de usar solo modelos gratuitos acompaña al turno', () =
     expect(modelSelection({ model: manual }, parts).model).toEqual(protectedModel)
   })
 })
+
+it('marca el esfuerzo puesto por la app junto a la tarifa o por separado, sin tocar el texto', () => {
+  const text = { type: 'text' as const, text: 'Mi idea', metadata: { origin: 'user' } }
+  expect(freeRequestParts(manual, [text])).toEqual([text])
+  expect(freeRequestParts(manual, [text], true)).toEqual([{ ...text, metadata: { origin: 'user', lazunox_auto_variant: true } }])
+  expect(freeRequestParts(protectedModel, [text], true)).toEqual([
+    { ...text, metadata: { origin: 'user', lazunox_free_only: true, lazunox_auto_variant: true } }
+  ])
+})

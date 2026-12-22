@@ -244,3 +244,47 @@ describe('el recordatorio automático y la orden de entregar la mejor versión',
     expect(d.send && d.text).toContain('video_render (composicion ".lazunox/trabajo/video/composicion-2/index.html") sin modificarla')
   })
 })
+
+describe('volver solo a una versión que sigue existiendo', () => {
+  const same = 'misma/index.html'
+  const bad = ['sin contenido visible']
+  const step = (history: ReviewHistory | undefined, composition: string, digest: string, warnings: string[], patchable = true) =>
+    reviewAttempt(history, { composition, digest, warnings, patchable })
+
+  it('la misma ruta reescrita no se ofrece como copia anterior', () => {
+    const one = step(undefined, same, '001', [])
+    const two = step(one.history, same, '002', bad)
+    expect(two.progress.volverA).toBeUndefined()
+    expect(two.target).toBeUndefined()
+    expect(two.progress.mejor).toEqual({ intento: 1, avisos: 0 })
+    expect(two.progress.accion).toContain('Deshaz en misma/index.html lo que cambiaste después del intento 1')
+  })
+  it('tampoco si después se revisó otra ruta', () => {
+    const one = step(undefined, same, '001', [])
+    const two = step(one.history, same, '002', bad)
+    const three = step(two.history, 'otra/index.html', '003', [...bad, 'el texto "a" queda tapado por otro elemento'])
+    expect(three.progress.volverA).toBe(same)
+    expect(three.target).toMatchObject({ n: 2, digest: '002' })
+  })
+  it('una versión que el servidor no encuentra en disco se descarta y la orden pasa a la siguiente que sí está', () => {
+    let history: ReviewHistory | undefined
+    for (let n = 1; n < MAX_ATTEMPTS; n++)
+      history = step(history, `v${n}/index.html`, 'h' + n, n === 1 ? ['consejo'] : n === 2 ? bad : [...bad, 'consejo']).history
+    const input = { composition: 'v6/index.html', digest: 'h6', warnings: [...bad, 'consejo'], patchable: true }
+    expect(reviewAttempt(history, input).order).toEqual({ digest: 'h1', composition: 'v1/index.html' })
+    const next = reviewAttempt(history, { ...input, gone: new Set([history!.attempts[0]!]) })
+    expect(next.order).toEqual({ digest: 'h2', composition: 'v2/index.html' })
+    expect(next.progress.accion).toContain('v2/index.html')
+  })
+  it('la versión de otra carpeta se sigue ofreciendo', () => {
+    const one = step(undefined, 'a/index.html', '001', [])
+    expect(step(one.history, 'b/index.html', '002', bad).progress.volverA).toBe('a/index.html')
+  })
+})
+
+it('las palabras citadas no cambian la categoría ni la identidad del aviso', () => {
+  expect(warningCategory('El pedido menciona "El Vacío" y no aparece escrito en ningún momento del video.')).toBe('datos')
+  expect(warningCategory('Dato que la persona no dio: "Todo tapado" (0–3 s) [#a]')).toBe('datos')
+  expect(warningKey('Dato que la persona no dio: "Todo tapado" (0–3 s) [#a]')).toBe('datos:dato:Todo tapado')
+  expect(warningCategory('el texto "Dato" queda tapado por otro elemento (#b) [#a]')).toBe('superposicion')
+})

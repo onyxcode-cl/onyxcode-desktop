@@ -16,8 +16,12 @@ export function embeddedFonts(data, base) {
   if (files.size !== 42) throw Error('El paquete fijado no contiene las 42 fuentes esperadas.')
   return { files, css: css.join('\n') }
 }
+/** El aviso sin lo que cita (textos del video entre comillas y el selector final): su tipo lo dice la app, no una palabra citada. */
+export function withoutCitations(message) {
+  return message.replace(/(^|[\s(,:])".*?"(?=$|[\s,.;:)\]])/g, '$1""').replace(/ \[[^\n]{1,200}\]$/, '')
+}
 export function seriousWarning(message) {
-  return !/^(?:[\d.]+(?:–[\d.]+)? s: )?el contenido ocupa solo/.test(message) && /vacío|sin contenido visible|tapado|recortado|se sale|overflow|overlap|occlu/i.test(message)
+  return !/^(?:[\d.]+(?:–[\d.]+)? s: )?el contenido ocupa solo/.test(message) && /vacío|sin contenido visible|tapado|recortado|se sale|overflow|overlap|occlu/i.test(withoutCitations(message))
 }
 const edges = { left: 'por la izquierda', right: 'por la derecha', top: 'por arriba', bottom: 'por abajo' }
 function maxExcess(target, sample) {
@@ -90,6 +94,40 @@ export function groupWarnings(findings) {
     return spans.filter((span) => !seriousWarning(message) || span.at(-1) - span[0] > 1).map((span) =>
       `${label(span[0])}${span.length > 1 ? `–${label(span.at(-1))}` : ''} s: ${message}${describeExcess(span, measurements)}${selector ? ` [${selector}]` : ''}`)
   }).filter((warning) => !warning.startsWith('@video-text:') || ++dataCount <= 40).slice(0, 80)
+}
+/** Tope de la respuesta del worker, en caracteres del JSON: el mismo con el que main (`render-process.ts`) detiene al proceso. */
+export const RESPONSE_LIMIT = 64 * 1024
+/**
+ * Ajusta la respuesta completa, ya serializada, al tope de main. Los textos leídos (`readable(limit)`, ver `readableText`) ocupan el sitio
+ * que dejan los demás campos y nunca menos de `reserve`. Si los demás no caben, la cobertura se redondea y después se retiran avisos, primero los
+ * informativos y nunca los graves mientras quede otro. `recortes` dice lo que falta para que main no lo tome por ausente del video.
+ */
+export function boundedResponse(output, readable, { limit = RESPONSE_LIMIT, reserve = 8 * 1024 } = {}) {
+  const size = (value) => JSON.stringify(value).length
+  const result = { ...output, textos: [], recortes: { textos: true, avisos: 99 } }
+  const over = () => size(result) - (limit - reserve)
+  if (over() > 0 && result.cobertura) {
+    const short = (n) => typeof n === 'number' ? Math.round(n * 1000) / 1000 : n
+    result.cobertura = result.cobertura.map((c) => Object.fromEntries(Object.entries(c).map(([key, n]) => [key, short(n)])))
+  }
+  const all = result.avisos ?? []
+  // Los textos con datos (`@video-text:`) se comprueban con el pedido: pesan más que un consejo y menos que un aviso grave.
+  const rank = (s) => s.startsWith('@video-text:') ? 1 : Number(seriousWarning(s)) * 2
+  const kept = new Set(all.keys())
+  const disposable = [...all.keys()].sort((a, b) => rank(all[a]) - rank(all[b]) || b - a)
+  let excess = over()
+  for (const i of disposable) {
+    if (excess <= 0) break
+    kept.delete(i)
+    excess -= size(all[i]) + 1
+  }
+  if (kept.size < all.length) result.avisos = all.filter((_, i) => kept.has(i))
+  const { textos, recortado } = readable(limit - size(result))
+  result.textos = textos
+  const omitted = all.length - kept.size
+  if (recortado || omitted) result.recortes = { ...(recortado && { textos: true }), ...(omitted && { avisos: omitted }) }
+  else delete result.recortes
+  return result
 }
 /** Filtro sin rutas ni expresiones del autor; todos los números ya están comprobados. */
 export function audioFilter(tracks, seconds) {

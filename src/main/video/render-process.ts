@@ -1,6 +1,7 @@
 /** Proceso y grupo propios: ningún render usa el entorno, PATH ni herramientas de la tarea. */
 import { spawn, spawnSync } from 'node:child_process'
 import { join } from 'node:path'
+import { StringDecoder } from 'node:string_decoder'
 import type { VideoPaths } from '@shared/video'
 import { parseRenderError } from './render-errors'
 
@@ -41,8 +42,12 @@ export interface RenderOutput {
   avisos?: string[]
   /** Lo que se lee en cada instante revisado (acotado). Solo se compara con el pedido; no se devuelve al modelo. */
   textos?: string[]
+  /** Lo que el worker dejó fuera para no pasar del tope de la respuesta. Con `textos`, un dato que no está en la lista no se da por ausente. */
+  recortes?: { textos?: boolean; avisos?: number }
   cobertura?: { segundo: number; proporcion: number; inferior?: number; textoInferior?: number }[]
 }
+/** Un worker que escribe más que esto está fuera de control. El suyo ajusta la respuesta a este tope (`RESPONSE_LIMIT` en offline-tools.mjs). */
+const MAX_RESPONSE = 64 * 1024
 export type RenderProcess = (job: RenderJob, signal: AbortSignal) => Promise<RenderOutput>
 
 export function renderEnvironment(work: string, paths: VideoPaths): Record<string, string> {
@@ -87,8 +92,11 @@ export function createRenderProcess(worker: string, launcher: RenderLauncher = p
         stdio: ['pipe', 'pipe', 'pipe']
       })
       let stdout = ''
+      // Un acento o un emoji puede llegar partido entre dos bloques.
+      const decoder = new StringDecoder('utf8')
       let stderr = ''
       let killed = false
+      let oversized = false
       const kill = (): void => {
         if (!child.pid || killed) return
         killed = true
@@ -111,8 +119,11 @@ export function createRenderProcess(worker: string, launcher: RenderLauncher = p
       // stdin es la vigía: si main muere, el worker cierra sus hijos y termina.
       child.stdin.on('error', () => undefined)
       child.stdout.on('data', (b: Buffer) => {
-        stdout += b.toString()
-        if (stdout.length > 64 * 1024) kill()
+        stdout += decoder.write(b)
+        if (stdout.length <= MAX_RESPONSE) return
+        // Puede terminar antes de que llegue la señal (en Windows `taskkill` tarda): su respuesta se rechaza igual.
+        oversized = true
+        kill()
       })
       child.stderr.on('data', (b: Buffer) => {
         stderr = (stderr + b.toString()).slice(-4096)
@@ -122,7 +133,7 @@ export function createRenderProcess(worker: string, launcher: RenderLauncher = p
         signal.removeEventListener('abort', abort)
         kill() // también tras éxito: recoge descendientes que no salieron con el worker
         if (signal.aborted) return reject(new Error('El video se canceló.'))
-        if (code !== 0) {
+        if (code !== 0 || oversized) {
           console.warn('[video] proceso:', stderr)
           try {
             const error = parseRenderError(JSON.parse(stdout))

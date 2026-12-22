@@ -14,12 +14,20 @@ const noFollow = process.platform === 'darwin' ? 0x20000000 : (constants.O_NOFOL
 const allowed = /\.(html|js|mjs|css|json|png|jpe?g|webp|gif|svg|woff2?|ttf|otf|mp3|wav|aac|ogg|m4a|mp4|webm)$/i
 /** Cuadros y hoja que la propia app deja al revisar: con el index.html en la raíz del proyecto no son parte de la composición ni cambian su huella. */
 const reviewFrames = /^\.lazunox[\\/]trabajo[\\/]video[\\/][0-9a-f]{16}$/
+/** Carpetas que la app crea para guardar esos cuadros. */
+const appFolders = /^\.lazunox(?:[\\/]trabajo(?:[\\/]video)?)?$/
+/** Lo que la app pone en la carpeta de la persona: no gasta su presupuesto de archivos. `path` relativo, con los separadores de cualquier sistema. */
+export const appEntry = (path: string): 'cuadros' | 'carpeta' | undefined =>
+  reviewFrames.test(path) ? 'cuadros' : appFolders.test(path) ? 'carpeta' : undefined
+/** Tope de seguridad del recorrido: cuenta todo lo que se encuentra, también lo que se excluye. */
+export const MAX_WALK_ENTRIES = 4096
 const invalid = (): Error => new Error('La composición debe estar dentro de su carpeta, sin enlaces y con archivos normales.')
 
+/** Sin `dest` solo calcula la huella: comprueba que una versión revisada sigue igual en disco. */
 export async function copyComposition(
   root: string,
   input: unknown,
-  dest: string,
+  dest: string | undefined,
   signal: AbortSignal
 ): Promise<{ entry: string; digest: string }> {
   const files: string[] = []
@@ -34,6 +42,7 @@ export async function copyComposition(
   }
   const base = source
   let entries = 0
+  let walked = 0
   let total = 0
   const walk = async (dir: string, depth: number): Promise<void> => {
     signal.throwIfAborted()
@@ -44,14 +53,17 @@ export async function copyComposition(
     // opendir no lee archivos; la identidad de cada archivo se comprueba DESPUÉS de abrirlo.
     for await (const entry of await opendir(dir)) {
       const name = entry.name
-      if (++entries > MAX_COMPOSITION_FILES) throw new Error('La composición supera el límite de 256 entradas.')
+      if (++walked > MAX_WALK_ENTRIES) throw new Error('La carpeta de la composición tiene demasiados elementos.')
       const file = join(dir, name)
-      const out = join(dest, relative(base, file))
+      const path = relative(base, file)
+      const out = dest && join(dest, path)
       const st = await lstat(file)
       if (st.isSymbolicLink()) throw invalid()
+      const own = st.isDirectory() ? appEntry(path) : undefined
+      if (own === 'cuadros') continue
+      if (!own && ++entries > MAX_COMPOSITION_FILES) throw new Error('La composición supera el límite de 256 entradas.')
       if (st.isDirectory()) {
-        if (reviewFrames.test(relative(base, file))) continue
-        await mkdir(out, { mode: 0o700 })
+        if (out) await mkdir(out, { mode: 0o700 })
         await walk(file, depth + 1)
         continue
       }
@@ -86,8 +98,8 @@ export async function copyComposition(
           throw invalid()
         total += count
         // Usa los mismos bytes que llegan al worker. El orden de opendir no es estable.
-        files.push(JSON.stringify([relative(base, file), createHash('sha256').update(bytes.subarray(0, count)).digest('hex')]))
-        await writeFile(out, bytes.subarray(0, count), { flag: 'wx', mode: 0o400 })
+        files.push(JSON.stringify([path, createHash('sha256').update(bytes.subarray(0, count)).digest('hex')]))
+        if (out) await writeFile(out, bytes.subarray(0, count), { flag: 'wx', mode: 0o400 })
       } finally {
         await fh.close()
       }
@@ -96,7 +108,7 @@ export async function copyComposition(
     if (after.dev !== before.dev || after.ino !== before.ino || !hasNoLinks(dir)) throw invalid()
   }
   await walk(base, 0)
-  const entry = join(dest, 'index.html')
+  const entry = join(dest ?? base, 'index.html')
   if (!(await lstat(entry)).isFile()) throw invalid()
   return { entry, digest: createHash('sha256').update(JSON.stringify(files.sort())).digest('hex') }
 }

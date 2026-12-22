@@ -324,3 +324,29 @@ it('un círculo y un texto en todo el clip tampoco son una ilustración; una fot
   expect(frame.textOnlyNote([single, single, single, { texts: 1, shapes: 1, pictures: 1 }])).toBe('')
   expect(frame.textOnlyNote([single, single, single, { texts: 1, shapes: 2 }])).toBe('')
 })
+
+it('una escena sin texto cuenta: las fotos intercaladas entre títulos son imágenes del video', () => {
+  const title = { texts: 1, shapes: 0, pictures: 0 }
+  const four = [title, title, title, title]
+  expect(frame.textOnlyNote([...four, { texts: 0, shapes: 2, pictures: 1 }])).toBe('')
+  expect(frame.textOnlyNote([...four, { texts: 0, shapes: 5, pictures: 0 }])).toBe('')
+  // Un instante vacío o sin medir no aporta imágenes ni sustituye a los cuatro con texto.
+  const blank = { texts: 0, shapes: 0, pictures: 0 }
+  expect(frame.textOnlyNote([...four, blank, null])).toContain('no hay ninguna ilustración')
+  expect(frame.textOnlyNote([title, title, title, blank, blank])).toBe('')
+})
+
+it('el worker entrega a la nota todos los instantes, también los que no tienen texto', () => {
+  const worker = read('render-worker.mjs')
+  expect(worker).toContain('scenes.push(designSample(review.design))')
+  expect(worker).toContain('textOnlyNote(scenes)')
+  const sample = new Function(read('inspect-frame.mjs') + ';return designSample')() as (design: unknown) => unknown
+  expect(sample({ font: 0, area: 0.9, texts: 0, shapes: 1, pictures: 1, ajeno: 'x' })).toEqual({
+    font: 0,
+    area: 0.9,
+    texts: 0,
+    shapes: 1,
+    pictures: 1
+  })
+  expect(sample(undefined)).toBeNull()
+})

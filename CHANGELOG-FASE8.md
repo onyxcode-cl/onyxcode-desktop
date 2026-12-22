@@ -1,5 +1,17 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B472 — Videos: siete fallos hallados en la auditoría externa
+
+- **Mucho texto en pantalla:** la respuesta del revisor podía pasar de 64 KiB y la app detenía la exportación. Ahora se ajusta a ese tope, reparte lo leído por todo el video y declara lo recortado: un dato que quedó fuera de la lectura se informa como «no se pudo comprobar», nunca como ausente. El tope no cambió y ahora se cumple aunque el proceso termine antes de que la app lo detenga, como pasaba en Windows.
+- **Volver a una versión anterior:** la app podía mandar a una versión que otro intento ya había reescrito. Ahora solo remite a la última versión de cada ruta y comprueba su huella en disco.
+- **«Todo el video es texto»:** cuentan también las escenas sin texto, como una foto a pantalla completa. Si la app ordena detenerse, ya no pide a la vez otra corrección.
+- **Datos inventados:** la exención de los números de paso vale para esa aparición, no para todo lo que pase por el mismo elemento. «Viernes a lunes» exige que la persona diera los cuatro días.
+- **Esfuerzo bajo automático:** el turno lleva una marca, y al reabrir Code u Overdrive ya no parece una elección de la persona. Límites: la política remota rechaza metadatos nuevos, así que los mensajes enviados desde el celular no la llevan, y los turnos guardados antes tampoco.
+- **Textos citados:** un negocio llamado «El Vacío» ya no vuelve grave un aviso informativo.
+- **Tope de 256 archivos:** las carpetas que crea la app no gastan el presupuesto de la persona. El recorrido tiene su propio tope de 4096.
+
+Pruebas en `respuesta-acotada.test.ts`, `composition.test.ts`, `mcp-server.test.ts`, `refinement-ciclo.test.ts`, `content-review*.test.ts`, `design-diagnosis.test.ts`, `model-change.test.ts` y `store.model-change.test.ts`. Un MP4 real de 30 s con texto que cambia cada 0,25 s fallaba antes y ahora se exporta.
+
 ## F8-B471 — Ajustes explica bien los respaldos gratuitos
 
 - El límite de modelos vale solo para la lista elegida a mano, y ahora el texto lo dice. En automático se muestran los primeros por preferencia: el motor puede probar más si el rechazo es por cuota.

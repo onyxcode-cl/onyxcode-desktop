@@ -270,3 +270,54 @@ describe('cambio de modelo pedido con palabras en Código', () => {
     expect(useCode.getState().modelChanges).toEqual({})
   })
 })
+
+describe('esfuerzo automático de un pedido de video en Código', () => {
+  const pedido = 'hazme un video vertical de 15 segundos de un faro'
+  beforeEach(async () => {
+    const { useProviders } = await import('../../../stores/providers')
+    const tight = { id: 'old', name: 'Anterior', limit: { context: 200_000, output: 32_000 }, variants: { low: {}, high: {} } }
+    useProviders.setState({ loaded: true, providers: [{ id: 'p', name: 'Proveedor', models: { old: tight } }] as never })
+  })
+  /** Lo que el motor guarda de ese envío: el modelo con su esfuerzo y las partes tal cual. */
+  const saved = (id: string): CodeMessage => {
+    const body = promptAsync.mock.calls.at(-1)![0] as { variant?: string; parts: { text: string }[] }
+    return {
+      info: userMessage(id, 's1', { model: { ...old, ...(body.variant ? { variant: body.variant } : {}) } }),
+      parts: body.parts.map((p, i) => ({ ...textPart(`${id}-${i}`, id, 's1', p.text), ...p }) as TextPart)
+    }
+  }
+  const reopen = async (data: CodeMessage[]): Promise<void> => {
+    messages.mockResolvedValue({ data })
+    await useCode.getState().selectSession('s2')
+    await useCode.getState().selectSession('s1')
+  }
+
+  it('al reabrir no aparece como elección ni lo hereda el siguiente mensaje', async () => {
+    useCode.setState({ variant: null })
+    expect(await useCode.getState().send(pedido, [])).toBe(true)
+    expect(promptAsync.mock.calls[0][0]).toMatchObject({ variant: 'low' })
+    const first = saved('m1')
+    const engine = { ...saved('m3'), parts: [{ ...textPart('p3', 'm3', 's1', 'sigue'), synthetic: true } as TextPart] }
+    for (const history of [[first], [first, { info: assistantMessage('m2', 's1'), parts: [] }, engine]]) {
+      await reopen(history)
+      expect(useCode.getState()).toMatchObject({ model: old, variant: null })
+      await useCode.getState().send('gracias, ahora explica el código', [])
+      expect(promptAsync).toHaveBeenLastCalledWith(expect.objectContaining({ variant: undefined }))
+    }
+  })
+  it('el mismo nivel elegido por la persona sí se conserva', async () => {
+    expect(await useCode.getState().send(pedido, [])).toBe(true)
+    await reopen([saved('m1')])
+    expect(useCode.getState()).toMatchObject({ model: old, variant: 'low' })
+    await useCode.getState().send('gracias, ahora explica el código', [])
+    expect(promptAsync).toHaveBeenCalledTimes(2)
+    expect(promptAsync).toHaveBeenLastCalledWith(expect.objectContaining({ variant: 'low' }))
+  })
+  it('el evento del motor que repite ese nivel tampoco lo vuelve una elección', async () => {
+    useCode.setState({ variant: null })
+    await useCode.getState().send(pedido, [])
+    useCode.setState({ messages: { s1: [saved('m1')] } })
+    apply({ sessionID: 's1', anterior: next, nuevo: { ...old, variant: 'low' }, motivo: 'Lo pidió la persona' })
+    expect(useCode.getState()).toMatchObject({ model: old, variant: null })
+  })
+})

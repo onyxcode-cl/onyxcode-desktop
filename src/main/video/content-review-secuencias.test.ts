@@ -194,3 +194,11 @@ describe('lo que NO es una secuencia sigue avisándose', () => {
     expect(contentWarnings([caption('7', '#reloj', '(1–1.2 s)')], PEDIDO)).toEqual([])
   })
 })
+
+it('la exención de una insignia vale para esa aparición, no para otra cifra del mismo elemento', () => {
+  const steps = ['1', '2', '3'].map((n, i) => caption(n, `#p${i}`, `(${i}–${i + 1} s)`))
+  expect(contentWarnings(steps, PEDIDO)).toEqual([])
+  expect(contentWarnings([...steps, caption('99', '#p0', '(3–4 s)')], PEDIDO)).toEqual([dato('99', '#p0', '(3–4 s)')])
+  // El orden en que llegan los avisos no cambia cuál es el paso.
+  expect(contentWarnings([caption('99', '#p0', '(3–4 s)'), ...steps], PEDIDO)).toEqual([dato('99', '#p0', '(3–4 s)')])
+})

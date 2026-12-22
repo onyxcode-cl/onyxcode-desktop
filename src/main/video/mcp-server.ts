@@ -35,8 +35,8 @@ import { VIDEO_DISK_FULL, VideoRenderError, explainRenderError } from './render-
 import { contentWarnings, coverageSummary, coverageWarnings, needsMusic, seriousWarning } from './content-review'
 import { humanFileText } from './human-files'
 import { latestVideoInstruction, videoEvidence, videoInstructions } from './request'
-import { missingRequested, missingRequestedWarning, previewReadyAction } from './requested-data'
-import { orderWarnings, repairAdvice, reviewAttempt, videoRefinement, type ReviewHistory } from './refinement'
+import { missingRequested, missingRequestedWarning, previewReadyAction, trimmedReviewNote } from './requested-data'
+import { orderWarnings, repairAdvice, reviewAttempt, videoRefinement, type AttemptRecord, type ReviewHistory } from './refinement'
 import { configureVideoReviews, readVideoHistory, saveVideoHistory, saveVideoWarnings } from './review-store'
 /** Tope del HTML anterior que se devuelve en Chat para corregirlo con cambios: cabe una composición normal sin llenar el contexto. */
 const MAX_BASE_HTML = 16_000
@@ -49,6 +49,13 @@ type VideoOutputState = {
   reviewRequest?: string | null
   previewMotion?: { request: string; duration: number; still: number }
 }
+
+/** ¿Sigue en disco exactamente la versión que se revisó? Otro intento o la persona pudieron cambiarla. */
+const isIntact = (root: string, version: AttemptRecord, signal: AbortSignal): Promise<boolean> =>
+  copyComposition(root, version.composition, undefined, signal).then(
+    ({ digest }) => digest === version.digest,
+    () => false
+  )
 
 export const VIDEO_TIMEOUT_MS = 300_000
 export const VIDEO_RESPONSE_TIMEOUT_MS = 960_000 // consentimiento + instalación + render
@@ -706,7 +713,10 @@ export class VideoMcpServer extends LoopbackMcpServer<VideoBinding> {
         )
       const evidence = human.trim() ? human + '\n' + (!chat ? await humanFileText(root, instructions) : '') : ''
       // Solo el encargo actual: en una corrección, los datos de mensajes anteriores no se vuelven a exigir.
-      const missing = missingRequested(latest, [...(result.textos ?? []), ...lines.map((line) => line.texto)])
+      const notRead = missingRequested(latest, [...(result.textos ?? []), ...lines.map((line) => line.texto)])
+      // Si la lectura se recortó, lo que no está en ella puede verse en el video: se informa, pero no es un aviso.
+      const missing = result.recortes?.textos ? [] : notRead
+      const trimmed = result.recortes ? { revisionParcial: trimmedReviewNote(result.recortes, result.recortes.textos ? notRead : []) } : {}
       result.avisos = [
         ...contentWarnings(result.avisos ?? [], evidence),
         ...contentWarnings(
@@ -739,6 +749,8 @@ export class VideoMcpServer extends LoopbackMcpServer<VideoBinding> {
         : undefined
       const review = reviewKey
         ? await this.trackReview(
+            root,
+            ac.signal,
             reviewKey,
             String(composition),
             digest,
@@ -785,6 +797,7 @@ export class VideoMcpServer extends LoopbackMcpServer<VideoBinding> {
           return fail(
             JSON.stringify({
               avisos: result.avisos,
+              ...trimmed,
               ajustes: result.ajustes,
               reparaciones,
               composicion: composition,
@@ -824,11 +837,15 @@ export class VideoMcpServer extends LoopbackMcpServer<VideoBinding> {
       )
         this.lastChatPreview.set(binding, { root, request, format: args.formato as string, composition, digest })
       const readyForReview = name === 'cuadros' && !serious.length && !output.missing.length && !reparaciones?.length
-      // Una vista previa sin bloqueos manda sobre la comparación entre intentos: el siguiente paso es exportar, no seguir puliendo.
-      const action = readyForReview
-        ? previewReadyAction(missing, avisos)
-        : ((serious.length || output.missing.length || reparaciones?.length ? review?.accion : undefined) ??
-          (avisos.length ? 'Corrige estos avisos o explícalos a la persona antes de entregar.' : undefined))
+      // La orden de detenerse manda sobre todo: pedir a la vez que se complete algo y se revise otra vez la contradice.
+      // Después, una vista previa sin bloqueos manda sobre la comparación entre intentos: toca exportar, no seguir puliendo.
+      const stop = name === 'cuadros' && review?.detener ? review.accion : undefined
+      const action =
+        stop ??
+        (readyForReview
+          ? previewReadyAction(missing, avisos)
+          : ((serious.length || output.missing.length || reparaciones?.length ? review?.accion : undefined) ??
+            (avisos.length ? 'Corrige estos avisos o explícalos a la persona antes de entregar.' : undefined)))
       // La app manda corregir una versión anterior y en Chat el modelo no puede leerla: sin su texto cita la de otro intento y el cambio falla.
       const htmlDePartida =
         name === 'cuadros' && review?.volverA && action === review.accion ? await this.baseHtml(root, review.volverA, ac.signal) : undefined
@@ -842,9 +859,11 @@ export class VideoMcpServer extends LoopbackMcpServer<VideoBinding> {
               ...resolution,
               ...(htmlDePartida ? { htmlDePartida } : {}),
               avisos,
+              ...trimmed,
               ajustes: result.ajustes,
-              reparaciones,
-              ...(review ? { progreso: { ...review, volverA: undefined } } : {}),
+              ...(stop ? {} : { reparaciones }),
+              // Una sola indicación: la comparación con otro intento no puede pedir algo distinto que `accion`.
+              ...(review ? { progreso: { ...review, volverA: undefined, ...(readyForReview && !stop ? { accion: undefined } : {}) } } : {}),
               ...(name === 'render' ? { avisosSinCorregir: serious.slice(0, 3) } : {}),
               ...(name === 'render' && (avisos.some(seriousWarning) || output.missing.length)
                 ? { entrega: 'Hay avisos graves pendientes: no entregues como terminado sin decirlo.' }
@@ -938,6 +957,8 @@ export class VideoMcpServer extends LoopbackMcpServer<VideoBinding> {
 
   /** Historial de intentos por pedido: en memoria y, si cabe, en disco para sobrevivir a un reinicio. */
   private async trackReview(
+    root: string,
+    signal: AbortSignal,
     key: string,
     composition: string,
     digest: string,
@@ -956,20 +977,26 @@ export class VideoMcpServer extends LoopbackMcpServer<VideoBinding> {
     }
     // Exportar una composición ya revisada no es un intento nuevo: no cuenta, y los avisos propios del MP4 no entran en la comparación.
     if (render && history?.attempts.some((a) => a.digest === digest)) return undefined
-    const {
-      history: next,
-      progress,
-      order
-    } = reviewAttempt(history, {
-      composition,
-      digest,
-      warnings,
-      motion,
-      duration,
-      previousStill,
-      patchable,
-      graphicsAvailable
-    })
+    // La respuesta puede remitir a una versión anterior: se comprueba en disco y, si ya no es la revisada, se elige sin contar con ella.
+    const gone = new Set<AttemptRecord>()
+    const review = (): ReturnType<typeof reviewAttempt> =>
+      reviewAttempt(history, {
+        composition,
+        digest,
+        warnings,
+        motion,
+        duration,
+        previousStill,
+        patchable,
+        gone,
+        graphicsAvailable
+      })
+    let reviewed = review()
+    while (reviewed.target && !gone.has(reviewed.target) && !(await isIntact(root, reviewed.target, signal))) {
+      gone.add(reviewed.target)
+      reviewed = review()
+    }
+    const { history: next, progress, order } = reviewed
     if (!history && this.reviewHistories.size >= 64) this.reviewHistories.delete(this.reviewHistories.keys().next().value!)
     this.reviewHistories.set(key, next)
     if (order) {

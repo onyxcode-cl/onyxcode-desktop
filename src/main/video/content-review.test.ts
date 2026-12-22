@@ -287,3 +287,43 @@ describe('datos dados con otra forma de escribirlos', () => {
     ['2 clientes', 'el segundo local de la marca']
   ])('sigue avisando «%s»', (text, evidence) => expect(unsupportedData(text, evidence)).toBe(true))
 })
+
+describe('rangos de días', () => {
+  it.each([
+    ['Viernes a Lunes', 'Lunes'],
+    ['Viernes a Lunes', 'Abrimos viernes y lunes'],
+    ['Viernes a Lunes', 'Viernes, sábado y lunes'],
+    ['Viernes – Lunes', 'Viernes y lunes'],
+    ['Viernes a Domingos', 'Solo los viernes'],
+    ['Sábado a Martes', 'Sábado, domingo y martes'],
+    ['Lunes a Lunes', 'Lunes'],
+    ['Lunes a Viernes', 'Lunes y viernes']
+  ])('«%s» no se respalda con «%s»', (shown, request) => expect(unsupportedData(shown, request)).toBe(true))
+  it.each([
+    ['Viernes a Lunes', 'De viernes a lunes'],
+    ['Viernes a Lunes', 'Abrimos viernes, sábado, domingo y lunes'],
+    ['Sábado a Lunes', 'De viernes a martes'],
+    ['Domingo', 'De viernes a lunes'],
+    ['Viernes a Lunes', 'Viernes - lunes, desde la mañana'],
+    ['Lunes a Viernes', 'Lunes, martes, miércoles, jueves y viernes'],
+    ['Miércoles', 'De lunes a viernes']
+  ])('«%s» se respalda con «%s»', (shown, request) => expect(unsupportedData(shown, request)).toBe(false))
+})
+
+describe('la gravedad depende del tipo de aviso, no de lo que cita', () => {
+  it.each([
+    'El pedido menciona "El Vacío" y no aparece escrito en ningún momento del video. Si la persona espera verlo, añádelo a un tamaño legible.',
+    'El pedido menciona "Se sale", "Todo tapado" y no aparece escrito en ningún momento del video.',
+    'texto demasiado pequeño para leerlo en un teléfono: "Envasado al vacío" (20 px). El mínimo es 40 px en este lienzo [textos]',
+    'posible voseo en el texto "Tenés un vacío": si la persona no lo usó, corrige a español neutro con tú [#recortado]'
+  ])('informativo: %s', (warning) => {
+    expect(seriousWarning(warning)).toBe(false)
+  })
+  it.each([
+    'el texto "El Vacío" queda tapado por otro elemento (#b) [#a]',
+    'el texto "Hola" queda recortado por su contenedor [#a]',
+    'Dato que la persona no dio: "20 %" (0–3 s) [#a]',
+    '3 s: cuadro casi vacío: no hay contenido visible dentro del lienzo [#main]',
+    '0–15 s: promo o reel sin pista de audio; agrega música o respeta el pedido de silencio [audio].'
+  ])('grave: %s', (warning) => expect(seriousWarning(warning)).toBe(true))
+})

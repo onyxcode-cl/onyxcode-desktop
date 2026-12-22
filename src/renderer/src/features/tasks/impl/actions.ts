@@ -17,7 +17,7 @@ import { formatForPrompt } from '@shared/memory-format'
 import { sandboxSendBlocked } from '@shared/sandbox-providers'
 import { NO_AI_ERROR } from '@shared/ai-errors'
 import type { ModelRef } from '@shared/types'
-import { sameModel } from '@shared/model-change'
+import { sameModel, turnVariant } from '@shared/model-change'
 import { confirmDialog } from '../../../components/ConfirmDialog'
 import { freeRequestParts, verifyFreeRequest } from '@shared/free-request'
 import { currentAiGate } from '../../../lib/ai-gate'
@@ -724,7 +724,7 @@ export async function sendControlInstruction(sessionId: string, rawText: string)
   const lastUser = () => useSessions.getState().messages[sessionId]?.findLast((m) => m.info.role === 'user')?.info
   const turn = lastUser()
   const selection = taskModelOf(sessionId)
-  if (!turn || turn.agent !== currentAgent() || !selection) return false
+  if (turn?.role !== 'user' || turn.agent !== currentAgent() || !selection) return false
 
   const current = (): boolean => {
     const now = useTasks.getState()
@@ -755,7 +755,9 @@ export async function sendControlInstruction(sessionId: string, rawText: string)
   try {
     return await sendToTaskNow(text, target, sessionId, selection.model, selection.variant ?? undefined, current, {
       composer,
-      instruction: true
+      instruction: true,
+      // Se suma al turno en curso: conserva su esfuerzo aunque lo pusiera la app, sin volverlo una elección.
+      autoVariant: selection.variant ? undefined : (turnVariant(turn) ?? undefined)
     })
   } finally {
     useTasks.setState({ sending: false })
@@ -795,7 +797,8 @@ export async function sendVideoReminderToTask(r: VideoReminderRequest): Promise<
     // La parada del control (botón Detener / ⌘⇧Esc) también vale para el puente de apps de una carpeta aislada.
     const control = await cw('computer:state').catch(() => null)
     if (control?.stopped || !valid()) return false
-    return await sendToTaskNow(r.text, target, sid, r.model, r.variant, valid, {
+    return await sendToTaskNow(r.text, target, sid, r.model, r.autoVariant ? undefined : r.variant, valid, {
+      autoVariant: r.autoVariant && r.variant,
       reminder: { agent: r.agent, request: r.request, metadata: r.metadata }
     })
   } finally {
@@ -841,6 +844,8 @@ function clearSentComposer(composer: TaskComposerSnapshot, folder: string, creat
 type TaskSendOptions = {
   composer?: TaskComposerSnapshot
   instruction?: boolean
+  /** Esfuerzo que la app puso en el turno al que se responde: vale para este envío si la persona no eligió otro. */
+  autoVariant?: string
   /** Recordatorio automático de video: misma ruta y controles, sin tocar el compositor ni cambiar agente o modelo. */
   reminder?: TaskReminderSend
 }
@@ -859,7 +864,7 @@ async function sendToTaskNow(
   wanted: ModelRef,
   requestedVariant: string | undefined,
   current: () => boolean,
-  { composer, reminder, instruction }: TaskSendOptions = {}
+  { composer, reminder, instruction, autoVariant }: TaskSendOptions = {}
 ): Promise<boolean> {
   if (instruction && !current()) return false
   if (needsTaskFallbackRefresh(target.connection) && (!(await refreshTaskDestination(target)) || !current())) return false
@@ -870,7 +875,7 @@ async function sendToTaskNow(
   if (aiGate.gate.blocked || !aiGate.effective) throw NO_AI_ERROR
   const useModel = aiGate.effective
   const variant = sameModel(useModel, wanted) ? requestedVariant : undefined
-  const effort = videoEffort(rawText, variant, catalogModel(useModel))
+  const effort = videoEffort(rawText, variant, catalogModel(useModel)) ?? (sameModel(useModel, wanted) ? autoVariant : undefined)
   const fullAccess = connection?.fullAccess === true
   const agent = fullAccess ? COMPUTER_AGENT_ID : TASKS_AGENT_ID
   // Tanto la nota como el recordatorio conservan el modelo y la tarifa del turno.
@@ -904,7 +909,12 @@ async function sendToTaskNow(
       model: { providerID: useModel.providerID, modelID: useModel.modelID },
       ...(effort ? { variant: effort } : {}),
       system: withVideoPrompt(buildSystemPrompt(), reminder?.request ?? rawText, fullAccess || isRemoteSurface() ? undefined : 'tasks'),
-      parts: freeRequestParts(useModel, [{ type: 'text', text, ...(reminder ? { metadata: reminder.metadata } : {}) }, ...elementParts])
+      parts: freeRequestParts(
+        useModel,
+        [{ type: 'text', text, ...(reminder ? { metadata: reminder.metadata } : {}) }, ...elementParts],
+        // El celular solo puede mandar la marca de tarifa (`remote/policy.ts`).
+        !!effort && !variant && !isRemoteSurface()
+      )
     })
   if (instruction) {
     if (!sessionID || !composer) return false

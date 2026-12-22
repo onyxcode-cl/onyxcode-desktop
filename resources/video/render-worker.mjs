@@ -7,14 +7,14 @@ import { join, resolve, sep, extname } from 'node:path'
 import { pathToFileURL, fileURLToPath } from 'node:url'
 import { vendorAsset } from './vendor-assets.mjs'
 import { randomBytes } from 'node:crypto'
-import { FONT_NAMES, embeddedFonts, groupWarnings, audioFilter } from './offline-tools.mjs'
+import { FONT_NAMES, embeddedFonts, groupWarnings, audioFilter, boundedResponse } from './offline-tools.mjs'
 import { once } from 'node:events'
 import { refineLayout } from './auto-layout.mjs'
 import { refineRhythm } from './auto-rhythm.mjs'
 import { refineFields } from './auto-fields.mjs'
 import { focusQuietPanels } from './auto-focus.mjs'
 import { adoptTimeline, scriptHint, repairHiddenFroms, hiddenTextContainers, explainHidden, stackedScenes, faintText, syncCssAnimations, disableCssTransitions, timelineFindings, timelineOverrun, unpaintedTargets } from './auto-timeline.mjs'
-import { previewAtEnd, applyFrameClock, conflictingIds, inspectFrame, colorVariation, needsSmallerFrames, measureMotion, layoutHint, transitionSamples, encodedEmptyFrames, sparseDesignNote, averageColor, emptyBands, textSamples, cleanTextSamples, smallTextFindings, crossingTextFindings, crossedByLineFindings, contrastTimes, toggleTextInk, paleTextFindings, textOnlyNote, readableFrames } from './inspect-frame.mjs'
+import { previewAtEnd, applyFrameClock, conflictingIds, inspectFrame, colorVariation, needsSmallerFrames, measureMotion, layoutHint, transitionSamples, encodedEmptyFrames, sparseDesignNote, averageColor, emptyBands, textSamples, textSample, smallTextFindings, crossingTextFindings, crossedByLineFindings, contrastTimes, toggleTextInk, paleTextFindings, textOnlyNote, designSample, readableText } from './inspect-frame.mjs'
 
 const job = JSON.parse(process.argv[2])
 const { work, paths, width, height } = job
@@ -321,13 +321,13 @@ async function main() {
     const hint = layoutHint(motionBytes, metadata.duration)
     if (hint) findings.push({ message: hint })
   }
-  const hiddenSamples = [], unpaintedSamples = [], stacked = [], faint = [], designs = [], textos = []
+  const hiddenSamples = [], unpaintedSamples = [], stacked = [], faint = [], scenes = [], textos = []
   for (const time of checkTimes) {
     await seek(time)
     const review = await page.evaluate(inspectFrame, { width, height })
     // Tamaño y opacidad visible de cada texto: texto diminuto y textos que se cruzan (avisos leves).
-    textos.push({ time, items: cleanTextSamples(await page.evaluate(textSamples, { width, height }).catch(() => [])) })
-    designs.push(review.visibleText > 0 && review.design && typeof review.design === 'object' ? { font: Number(review.design.font), area: Number(review.design.area), texts: Number(review.design.texts), shapes: Number(review.design.shapes), pictures: Number(review.design.pictures) } : null)
+    textos.push(textSample(time, await page.evaluate(textSamples, { width, height }).catch(() => null)))
+    scenes.push(designSample(review.design))
     for (const issue of review.details) findings.push({ time, ...issue })
     const hiddenNow = await page.evaluate(hiddenTextContainers)
     hiddenSamples.push(Array.isArray(hiddenNow) ? hiddenNow.filter((s) => typeof s === 'string').slice(0, 12) : [])
@@ -365,7 +365,9 @@ async function main() {
   const overrun = rawOverrun && Number.isFinite(rawOverrun.total) && Array.isArray(rawOverrun.late)
     ? { total: rawOverrun.total, relative: rawOverrun.relative === true, late: rawOverrun.late.filter((l) => typeof l?.sel === 'string').slice(0, 4).map((l) => ({ sel: l.sel.slice(0, 80), start: Number(l.start), end: Number(l.end) })) }
     : null
-  const onlyText = textOnlyNote(designs)
+  const onlyText = textOnlyNote(scenes)
+  // El diagnóstico de escala solo aplica a los instantes que declaran texto.
+  const designs = scenes.map((s) => s?.texts > 0 ? s : null)
   if (onlyText) findings.push({ code: 'solo-texto', message: onlyText })
   // Contraste medido en píxeles: un dibujo, un degradado o una foto detrás del texto no se ven desde el DOM.
   const shots = []
@@ -551,7 +553,7 @@ async function main() {
     }
   }
   // Filenames are fixed. Advisory page text is capped by inspectFrame; main never authorizes from these diagnostics.
-  return { duration, mp4, images, reviewedTimes: job.times, imagenesOriginalesBytes, contactSheet, ownedPids, avisos: groupWarnings(findings), textos: readableFrames(textos), cobertura, movimiento, ajustes, audio: audioInfo, revision: { oficial, hojaOficial, fuentesLocales: fontProof.filter(Boolean).length, alcance: 'Lint y muestreo oficial de geometría y superposiciones, más revisión propia de movimiento y todos los cuadros del MP4 final para vacíos; geometría/texto en los cambios de escena por DOM, no OCR del MP4. No ejecuta el pipeline completo de check (contraste y craft).' } }
+  return boundedResponse({ duration, mp4, images, reviewedTimes: job.times, imagenesOriginalesBytes, contactSheet, ownedPids, avisos: groupWarnings(findings), cobertura, movimiento, ajustes, audio: audioInfo, revision: { oficial, hojaOficial, fuentesLocales: fontProof.filter(Boolean).length, alcance: 'Lint y muestreo oficial de geometría y superposiciones, más revisión propia de movimiento y todos los cuadros del MP4 final para vacíos; geometría/texto en los cambios de escena por DOM, no OCR del MP4. No ejecuta el pipeline completo de check (contraste y craft).' } }, (limit) => readableText(textos, limit))
 }
 try {
   const output = await main()

@@ -1,5 +1,7 @@
 /** Refuerzo de la skill de video para pedidos de producción. Solo se clasifica el texto
  * del turno. Ni el pedido ni el contenido de los adjuntos se copian al sistema. */
+import { isAutoVariant } from './model-change'
+
 type VideoMode = 'chat' | 'code' | 'tasks'
 
 // Diminutivos y faltas frecuentes («videito», «vidio») también piden un video.
@@ -422,6 +424,8 @@ export type ReminderDecision =
       readonly agent: string
       readonly model: { readonly providerID: string; readonly modelID: string }
       readonly variant?: string
+      /** El esfuerzo del pedido lo puso la app: el recordatorio lo mantiene sin convertirlo en una elección. */
+      readonly autoVariant?: true
       readonly system?: string
       readonly tools?: Record<string, boolean>
       readonly freeOnly: boolean
@@ -562,7 +566,7 @@ export function videoReminderDecision(messages: readonly ReminderMessage[]): Rem
     text: `${VIDEO_REMINDER_HEAD}\n${body}`,
     agent: request.info.agent,
     model: { providerID: model.providerID, modelID: model.modelID },
-    ...(model.variant ? { variant: model.variant } : {}),
+    ...(model.variant ? { variant: model.variant, ...(isAutoVariant(request.parts) ? { autoVariant: true as const } : {}) } : {}),
     ...(request.info.system ? { system: request.info.system } : {}),
     ...(request.info.tools ? { tools: request.info.tools } : {}),
     freeOnly,

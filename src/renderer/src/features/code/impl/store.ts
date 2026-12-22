@@ -6,7 +6,7 @@
  */
 import { useRejectionNotices, rejectedPermissionDetail } from '../../../stores/rejection-notices'
 import { create } from 'zustand'
-import { modelSelection, parseModelChanged, sameModel } from '@shared/model-change'
+import { engineSelection, modelSelection, parseModelChanged, restoredSelection, sameModel } from '@shared/model-change'
 import { modelChangeAnchor, type ModelChangeNotice } from '../../../lib/model-change-notes'
 import { deferWorkingChange } from '../../../lib/working-change'
 import {
@@ -763,18 +763,12 @@ export const useCode = create<CodeState>((set, get) => {
           const merged = mergeSnapshot(entries, s.messages[sessionID] ?? [], tracker)
           // El último usuario también puede ser sintético: es como el motor persiste un cambio de modelo.
           // Al reabrir manda el historial; una elección/evento recibido DURANTE la carga gana al snapshot anterior.
-          const lastUser = [...merged].reverse().find((m) => m.info.role === 'user')
-          const info = lastUser?.info
-          const selection =
-            (!s.sessionModels[sessionID] || (restoreModel && s.sessionModels[sessionID] === selectionAtLoad)) &&
-            info?.role === 'user' &&
-            info.model
-              ? {
-                  ...modelSelection(info, lastUser?.parts),
-                  // Reabrir debe mostrar y usar el último modelo del motor, también con ajustes de Planear/Hacer.
-                  requested: true
-                }
-              : undefined
+          const restored =
+            !s.sessionModels[sessionID] || (restoreModel && s.sessionModels[sessionID] === selectionAtLoad)
+              ? restoredSelection(merged)
+              : null
+          // Reabrir debe mostrar y usar el último modelo del motor, también con ajustes de Planear/Hacer.
+          const selection = restored ? { ...restored, requested: true } : undefined
           // Sesión que SE SABE ociosa: lo «en curso» que traiga la base del motor es un fantasma (reinicio del motor).
           return {
             ...(selection
@@ -1198,6 +1192,8 @@ export const useCode = create<CodeState>((set, get) => {
       ...elementPartsOf(attachments.filter(isElementAttachment)),
       ...keptElementTexts.map((text) => ({ type: 'text' as const, text, synthetic: true as const, metadata: ELEMENT_METADATA }))
     ].map((p) => (remote && p.type === 'text' ? { type: 'text' as const, text: p.text } : p))
+    const chosenVariant = keepVariant ? sendVariant : null
+    const effort = videoEffort(trimmed, chosenVariant, catalogModel(sendModel))
     try {
       useRejectionNotices.getState().clearConversation({ mode: 'code', directory: dir, sessionID: sid })
       sdkData(
@@ -1207,7 +1203,7 @@ export const useCode = create<CodeState>((set, get) => {
           agent,
           model: { providerID: sendModel.providerID, modelID: sendModel.modelID },
           // El esfuerzo es del modelo elegido, nunca de un sustituto por disponibilidad o por rol.
-          variant: videoEffort(trimmed, keepVariant ? sendVariant : null, catalogModel(sendModel)),
+          variant: effort,
           // Memoria aprendida (decisión del dueño, 2026-10-07): nunca desde el celular. `PROMPT_KEYS` en
           // `remote/policy.ts` no incluye `system`, así que un `system` armado en el celular (con memoria
           // que ese mismo celular pudo manipular en su copia local de los ajustes) sería una forma de colar
@@ -1226,12 +1222,11 @@ export const useCode = create<CodeState>((set, get) => {
                 agent === 'build' && sessionMode(get(), sid) !== 'plan' ? 'code' : undefined
               ),
           // H1: un adjunto sin texto es un mensaje válido (solo partes `file`); no se manda un bloque de texto vacío.
-          parts: freeRequestParts(sendModel, [
-            ...(trimmed ? [{ type: 'text' as const, text: trimmed }] : []),
-            ...fileParts,
-            ...elementParts,
-            ...attachParts
-          ])
+          parts: freeRequestParts(
+            sendModel,
+            [...(trimmed ? [{ type: 'text' as const, text: trimmed }] : []), ...fileParts, ...elementParts, ...attachParts],
+            !!effort && !chosenVariant && !remote
+          )
         })
       )
       if (trimmed) {
@@ -2575,7 +2570,10 @@ export const useCode = create<CodeState>((set, get) => {
         const project = state.sessionProject[change.sessionID]
         // No adoptar sesiones desconocidas ni aceptar el id de otra carpeta/servidor.
         if (!project || !(sameDir(project, eventDir) || sameDir(state.sessions[change.sessionID]?.directory ?? '', eventDir))) return
-        const selection = { ...modelSelection({ model: change.nuevo }), requested: true }
+        const selection = {
+          ...engineSelection(modelSelection({ model: change.nuevo }), state.messages[change.sessionID] ?? []),
+          requested: true
+        }
         set((s) => ({
           sessionModels: { ...s.sessionModels, [change.sessionID]: selection },
           modelChanges: {

@@ -1647,3 +1647,76 @@ describe('mismos retoques en la vista previa y en el MP4', () => {
     expect(jobs[4]!.refinement).toEqual({ rhythm: false, hidePicker: false })
   })
 })
+
+describe('el servidor no remite a versiones que ya no existen ni se contradice', () => {
+  const chat = (id: string) => {
+    binding = {
+      folder: '<sidecar>',
+      chat: { directory: join(dir, id), activeSession: async () => 'ses_' + id },
+      request: async () => 'video para la verduleria Don Tito, tomate a $1.990, sin musica'
+    }
+    return async (input: object) => {
+      const response = await server.invoke(binding, 'cuadros', { formato: 'vertical', segundos: [1], ...input })
+      expect(response.isError, text(response)).toBeUndefined()
+      return JSON.parse(text(response))
+    }
+  }
+  const textos = ['Verdulería Don Tito', 'tomate a $1.990']
+
+  it('corregir en la misma ruta y empeorar no devuelve esa ruta como la versión buena', async () => {
+    deps.render = vi.fn(async (job) => {
+      const html = await readFile(job.composition, 'utf8')
+      return { ...(await result(job)), textos, avisos: html.includes('peor') ? ['5.4 s: cuadro casi vacío'] : ['consejo'] }
+    })
+    const preview = chat('misma-ruta')
+    const first = await preview({ html: '<html>bien</html>' })
+    const second = await preview({ composicion: first.composicion, cambios: [{ antes: 'bien', despues: 'peor' }] })
+    expect(second.composicion).toBe(first.composicion)
+    expect(second).not.toHaveProperty('htmlDePartida')
+    expect(second.progreso.mejor).toEqual({ intento: 1, avisos: 1 })
+    expect(second.accion).toContain('Deshaz en')
+  })
+
+  it('una versión anterior cambiada fuera de la revisión tampoco se ofrece', async () => {
+    deps.render = vi.fn(async (job) => {
+      const html = await readFile(job.composition, 'utf8')
+      return { ...(await result(job)), textos, avisos: html.includes('peor') ? ['5.4 s: cuadro casi vacío'] : ['consejo'] }
+    })
+    const preview = chat('cambiada')
+    const first = await preview({ html: '<html>bien</html>' })
+    const saved = (await readdir(join(dir, 'cambiada'), { recursive: true })).filter((p) => p.endsWith('index.html'))
+    expect(saved).toHaveLength(1)
+    await writeFile(join(dir, 'cambiada', saved[0]!), '<html>otra cosa</html>')
+    const second = await preview({ html: '<html>peor</html>' })
+    expect(second).not.toHaveProperty('htmlDePartida')
+    expect(second.accion).not.toContain(first.composicion)
+    expect(second.accion).toContain('ya no se conserva')
+  })
+
+  it('cuando manda detenerse no pide a la vez completar y revisar otra vez', async () => {
+    deps.render = vi.fn(async (job) => ({ ...(await result(job)), textos: ['otra cosa'], avisos: [] }))
+    const preview = chat('detener')
+    let last
+    for (let n = 1; n <= 6; n++) last = await preview({ html: `<html>${n}</html>` })
+    expect(last.progreso.detener).toBe(true)
+    expect(last.accion).toBe(last.progreso.accion)
+    expect(last.accion).toContain('No repitas')
+    expect(JSON.stringify(last)).not.toContain('revisa una vez más')
+    expect(last).not.toHaveProperty('reparaciones')
+  })
+
+  it('un análisis recortado dice qué no se comprobó, sin aviso ni orden de rehacer', async () => {
+    deps.render = vi.fn(async (job) => ({ ...(await result(job)), textos: ['tomate'], recortes: { textos: true, avisos: 2 }, avisos: [] }))
+    const preview = chat('recorte')
+    const trimmed = await preview({ html: '<html>denso</html>' })
+    expect(trimmed.avisos).toEqual([])
+    expect(trimmed.accion).toMatch(/^Sin bloqueos técnicos\. /)
+    expect(trimmed.revisionParcial).toContain('No se pudo comprobar si se lee "$1.990", "Don Tito"')
+    expect(trimmed.revisionParcial).toContain('Quedaron fuera 2 avisos')
+    // Con la lectura completa, lo que falta se sigue avisando.
+    deps.render = vi.fn(async (job) => ({ ...(await result(job)), textos: ['tomate'], avisos: [] }))
+    const whole = await preview({ html: '<html>completo</html>' })
+    expect(whole.avisos).toEqual([expect.stringContaining('El pedido menciona "$1.990", "Don Tito"')])
+    expect(whole).not.toHaveProperty('revisionParcial')
+  })
+})

@@ -38,7 +38,7 @@ import {
 import { DISPLAY_NAME } from '@shared/brand'
 import { t } from '@shared/i18n'
 import type { ModelRef } from '@shared/types'
-import { modelSelection, parseModelChanged, sameModel } from '@shared/model-change'
+import { engineSelection, modelSelection, parseModelChanged, restoredSelection, sameModel } from '@shared/model-change'
 import { modelFallbackKey } from '@shared/model-fallback'
 import { currentAiGate } from '../../../lib/ai-gate'
 import { modelChangeAnchor, type ModelChangeNotice } from '../../../lib/model-change-notes'
@@ -822,7 +822,7 @@ export function handleEvent(event: OcEvent, directory: string): void {
     if (!session || session.directory !== directory || sessionSource[change.sessionID] !== st.conn.baseUrl) return
     if (event.id && st.modelChanges[change.sessionID]?.some((c) => c.eventID === event.id)) return
     // Si el motor no incluye la variante, se descarta el esfuerzo del modelo anterior.
-    const selection = modelSelection({ model: change.nuevo })
+    const selection = engineSelection(modelSelection({ model: change.nuevo }), useSessions.getState().messages[change.sessionID] ?? [])
     useTasks.setState((s) => ({
       taskModels: { ...s.taskModels, [change.sessionID]: selection },
       modelChanges: {
@@ -1747,11 +1747,8 @@ export async function loadPolicy(): Promise<void> {
 /** Modelo persistido por el motor: último usuario (también sintético), antes que el de creación de la sesión. */
 export function taskModelOf(sessionID: string): TaskModelSelection | null {
   const st = useSessions.getState()
-  const entries = st.messages[sessionID] ?? []
-  for (let i = entries.length - 1; i >= 0; i--) {
-    const info = entries[i].info
-    if (info.role === 'user' && info.model) return modelSelection(info, entries[i].parts)
-  }
+  const restored = restoredSelection(st.messages[sessionID] ?? [])
+  if (restored) return restored
   const m = st.sessions[sessionID]?.model
   return m ? { model: { providerID: m.providerID, modelID: m.id }, variant: m.variant ?? null } : null
 }

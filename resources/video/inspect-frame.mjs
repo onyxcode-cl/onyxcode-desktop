@@ -387,14 +387,21 @@ export function inspectFrame({ width, height }) {
   return { issues, details, visibleText: texts.length, coverage, lowerCoverage, lowerText, design }
 }
 
+/** Hechos de diseño de un instante, saneados: la página no es de confianza. `null` si no se pudieron medir. */
+export function designSample(design) {
+  if (!design || typeof design !== 'object') return null
+  return Object.fromEntries(['font', 'area', 'texts', 'shapes', 'pictures'].map((key) => [key, Number(design[key])]))
+}
+
 /**
  * Todo el clip es texto sobre el fondo, sin ilustración, o con una única figura simple (un círculo, una barra) y ninguna imagen en ningún
- * momento. Leve: un pedido tipográfico o minimalista lo quiere así.
+ * momento. Las escenas sin texto también cuentan: una foto a pantalla completa entre dos títulos es una imagen del video.
+ * Leve: un pedido tipográfico o minimalista lo quiere así.
  */
 export function textOnlyNote(samples) {
-  const valid = samples.filter((s) => s && s.texts > 0 && Number.isFinite(s.shapes))
+  const valid = samples.filter((s) => s && Number.isFinite(s.shapes))
   const shapes = Math.max(0, ...valid.map((s) => s.shapes))
-  if (valid.length < 4 || shapes > 1 || valid.some((s) => s.pictures > 0)) return ''
+  if (valid.filter((s) => s.texts > 0).length < 4 || shapes > 1 || valid.some((s) => s.pictures > 0)) return ''
   const seen = shapes
     ? 'Todo el video es texto y una sola figura simple: no llega a ser una ilustración.'
     : 'Todo el video es texto sobre el fondo: no hay ninguna ilustración, forma ni imagen.'
@@ -713,7 +720,7 @@ export function textSamples({ width, height }) {
     }
     return ''
   }
-  let lines = []
+  let lines = [], cut = false
   try {
     lines = [...stage.querySelectorAll('*')].slice(0, 2000).flatMap((line) => {
       const seg = segmentOf(line)
@@ -723,13 +730,15 @@ export function textSamples({ width, height }) {
     const nodes = []
     const collect = (parent) => {
       for (const child of parent.childNodes) {
-        if (nodes.length >= 400) return
         if (child.nodeType === 1) collect(child)
-        else if (child.nodeType === 3 && child.textContent.trim()) nodes.push(child)
+        else if (child.nodeType === 3 && child.textContent.trim()) {
+          if (nodes.length >= 400) { cut = true; return }
+          nodes.push(child)
+        }
       }
     }
     collect(stage)
-    for (let i = 0, n = 0; i < nodes.length && n < 120; i++) {
+    for (let i = 0, n = 0; i < nodes.length; i++) {
       const node = nodes[i]
       const text = node.textContent.replace(/\s+/g, ' ').trim()
       const el = node.parentElement
@@ -740,7 +749,9 @@ export function textSamples({ width, height }) {
       range.selectNodeContents(node)
       const rects = [...range.getClientRects()].filter((r) => r.width > 1 && r.height > 1 && r.right > 0 && r.bottom > 0 && r.left < width && r.top < height).slice(0, 6)
       if (!rects.length) continue
+      if (n >= 120) { cut = true; break }
       n++
+      if (text.length > 600) cut = true
       const box = el.getBoundingClientRect()
       const scale = el.offsetWidth > 0 ? box.width / el.offsetWidth : 1
       const size = (parseFloat(getComputedStyle(el).fontSize) || 0) * (Number.isFinite(scale) && scale > 0 ? scale : 1)
@@ -759,7 +770,7 @@ export function textSamples({ width, height }) {
       const line = visible >= 0.5 && rects.reduce((found, r) => found || crossedBy(el, r), '')
       out.push({
         ...(line && { line }),
-        text: text.slice(0, 160), sel: id || el.tagName.toLowerCase(), block: (block.id || '') + ':' + [...(block.parentElement?.children ?? [])].indexOf(block) + ':' + block.tagName,
+        text: text.slice(0, 600), sel: id || el.tagName.toLowerCase(), block: (block.id || '') + ':' + [...(block.parentElement?.children ?? [])].indexOf(block) + ':' + block.tagName,
         size: Math.round(size * 10) / 10, alpha: Math.round(visible * 100) / 100,
         rects: rects.map((r) => [Math.round(r.left), Math.round(r.top), Math.round(r.right), Math.round(r.bottom)])
       })
@@ -767,6 +778,8 @@ export function textSamples({ width, height }) {
   } finally {
     style.remove()
   }
+  // Algún tope dejó textos fuera: quien los lea no puede afirmar que uno falta.
+  if (cut) out.push({ cut })
   return out
 }
 
@@ -777,10 +790,16 @@ export function cleanTextSamples(raw) {
   const num = (v) => typeof v === 'number' && Number.isFinite(v) ? v : NaN
   return raw.slice(0, 120).flatMap((t) => {
     const rects = Array.isArray(t?.rects) ? t.rects.slice(0, 6).filter((r) => Array.isArray(r) && r.length === 4 && r.every((v) => Number.isFinite(v))) : []
-    const item = { text: str(t?.text, 160), sel: str(t?.sel, 80), block: str(t?.block, 80), size: num(t?.size), alpha: num(t?.alpha), rects }
+    const item = { text: str(t?.text, 600), sel: str(t?.sel, 80), block: str(t?.block, 80), size: num(t?.size), alpha: num(t?.alpha), rects }
     const line = str(t?.line, 80)
     return item.text && rects.length && Number.isFinite(item.size) && Number.isFinite(item.alpha) ? [line ? { ...item, line } : item] : []
   })
+}
+
+/** Textos de un instante. `cut`: la medición no llegó a leerlo todo (o no pudo leer nada). */
+export function textSample(time, raw) {
+  const cut = !Array.isArray(raw) || raw.some((t) => t?.cut === true)
+  return { time, items: cleanTextSamples(raw), ...(cut && { cut }) }
 }
 
 /** Letras sueltas, símbolos y cifras de un carácter animados por separado no son un texto que leer. */
@@ -982,13 +1001,41 @@ export function paleTextFindings(shots) {
   })).sort((a, b) => b.share - a.share).slice(0, 3).map(({ share, ...finding }) => finding)
 }
 
-/** Lo que se lee en cada instante, en el orden del documento y sin repetir: la app lo compara con los datos del pedido. Acotado. */
-export function readableFrames(samples) {
-  const frames = new Set()
-  for (const { items } of samples) {
-    const text = (items ?? []).filter((t) => t.alpha >= 0.5).map((t) => t.text).join(' ').slice(0, 1500)
-    if (text) frames.add(text)
-    if (frames.size >= 120) break
+/**
+ * Lo que se lee en cada instante, en el orden del documento, para compararlo con los datos del pedido. `limit` es el tamaño máximo de la
+ * lista ya escrita en JSON (con sus escapes). Un instante contenido en el anterior o en el siguiente (un texto que se escribe poco a poco)
+ * no se repite. Si no cabe todo, conserva los textos que cada instante estrena, repartidos por todo el clip, y lo dice en `recortado`:
+ * lo que falte en una lista recortada no se puede dar por ausente del video.
+ */
+export function readableText(samples, limit = 32 * 1024) {
+  const fits = (list) => JSON.stringify(list).length <= limit
+  const shown = samples.map(({ items }) => (items ?? []).filter((t) => t.alpha >= 0.5).map((t) => t.text)).filter((texts) => texts.length)
+  let recortado = samples.some((s) => s.cut === true)
+  const whole = []
+  for (const text of shown.map((texts) => texts.join(' '))) {
+    const last = whole.at(-1)
+    if (last?.includes(text)) continue
+    if (last !== undefined && text.includes(last)) whole.pop()
+    whole.push(text)
   }
-  return [...frames]
+  let textos = [...new Set(whole)]
+  if (fits(textos)) return { textos, recortado }
+  recortado = true
+  for (let step = 1; ; step *= 2) {
+    const seen = new Set()
+    textos = shown.filter((_, i) => i % step === 0 || i === shown.length - 1).flatMap((texts) => {
+      const fresh = texts.filter((t) => !seen.has(t))
+      for (const t of fresh) seen.add(t)
+      return fresh.length ? [fresh.join(' ')] : []
+    })
+    if (fits(textos)) return { textos, recortado }
+    if (step >= shown.length) break
+  }
+  // Ni el primer y el último instante caben enteros.
+  while (textos.length && !fits(textos)) textos = textos.map((t) => t.slice(0, Math.floor(t.length / 2))).filter(Boolean)
+  return { textos, recortado }
+}
+/** Solo la lista, con su tope por defecto. */
+export function readableFrames(samples) {
+  return readableText(samples).textos
 }
