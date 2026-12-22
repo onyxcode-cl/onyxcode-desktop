@@ -48,6 +48,20 @@ beforeEach(() => {
 })
 
 describe('Chat: esfuerzo por conversación', () => {
+  it('un video con un modelo de respuesta corta pide el nivel bajo sin cambiar la elección de la conversación', async () => {
+    const a = await setup()
+    a.useProviders.setState({
+      providers: [
+        { id: 'p', models: { m: { limit: { context: 200_000, output: 32_000 }, variants: { low: {}, high: {} } } } }
+      ] as unknown as Provider[]
+    })
+    await a.sendChatMessage('Hazme un video de 10 segundos de una taza de café')
+    expect(a.session.promptAsync).toHaveBeenLastCalledWith(expect.objectContaining({ model: MODEL, variant: 'low' }))
+    expect(a.currentChatVariant()).toBeNull()
+    await a.sendChatMessage('gracias')
+    expect(a.session.promptAsync.mock.calls[1][0]).not.toHaveProperty('variant')
+  })
+
   it('envía el esfuerzo al nivel del pedido y omite la propiedad en estándar', async () => {
     const a = await setup()
     a.setChatVariant('medium')

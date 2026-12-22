@@ -1408,6 +1408,44 @@ it('Overdrive con cuadros voluminosos acepta horario/dirección y sigue bloquean
   expect(text(invented)).toContain('Dato que la persona no dio')
 })
 
+it('dice qué dato del pedido falta en pantalla y no impide exportar', async () => {
+  let textos = ['2 kilos de tomate a $1.990']
+  deps.render = vi.fn(async (job) => ({ ...(await result(job)), avisos: [], textos }))
+  binding = {
+    folder: '<sidecar>',
+    chat: { directory: join(dir, 'falta'), activeSession: async () => 'ses_falta' },
+    request: async () => 'video para la verduleria Don Tito, tomate a $1.990, sin musica'
+  }
+  const call = async (name: 'cuadros' | 'render', input: object): Promise<Record<string, unknown>> => {
+    const response = await server.invoke(binding, name, { formato: 'vertical', ...input })
+    expect(response.isError).toBeUndefined()
+    return JSON.parse(text(response))
+  }
+  const first = await call('cuadros', { segundos: [1], html: '<html>uno</html>' })
+  expect(first.avisos).toEqual([expect.stringContaining('El pedido menciona "Don Tito"')])
+  expect(first.accion).toContain('"Don Tito" viene en el pedido y no aparece escrito')
+  expect(first).not.toHaveProperty('textos')
+  await call('render', { composicion: first.composicion, duracion: 15, fps: 30, nombre: 'Oferta' })
+  // Un render rechazado en Chat devuelve el texto exacto de la composición que hay que corregir.
+  binding.request = async () => 'video de zapatos'
+  deps.render = async (job) => ({ ...(await result(job)), avisos: ['5.4 s: cuadro casi vacío'], textos })
+  const rejected = await server.invoke(binding, 'render', {
+    formato: 'vertical',
+    composicion: first.composicion,
+    duracion: 15,
+    fps: 30,
+    nombre: 'Otra'
+  })
+  expect(rejected.isError).toBe(true)
+  expect(text(rejected)).toContain('"htmlDePartida":"<html>uno</html>"')
+  binding.request = async () => 'video para la verduleria Don Tito, tomate a $1.990, sin musica'
+  deps.render = async (job) => ({ ...(await result(job)), avisos: [], textos })
+  textos = ['Verdulería Don Tito', '2 kilos de tomate a $1.990']
+  const second = await call('cuadros', { segundos: [1], html: '<html>dos</html>' })
+  expect(second.avisos).toEqual([])
+  expect(second.accion).toMatch(/^Sin bloqueos técnicos\. /)
+})
+
 it('compara los intentos del mismo pedido, manda volver a la mejor versión y no cuenta la exportación como repetición', async () => {
   const warnings: Record<string, string[]> = {
     uno: ['5.4 s: cuadro casi vacío'],
@@ -1432,6 +1470,11 @@ it('compara los intentos del mismo pedido, manda volver a la mejor versión y no
   // En Chat la versión anterior se corrige con cambios sobre su ruta: el modelo no puede leer archivos.
   expect(second.accion).toContain('no supera a la del intento 1')
   expect(second.accion).toContain(`composicion "${first.composicion}" y cambios`)
+  // Por eso la app le devuelve su texto exacto, solo cuando manda partir de ella.
+  expect(second.htmlDePartida).toBe('<html>uno</html>')
+  expect(second.accion).toContain('htmlDePartida')
+  expect(second.progreso).not.toHaveProperty('volverA')
+  expect(first).not.toHaveProperty('htmlDePartida')
   const third = await preview('<html>tres</html>')
   expect(third.progreso).toMatchObject({ intento: 3, estado: 'mejora' })
   // Sin bloqueos, el siguiente paso es exportar: la comparación no lo sustituye.
@@ -1511,6 +1554,37 @@ describe('orden de entrega de la app y bloqueo por pedido', () => {
     expect(info.ruta).toBeTruthy()
     expect(info.avisosSinCorregir).toEqual(vacio)
     expect(info.pendiente).toContain('avisos quedan pendientes')
+  })
+
+  it('en un proyecto que reescribe index.html en su raíz, la orden vale para la versión que queda en disco', async () => {
+    // Caso real: la mejor era la 5, la 6 la había sobrescrito y la app rechazó una y otra vez la exportación que ella misma pidió.
+    const project = join(root, 'proyecto-raiz')
+    await mkdir(project, { recursive: true })
+    binding = { folder: project, session: async () => 'ses_raiz', request: async () => 'msg_raiz' }
+    const texts = ['vacio', 'vacio', 'vacio', 'vacio', 'vacio', 'vacio']
+    deps.render = async (job) => {
+      const html = await readFile(job.composition, 'utf8')
+      return { ...(await result(job)), avisos: html.includes('peor') ? [...vacio, '2 s: texto tapado por otro elemento [#a]'] : vacio }
+    }
+    let last: { progreso: { detener: boolean }; accion: string } | undefined
+    for (const [n, body] of texts.entries()) {
+      await writeFile(join(project, 'index.html'), `<html>${body} ${n}${n === 5 ? ' peor' : ''}</html>`)
+      const response = await server.invoke(binding, 'cuadros', { composicion: 'index.html', formato: 'vertical', segundos: [1] })
+      expect(response.isError, text(response)).toBeUndefined()
+      last = JSON.parse(text(response))
+    }
+    expect(last!.progreso.detener).toBe(true)
+    expect(last!.accion).toContain('entrega la versión actual (intento 6, index.html)')
+    // La app dejó sus cuadros bajo la raíz: su contenido cambia en cada revisión.
+    const [frames] = (await readdir(join(project, '.lazunox/trabajo/video'))).filter((n) => /^[0-9a-f]{16}$/.test(n))
+    await writeFile(join(project, '.lazunox/trabajo/video', frames!, 'cuadro-9.png'), 'otra revisión')
+    // Los cuadros que la app acaba de guardar bajo la raíz no cambian la huella de la composición.
+    const render = { composicion: 'index.html', formato: 'vertical', duracion: 15, fps: 30, nombre: 'Historia' }
+    const delivered = await server.invoke(binding, 'render', render)
+    expect(delivered.isError, text(delivered)).toBeUndefined()
+    expect(JSON.parse(text(delivered)).pendiente).toContain('avisos quedan pendientes')
+    // Es la versión ya revisada, no un séptimo intento.
+    expect(JSON.parse(text(delivered))).not.toHaveProperty('progreso')
   })
 
   it('la orden no desbloquea otra versión ni otro pedido', async () => {

@@ -15,6 +15,7 @@ import {
   textFiles,
   projectPath,
   readMedia,
+  readChatHtml,
   reviseChatHtml,
   validatePhoto,
   MAX_MEDIA_TOTAL,
@@ -34,8 +35,11 @@ import { VIDEO_DISK_FULL, VideoRenderError, explainRenderError } from './render-
 import { contentWarnings, coverageSummary, coverageWarnings, needsMusic, seriousWarning } from './content-review'
 import { humanFileText } from './human-files'
 import { latestVideoInstruction, videoEvidence, videoInstructions } from './request'
+import { missingRequested, missingRequestedWarning, previewReadyAction } from './requested-data'
 import { orderWarnings, repairAdvice, reviewAttempt, videoRefinement, type ReviewHistory } from './refinement'
 import { configureVideoReviews, readVideoHistory, saveVideoHistory, saveVideoWarnings } from './review-store'
+/** Tope del HTML anterior que se devuelve en Chat para corregirlo con cambios: cabe una composición normal sin llenar el contexto. */
+const MAX_BASE_HTML = 16_000
 type VideoOutputState = {
   abs?: string
   rel?: string
@@ -168,7 +172,7 @@ export class VideoMcpServer extends LoopbackMcpServer<VideoBinding> {
       {
         name: 'cuadros',
         description:
-          'Saca de 1 a 6 PNG y hoja de contactos. Indica planos o pide de 1 a 6 instantes en segundos. Si omites ambos, se revisan hasta 4 cuadros del inicio al cierre. Con más instantes se seleccionan hasta 6, incluidos los extremos. El instante final muestra el último cuadro. Consulta segundosRevisados. Para un video original envía html o archivos en Chat (primera vez sin composicion), o composicion en Code y Overdrive. Puedes integrar fotos y capturas. Las opciones grafica y montaje generan diseños predefinidos. Corrige antes de renderizar. ' +
+          'Saca de 1 a 6 PNG y hoja de contactos. Indica planos o pide de 1 a 6 instantes en segundos. Si omites ambos, se revisan hasta 4 cuadros del inicio al cierre. Con más instantes se seleccionan hasta 6, incluidos los extremos. El instante final muestra el último cuadro. Consulta segundosRevisados. Para un video original envía html o archivos en Chat (primera vez sin composicion), o composicion en Code y Overdrive. Puedes integrar fotos y capturas. Las opciones grafica y montaje generan diseños predefinidos. grafica pone formas abstractas o datos: nunca muestra un producto, lugar o personaje. Si el pedido trata de algo concreto, dibújalo en html. Corrige antes de renderizar. ' +
           COMPOSITION_CONTRACT,
         inputSchema: {
           type: 'object',
@@ -701,6 +705,8 @@ export class VideoMcpServer extends LoopbackMcpServer<VideoBinding> {
           'El pedido es un video hablado y el MP4 no tiene pista de audio. Repite video_render con narracion sincronizada o la grabación solicitada en audio.'
         )
       const evidence = human.trim() ? human + '\n' + (!chat ? await humanFileText(root, instructions) : '') : ''
+      // Solo el encargo actual: en una corrección, los datos de mensajes anteriores no se vuelven a exigir.
+      const missing = missingRequested(latest, [...(result.textos ?? []), ...lines.map((line) => line.texto)])
       result.avisos = [
         ...contentWarnings(result.avisos ?? [], evidence),
         ...contentWarnings(
@@ -708,6 +714,7 @@ export class VideoMcpServer extends LoopbackMcpServer<VideoBinding> {
           evidence
         ),
         ...coverageWarnings(result.cobertura ?? [], { width, height }),
+        ...(missing.length ? [missingRequestedWarning(missing)] : []),
         ...(name === 'render' && !result.audio && needsMusic(instructions)
           ? [`0–${result.duration ?? seconds} s: promo o reel sin pista de audio; agrega música o respeta el pedido de silencio [audio].`]
           : [])
@@ -773,7 +780,8 @@ export class VideoMcpServer extends LoopbackMcpServer<VideoBinding> {
         // Solo la versión exacta que la app ordenó entregar (misma huella) sale sin aceptar_avisos.
         const order = reviewKey ? this.exportOrders.get(reviewKey) : undefined
         ordered = !!serious.length && !!order && order.digest === digest
-        if ((attempts === 1 || unchanged) && serious.length && args.aceptar_avisos !== true && !ordered)
+        if ((attempts === 1 || unchanged) && serious.length && args.aceptar_avisos !== true && !ordered) {
+          const rejected = chat ? await this.baseHtml(root, String(composition), ac.signal) : undefined
           return fail(
             JSON.stringify({
               avisos: result.avisos,
@@ -782,12 +790,14 @@ export class VideoMcpServer extends LoopbackMcpServer<VideoBinding> {
               composicion: composition,
               ...resolution,
               intento: attempts,
-              ...(review ? { progreso: review } : {}),
+              ...(rejected ? { htmlDePartida: rejected } : {}),
+              ...(review ? { progreso: { ...review, volverA: undefined } } : {}),
               accion: unchanged
                 ? 'La composición no cambió. Corrige los avisos en el proyecto y revisa video_cuadros antes de renderizar de nuevo.'
                 : (review?.accion ?? 'Corrige y vuelve a llamar a video_render')
             })
           )
+        }
       }
       const output = await this.publish(
         root,
@@ -816,21 +826,25 @@ export class VideoMcpServer extends LoopbackMcpServer<VideoBinding> {
       const readyForReview = name === 'cuadros' && !serious.length && !output.missing.length && !reparaciones?.length
       // Una vista previa sin bloqueos manda sobre la comparación entre intentos: el siguiente paso es exportar, no seguir puliendo.
       const action = readyForReview
-        ? 'Sin bloqueos técnicos. Comprueba los cuadros y la fidelidad al pedido. Si se ven bien, pasa a video_render con la composicion devuelta. No regeneres por avisos informativos de estructura.'
+        ? previewReadyAction(missing, avisos)
         : ((serious.length || output.missing.length || reparaciones?.length ? review?.accion : undefined) ??
           (avisos.length ? 'Corrige estos avisos o explícalos a la persona antes de entregar.' : undefined))
+      // La app manda corregir una versión anterior y en Chat el modelo no puede leerla: sin su texto cita la de otro intento y el cambio falla.
+      const htmlDePartida =
+        name === 'cuadros' && review?.volverA && action === review.accion ? await this.baseHtml(root, review.volverA, ac.signal) : undefined
       return {
         content: [
           {
             type: 'text',
             text: JSON.stringify({
-              accion: action,
+              accion: htmlDePartida ? `${action} Su texto exacto está en htmlDePartida: copia de ahí lo que pongas en antes.` : action,
               composicion: composition,
               ...resolution,
+              ...(htmlDePartida ? { htmlDePartida } : {}),
               avisos,
               ajustes: result.ajustes,
               reparaciones,
-              ...(review ? { progreso: review } : {}),
+              ...(review ? { progreso: { ...review, volverA: undefined } } : {}),
               ...(name === 'render' ? { avisosSinCorregir: serious.slice(0, 3) } : {}),
               ...(name === 'render' && (avisos.some(seriousWarning) || output.missing.length)
                 ? { entrega: 'Hay avisos graves pendientes: no entregues como terminado sin decirlo.' }
@@ -915,6 +929,12 @@ export class VideoMcpServer extends LoopbackMcpServer<VideoBinding> {
   private readonly previewRefinements = new Map<string, { value: ReturnType<typeof videoRefinement> }>()
   /** Versión revisada que la propia app ordenó exportar (por pedido). Solo autoriza esa huella exacta. */
   private readonly exportOrders = new Map<string, { digest: string; composition: string }>()
+
+  /** Texto de una composición del Chat que hay que corregir, o undefined si no se puede leer o es demasiado largo para devolverlo. */
+  private async baseHtml(root: string, composition: string, signal: AbortSignal): Promise<string | undefined> {
+    const html = await readChatHtml(root, composition, signal).catch(() => undefined)
+    return html && html.length <= MAX_BASE_HTML ? html : undefined
+  }
 
   /** Historial de intentos por pedido: en memoria y, si cabe, en disco para sobrevivir a un reinicio. */
   private async trackReview(

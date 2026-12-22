@@ -166,13 +166,32 @@ const directAnimation =
   'Crea index.html sin red. Usa <script src="assets/vendor/gsap.min.js"></script> sin plugins. Un div raíz en body lleva data-composition-id="main", data-start="0", data-duration en segundos (máximo 120), data-fps="30", data-width y data-height. Fija html, body y raíz al tamaño del formato con margin:0 y overflow:hidden. ' +
   'Vertical 1080×1920 por defecto, con 90 px a los lados y texto y motivo entre y=200 y 1330. Cuadrado 1080×1080 u horizontal 1920×1080 con margen de 54 px. En vertical títulos de 120–170 px y textos de 56–72 px; en cuadrado u horizontal, 100 y 48 px. Cada escena llena el alto, sin franjas vacías de un quinto del lienzo: junto al texto, una forma, tarjeta o ilustración CSS/SVG de 60 % del ancho o más, sobre fondo con degradado o formas, nunca liso. ' +
   'Crea const tl=gsap.timeline({paused:true}) en el nivel superior del script, sin DOMContentLoaded, y al final window.__timelines={main:tl}. Reparte la duración en escenas de 3 a 6 s y muestra una cada vez. Pon a cada tween su segundo absoluto al final: tl.fromTo("#e1",{opacity:0,y:60},{opacity:1,y:0,duration:0.6},0); tl.to("#e1",{opacity:0,duration:0.4},3.6); y la siguiente entra en 4. No uses "+=" ni "<". La última escena llega al final. Mueve algo en cada escena. Usa fromTo solo al iniciar cada propiedad y luego to. El render salta a cada instante: lo que la timeline no anima queda como lo deja el CSS, y las clases o transiciones CSS no se ven. Si el CSS oculta algo con opacity:0, muéstralo con fromTo; from() anima hacia el valor del CSS. Para SVG o Canvas puedes definir window.lazunoxFrame(t) síncrona desde el segundo absoluto t. Sin timers ni azar sin semilla. ' +
-  'Envía la versión completa a video_cuadros. Al usar segundos el último instante es como máximo duracion menos 1/30. Sin imágenes usa avisos, cobertura y tramos quietos, sin afirmar revisión visual. Corrige en conjunto y vuelve a comprobar lo modificado, hasta tres rondas. Si basta tipografía y formas, si la persona da cifras (grafica las dibuja con datos: barras, linea o cifra) o dos rondas no reducen los avisos graves, puedes usar grafica en video_cuadros en lugar de html: tú decides duracion, escenas con texto y detalle, estilo, capas y paleta.'
+  'Envía la versión completa a video_cuadros. Al usar segundos el último instante es como máximo duracion menos 1/30. Sin imágenes usa avisos, cobertura y tramos quietos, sin afirmar revisión visual. Corrige en conjunto y vuelve a comprobar lo modificado, hasta tres rondas. Si bastan texto y formas abstractas, si la persona da cifras (grafica las dibuja con datos: barras, linea o cifra) o dos rondas no reducen los avisos graves, puedes usar grafica en video_cuadros en lugar de html: tú decides duracion, escenas con texto y detalle, estilo, capas y paleta.'
 
 const destination: Record<VideoMode, string> = {
   chat: 'Omite carpeta en Chat. Para diseño libre envía el HTML completo en html de video_cuadros (o archivos para varias fuentes). Para corregir index.html usa composicion y cambios con pares antes y despues de texto exacto. Conserva el resto de la pieza. Para sustituir un archivo entero incluye composicion junto al html o archivos.',
   code: 'En Code pasa carpeta absoluta del proyecto abierto a ambas herramientas. Para diseño libre crea una carpeta por pieza y usa composicion relativa al proyecto, por ejemplo .lazunox/trabajo/promo/index.html.',
   tasks:
     'Omite carpeta en Overdrive. Para diseño libre crea una carpeta por pieza y usa composicion relativa a la tarea, por ejemplo .lazunox/trabajo/promo/index.html.'
+}
+
+/** Con este límite de respuesta o menos, un razonamiento largo no deja sitio para escribir la composición. */
+const TIGHT_OUTPUT = 32_000
+
+/**
+ * Nivel de esfuerzo para un pedido de video. El razonamiento y la composición salen del mismo límite de respuesta: en los
+ * modelos con límite corto el nivel estándar puede agotarlo pensando y cerrar el turno sin escribir nada. Ahí se pide el nivel
+ * bajo si el modelo lo ofrece. Nunca cambia un nivel elegido por la persona, un modelo con margen ni un mensaje que no pide video.
+ */
+export function videoEffort(
+  text: string,
+  chosen: string | null | undefined,
+  model: { limit?: { output?: number }; variants?: Record<string, unknown> } | undefined
+): string | undefined {
+  if (chosen) return chosen
+  const output = model?.limit?.output
+  if (!output || output > TIGHT_OUTPUT || !Object.hasOwn(model.variants ?? {}, 'low') || !wantsVideo(text)) return undefined
+  return 'low'
 }
 
 export function withVideoPrompt(system: string | undefined, text: string, mode?: VideoMode): string | undefined {
@@ -445,7 +464,12 @@ const PERMISSION =
 /** «¿Qué prefieres?», «¿Cuál eliges?», «Which option…?»: la respuesta está en las opciones que se ofrecen. */
 const CHOICE =
   /\b(?:que prefieres|cual (?:prefieres|eliges|te conviene|te resulta)|cual de (?:ellas|estas|las)|which (?:one|option)|which do you prefer)\b/
-const OPTION_LINE = /^[ \t]*(?:[-*•][ \t]*)?(?:opcion|option)[ \t]*\d+\b.*$/gim
+/** «Opción 1», «Opción A – …», «Sugerencia (opción B)», «- A. …» o la fila «| A. … |» de una tabla de caminos. */
+const OPTION_LINE =
+  /^[ \t]*(?:[-*•][ \t]*)?(?:(?:sugerencia|suggestion)[ \t]*\(?)?(?:opcion|option)[ \t]*(?:\d+\b|[a-e](?=[ \t]*[).:|–—-])).*$|^[ \t]*\|[ \t]*[a-e1-9][.)][ \t].*$|^[ \t]*(?:[-*•][ \t]*)?[a-e][.)][ \t].*$/gim
+/** «¿Qué hacer ahora?», «What next?»: pregunta por el proceso. Sin opciones de contenido, la respuesta es terminar lo pedido. */
+const NEXT_STEP =
+  /^¿?(?:y )?(?:(?:que|como) (?:hacer|hacemos|hago|sigue|seguimos|sigo|procedemos|procedo)(?: (?:ahora|entonces|a continuacion))?|cual es el siguiente paso|what(?:'s| is)? next|what now|what should (?:i|we) do(?: next| now)?)\?$/
 /** Vocabulario del proceso de producción, no del contenido del video. */
 const PROCESS =
   /\b(?:continu\w*|segui\w*|reintent\w*|repet\w*|puli\w*|correg\w*|corrij\w*|simplific\w*|export\w*|renderi\w*|render|mp4|html|script|css|gsap|composicion|overdrive|avisos?|imagenes estaticas|continue|proceed|retry|polish\w*|simplif\w*|warnings?)\b/
@@ -465,6 +489,7 @@ export function asksPerson(text: string): boolean {
     const q = plain(raw).replace(/\s+/g, ' ').trim()
     if (!/[a-z0-9]/.test(q)) return false
     if (CHOICE.test(q)) return !(options.length >= 2 && processOptions * 2 >= options.length)
+    if (NEXT_STEP.test(q)) return options.length >= 2 && processOptions * 2 < options.length
     if (/\s(?:o|u|or)\s/.test(q)) return true
     const words = q.replace(/[¿?]/g, '').split(' ').filter(Boolean).length
     return !(PROCEED.test(q) && (PERMISSION.test(q) || words <= 4))

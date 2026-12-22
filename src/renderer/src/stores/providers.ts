@@ -49,3 +49,7 @@ export const useProviders = create<ProvidersState>((set, get) => ({
     }
   }
 }))
+
+/** Ficha del modelo en el catálogo cargado (límites, niveles de esfuerzo); `undefined` si aún no llegó. */
+export const catalogModel = (model: { providerID: string; modelID: string }): Provider['models'][string] | undefined =>
+  useProviders.getState().providers.find((p) => p.id === model.providerID)?.models[model.modelID]

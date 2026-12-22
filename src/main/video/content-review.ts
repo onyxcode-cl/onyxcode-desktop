@@ -9,10 +9,13 @@ const normalized = (text: string): string =>
     // El espacio final solo se consume si sigue «h» u «horas»; si no, «18 y sábados» quedaba pegado y el rango perdía su cierre.
     // Un extremo con minutos («17:30») no se reescribe como «17:00»: el horario completo lo reconoce el patrón de horas.
     .replace(
-      /(?<!\b(?:lunes|martes|miercoles|jueves|viernes|sabados?|domingos?|dia)\s)\b(\d{1,2})(?::00)?(?!:\d)\s*(?:h|horas)?\s*(?:a|hasta|–|-)\s*(?:las\s+)?(\d{1,2})(?::00)?(?!:\d)(?:\s*(?:h|horas))?\b/g,
+      /(?<!\b(?:lunes|martes|miercoles|jueves|viernes|sabados?|domingos?|dia)\s)(?<!:)\b(\d{1,2})(?::00)?(?!:\d)\s*(?:h|horas)?\s*(?:a|hasta|–|-)\s*(?:las\s+)?(\d{1,2})(?::00)?(?!:\d)(?:\s*(?:h|horas))?\b/g,
       '$1:00 a $2:00'
     )
     .replace(/\b(\d{1,2})\s*(?:h|horas)\b/g, '$1:00')
+    // «08:00» y «8:00» son la misma hora; «sábados» y «sábado», el mismo día.
+    .replace(/\b0(\d:\d{2})\b/g, '$1')
+    .replace(/\b(sabado|domingo)s\b/g, '$1')
     .replace(/(\d[\d.,]*)\s*(?:euros?\b|eur\b|€)/g, (_, value: string) => '€' + value)
     .replace(/(\d[\d.,]*)\s*(?:pesos?\b|clp\b)/g, (_, value: string) => '$' + value)
     .replace(/\bavenida\b|\bav\./g, 'av')
@@ -130,6 +133,10 @@ const NUMBER_WORDS = new RegExp(
   'g'
 )
 
+const ORDINALS_ES = ['tercer[oa]?', 'cuart[oa]', 'quint[oa]', 'sext[oa]', 'septim[oa]', 'octav[oa]', 'noven[oa]', 'decim[oa]'].map(
+  (word) => new RegExp(`\\b${word}\\b`)
+)
+
 function hour(h: number, minutes: string, period: string): string | null {
   if (!(h >= 1 && h <= 12) || (minutes && Number(minutes) > 59)) return null
   let value = h
@@ -156,7 +163,42 @@ export function spelledFacts(evidence: string): string {
     const value = hour(Number(m[1]), m[2] ?? '', m[3]!)
     if (value) extra.push(value)
   }
+  // «Viernes 10 a 19» es un horario escrito sin minutos. Con «a las» el número es la fecha («sábado 14 a las 18:00»).
+  for (const m of plain.matchAll(
+    /\b(?:lunes|martes|miercoles|jueves|viernes|sabados?|domingos?)\s+(?:de\s+)?(\d{1,2})(?::00)?\s*(?:hrs?|h|horas)?\s*(?:a|hasta|–|-)\s*(\d{1,2})(?::00)?(?![:.,]?\d)/g
+  ))
+    if (Number(m[1]) <= 24 && Number(m[2]) <= 24) extra.push(`${m[1]}:00 a ${m[2]}:00`)
+  // «6to básico», «6.º» y «sexto» son el mismo curso. «Primero» y «segundo» se omiten: casi nunca son una cifra que mostrar.
+  for (const m of plain.matchAll(/\b(\d{1,2})\s?\.?(?:[ºª°]|(?:er|ro|do|to|mo|vo|no|ra|da|ta|ma|va|na|st|nd|rd|th)\b)/g)) extra.push(m[1]!)
+  ORDINALS_ES.forEach((word, i) => {
+    if (word.test(plain)) extra.push(String(i + 3))
+  })
+  // Quien pide una cuenta regresiva «del 10 al 1» o «desde 5» pide también los números intermedios.
+  // «De 10 segundos» pegado a la cuenta es su recorrido; una duración que llega después («…, 12 segundos») es la del clip.
+  const COUNTDOWN = '(?:cuenta (?:regresiva|atras)|conteo regresivo|countdown)'
+  for (const pattern of [
+    `\\b${COUNTDOWN}\\s+(?:de|del|desde(?: el)?|from|of)\\s+(\\d{1,2})\\b`,
+    `\\b(\\d{1,2})[- ](?:seconds?|sec)[- ]countdown\\b`,
+    `\\b${COUNTDOWN}\\b[^.,;\\n\\d]{0,40}?\\b(\\d{1,2})\\b(?!\\s*(?:s|seg|segundos?|seconds?|h|horas?|hours?|dias?|days?)\\b)`
+  ])
+    for (const m of digits.matchAll(new RegExp(pattern, 'g')))
+      extra.push(Array.from({ length: Number(m[1]) + 1 }, (_, n) => String(n)).join(' ; '))
   return extra.join('\n')
+}
+
+const WEEK = ['lunes', 'martes', 'miercoles', 'jueves', 'viernes', 'sabado', 'domingo']
+/** Días que nombra un texto; los rangos («lunes a viernes») incluyen los intermedios. */
+function namedDays(source: string): Set<string> {
+  const days = new Set<string>()
+  for (const m of source.matchAll(
+    /\b(lunes|martes|miercoles|jueves|viernes|sabado|domingo)\b(?:\s+(?:a|al|hasta)\s+(lunes|martes|miercoles|jueves|viernes|sabado|domingo)\b)?/g
+  )) {
+    const from = WEEK.indexOf(m[1]!)
+    const to = m[2] ? WEEK.indexOf(m[2]) : from
+    for (let i = from; i <= to; i++) days.add(WEEK[i]!)
+    if (m[2]) days.add(m[2])
+  }
+  return days
 }
 
 export function unsupportedData(text: string, evidence: string): boolean {
@@ -184,7 +226,18 @@ export function unsupportedData(text: string, evidence: string): boolean {
     const ends = /^(\d{1,2}:\d{2})\s*(?:a|hasta|–|-)\s*(?:las\s+)?(\d{1,2}:\d{2})$/.exec(fact)
     return !!ends && supplied.has(factKey(ends[1]!)) && supplied.has(factKey(ends[2]!))
   }
-  return visibleFacts(text).some((fact) => !supplied.has(factKey(fact)) && !present(fact) && !range(fact))
+  // «Lunes a viernes» resume cinco días que la persona dio uno por uno (un menú, un horario por día). Si falta alguno, se avisa.
+  const given = namedDays(source)
+  const days = (fact: string): boolean => {
+    const named = namedDays(fact)
+    return named.size > 0 && !/\d/.test(fact) && [...named].every((day) => given.has(day))
+  }
+  // Tres cifras contiguas («120 180 260», las barras de una gráfica) no son un teléfono si la persona dio cada una por separado.
+  const row = (fact: string): boolean => {
+    const cells = fact.split(' ')
+    return cells.length === 3 && cells.every((cell) => /^\d{3}$/.test(cell) && supplied.has(cell))
+  }
+  return visibleFacts(text).some((fact) => !supplied.has(factKey(fact)) && !present(fact) && !range(fact) && !days(fact) && !row(fact))
 }
 
 function parseCaption(warning: string) {
@@ -226,6 +279,14 @@ const QUANTITY_LEAD =
 const QUANTITY_FOLLOW =
   /^(?:por|de|del|x|veces|vez|o|y|a|al|en|con|sin|para|mil|millon(?:es)?|k|m|h|hs|min|s|seg|kg|g|km|cm|mm|l|ml|usd|eur|clp|ano|anos|mes|meses|semana|semanas|dia|dias|hora|horas|minuto|minutos|segundo|segundos|euro|euros|peso|pesos|dolar|dolares|usuario|usuarios|cliente|clientes|persona|personas|punto|puntos|item|items|opcion|opciones|razon|razones|motivo|motivos|consejo|consejos|truco|trucos|idea|ideas|tips?|reasons?|ways?|things?|times?|years?|days?|hours?|users?|people|steps?)$/u
 
+const isQuantity = (word: string): boolean =>
+  QUANTITY_FOLLOW.test(
+    word
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+  )
+
 function indexTokens(text: string): IndexToken[] {
   const found: IndexToken[] = []
   const lead = (at: number): boolean => !QUANTITY_LEAD.test(text.slice(Math.max(0, at - 24), at))
@@ -239,19 +300,20 @@ function indexTokens(text: string): IndexToken[] {
     /(?<![\p{L}\p{N}])(?:paso|step|etapa)\s*(\d{1,2})(?![\p{N}])(?![.,:]\d)(?:\s*[·:–-](?=\s+\p{L})|(?=\s*$))/giu
   ))
     found.push({ value: Number(m[1]), start: m.index, end: m.index + m[0].length, kind: 'word' })
+  // «PASO 1 Las placas se mueven»: rótulo e insignia unidos sin separador. Necesita una secuencia de al menos tres.
+  // Si tras el rótulo viene otra cifra («PASO 3 2 minutos») solo se quita el rótulo: la cifra se comprueba igual.
+  const label = /^(\s*(?:paso|step|etapa|fase)\s+)(\d{1,2})(?=\s+(?:(\p{L}{2,})|\d))/iu.exec(text)
+  if (label && !(label[3] && isQuantity(label[3]))) found.push({ value: Number(label[2]), start: 0, end: label[0].length, kind: 'bare' })
+  // «1 · EVAPORACIÓN», «MARCA 02 · EJECUTAR»: índice con punto medio delante de un título. También exige tres o más.
+  for (const m of text.matchAll(/(?<![\p{L}\p{N}$€£+.,:/\\\-–])(?<!(?:paso|step|etapa)\s+)0?(\d{1,2})\s*·(?=\s+\p{L})/giu))
+    if (lead(m.index)) found.push({ value: Number(m[1]), start: m.index, end: m.index + m[0].length, kind: 'bare' })
   // «1º», «2.º», «3er», «4to».
   for (const m of text.matchAll(/(?<![\p{L}\p{N}.,:/$€£+])(\d{1,2})\s?(?:\.?[ºª°]|\.?(?:er|ro|do|to|ra|ta|ero))(?![\p{L}\p{N}])/giu))
     found.push({ value: Number(m[1]), start: m.index, end: m.index + m[0].length, kind: 'ordinal' })
   // «1 Abre…» al comienzo del texto, sin puntuación. Necesita una secuencia de al menos tres.
   const bare = /^(\s*)(\d{1,2})(?=\s+(\p{L}{2,}))/u.exec(text)
-  if (bare) {
-    const next = bare[3]!
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .toLowerCase()
-    if (!QUANTITY_FOLLOW.test(next))
-      found.push({ value: Number(bare[2]), start: bare[1]!.length, end: bare[1]!.length + bare[2]!.length, kind: 'bare' })
-  }
+  if (bare && !isQuantity(bare[3]!))
+    found.push({ value: Number(bare[2]), start: bare[1]!.length, end: bare[1]!.length + bare[2]!.length, kind: 'bare' })
   return found.sort((a, b) => a.start - b.start)
 }
 
@@ -272,15 +334,41 @@ function withoutSequenceIndices(text: string, run: number): string {
   return result
 }
 
+type Caption = NonNullable<ReturnType<typeof parseCaption>>
+
+/**
+ * Insignias numeradas de un tutorial por escenas: «1», «2», «3»… solos, cada uno en su elemento y uno detrás de otro en el tiempo.
+ * Un contador cambia dentro del mismo elemento y las cifras de una gráfica se ven a la vez: ninguno cumple, y se siguen avisando.
+ */
+function sceneBadges(captions: readonly (Caption | null)[]): Set<string> {
+  const shown = captions
+    .flatMap((c) => {
+      const value = c && /^0?([1-9]|[1-9]\d)$/.exec(c.text)?.[1]
+      const start = c && /^ \(([\d.]+)–[\d.]+ s\)/.exec(c.suffix)?.[1]
+      return c?.selector && value && start ? [{ selector: c.selector, value: Number(value), start: Number(start) }] : []
+    })
+    .sort((a, b) => a.start - b.start)
+  const badges = new Set<string>()
+  let last = -1
+  for (const { selector, value, start } of shown) {
+    if (value !== badges.size + 1 || start <= last || badges.has(selector)) continue
+    badges.add(selector)
+    last = start
+  }
+  return badges.size >= 3 ? badges : new Set()
+}
+
 export function contentWarnings(warnings: readonly string[], evidence: string): string[] {
   const captions = warnings.map(parseCaption)
   const run = sequenceLength(captions.flatMap((c) => (c && !c.suffix.includes('en narración') ? [c.text] : [])))
+  const badges = sceneBadges(captions)
   return warnings.flatMap((warning, i) => {
     const caption = captions[i]
     if (!caption) return warning.startsWith('@video-text:') ? [] : [warning]
     const { text, suffix, selector } = caption
     let visible = text
     if (!suffix.includes('en narración')) {
+      if (/^\d{1,2}$/.test(text) && selector && badges.has(selector)) return []
       // Un valor que se ve menos de 0,4 s es un paso intermedio (reloj o contador que avanza).
       const range = /\(([\d.]+)–([\d.]+) s\)/.exec(suffix)
       if (range && Number(range[2]) - Number(range[1]) < 0.4) return []
@@ -381,4 +469,6 @@ export const seriousWarning = (text: string): boolean =>
   !/^(?:[\d.]+(?:–[\d.]+)? s: )?el contenido ocupa solo/.test(text) &&
   // container_overflow de la revisión oficial marca recortes de cámara, vapor o piezas que salen de su capa a propósito; el texto que se sale lo cubre la revisión propia.
   !/Revisión oficial \(container_overflow\)/.test(text) &&
-  /vacío|sin contenido visible|tapado|recortado|se sale|overflow|overlap|occlu|Dato que la persona no dio|sin pista de audio/i.test(text)
+  /vacío|sin contenido visible|tapado|casi ilegible|recortado|se sale|overflow|overlap|occlu|Dato que la persona no dio|sin pista de audio/i.test(
+    text
+  )

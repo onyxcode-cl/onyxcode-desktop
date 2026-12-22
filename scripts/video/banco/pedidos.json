@@ -78,6 +78,60 @@
       "texto": "se perdio mi gato michi, es gris con manchas blancas, se perdio en el barrio yungay. haz un video vertical de 12 seg para compartir, que diga que llamen al 9 1234 5678. sin musica",
       "formato": "vertical",
       "segundos": 12
+    },
+    {
+      "id": "menu-semanal",
+      "texto": "necesito un video vertical de 18 segundos con el menu de la semana de mi local: lunes lentejas $3.500, martes pollo con arroz $4.200, miercoles porotos $3.500, jueves pescado frito $4.800, viernes lasaña $4.500. que se lean bien los precios. sin musica",
+      "formato": "vertical",
+      "segundos": 18
+    },
+    {
+      "id": "cuenta-regresiva",
+      "texto": "quiero un video cuadrado de 12 segundos con una cuenta regresiva del 10 al 1 y que al final despegue un cohete, sin sonido",
+      "formato": "cuadrado",
+      "segundos": 12
+    },
+    {
+      "id": "volcan",
+      "texto": "video horizontal de 40 segundos que explique como se forma un volcan y por que hace erupcion, para una clase de 6to basico. que se vea por dentro el volcan. sin voz ni musica",
+      "formato": "horizontal",
+      "segundos": 40
+    },
+    {
+      "id": "logo-raiz",
+      "texto": "anima un logo para mi marca de plantas que se llama Raíz, 5 segundos, cuadrado, minimalista, fondo claro y tonos verdes. sin sonido",
+      "formato": "cuadrado",
+      "segundos": 5
+    },
+    {
+      "id": "evento-neon",
+      "texto": "haz un video vertical de 10 segundos para una fiesta electronica, estilo neon retro ochentero: sabado 23 de enero, 23:00 hrs, Galpon 9, DJ Nara y DJ Pol, entrada $8.000. sin musica",
+      "formato": "vertical",
+      "segundos": 10
+    },
+    {
+      "id": "cafe-detallado",
+      "texto": "Necesito un video horizontal (1920x1080) de 25 segundos para presentar mi cafetería Nómada en una pantalla del local. Sin voz ni música.\nEscena 1 (0 a 5 s): el nombre \"Nómada\" grande con una taza de café humeante dibujada.\nEscena 2 (5 a 12 s): \"Granos de Perú, Colombia y Etiopía\", mostrando los tres orígenes por separado.\nEscena 3 (12 a 19 s): tres productos con su precio: Espresso $1.800, Capuccino $2.600, Cold brew $3.000.\nEscena 4 (19 a 25 s): \"Abierto de 8:00 a 20:00\" y \"Av. Italia 1234\".\nColores: café oscuro, crema y terracota. Estilo cálido y elegante, movimientos suaves, nada infantil.",
+      "formato": "horizontal",
+      "segundos": 25
+    },
+    {
+      "id": "saas-ingles",
+      "texto": "Make a 15 second square motion graphics promo for Quillo, a notes app that turns your messy notes into clear to-do lists. Modern and playful, English text only, no voice and no music.",
+      "formato": "cuadrado",
+      "segundos": 15
+    },
+    {
+      "id": "cuento-luna",
+      "texto": "haz un videito vertical de 20 seg como un cuento ilustrado para dormir: un zorrito que quiere alcanzar la luna, sube a una montaña y al final la luna baja a saludarlo. con frases cortas, tierno, sin voz ni musica",
+      "formato": "vertical",
+      "segundos": 20
+    },
+    {
+      "id": "linea-tiempo",
+      "texto": "video horizontal 20 segundos con la historia de mi empresa de muebles: 2015 partimos en un garage, 2018 primera tienda, 2021 vendemos online, 2026 llegamos a 3 paises. serio y elegante, sin musica",
+      "formato": "horizontal",
+      "segundos": 20
     }
   ]
 }

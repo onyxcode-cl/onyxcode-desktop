@@ -5,7 +5,7 @@
 import { NO_AI_ERROR } from '@shared/ai-errors'
 import { t } from '@shared/i18n'
 import { buildChatSystemPrompt } from '@shared/chat-prompt'
-import { withVideoPrompt } from '@shared/video-intent'
+import { videoEffort, withVideoPrompt } from '@shared/video-intent'
 import type { ChatProjectContext } from '@shared/personal-context'
 import type { ModelRef } from '@shared/types'
 import { deferWorkingChange } from '../../lib/working-change'
@@ -13,6 +13,7 @@ import { faseCompactacion, iniciarCompactacion, prepararEnvioCompactado, recuper
 import { CHAT_AGENT } from '@shared/types'
 import { isRemoteSurface } from '../../lib/platform'
 import { useSettings } from '../../stores/settings'
+import { catalogModel } from '../../stores/providers'
 import { loadPromptMemory } from '../memory/memory-client'
 import { isSafeAttachmentUrl } from '../../lib/attachments'
 import { setDraft } from '../../stores/drafts'
@@ -403,6 +404,7 @@ async function sendChatPrompt(
   files: ResendFile[]
 ): Promise<boolean> {
   const { client, directory, model, variant } = target
+  const effort = videoEffort(text, variant, catalogModel(model))
   const sessions = useSessions.getState()
   const system = await chatSystemPrompt(sessionID, text)
   if (!sameChatConnection(target)) throw new Error(t('chat.server.notReady'))
@@ -431,7 +433,7 @@ async function sendChatPrompt(
       agent: CHAT_AGENT,
       model: { providerID: model.providerID, modelID: model.modelID },
       // El esfuerzo va al nivel del pedido (como en Code y Overdrive): dentro de `model` el motor lo ignora.
-      ...(variant ? { variant } : {}),
+      ...(effort ? { variant: effort } : {}),
       system,
       // Un mensaje sin texto es válido si lleva adjuntos (reintento de un mensaje solo con archivos).
       parts: freeRequestParts(model, [...(text || files.length === 0 ? [{ type: 'text' as const, text }] : []), ...fileParts])

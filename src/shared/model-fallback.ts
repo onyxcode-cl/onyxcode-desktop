@@ -23,19 +23,24 @@ export const MODEL_FALLBACK_REF_RE = /^[^\s/\u0000-\u001f]+\/[^\s\u0000-\u001f]+
  * Modelos gratuitos del servicio preinstalado (`opencode`) en orden de preferencia. Lo usan «Probar gratis» y la sustitución de un modelo
  * que desaparece (`ai-availability.ts`) y el orden del respaldo automático del motor. Un id que no esté en el catálogo se ignora.
  *
- * Orden revisado el 2026-12-20 con las entregas de video autónomas de los ensayos guardados en `Revision-Lazunox/continuacion-2026-12-18/`
- * (motor .36: `app-real/CAUSAS-37-ENSAYOS.md`; motor .37: `banco/m37-*` y `app-real/app-*`; sin contar los ensayos marcados como inválidos
- * o descartados por defecto del arnés): muse-ember-1.1 11/14 (.36 5/8 + .37 6/6), hy4-flash 8/11 (.36 5/7 + .37 3/4; aparte, 2 ensayos
- * `cuota1-m37` bloqueados por cuota antes de empezar), deepseek-v4.1-flash 3/6 (.36 2/5 + .37 1/1), flint-v1.1 2/4 (.36 2/3 + .37 0/1).
- * Con 0 entregas (no se nombran; quedan detrás, en el orden del catálogo): nemotron-3.5-lightning 0/6, mimo-v2.6-flash 0/2 (sin operar en
- * minutos), subq-savant 0/2, nemotron-3.5-super-vl 0/2 («Endpoint is unavailable»), big-pickle 0/1, iceman 0/1. Son MUESTRAS PEQUEÑAS
- * (de 4 a 14 ensayos por modelo, pedidos distintos): el orden es indicativo y hay que revisarlo con más ensayos. Los de antes (`ling-3.1-flash`,
- * ya retirado del catálogo, y `mimo`) iban primero sin datos a favor.
+ * Orden revisado el 2026-12-22: entregas de video autónomas (MP4) por modelo que RESPONDIÓ, no por el pedido (el respaldo los cambia). Suma los
+ * ensayos del 18 al 20-12 (`Revision-Lazunox/continuacion-2026-12-18/`, motores .36 y .37) y los del 22-12 (`estabilidad-2026-12-22/video/INFORME.md`,
+ * motores .41 y .43), sin los cortados por cuota ni los inválidos por el arnés. Entre paréntesis, solo del 22-12, cuántas entregas tenían calidad
+ * aceptable al mirarlas (antes no se separaba por modelo):
+ * - muse-ember-1.1: 11/14 + 4/4 = 15/18 (3 de 4).
+ * - hy4-flash: 8/11 + 3/3 = 11/14 (2 de 3).
+ * - deepseek-v4.1-flash: 3/6 + 1/1 = 4/7 (1 de 1). Otro ensayo de los fallidos sí dejó un MP4 que el evaluador de entonces no reconoció.
+ * - iceman: 0/1 + 2/2 = 2/3 (1 de 2). Va detrás de deepseek porque solo tiene 3 ensayos.
+ * - flint-v1.1: 2/4, sin ensayos nuevos (el 22-12 siempre respondió otro por él).
+ * No se nombran y quedan detrás, en el orden del catálogo: nemotron-3.5-lightning 0/6 + 6/10 = 6/16 (0 de 6), mimo-v2.6-flash 0/2, subq-savant 0/2, nemotron-3.5-super-vl 0/2 y big-pickle 0/1.
+ * Son MUESTRAS PEQUEÑAS, con pedidos y motores distintos: el orden es indicativo. Pesa más desde el motor .43, que recorre hasta 12 modelos
+ * gratuitos si el rechazo es por cuota: con los primeros agotados, este orden decide la calidad.
  */
 export const FREE_MODEL_PREFERENCE: readonly string[] = [
   'muse-ember-1.1-free',
   'hy4-flash-free',
   'deepseek-v4.1-flash-free',
+  'iceman-free',
   'flint-v1.1-free'
 ]
 

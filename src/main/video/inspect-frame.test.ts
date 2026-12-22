@@ -2,8 +2,9 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Window } from 'happy-dom'
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
-import { contentWarnings } from './content-review'
+import { contentWarnings, seriousWarning } from './content-review'
 import { qualityComposition } from './fixtures/quality'
+import { repairAdvice, warningCategory } from './refinement'
 
 // Executes the exact browser function shipped with the worker, without a separate copy of its algorithm.
 const source = readFileSync(join(__dirname, '../../../resources/video/inspect-frame.mjs'), 'utf8').replace(/export function /g, 'function ')
@@ -449,6 +450,60 @@ it('un SVG a pantalla completa con un círculo arriba mide la figura y no el vie
   svg.append(circle)
   stage.append(svg)
   expect(review().coverage).toBeCloseTo(660 / 1520)
+})
+
+it('un adorno tipográfico que asoma por el borde no es un texto cortado; una cifra o una palabra sí', () => {
+  const review = scene('clean')
+  const p = document.querySelector('p') as HTMLElement
+  p.style.left = '-60px'
+  for (const text of ['✦', '★ ★', '→', '🎈']) {
+    p.textContent = text
+    expect(review().issues.join(' ')).not.toContain('área segura')
+  }
+  for (const text of ['#1', '$', '★ Oferta', '7']) {
+    p.textContent = text
+    expect(review().issues.join(' ')).toContain('área segura')
+  }
+})
+
+describe('dibujo cortado por el marco de su propio svg', () => {
+  const draw = (frame: string, shape: string, extra = ''): string => {
+    const review = scene('clean')
+    const stage = document.querySelector('[data-composition-id]')!
+    stage.insertAdjacentHTML(
+      'beforeend',
+      `<svg id="nave" style="position:absolute;left:600px;top:700px;width:300px;height:500px;${frame}">${extra}<g id="cuerpo"><polygon style="position:absolute;${shape}"></polygon></g></svg>`
+    )
+    return review()
+      .details.filter((d) => /cortado por el borde de su propio <svg>/.test(d.message))
+      .map((d) => `${d.selector} ${JSON.stringify(d.excess)}`)
+      .join()
+  }
+  it('avisa cuando la figura sube por encima del svg y se corta en el aire', () => {
+    expect(draw('', 'left:650px;top:500px;width:200px;height:400px')).toBe('#nave {"top":200}')
+  })
+  it('no avisa si el svg deja ver lo que sale o la figura cabe', () => {
+    expect(draw('overflow:visible', 'left:650px;top:500px;width:200px;height:400px')).toBe('')
+    expect(draw('', 'left:650px;top:710px;width:200px;height:400px')).toBe('')
+  })
+  it('no avisa si el svg es una ventana con fondo ni si la figura ya salió entera', () => {
+    expect(draw('background-color:rgb(20, 30, 40)', 'left:650px;top:500px;width:200px;height:400px')).toBe('')
+    expect(draw('', 'left:650px;top:100px;width:200px;height:400px')).toBe('')
+  })
+  it('no avisa de un fondo a pantalla completa que la cámara desplaza', () => {
+    const fondo = 'left:-30px;top:30px;width:1080px;height:1920px'
+    expect(draw(fondo, 'left:-200px;top:-90px;width:1500px;height:400px')).toBe('')
+  })
+  it('no avisa de una viñeta cuyo fondo es una figura que llena el svg', () => {
+    const fondo = '<rect style="position:absolute;left:600px;top:700px;width:300px;height:500px"></rect>'
+    expect(draw('', 'left:650px;top:500px;width:200px;height:400px', fondo)).toBe('')
+  })
+  it('es informativo: aconseja sin impedir exportar', () => {
+    const aviso = '9.5–11 s: el dibujo queda cortado por el borde de su propio <svg>; haz visible lo que sobresale de ese svg [#nave]'
+    expect(seriousWarning(aviso)).toBe(false)
+    expect(warningCategory(aviso)).toBe('visibilidad')
+    expect(repairAdvice([aviso])?.join()).toContain('overflow:visible')
+  })
 })
 
 it('un círculo de relleno tenue de fondo no llena el alto útil', () => {

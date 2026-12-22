@@ -332,6 +332,8 @@ describe('respaldo automático y preferencia (motor-respaldo)', () => {
   const tool = { ...verified, capabilities: { toolcall: true } }
   it('la preferencia empieza por modelos con entregas y no nombra retirados ni sin datos a favor', () => {
     expect(FREE_MODEL_PREFERENCE.slice(0, 2)).toEqual(['muse-ember-1.1-free', 'hy4-flash-free'])
+    // Con cuota agotada en los primeros, el motor sigue por esta lista: un modelo que ya entregó no puede depender del orden del catálogo.
+    expect(FREE_MODEL_PREFERENCE.slice(2)).toEqual(['deepseek-v4.1-flash-free', 'iceman-free', 'flint-v1.1-free'])
     for (const sinEntregas of ['ling-3.1-flash-free', 'mimo-v2.6-flash-free', 'nemotron-3.5-lightning-free', 'big-pickle'])
       expect(FREE_MODEL_PREFERENCE).not.toContain(sinEntregas)
   })

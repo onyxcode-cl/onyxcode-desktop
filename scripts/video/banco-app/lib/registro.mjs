@@ -12,9 +12,8 @@
 export const RECORDATORIO_CLAVE = 'video-turn-reminder'
 export const RECORDATORIO_CABECERA = '[Recordatorio automático de Lazunox, no lo escribió la persona]'
 
-// Los mismos patrones que usa el banco para cortar por cuota / disponibilidad (entrada.ts) y que lee clasificar.mjs.
+// Los mismos patrones que usa el banco para cortar por cuota (entrada.ts) y que lee clasificar.mjs.
 export const CUOTA = /quota|usage (?:limit|exceeded)|rate.?limit|429|budget|free ?tier|too many/i
-export const DISPONIBILIDAD = /overloaded|unavailable|502|503|504|timeout|econn|fetch failed|network/i
 
 const obj = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : null)
 
@@ -171,14 +170,16 @@ export function decidirCierre({ estado, ultimo, ultimoCambioMs, ahoraMs, quietoM
   return ahoraMs - ultimoCambioMs >= quietoMs ? 'terminado' : 'seguir'
 }
 
-/** Cuota agotada o proveedor caído según el estado de reintento del motor (mismas reglas y umbrales que el banco). */
-export function bloqueoPorReintento(estado) {
-  if (estado?.type !== 'retry') return null
-  const intento = Number(estado.attempt ?? 0)
-  const msg = String(estado.message ?? '')
-  if (CUOTA.test(msg) && intento >= 3) return { tipo: 'cuota', detalle: msg.slice(0, 180) }
-  if (DISPONIBILIDAD.test(msg) && intento >= 4) return { tipo: 'disponibilidad', detalle: msg.slice(0, 180) }
-  return null
+/**
+ * Cuota agotada según el estado de reintento del motor. Un rechazo por cuota no basta: el motor puede pasar solo a otro modelo gratuito, y
+ * eso es lo que vería la persona. Solo se corta si la espera por cuota lleva `CUOTA_ESPERA_MS` seguidos sin que ningún modelo avance.
+ * Un modelo caído nunca corta el ensayo. `esperaMs`: tiempo continuo en ese estado (lo mide el bucle del arnés).
+ */
+export const CUOTA_ESPERA_MS = 120_000
+export const enEsperaDeCuota = (estado) => estado?.type === 'retry' && CUOTA.test(String(estado.message ?? ''))
+export function bloqueoPorReintento(estado, esperaMs = 0) {
+  if (!enEsperaDeCuota(estado) || esperaMs < CUOTA_ESPERA_MS) return null
+  return { tipo: 'cuota', detalle: String(estado.message).slice(0, 180) }
 }
 
 /** «Free usage exceeded» (o equivalente) en cualquier turno: la cuota gratuita compartida se agotó; no hay que lanzar más ensayos. */

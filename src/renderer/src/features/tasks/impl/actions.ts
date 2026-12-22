@@ -11,7 +11,7 @@ import { TASKS_TERMS } from '@shared/tasks-glossary'
 import { type AccessDecision, type TasksConnection, type TasksFolderSet, type FolderAccessMode } from '@shared/ipc-tasks'
 import { COMPUTER_AGENT_ID, TASKS_AGENT_ID } from '@shared/agents'
 import { buildTasksSystemPrompt } from '@shared/tasks-prompt'
-import { withVideoPrompt } from '@shared/video-intent'
+import { videoEffort, withVideoPrompt } from '@shared/video-intent'
 import { isRemoteSurface } from '../../../lib/platform'
 import { formatForPrompt } from '@shared/memory-format'
 import { sandboxSendBlocked } from '@shared/sandbox-providers'
@@ -28,6 +28,7 @@ import { isChildRequest, liveBackgroundChildIds } from '../../code/impl/child-se
 import { useSettings } from '../../../stores/settings'
 import { resolveModelForMode } from '../../settings/preferences'
 import { useUi } from '../../../stores/ui'
+import { catalogModel } from '../../../stores/providers'
 import { cw, hasTasksBridge } from '../bridge'
 import { forgetChatSession } from './chatIndex'
 import { ensureFolderReadable } from '../../code/impl/folder-access'
@@ -869,6 +870,7 @@ async function sendToTaskNow(
   if (aiGate.gate.blocked || !aiGate.effective) throw NO_AI_ERROR
   const useModel = aiGate.effective
   const variant = sameModel(useModel, wanted) ? requestedVariant : undefined
+  const effort = videoEffort(rawText, variant, catalogModel(useModel))
   const fullAccess = connection?.fullAccess === true
   const agent = fullAccess ? COMPUTER_AGENT_ID : TASKS_AGENT_ID
   // Tanto la nota como el recordatorio conservan el modelo y la tarifa del turno.
@@ -900,7 +902,7 @@ async function sendToTaskNow(
       directory,
       agent,
       model: { providerID: useModel.providerID, modelID: useModel.modelID },
-      ...(variant ? { variant } : {}),
+      ...(effort ? { variant: effort } : {}),
       system: withVideoPrompt(buildSystemPrompt(), reminder?.request ?? rawText, fullAccess || isRemoteSurface() ? undefined : 'tasks'),
       parts: freeRequestParts(useModel, [{ type: 'text', text, ...(reminder ? { metadata: reminder.metadata } : {}) }, ...elementParts])
     })

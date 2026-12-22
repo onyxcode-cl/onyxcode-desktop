@@ -13,9 +13,8 @@ const here = dirname(fileURLToPath(import.meta.url))
 export const REPO = resolve(here, '../../../..')
 export const RAIZ = resolve(REPO, '..') // …/Lazunox
 export const CONT = join(RAIZ, 'Revision-Lazunox/continuacion-2026-12-18')
-export const MOTOR37_DIR = process.env.BANCO_APP_MOTOR_DIR || join(CONT, 'motor37')
-/** Huella del ejecutable darwin-arm64 del motor .37 (candidata-rc2/PROCEDIMIENTO.md §4). */
-export const MOTOR37_BIN_SHA256 = '3eecf39e8969f08ff7dac6893f75dee04b1879bec88ada2a87e1d5da13331009'
+/** El motor que se mide es SIEMPRE el fijado por la app: `resources/opencode-bin` (pin.json + bin/ de `scripts/fetch-opencode.mjs`). */
+export const MOTOR_DIR = process.env.BANCO_APP_MOTOR_DIR || join(REPO, 'resources/opencode-bin')
 export const PIEZAS = process.env.BANCO_PIEZAS || join(CONT, 'banco/piezas')
 export const EVIDENCIA = process.env.BANCO_APP_EVIDENCIA || join(CONT, 'app-real')
 export const CACHE_RUNTIMES = join(EVIDENCIA, '.cache/runtimes')
@@ -34,7 +33,8 @@ export function carpetaTrabajo() {
 
 /**
  * Motor para el ensayo, copiado a la carpeta de trabajo del ensayo (así sus procesos se reconocen por ruta y se cierran solo los nuestros).
- * Real: zip .37 comprobado contra SHA256SUMS y release.json, y ejecutable contra la huella publicada en el procedimiento.
+ * Real: el ejecutable instalado por `fetch-opencode.mjs`, cuya marca `.pin-sha256` (huella del zip verificado) debe ser la de `pin.json`;
+ * así una versión nueva del motor no exige tocar el arnés ni puede medirse por error un motor anterior.
  * Falso: el OpenCode falso de los E2E (`e2e/fake-opencode`).
  */
 export async function prepararMotor(trabajo, { falso = false } = {}) {
@@ -46,20 +46,24 @@ export async function prepararMotor(trabajo, { falso = false } = {}) {
     return { bin, dir, tag: 'motor-falso-e2e', zipSha256: null, binSha256: await sha256Archivo(join(dir, 'server.mjs')), falso: true }
   }
   if (process.platform !== 'darwin' || process.arch !== 'arm64') throw Error('El arnés cubre darwin-arm64')
-  const zip = join(MOTOR37_DIR, 'lazunox-motor-darwin-arm64.zip')
-  const sums = readFileSync(join(MOTOR37_DIR, 'SHA256SUMS'), 'utf8')
-  const esperado = sums.split(/\r?\n/).map((l) => l.trim().split(/\s+/)).find(([, f]) => f === 'lazunox-motor-darwin-arm64.zip')?.[0]
-  const release = JSON.parse(readFileSync(join(MOTOR37_DIR, 'release.json'), 'utf8'))
-  if (!esperado || release.assets?.['darwin-arm64']?.sha256 !== esperado) throw Error('SHA256SUMS y release.json no coinciden para darwin-arm64')
-  const real = await sha256Archivo(zip)
-  if (real !== esperado) throw Error(`Huella del zip del motor no coincide (${real} ≠ ${esperado})`)
-  const r = spawnSync('/usr/bin/unzip', ['-o', '-q', zip, '-d', dir])
-  if (r.status !== 0) throw Error('No se pudo descomprimir el motor')
+  // Motor candidato todavía sin publicar: ejecutable suelto, solo si se da su huella exacta. El resultado lo nombra «candidato».
+  const candidato = process.env.BANCO_APP_MOTOR_CANDIDATO
+  if (candidato) {
+    const bin = join(dir, 'opencode')
+    cpSync(candidato, bin)
+    chmodSync(bin, 0o755)
+    const binSha256 = await sha256Archivo(bin)
+    if (binSha256 !== process.env.BANCO_APP_MOTOR_CANDIDATO_SHA256) throw Error('La huella del motor candidato no coincide: ' + binSha256)
+    return { bin, dir, tag: 'candidato-' + binSha256.slice(0, 12), zipSha256: null, binSha256, falso: false }
+  }
+  const asset = JSON.parse(readFileSync(join(MOTOR_DIR, 'pin.json'), 'utf8')).assets?.['darwin-arm64']
+  const marca = existsSync(join(MOTOR_DIR, 'bin/.pin-sha256')) ? readFileSync(join(MOTOR_DIR, 'bin/.pin-sha256'), 'utf8').trim() : null
+  if (!asset?.sha256 || marca !== asset.sha256) throw Error(`El motor instalado no es el de pin.json (${marca} ≠ ${asset?.sha256}): ejecuta node scripts/fetch-opencode.mjs`)
+  const tag = /\/download\/([^/]+)\//.exec(asset.url)?.[1] ?? null
   const bin = join(dir, 'opencode')
+  cpSync(join(MOTOR_DIR, 'bin/opencode'), bin)
   chmodSync(bin, 0o755)
-  const binSha256 = await sha256Archivo(bin)
-  if (binSha256 !== MOTOR37_BIN_SHA256) throw Error(`Huella del ejecutable del motor no coincide (${binSha256})`)
-  return { bin, dir, tag: release.tag, zipSha256: real, binSha256, falso: false }
+  return { bin, dir, tag, zipSha256: asset.sha256, binSha256: await sha256Archivo(bin), falso: false }
 }
 
 const dormir = (ms) => new Promise((r) => setTimeout(r, ms))

@@ -92,6 +92,31 @@ describe('clasificación y orden', () => {
   })
 })
 
+describe('lo que impide exportar manda sobre lo informativo', () => {
+  // Secuencia real de ensayos guardados (calidad-2 y par36-cumpleanos): el punto 1 señalaba un adorno y el render se rechazaba por otra cosa.
+  const panel = (n: number): string =>
+    `0–${n} s: Revisión oficial (panel_out_of_canvas): Painted panel extends outside the composition canvas. [#p${n}]`
+  const covered = '11.27–13.47 s: el texto "3" queda tapado por otro elemento (#row3hl) [#row3 > span:nth-child(1)]'
+  it('el punto 1 del plan es el aviso que bloquea', () => {
+    const plan = priorityPlan([panel(3), panel(4), covered])
+    expect(plan[0]).toMatchObject({ prioridad: 1, categoria: 'superposicion', aviso: covered })
+    expect(plan.map((p) => p.categoria)).toEqual(['superposicion', 'visibilidad'])
+    // Dentro de la misma categoría también encabeza el que bloquea.
+    const cut = '1–4 s: el texto "Hola" se sale del área segura del lienzo (exceso máximo de 40 px por arriba) [#a]'
+    expect(priorityPlan([panel(3), cut])[0]!.aviso).toBe(cut)
+    // Sin bloqueos se conserva el orden de atención.
+    expect(priorityPlan([panel(3), A1[3]!])[0]!.categoria).toBe('visibilidad')
+  })
+  it('la mejor versión es la que tiene menos bloqueos, aunque acumule avisos informativos', () => {
+    const decorated = Array.from({ length: 20 }, (_, i) => panel(i + 1))
+    expect(scoreWarnings(decorated)).toBeLessThan(scoreWarnings([covered]))
+    const r1 = attempt(undefined, 1, decorated)
+    expect(attempt(r1.history, 2, [covered]).progress).toMatchObject({ estado: 'empeora', mejor: { intento: 1 } })
+    // A igualdad de bloqueos, lo informativo desempata.
+    expect(scoreWarnings([covered, panel(1)])).toBeGreaterThan(scoreWarnings([covered]))
+  })
+})
+
 describe('ensayo lightning374: de dos falsos avisos a una composición que empeora', () => {
   it('con la corrección de secuencias, el primer intento ya no acusa datos inventados', () => {
     const raw = [

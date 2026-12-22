@@ -1,5 +1,23 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B468 — Videos: menos rechazos falsos, avisos que faltaban y salidas a los atascos
+
+El revisor acepta los datos de la persona aunque el video los escriba de otra forma (días en plural o en rango, horas con cero delante, «6to» y «6.º», los números de una cuenta regresiva) y los índices de un tutorial repartido en escenas. Los datos que no dio se siguen avisando. Un adorno tipográfico suelto («✦», «★») ya no cuenta como texto tapado o cortado.
+
+Un dibujo que se mueve dentro de un `<svg>` pequeño y se corta en su borde genera un aviso con la corrección, sin impedir la exportación. El plan de corrección pone primero lo que impide exportar, y los avisos informativos solo desempatan entre versiones.
+
+Cinco avisos nuevos: un nombre, precio, teléfono o frase entre comillas del pedido que el video nunca muestra, una línea del dibujo que tacha un texto, un texto que se confunde con la ilustración o el degradado que tiene detrás (medido en píxeles, con y sin letras; si se pierde la mitad o más, frena el primer render como un texto tapado; los demás no lo impiden), un elemento que la timeline anima pero que no pinta nada, y un video entero de texto sin dibujo o con una única figura simple. Si falta un dato o el dibujo, la vista previa ya no manda exportar sin más: pide completarlo una vez, salvo que el pedido lo quiera así. Los rechazos de `grafica` por un color corto o por una paleta sin contraste dicen ahora qué escribir, y las instrucciones aclaran que `grafica` no dibuja productos, lugares ni personajes.
+
+En Chat, cuando un cambio cita un texto que no está en la composición, el error devuelve las líneas más parecidas de esa versión: el modelo no puede leer el archivo y antes repetía el mismo cambio a ciegas. También acepta la clave «después» con tilde y explica que `cambios` es una lista cuando llega como texto. Por lo mismo, cuando la app rechaza una exportación o manda volver a una versión anterior, adjunta su HTML. Un color sin comillas en el script se explica como tal. El HTML se sirve siempre como UTF-8: sin `<meta charset>`, «años» salía «aÃ±os» en el video. El recordatorio automático ya no confunde con una aclaración un «¿Qué hacer ahora?» con caminos técnicos (opción A o B, también en tabla o en lista).
+
+En Code y Overdrive, con el `index.html` en la raíz del proyecto, la app pedía exportar «la mejor versión» y luego rechazaba esa misma exportación: el archivo ya estaba sobrescrito y los cuadros que ella guardaba cambiaban la huella. Ahora la orden vale para la versión que queda en disco y esos cuadros no cuentan.
+
+En los pedidos de video, los modelos con un límite de respuesta de 32 000 tokens o menos usan el nivel de esfuerzo bajo si lo ofrecen y la persona no eligió otro: el razonamiento sale del mismo límite que la composición.
+
+El respaldo automático prueba `iceman` antes que `flint`, según las entregas de video medidas por modelo que respondió.
+
+Pruebas en `content-review.test.ts`, `content-review-secuencias.test.ts`, `requested-data.test.ts`, `nearest-lines.test.ts`, `mcp-server.test.ts`, `inspect-frame.test.ts`, `text-legibility.test.ts`, `render-timeline.test.ts`, `design-diagnosis.test.ts`, `motion-graphics.test.ts`, `refinement-ciclo.test.ts`, `ai-availability.test.ts`, `video-intent.test.ts` y `actions.effort.test.ts`.
+
 ## F8-B467 — La primera comprobación de salud del motor podía no contestarse nunca
 
 - El motor abre el puerto un instante antes de registrar quién atiende; una petición en ese hueco quedaba abierta para siempre. La app ya se protege con un tope de 2 s por intento, así que solo alargaba algunos arranques. La prueba real de `rg` esperaba sin tope y se colgaba 180 s: ahora usa el mismo.

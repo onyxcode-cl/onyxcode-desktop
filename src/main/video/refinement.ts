@@ -54,6 +54,10 @@ export function repairAdvice(
     steps.push('Ajusta la caja que recorta el texto. Amplíala por los bordes afectados o permite un salto de línea y adapta su altura.')
   if (!steps.length && /se sale/.test(messages))
     steps.push('Ajusta el bloque indicado. Permite salto de línea, recalcula su ancho y comprueba los dos extremos de la animación.')
+  if (/cortado por el borde de su propio <svg>/.test(messages))
+    steps.push(
+      'Un <svg> corta lo que sale de su marco. Pon overflow:visible en el svg indicado, o anima la posición del svg entero y no la de su interior. Comprueba el recorrido completo de la figura.'
+    )
   if (/tapado|overlap|occlu/.test(messages))
     steps.push('Separa las capas en el intervalo indicado. Retira la anterior antes de que entre el texto nuevo.')
   // «Es escala, no visibilidad» lo marca el render cuando el contenido se ve pero ocupa poco: es diseño, no opacidad.
@@ -106,22 +110,27 @@ export type WarningCategory = 'ejecucion' | 'visibilidad' | 'superposicion' | 'd
 export const CATEGORY_ORDER: readonly WarningCategory[] = ['ejecucion', 'visibilidad', 'superposicion', 'datos', 'tiempos', 'pulido']
 // Gravedad para comparar versiones (no es el orden de atención): un cuadro vacío es un fallo total del video.
 const WEIGHT: Record<WarningCategory, number> = { ejecucion: 400, visibilidad: 300, superposicion: 250, datos: 60, tiempos: 30, pulido: 5 }
+// Un aviso que no impide exportar (un adorno que sangra fuera del lienzo, un consejo de estructura) solo desempata: veinte de
+// ellos no pueden hacer pasar por peor una versión sin bloqueos que otra con el texto tapado.
+const INFORMATIVE = 1 / 100
 const warningWeight = (warning: string): number =>
-  /cuadro casi vac|sin contenido visible/.test(warning) ? 1000 : WEIGHT[warningCategory(warning)]
+  /cuadro casi vac|sin contenido visible/.test(warning)
+    ? 1000
+    : WEIGHT[warningCategory(warning)] * (seriousWarning(warning) || warning.startsWith('NO SE') ? 1 : INFORMATIVE)
 
 export function warningCategory(warning: string): WarningCategory {
   if (/Revisión oficial \((?:escaped_container|panel_out_of_canvas)\)/.test(warning)) return 'visibilidad'
-  if (/Revisión oficial \(container_overflow\)/.test(warning)) return 'pulido'
-  if (
-    /Revisión oficial \((?:gsap_|css_transition|root_missing|studio_missing)/.test(warning) ||
-    /sin pista de audio|NO SE ADJUNT/.test(warning)
-  )
+  // No cambian lo que se exporta: recortes de cámara a propósito, ids para otro editor y movimientos redondeados al píxel.
+  if (/Revisión oficial \((?:container_overflow|studio_missing|gsap_non_transform_motion)/.test(warning)) return 'pulido'
+  if (/Revisión oficial \((?:gsap_|css_transition|root_missing)/.test(warning) || /sin pista de audio|NO SE ADJUNT/.test(warning))
     return 'ejecucion'
   if (/^Revisión oficial/.test(warning)) return 'pulido'
   if (/^(?:[\d.]+(?:–[\d.]+)? s: )?el contenido ocupa solo/.test(warning)) return 'pulido'
-  if (/cuadro casi vac|lienzo casi vac|vacío|sin contenido visible|recortado|se sale|overflow/i.test(warning)) return 'visibilidad'
-  if (/tapado|overlap|occlu/i.test(warning)) return 'superposicion'
-  if (/Dato que la persona no dio/.test(warning)) return 'datos'
+  if (/cuadro casi vac|lienzo casi vac|vacío|sin contenido visible|recortado|cortado por|se sale|overflow/i.test(warning))
+    return 'visibilidad'
+  if (/pero no pinta nada/.test(warning)) return 'visibilidad'
+  if (/tapado|overlap|occlu|cruza las letras|se confunde con lo que tiene detrás/i.test(warning)) return 'superposicion'
+  if (/Dato que la persona no dio|^El pedido menciona /.test(warning)) return 'datos'
   if (/quieta|quietud|ritmo|duraci/i.test(warning)) return 'tiempos'
   return 'pulido'
 }
@@ -189,8 +198,18 @@ export function priorityPlan(
   previousStill?: number
 ): PlanItem[] {
   const plan: PlanItem[] = []
-  for (const category of CATEGORY_ORDER) {
-    const group = warnings.filter((w) => warningCategory(w) === category)
+  // La app pide «corrige solo el punto 1»: debe ser lo que impide exportar. Los errores de ejecución siguen delante porque
+  // afectan a todo lo demás; un aviso informativo (un panel decorativo fuera del lienzo) nunca se adelanta a un bloqueo.
+  const groups = CATEGORY_ORDER.map((category) => {
+    const all = warnings.filter((w) => warningCategory(w) === category)
+    const blocking = all.filter(seriousWarning)
+    return {
+      category,
+      group: [...blocking, ...all.filter((w) => !blocking.includes(w))],
+      blocks: category === 'ejecucion' || blocking.length > 0
+    }
+  })
+  for (const { category, group } of [...groups.filter((g) => g.blocks), ...groups.filter((g) => !g.blocks)]) {
     if (!group.length) continue
     // El consejo debe corresponder al aviso que se muestra; el del grupo completo solo sirve de respaldo.
     const tempo = category === 'tiempos' ? motion : undefined
@@ -233,6 +252,8 @@ export interface Progress {
   sinProgreso: number
   detener: boolean
   accion?: string
+  /** Chat: composición anterior de la que hay que partir. La app adjunta su HTML, porque el modelo no puede leer el archivo. */
+  volverA?: string
   plan: PlanItem[]
 }
 
@@ -295,15 +316,20 @@ export function reviewAttempt(
   const first = plan[0]
   const detener = record.n >= MAX_ATTEMPTS && record.score > 0
   const backTo = best.n !== record.n ? best : undefined
+  // En un proyecto cada intento reescribe el mismo archivo: la mejor versión ya no existe y solo se puede exportar la actual.
+  const overwritten = best.digest !== record.digest && best.composition === record.composition
+  const final = overwritten ? record : best
   let accion: string | undefined
+  let volverA: string | undefined
   if (detener)
-    accion = `Llevas ${record.n} intentos sin cerrar los avisos. No repitas: entrega la mejor versión (intento ${best.n}, ${best.composition}). Llama a video_render con composicion "${best.composition}" sin modificarla: la app la exporta con sus avisos pendientes. Di con claridad qué avisos persisten, o pide a la persona una decisión.`
+    accion = `Llevas ${record.n} intentos sin cerrar los avisos. No repitas: entrega ${overwritten ? 'la versión actual' : 'la mejor versión'} (intento ${final.n}, ${final.composition}). Llama a video_render con composicion "${final.composition}" sin modificarla: la app la exporta con sus avisos pendientes. Di con claridad qué avisos persisten, o pide a la persona una decisión.`
   else if (estado === 'repetido')
     accion = `La composición es idéntica a la del intento anterior. No la reenvíes: cambia ${first ? `lo indicado en el punto 1 (${first.categoria})` : 'el contenido'} antes de volver a llamar.`
   else if (backTo && (estado === 'empeora' || stalled >= STALL_AFTER)) {
     const gap = record.total >= best.total ? `${record.total} avisos frente a ${best.total}` : 'menos avisos, pero más graves'
     const point = `el punto 1${first ? ` (${first.categoria})` : ''}`
     // En Chat la versión anterior sigue en su carpeta y se corrige con cambios; en un proyecto el archivo es el mismo.
+    if (input.patchable) volverA = best.composition
     const how = input.patchable
       ? `Parte de la del intento ${best.n}: llama a video_cuadros con composicion "${best.composition}" y cambios [{antes, despues}] para corregir solo ${point}. No reenvíes el HTML entero.`
       : best.composition === record.composition
@@ -320,7 +346,7 @@ export function reviewAttempt(
   // La orden de la app autoriza exportar sin aceptar_avisos solo la versión señalada, con la misma huella de contenido,
   // y solo cuando la app manda entregarla tal cual (tope de intentos). «Volver a la mejor» pide corregirla: esa versión
   // corregida es otra huella y sigue la regla general (un segundo render distinto del mismo pedido sale con su nota).
-  const order = detener ? { digest: best.digest, composition: best.composition } : undefined
+  const order = detener ? { digest: final.digest, composition: final.composition } : undefined
   return {
     ...(order ? { order } : {}),
     history: { attempts },
@@ -336,6 +362,7 @@ export function reviewAttempt(
       sinProgreso: stalled,
       detener,
       ...(accion ? { accion } : {}),
+      ...(volverA ? { volverA } : {}),
       plan
     }
   }

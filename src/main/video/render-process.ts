@@ -39,6 +39,8 @@ export interface RenderOutput {
   audio?: { codec: string; duration: number }
   ownedPids?: number[]
   avisos?: string[]
+  /** Lo que se lee en cada instante revisado (acotado). Solo se compara con el pedido; no se devuelve al modelo. */
+  textos?: string[]
   cobertura?: { segundo: number; proporcion: number; inferior?: number; textoInferior?: number }[]
 }
 export type RenderProcess = (job: RenderJob, signal: AbortSignal) => Promise<RenderOutput>

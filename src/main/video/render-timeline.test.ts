@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { Window } from 'happy-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { seriousWarning } from './content-review'
+import { warningCategory } from './refinement'
 
 // Ejecuta las funciones exactas que el worker envía a Chromium (resources/video/auto-timeline.mjs).
 // GSAP no es dependencia del repositorio: un doble mínimo reproduce lo que importa de from(),
@@ -12,7 +13,7 @@ const read = (file: string): string => readFileSync(join(__dirname, '../../../re
 type Fn = (...args: never[]) => unknown
 const lib = new Function(
   read('auto-timeline.mjs') +
-    ';return {adoptTimeline,scriptHint,repairHiddenFroms,hiddenTextContainers,explainHidden,stackedScenes,faintText,syncCssAnimations,disableCssTransitions,timelineFindings}'
+    ';return {adoptTimeline,scriptHint,repairHiddenFroms,hiddenTextContainers,explainHidden,stackedScenes,faintText,syncCssAnimations,disableCssTransitions,timelineFindings,unpaintedTargets}'
 )() as Record<string, Fn>
 const tools = new Function(read('offline-tools.mjs') + ';return {groupWarnings}')() as {
   groupWarnings: (items: { time?: number; message: string; selector?: string }[]) => string[]
@@ -174,6 +175,9 @@ describe('corrección concreta de errores del script', () => {
     expect(hint).toContain('"tl" se declara dentro de una función')
     expect(hint).toContain('DOMContentLoaded')
     expect(hint).toContain('window.__timelines={main:tl}')
+    // Caso real, en dos ensayos: `color: #ffcc00` sin comillas dentro de un tween.
+    const color = scriptHint("Uncaught SyntaxError: Private field '#ffcc00' must be declared in an enclosing class")!
+    expect(color).toContain('escribe "#ffcc00" en vez de #ffcc00')
     expect(scriptHint('Uncaught ReferenceError: gsap is not defined')).toContain('assets/vendor/gsap.min.js')
     expect(scriptHint('Uncaught ReferenceError: escena is not defined')).toContain('no existe al ejecutar el script')
   })
@@ -333,5 +337,42 @@ describe('reloj único para CSS', () => {
     const messages = timelineFindings({ cssSynced: 2, transitions: 3 }).map((f) => f.message)
     expect(messages).toHaveLength(2)
     for (const message of messages) expect(seriousWarning(message)).toBe(false)
+  })
+})
+
+describe('elementos animados que no pintan nada', () => {
+  const unpaintedTargets = lib.unpaintedTargets as () => string[]
+  const animate = (html: string, targets: Record<string, Record<string, unknown>>): string[] => {
+    document.body.innerHTML = `<div data-composition-id="main">${html}</div>`
+    const children = Object.entries(targets).map(([sel, vars]) => ({ vars, targets: () => [...document.querySelectorAll(sel)] }))
+    ;(window as unknown as Record<string, unknown>).__timelines = { main: { getChildren: () => children } }
+    return unpaintedTargets()
+  }
+  it('señala la forma vacía que la timeline mueve, no la que tiene fondo, borde, texto o dibujo', () => {
+    // Caso real oferta-barrio (22-12): `.forma` de 300×300 sin fondo, animada diez segundos; el MP4 quedó en texto quieto sobre negro.
+    const html = `<div class="forma" style="width:300px;height:300px"></div><div id="caja" style="background-color:rgb(200,30,30)"></div>
+      <div id="marco" style="border:4px solid rgb(0,0,0)"></div><p id="t">Oferta</p><div id="dibujo"><svg><circle r="4"></circle></svg></div>
+      <div id="grupo"><span><b style="background-color:rgb(1,2,3)"></b></span></div><div id="hueco" style="background-color:rgba(0,0,0,0)"><i></i></div>`
+    const move = { x: 100 }
+    expect(
+      animate(html, { '.forma': move, '#caja': move, '#marco': move, '#t': move, '#dibujo': move, '#grupo': move, '#hueco': move })
+    ).toEqual(['.forma', '#hueco'])
+  })
+  it('el espacio de un texto animado letra a letra no cuenta, ni una pieza hermana de otras que sí se ven', () => {
+    expect(animate('<i class="letra">a</i><i class="letra"> </i><i class="letra">b</i>', { '.letra': { y: 10 } })).toEqual([])
+    expect(animate('<b class="pieza" style="background-color:rgb(9,9,9)"></b><b class="pieza"></b>', { '.pieza': { y: 10 } })).toEqual([])
+    expect(animate('<b class="pieza"></b><b class="pieza"></b>', { '.pieza': { y: 10 } })).toEqual(['.pieza'])
+  })
+  it('no afirma nada si la animación pone el color ni si no hay timeline', () => {
+    expect(animate('<div id="luz"></div>', { '#luz': { backgroundColor: '#f00' } })).toEqual([])
+    ;(window as unknown as Record<string, unknown>).__timelines = undefined
+    expect(unpaintedTargets()).toEqual([])
+  })
+  it('el aviso dice qué falta, no bloquea y se atiende antes que la quietud', () => {
+    const [finding] = timelineFindings({ unpainted: ['.forma', '.forma'] })
+    expect(finding!.message).toContain('anima .forma, pero no pinta nada')
+    expect(finding!.message).toContain('<svg>')
+    expect(seriousWarning(finding!.message)).toBe(false)
+    expect(warningCategory(finding!.message)).toBe('visibilidad')
   })
 })

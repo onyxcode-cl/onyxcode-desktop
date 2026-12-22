@@ -7,6 +7,7 @@ import {
   asksPerson,
   videoReminderDecision,
   videoWorkState,
+  videoEffort,
   videoReminderOf,
   videoTurnReminder,
   suggestsSpokenVideo,
@@ -585,6 +586,30 @@ describe('recordatorio cuando el video quedó a medias', () => {
       )
     ).toBe(false)
     expect(asksPerson('¿Qué prefieres?\n- **Opción 1** – fondo azul con el logo.\n- **Opción 2** – fondo verde con la foto.')).toBe(true)
+    expect(asksPerson('¿Qué hacer ahora?\n**Opción A** – fondo azul con el logo.\n**Opción B** – fondo verde con la foto.')).toBe(true)
+    expect(asksPerson('¿Qué hago con el logo?')).toBe(true)
+  })
+  it('caso real: tras dos cambios fallidos ofrece dos caminos técnicos «A» y «B» en una tabla y no exporta', () => {
+    const text = [
+      '**¿Qué hacer ahora?**',
+      '| Opción | Qué cambia | Ventaja |',
+      '|---|---|---|',
+      '| **A. Ajuste mínimo** – Extender un rectángulo y animarlo. | Corregir el aviso de “lienzo vacío”. | Se mantiene la estructura. |',
+      '| **B. Nueva composición** – Enviar un HTML nuevo con una ilustración. | Garantiza que ambos avisos queden resueltos. | Resultado limpio. |',
+      '**Sugerencia (opción A)** – Modificar el rectángulo de la composición y llamar a `video_render`.',
+      '**Sugerencia (opción B)** – Crear un index.html nuevo; luego renderizar.',
+      'Por favor, indícame cuál prefieres.'
+    ].join('\n')
+    expect(asksPerson(text)).toBe(false)
+    expect(asksPerson('Quedan dos avisos. ¿Qué hacemos ahora?')).toBe(false)
+    // Otro caso real: las opciones llevan solo la letra.
+    expect(
+      asksPerson(
+        '**¿Qué prefieres?**\n\n- **A.** Continuar corrigiendo la composición.\n- **B.** Generar el MP4 tal como está, aceptando los avisos.'
+      )
+    ).toBe(false)
+    expect(asksPerson('¿Qué prefieres?\n- **A.** Fondo azul con globos.\n- **B.** Fondo rosa con una torta.')).toBe(true)
+    expect(asksPerson('Two warnings remain. What next?')).toBe(false)
   })
 
   const cuadros = (output: string) => ({ type: 'tool', tool: 'lazunox_video_cuadros', state: { status: 'completed', output } })
@@ -664,3 +689,19 @@ function toPart(p: ReminderMessage['parts'][number]) {
     output: state.status === 'error' ? state.error : state.output
   }
 }
+
+describe('nivel de esfuerzo de un pedido de video', () => {
+  const video = 'hazme un video de 10 segundos de una taza de café'
+  const tight = { limit: { output: 32_000 }, variants: { low: {}, high: {}, max: {} } }
+  it('pide el nivel bajo solo si el límite de respuesta es corto y el modelo lo ofrece', () => {
+    expect(videoEffort(video, null, tight)).toBe('low')
+    expect(videoEffort(video, undefined, { ...tight, limit: { output: 131_072 } })).toBeUndefined()
+    expect(videoEffort(video, null, { limit: { output: 32_000 }, variants: { none: {}, high: {} } })).toBeUndefined()
+    expect(videoEffort(video, null, { limit: { output: 32_000 } })).toBeUndefined()
+    expect(videoEffort(video, null, undefined)).toBeUndefined()
+  })
+  it('respeta el nivel elegido y no toca los mensajes que no piden video', () => {
+    expect(videoEffort(video, 'max', tight)).toBe('max')
+    expect(videoEffort('¿qué hora es?', null, tight)).toBeUndefined()
+  })
+})

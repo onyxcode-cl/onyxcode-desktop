@@ -255,3 +255,35 @@ describe('cobertura del lienzo con el mismo criterio en todos los formatos', () 
     }
   })
 })
+
+// Avisos falsos leídos en ensayos guardados: el modelo mostraba lo pedido y la app le decía que lo había inventado.
+describe('datos dados con otra forma de escribirlos', () => {
+  const salon = 'historia con el horario de mi peluqueria: lunes a viernes 10 a 19, sabado 10 a 14, domingo cerrado. que dure 12 segundos'
+  it.each([
+    ['LUNES A VIERNES 10:00 – 19:00', salon],
+    ['SÁBADOS 10:00 – 14:00 ABIERTO', salon],
+    ['CERRADO DOMINGOS', salon],
+    ['08:00 – 20:00', 'Abierto de 8:00 a 20:00'],
+    ['Ventas 120 180 260 Enero Febrero Marzo', 'vendimos 120 en enero, 180 en febrero y 260 en marzo'],
+    ['DE LUNES A VIERNES', 'menú: lunes lentejas, martes pollo, miércoles porotos, jueves pescado, viernes lasaña'],
+    ['7', 'una cuenta regresiva del 10 al 1 y que despegue un cohete'],
+    ['4', 'make a countdown from 5 for our launch'],
+    ['7', 'una cuenta regresiva de 10 segundos con un cohete'],
+    ['6.º BÁSICO', 'para una clase de 6to basico'],
+    ['6° básico', 'para una clase de sexto básico']
+  ])('no avisa «%s»', (text, evidence) => expect(unsupportedData(text, evidence)).toBe(false))
+  it.each([
+    ['LUNES A VIERNES 10:00 – 20:00', salon],
+    ['LUNES A SÁBADO 9:00', salon],
+    ['Lunes a domingo', salon],
+    ['DE LUNES A SÁBADO', 'menú: lunes lentejas, martes pollo, miércoles porotos, jueves pescado, viernes lasaña'],
+    ['DE LUNES A VIERNES', 'menú: lunes lentejas, martes pollo, jueves pescado, viernes lasaña'],
+    ['120 180 999', 'vendimos 120 en enero, 180 en febrero y 260 en marzo'],
+    ['600 700 800', 'una tienda nueva'],
+    ['12', 'una cuenta regresiva del 10 al 1'],
+    ['7', 'una cuenta regresiva para mi local, 12 segundos'],
+    ['19:00', 'sábado 14 a las 18:00 en la sede'],
+    ['7.º básico', 'para una clase de 6to basico'],
+    ['2 clientes', 'el segundo local de la marca']
+  ])('sigue avisando «%s»', (text, evidence) => expect(unsupportedData(text, evidence)).toBe(true))
+})

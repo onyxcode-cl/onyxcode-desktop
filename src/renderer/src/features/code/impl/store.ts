@@ -51,7 +51,7 @@ import { approvalSession, autoHelperEdit } from './helper-auto'
 import { ReviewTracker, decideAuto, requestReview } from '@shared/auto-review'
 import { NO_AI_ERROR } from '@shared/ai-errors'
 import { buildCodeSystemPrompt } from '@shared/code-prompt'
-import { withVideoPrompt } from '@shared/video-intent'
+import { videoEffort, withVideoPrompt } from '@shared/video-intent'
 import { t } from '@shared/i18n'
 import {
   listElicitations,
@@ -84,7 +84,7 @@ import type { ModelRef } from '@shared/types'
 import { freeRequestParts, verifyFreeRequest } from '@shared/free-request'
 import { chooseRoleModel, withRoleModel, type PlanExecModels, type PlanExecRole } from '@shared/plan-exec-models'
 import { currentAiGate } from '../../../lib/ai-gate'
-import { useProviders } from '../../../stores/providers'
+import { catalogModel, useProviders } from '../../../stores/providers'
 import { useSettings } from '../../../stores/settings'
 import { resolveModelForMode, setModeModel, useExtrasPrefs } from '../../settings/preferences'
 import { loadCodeLearnedMemory, useCodeLearnedMemory } from './learned-memory-store'
@@ -1207,7 +1207,7 @@ export const useCode = create<CodeState>((set, get) => {
           agent,
           model: { providerID: sendModel.providerID, modelID: sendModel.modelID },
           // El esfuerzo es del modelo elegido, nunca de un sustituto por disponibilidad o por rol.
-          variant: keepVariant ? (sendVariant ?? undefined) : undefined,
+          variant: videoEffort(trimmed, keepVariant ? sendVariant : null, catalogModel(sendModel)),
           // Memoria aprendida (decisión del dueño, 2026-10-07): nunca desde el celular. `PROMPT_KEYS` en
           // `remote/policy.ts` no incluye `system`, así que un `system` armado en el celular (con memoria
           // que ese mismo celular pudo manipular en su copia local de los ajustes) sería una forma de colar

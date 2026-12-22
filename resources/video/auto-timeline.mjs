@@ -92,6 +92,9 @@ export function scriptHint(message) {
   }
   if (/Cannot read propert(?:y|ies) of (?:null|undefined)|null is not an object|undefined is not an object/.test(text))
     return 'Un selector o variable no encontró su elemento. Comprueba que los id coinciden y que el script está al final del documento, después del HTML.'
+  // `color: #ffcc00` dentro de un objeto de JavaScript: el navegador habla de un «private field» y el modelo no lo relaciona con el color.
+  const bareColor = /Private field '(#[0-9a-f]{3,8})'/i.exec(text)
+  if (bareColor) return `Falta poner entre comillas un color en el script: escribe "${bareColor[1]}" en vez de ${bareColor[1]}. Revisa igual los demás colores del script.`
   if (/SyntaxError|Unexpected (?:token|identifier|end of input)|missing \) after|Invalid or unexpected token/.test(text))
     return 'Error de sintaxis: revisa comillas, comas, llaves y paréntesis en esa línea. Un comentario // en un script de una sola línea anula todo lo que le sigue.'
   return undefined
@@ -216,6 +219,47 @@ export function explainHidden(selectors) {
     out.push({ selector: sel, label, conAnimacion: shows, hijosAnimados: inner && !shows })
   }
   return out
+}
+
+/**
+ * Elementos que la timeline anima y que en este instante no pintan nada: ni texto, ni fondo, ni borde, ni dibujo, tampoco en sus
+ * hijos. El autor cree que hay una forma en pantalla y no la hay. Un contador vacío al principio se descarta al cruzar instantes.
+ */
+export function unpaintedTargets() {
+  const root = document.querySelector('[data-composition-id]')
+  const tl = window.__timelines?.main
+  if (!root || typeof tl?.getChildren !== 'function') return []
+  const targets = new Set()
+  for (const tween of tl.getChildren(true, true, false).slice(0, 600)) {
+    // Si la propia animación pone el color, la forma sí llega a verse.
+    if (Object.keys(tween.vars ?? {}).some((k) => /background|border|shadow|outline|filter|css|class|fill|stroke/i.test(k))) continue
+    for (const el of typeof tween.targets === 'function' ? tween.targets() : []) if (el instanceof Element && el !== root && root.contains(el)) targets.add(el)
+  }
+  const clear = (c) => !c || c === 'transparent' || /(?:,\s*|\/\s*)0(?:\.0+)?%?\s*\)$/.test(c) && (c.includes('/') || c.split(',').length === 4)
+  const paints = (el) => {
+    if (/^(?:img|image|canvas|video|picture|iframe|object|use|path|rect|circle|line|polygon|polyline|ellipse|input|hr)$/i.test(el.tagName) || el.shadowRoot || el.hasAttribute('data-composition-src')) return true
+    if ([...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())) return true
+    for (const pseudo of [undefined, '::before', '::after']) {
+      const s = getComputedStyle(el, pseudo)
+      if (pseudo && (!s.content || /^(?:none|normal)$/.test(s.content))) continue
+      if (pseudo && /[^"'\s]/.test(s.content)) return true
+      if (!clear(s.backgroundColor) || (s.backgroundImage && s.backgroundImage !== 'none') || (s.boxShadow && s.boxShadow !== 'none') || (s.backdropFilter && s.backdropFilter !== 'none')) return true
+      if (['Top', 'Right', 'Bottom', 'Left'].some((k) => parseFloat(s[`border${k}Width`]) > 0 && s[`border${k}Style`] !== 'none' && !clear(s[`border${k}Color`]))) return true
+      if (parseFloat(s.outlineWidth) > 0 && s.outlineStyle && s.outlineStyle !== 'none') return true
+    }
+    return false
+  }
+  const bare = (el) => !paints(el) && ![...el.querySelectorAll('*')].slice(0, 400).some(paints)
+  const out = new Set()
+  for (const el of [...targets].slice(0, 200)) {
+    // El espacio de un texto animado letra a letra no es una forma que falte: basta con que una pieza hermana sí se vea.
+    if (!el.children.length && el.textContent.length) continue
+    const name = el.id ? '#' + el.id.slice(0, 60) : el.classList[0] ? '.' + el.classList[0].slice(0, 60) : el.tagName.toLowerCase()
+    if (!bare(el) || (!el.id && [...targets].some((o) => o !== el && o.className === el.className && o.tagName === el.tagName && !bare(o)))) continue
+    out.add(name)
+    if (out.size >= 12) break
+  }
+  return [...out]
 }
 
 /**
@@ -384,8 +428,11 @@ const clean = (value, max = 120) => String(value ?? '').replace(/[\x00-\x1f\x7f"
  * Convierte el muestreo en avisos accionables para el modelo (puro, se ejecuta en el worker).
  * No son avisos graves: explican la causa de los avisos de vacío o texto tapado, que siguen intactos.
  */
-export function timelineFindings({ hidden = [], explanations = [], stacked = [], faint = [], repaired = [], adoption = null, gsapWarnings = [], cssSynced = 0, transitions = 0, overrun = null, duration = 0 }) {
+export function timelineFindings({ hidden = [], explanations = [], stacked = [], faint = [], repaired = [], adoption = null, gsapWarnings = [], cssSynced = 0, transitions = 0, overrun = null, duration = 0, unpainted = [] }) {
   const findings = []
+  const bare = [...new Set(unpainted)].slice(0, 3).map((u) => clean(u, 60))
+  if (bare.length)
+    findings.push({ code: 'animado-sin-dibujo', message: `La timeline anima ${bare.join(', ')}, pero no pinta nada: no tiene fondo, borde, texto ni dibujo, y en el video no aparece. Ponle dentro el dibujo que falta (un <svg> con figuras rellenas) o un background.` })
   if (overrun && Number.isFinite(overrun.total) && duration > 0 && overrun.total > duration + 0.05) {
     const parts = (overrun.late ?? []).filter((l) => Number.isFinite(l.start) && Number.isFinite(l.end)).slice(0, 2).map((l) =>
       l.start >= duration ? `${clean(l.sel, 40)} empieza en ${l.start} s y nunca aparece` : `${clean(l.sel, 40)} termina en ${l.end} s y queda cortado`)

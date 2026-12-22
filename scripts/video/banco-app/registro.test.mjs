@@ -107,11 +107,12 @@ test('cierre: espera el silencio tras el último paso (margen para el recordator
   assert.equal(decidirCierre({ estado: { type: 'idle' }, ultimo: null, ultimoCambioMs: 0, ahoraMs: 1e9 }), 'seguir')
 })
 
-test('cuota y disponibilidad con los mismos umbrales que el banco', () => {
-  assert.equal(bloqueoPorReintento({ type: 'retry', attempt: 2, message: 'Free usage exceeded' }), null)
-  assert.equal(bloqueoPorReintento({ type: 'retry', attempt: 3, message: 'Free usage exceeded' }).tipo, 'cuota')
-  assert.equal(bloqueoPorReintento({ type: 'retry', attempt: 4, message: 'Endpoint is unavailable' }).tipo, 'disponibilidad')
-  assert.equal(bloqueoPorReintento({ type: 'busy' }), null)
+test('la cuota corta el ensayo; un modelo caído no, porque la app pasa sola al de respaldo', () => {
+  // Varios rechazos seguidos mientras el motor prueba otros modelos no cortan; una espera de 2 min sin avance, sí.
+  assert.equal(bloqueoPorReintento({ type: 'retry', attempt: 9, message: 'Free usage exceeded' }, 90_000), null)
+  assert.equal(bloqueoPorReintento({ type: 'retry', attempt: 1, message: 'Free usage exceeded' }, 120_000).tipo, 'cuota')
+  assert.equal(bloqueoPorReintento({ type: 'retry', attempt: 5, message: 'Endpoint is unavailable' }, 600_000), null)
+  assert.equal(bloqueoPorReintento({ type: 'busy' }, 600_000), null)
   assert.equal(cuotaAgotada([{ event: 'turno', value: { status: 429 } }]), true)
   assert.equal(cuotaAgotada([{ event: 'turno', value: { error: 'Free usage exceeded, subscribe to Go' } }]), true)
   assert.equal(cuotaAgotada([{ event: 'turno', value: { status: 200 } }]), false)

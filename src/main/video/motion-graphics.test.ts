@@ -110,3 +110,13 @@ it('rechaza planes inválidos antes de crear archivos', () => {
   ])
     expect(() => parseGraphics({ duracion: 5, escenas: [{ texto: 'ok', ...x }] })).toThrow()
 })
+
+it('un color corto o una paleta ilegible se rechazan diciendo qué escribir', () => {
+  const parse = (paleta: string[]) => () => parseGraphics({ duracion: 5, paleta, escenas: [{ texto: 'ok' }] })
+  expect(parse(['#e53935', '#fb8c00', '#fff', '#212121'])).toThrow('Escribe #ffffff en vez de #fff.')
+  // Con un rojo medio ningún color de la paleta llega a 4,5:1: propone el neutro que sí.
+  expect(parse(['#e53935', '#fb8c00', '#ffffff', '#212121'])).toThrow('con fondo #e53935 usa tinta #000000')
+  // La tinta correcta ya estaba en la paleta, en otro lugar.
+  expect(parse(['#101820', '#2b2b2b', '#fee715', '#7788aa'])).toThrow('con fondo #101820 usa tinta #fee715')
+  expect(parse(['#e53935', '#000000', '#ffffff', '#212121'])).not.toThrow()
+})

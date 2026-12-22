@@ -12,6 +12,8 @@ export const MAX_COMPOSITION_BYTES = 128 * 1024 * 1024
 export const MAX_ASSET_BYTES = 32 * 1024 * 1024
 const noFollow = process.platform === 'darwin' ? 0x20000000 : (constants.O_NOFOLLOW ?? 0)
 const allowed = /\.(html|js|mjs|css|json|png|jpe?g|webp|gif|svg|woff2?|ttf|otf|mp3|wav|aac|ogg|m4a|mp4|webm)$/i
+/** Cuadros y hoja que la propia app deja al revisar: con el index.html en la raíz del proyecto no son parte de la composición ni cambian su huella. */
+const reviewFrames = /^\.lazunox[\\/]trabajo[\\/]video[\\/][0-9a-f]{16}$/
 const invalid = (): Error => new Error('La composición debe estar dentro de su carpeta, sin enlaces y con archivos normales.')
 
 export async function copyComposition(
@@ -48,6 +50,7 @@ export async function copyComposition(
       const st = await lstat(file)
       if (st.isSymbolicLink()) throw invalid()
       if (st.isDirectory()) {
+        if (reviewFrames.test(relative(base, file))) continue
         await mkdir(out, { mode: 0o700 })
         await walk(file, depth + 1)
         continue

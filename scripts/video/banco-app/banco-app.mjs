@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Arnés de ensayos de video DESDE LA APP REAL (ver README.md). Abre el Electron de Lazunox compilado (`out/`, modo producción:
- * `lazunox://app` con la CSP real, sin ganchos de prueba), con un perfil aislado y el motor .37 verificado por huella (vía
+ * `lazunox://app` con la CSP real, sin ganchos de prueba), con un perfil aislado y el motor fijado en `resources/opencode-bin/pin.json` (vía
  * `OPENCODE_BIN`, la variable soportada por la app), escribe el pedido en el compositor de Chat, Code u Overdrive como una persona, espera
  * y recoge la evidencia con el mismo formato que el banco (`actividad.jsonl`, `prompt.json`, `<ms>-cuadros|render.json`, `resultado.json`).
  *
@@ -32,7 +32,7 @@ import {
   sembrarAjustes,
   sembrarPiezas
 } from './lib/entorno.mjs'
-import { Observador, bloqueoPorReintento, decidirCierre, fidelidadModo, mensajesDeUsuario, operacionesVideo, turnoDe } from './lib/registro.mjs'
+import { Observador, bloqueoPorReintento, decidirCierre, enEsperaDeCuota, fidelidadModo, mensajesDeUsuario, operacionesVideo, turnoDe } from './lib/registro.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const require = createRequire(join(REPO, 'package.json'))
@@ -258,6 +258,8 @@ async function trabajador(o) {
     let msgs = []
     let ultimoCambio = Date.now()
     let huellaAnt = ''
+    let cuotaDesde = null
+    let pasosAnt = 0
     let proximaCaptura = Date.now() + 120_000
     let sinRespuestaRegistrada = false
     let motoresVistos = new Map()
@@ -268,8 +270,10 @@ async function trabajador(o) {
         const b = page.getByRole('button', { name: nombre, exact: true }).first()
         if (await b.isVisible().catch(() => false)) {
           const ctx = await b.evaluate((el) => (el.closest('[role="dialog"],[role="alert"],section,article,div')?.textContent ?? '').slice(0, 240)).catch(() => '')
-          await b.click().catch(() => undefined)
-          linea('aprobacion-ui', { boton: nombre, contexto: ctx })
+          // La app solo habilita «Permitir» con la tarjeta a la vista: hay que desplazarse hasta ella, como haría la persona.
+          await b.scrollIntoViewIfNeeded({ timeout: 5000 }).catch(() => undefined)
+          const fallo = await b.click({ timeout: 10_000 }).then(() => undefined, (e) => String(e?.message ?? e).slice(0, 300))
+          linea('aprobacion-ui', { boton: nombre, contexto: ctx, ...(fallo ? { fallo } : {}) })
         }
       }
       const estados = await qSesion('/session/status', { directory: directorio }).catch(() => ({}))
@@ -281,7 +285,11 @@ async function trabajador(o) {
         huellaAnt = huella
         ultimoCambio = Date.now()
       }
-      const bloqueo = bloqueoPorReintento(estado)
+      // Un cambio de modelo o un paso nuevo reinicia la espera: el respaldo del motor está actuando.
+      if (!enEsperaDeCuota(estado) || pasos !== pasosAnt) cuotaDesde = null
+      else cuotaDesde ??= Date.now()
+      pasosAnt = pasos
+      const bloqueo = bloqueoPorReintento(estado, cuotaDesde === null ? 0 : Date.now() - cuotaDesde)
       if (bloqueo) {
         linea(bloqueo.tipo === 'cuota' ? 'cuota' : 'bloqueo', bloqueo.tipo === 'cuota' ? { status: 'retry', reason: bloqueo.detalle } : { tipo: bloqueo.tipo, detalle: bloqueo.detalle })
         await captura('pantalla-bloqueo.png')
