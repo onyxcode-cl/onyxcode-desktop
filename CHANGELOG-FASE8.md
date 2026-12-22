@@ -1,5 +1,10 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B465 — La sonda del nombre de archivo hostil también en Windows
+
+- La comprobación «cambios (d)» crea un archivo cuyo nombre parte la línea e imita una marca del sistema. Windows no admite ese nombre (ni salto de línea ni «<» «>»), así que fallaba al crearlo sin llegar a probar el motor.
+- En Windows usa ahora el separador de línea Unicode, que el sistema sí admite y parte la línea igual. En los dos sistemas la revisión del resultado también cuenta ese separador. Verificado con el motor real en ambos: 6 de 6.
+
 ## F8-B464 — Programas disfrazados con un nombre que Windows cambia
 
 - En Windows, un archivo llamado `x.exe.` (o con un espacio final) se ofrecía para abrir en Chat, Code y Overdrive, pero Windows quita ese
