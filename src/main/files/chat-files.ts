@@ -145,7 +145,10 @@ export function isSensitiveName(path: string): boolean {
   return SENSITIVE_NAME.test(basename(path))
 }
 
-/** Valida y resuelve. `path` del resultado es la ruta real. Lanza `ChatFileError` si no es un archivo permitido. */
+/**
+ * Valida y resuelve. Lanza `ChatFileError` si no es un archivo permitido. `path` del resultado es la ruta real en la forma del disco: la misma
+ * que aquí decide el tipo, para que ningún visor ni acción vuelva a juzgarlo sobre un nombre corto de Windows (`INFORM~1.DOC`).
+ */
 export function resolveChatFile(roots: readonly string[], path: string): ChatFileInfo {
   if (typeof path !== 'string' || !path || path.includes('\0') || !isAbsolute(path)) throw new ChatFileError('Ruta inválida')
   let real: string
@@ -173,10 +176,12 @@ export function resolveChatFile(roots: readonly string[], path: string): ChatFil
   const kind = classifyChatFile(canonical)
   const ext = extname(canonical).toLowerCase()
   const executable = process.platform !== 'win32' && (st.mode & 0o111) !== 0
-  const blocked = kind === 'blocked' || executable || !ext || windowsReadsOtherFile(canonical)
+  // Un ejecutable se rechaza por el nombre del disco y también por el pedido (antes y después de resolver enlaces).
+  const disguised = [path, real].some((p) => classifyChatFile(p) === 'blocked' || windowsReadsOtherFile(p))
+  const blocked = kind === 'blocked' || executable || !ext || disguised || windowsReadsOtherFile(canonical)
   return {
-    path: real,
-    name: basename(real),
+    path: canonical,
+    name: basename(canonical),
     bytes: st.size,
     kind: blocked ? 'blocked' : kind,
     canView: !blocked && canViewChatFile(canonical),

@@ -10,6 +10,7 @@ import { readdirSync, statSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import type { ChatFileInfo, GalleryItem, GalleryListResult, GalleryOrigin } from '@shared/ipc-extras'
 import { resolveChatFile } from './chat-files'
+import { canonicalPath } from '../util/real-path'
 import { galleryTypeOf, MAX_GALLERY_ITEMS, type GalleryEntry, type GalleryIndex } from './gallery-index'
 
 const SCAN_MAX_DEPTH = 3
@@ -118,7 +119,14 @@ export class Gallery {
         }
       }
     }
-    for (const d of this.deps.scanDirs()) walk(d, 0)
+    // Se recorre en la forma del disco, la misma que guarda el índice: si no, lo quitado de la lista volvería a aparecer.
+    for (const d of this.deps.scanDirs()) {
+      try {
+        walk(canonicalPath(d), 0)
+      } catch {
+        // carpeta que aún no existe
+      }
+    }
   }
 
   /** Reconstruye la lista: recorre carpetas, comprueba que cada archivo siga existiendo y marca los que no. Nunca lanza. */

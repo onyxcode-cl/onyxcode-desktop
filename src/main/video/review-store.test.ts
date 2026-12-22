@@ -1,8 +1,9 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, expect, it } from 'vitest'
-import { configureVideoReviews, readVideoHistory, saveVideoHistory } from './review-store'
+import { otherSpelling } from '../../test/spelling'
+import { configureVideoReviews, readVideoHistory, readVideoWarnings, saveVideoHistory, saveVideoWarnings } from './review-store'
 
 let dir: string
 beforeAll(async () => {
@@ -49,4 +50,19 @@ it('si ni recortado cabe, borra el archivo anterior en vez de dejarlo desactuali
     attempts: [{ n: 2, composition: 'y'.repeat(20000), digest: 'd', score: 1, total: 1, keys: [] }]
   })
   expect(await readVideoHistory('pedido-enorme')).toBeUndefined()
+})
+
+it('los avisos se recuperan aunque la ruta del MP4 venga escrita de otra forma; dos rutas distintas siguen separadas', async () => {
+  const mp4 = join(dir, 'Entrega.mp4')
+  await writeFile(mp4, 'x')
+  await saveVideoWarnings(mp4, ['Texto fuera de su caja'])
+  const other = otherSpelling(mp4) // otra caja o nombre 8.3; `null` si el disco distingue mayúsculas y no hay otra forma
+  if (other) expect(await readVideoWarnings(other)).toEqual(['Texto fuera de su caja'])
+  const distinct = join(dir, 'ENTREGA-2.mp4')
+  await writeFile(distinct, 'x')
+  expect(await readVideoWarnings(distinct)).toEqual([])
+  // Sin archivo no hay forma del disco que consultar: se compara el texto tal cual.
+  await saveVideoWarnings(join(dir, 'no-existe.mp4'), ['A'])
+  expect(await readVideoWarnings(join(dir, 'no-existe.mp4'))).toEqual(['A'])
+  if (!other) expect(await readVideoWarnings(join(dir, 'No-Existe.mp4'))).toEqual([])
 })

@@ -1,5 +1,12 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B470 — Documentos con nombre corto de Windows
+
+- Un archivo abierto por su nombre corto (`INFORM~1.DOC`) se ofrecía para ver y luego se rechazaba. La app resuelve la ruta y el nombre reales antes de decidir, y sigue bloqueando un ejecutable aunque solo lo sea por el nombre pedido.
+- La galería y los avisos de video guardados usan esa misma ruta. Los avisos guardados antes con otra forma de la ruta dejan de encontrarse.
+
+Prueba en `chat-files-alias.test.ts`, `gallery.test.ts` y `review-store.test.ts`; también en un Windows real con la carpeta temporal en nombre corto.
+
 ## F8-B469 — Aviso de texto ilegible cuando la letra es casi del color del fondo
 
 El aviso de contraste de F8-B468 comparaba el cuadro con y sin letras. Si el color de la letra era casi el del fondo, no veía diferencia y la tomaba por un espacio: se escapaba lo más ilegible. Pasó en un ensayo real (invitación a una junta: «Cuándo y dónde» en verde sobre verde, con 0 avisos). Ahora una tercera captura dice dónde hay letras. Los textos que el autor hizo tenues o de solo contorno no se marcan, y los rellenos con degradado también se miden.

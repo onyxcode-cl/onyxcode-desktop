@@ -22,7 +22,7 @@ let root: string
 let outside: string
 
 beforeAll(() => {
-  base = realpathSync(mkdtempSync(join(tmpdir(), 'chat-files-')))
+  base = realpathSync.native(mkdtempSync(join(tmpdir(), 'chat-files-')))
   root = join(base, 'chat')
   outside = join(base, 'fuera')
   mkdirSync(root)
