@@ -902,22 +902,46 @@ export function contrastTimes(samples, limit = 5) {
   return chosen
 }
 
-/** Corre en la página: oculta solo las letras (y su sombra) para fotografiar lo que tienen detrás, o las devuelve. */
-export function toggleTextInk(hide) {
+/**
+ * Corre en la página: con `true` oculta solo las letras (y su sombra) para fotografiar lo que tienen detrás; con `'molde'` las pinta de un
+ * color imposible para saber dónde están aunque su color sea el del fondo; con `false` las devuelve. El molde no pinta lo que el autor hizo
+ * tenue o solo de contorno: eso es una marca de agua o un estilo, no un texto perdido.
+ */
+export function toggleTextInk(mode) {
   document.getElementById('lzx-sin-letras')?.remove()
-  if (!hide) return
+  for (const el of document.querySelectorAll('[data-lzx-tinta]')) el.removeAttribute('data-lzx-tinta')
+  if (!mode) return
+  const alphaOf = (color) => {
+    if (!color || color === 'none' || color === 'transparent') return 0
+    const alpha = /(?:,[^,]*,[^,]*,|\/)\s*(\d*\.?\d+)(%?)\s*\)$/.exec(color)
+    return alpha ? Number(alpha[1]) / (alpha[2] ? 100 : 1) : 1
+  }
+  for (const el of document.querySelectorAll('[data-composition-id] *')) {
+    if (![...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())) continue
+    const s = getComputedStyle(el)
+    const clipped = s.webkitBackgroundClip === 'text' || s.backgroundClip === 'text' // letras rellenas con un degradado
+    const solid = el.ownerSVGElement ? alphaOf(s.fill) * Number(s.fillOpacity || '1') : alphaOf(s.webkitTextFillColor || s.color)
+    if (clipped) el.setAttribute('data-lzx-tinta', 'recorte')
+    else if (solid < 0.5) el.setAttribute('data-lzx-tinta', 'tenue')
+  }
+  const all = '[data-composition-id],[data-composition-id] *'
+  const paint = (color, not = '') => `:is(${all})${not}{color:${color}!important;-webkit-text-fill-color:${color}!important}` +
+    `:is([data-composition-id] text,[data-composition-id] tspan)${not}{fill:${color}!important}`
   const style = document.createElement('style')
   style.id = 'lzx-sin-letras'
-  style.textContent = '[data-composition-id], [data-composition-id] *{color:transparent!important;-webkit-text-fill-color:transparent!important;-webkit-text-stroke-color:transparent!important;text-shadow:none!important}' +
-    '[data-composition-id] text,[data-composition-id] tspan{fill:transparent!important;stroke:transparent!important}'
+  style.textContent = `:is(${all}){transition:none!important;-webkit-text-stroke-color:transparent!important;text-shadow:none!important}` +
+    ':is([data-composition-id] text,[data-composition-id] tspan){stroke:transparent!important}' +
+    '[data-lzx-tinta=recorte]{background:none!important}' + paint('transparent') +
+    (mode === 'molde' ? paint('#f0f', ':not([data-lzx-tinta=tenue])') : '')
   document.head.append(style)
 }
 
 /**
  * Contraste real de un texto con lo que tiene detrás, sea fondo, degradado, foto o dibujo: compara el cuadro con y sin letras.
- * Devuelve la parte del texto (0 a 1) cuyo contraste WCAG no llega a 1,5:1. `ink` y `back` son RGB de `width`×`height`.
+ * Devuelve la parte del texto (0 a 1) cuyo contraste WCAG no llega a 1,5:1. `ink`, `back` y `mold` son RGB de `width`×`height`; `mold`
+ * (opcional) dice dónde hay letras cuando su color es casi el del fondo y no se distinguen de un espacio.
  */
-export function paleShare({ ink, back, width, height, scale = 1 }, rects) {
+export function paleShare({ ink, back, mold, width, height, scale = 1 }, rects) {
   const linear = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4 }
   const luminance = (px, i) => 0.2126 * linear(px[i]) + 0.7152 * linear(px[i + 1]) + 0.0722 * linear(px[i + 2])
   let cells = 0, pale = 0
@@ -926,16 +950,22 @@ export function paleShare({ ink, back, width, height, scale = 1 }, rects) {
     const step = Math.max(6, Math.round((bottom - top) * 0.6))
     for (let x0 = left; x0 < right; x0 += step) {
       const ratios = []
-      let seen = 0
+      let seen = 0, lost = 0
       for (let y = Math.max(0, top); y < Math.min(height, bottom); y++) for (let x = Math.max(0, x0); x < Math.min(width, right, x0 + step); x++) {
         const i = (y * width + x) * 3
         seen++
-        if (Math.max(Math.abs(ink[i] - back[i]), Math.abs(ink[i + 1] - back[i + 1]), Math.abs(ink[i + 2] - back[i + 2])) < 24) continue
+        if (Math.max(Math.abs(ink[i] - back[i]), Math.abs(ink[i + 1] - back[i + 1]), Math.abs(ink[i + 2] - back[i + 2])) < 24) {
+          if (mold && Math.max(Math.abs(mold[i] - back[i]), Math.abs(mold[i + 1] - back[i + 1]), Math.abs(mold[i + 2] - back[i + 2])) >= 96) lost++
+          continue
+        }
         const a = luminance(ink, i), b = luminance(back, i)
         ratios.push((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05))
       }
-      // Un espacio entre palabras no tiene tinta: no cuenta.
-      if (!seen || ratios.length < seen * 0.03) continue
+      // Un espacio entre palabras no tiene tinta: no cuenta. Una letra del color del fondo tampoco la muestra, pero sí deja molde.
+      if (!seen || ratios.length < seen * 0.03) {
+        if (seen && lost >= seen * 0.08) { cells++; pale++ }
+        continue
+      }
       cells++
       ratios.sort((a, b) => a - b)
       if (ratios[Math.floor(ratios.length * 0.9)] < 1.5) pale++

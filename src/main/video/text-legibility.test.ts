@@ -9,7 +9,7 @@ import { missingRequested } from './requested-data'
 // Las funciones exactas que el worker usa (resources/video/inspect-frame.mjs), sin copia del algoritmo.
 const source = readFileSync(join(__dirname, '../../../resources/video/inspect-frame.mjs'), 'utf8').replace(/export function /g, 'function ')
 type Item = { text: string; sel: string; block: string; size: number; alpha: number; rects: number[][]; line?: string }
-type Frame = { ink: Uint8Array; back: Uint8Array; width: number; height: number; scale?: number }
+type Frame = { ink: Uint8Array; back: Uint8Array; mold?: Uint8Array; width: number; height: number; scale?: number }
 type Sample = { time: number; items: Item[] }
 const {
   textSamples,
@@ -20,10 +20,11 @@ const {
   contrastTimes,
   paleShare,
   paleTextFindings,
-  readableFrames
+  readableFrames,
+  toggleTextInk
 } = new Function(
   source +
-    ';return {textSamples,cleanTextSamples,smallTextFindings,crossingTextFindings,crossedByLineFindings,contrastTimes,paleShare,paleTextFindings,readableFrames}'
+    ';return {textSamples,cleanTextSamples,smallTextFindings,crossingTextFindings,crossedByLineFindings,contrastTimes,paleShare,paleTextFindings,readableFrames,toggleTextInk}'
 )() as {
   textSamples: (size: { width: number; height: number }) => Item[]
   cleanTextSamples: (raw: unknown) => Item[]
@@ -32,6 +33,7 @@ const {
   crossedByLineFindings: (samples: Sample[]) => { code: string; message: string }[]
   contrastTimes: (samples: Sample[], limit?: number) => Sample[]
   readableFrames: (samples: Sample[]) => string[]
+  toggleTextInk: (mode: boolean | 'molde') => void
   paleShare: (frame: Frame, rects: number[][]) => number
   paleTextFindings: (shots: (Sample & Frame)[]) => { time: number; code: string; message: string }[]
 }
@@ -321,6 +323,36 @@ describe('línea sobre un texto y contraste con el dibujo (avisos leves)', () =>
     expect(mild!.message).toContain('"Gran apertura" se confunde con lo que tiene detrás')
     expect(seriousWarning(mild!.message)).toBe(false)
     expect(warningCategory(finding!.message)).toBe('superposicion')
+  })
+  it('la letra casi del color del fondo cuenta como perdida, no como un espacio', () => {
+    // Caso real m45-invitacion-junta: «Cuándo y dónde» en verde, con la mitad sobre un fondo verde parecido.
+    const green = [63, 106, 88]
+    const at = (x: number) => (x < 216 ? [50, 98, 78] : [240, 230, 210]) // el cambio de fondo cae entre dos tramos medidos
+    const seen = frame(green, at)
+    const mold = frame([255, 0, 255], at).ink
+    expect(paleShare(seen, [[0, 0, 400, 60]])).toBe(0)
+    expect(paleShare({ ...seen, mold }, [[0, 0, 400, 60]])).toBeCloseTo(0.5, 1)
+    // Sin letras en el molde sigue siendo un hueco, aunque el rectángulo sea ancho.
+    expect(paleShare({ ...seen, mold: seen.back }, [[0, 0, 400, 60]])).toBe(0)
+  })
+  it('el molde no pinta lo tenue ni lo de solo contorno, y al terminar no deja rastro', () => {
+    const window = new Window()
+    vi.stubGlobal('document', window.document)
+    vi.stubGlobal('getComputedStyle', window.getComputedStyle.bind(window))
+    try {
+      window.document.body.innerHTML =
+        '<div data-composition-id="main"><p id="normal" style="color: rgb(38, 38, 72)">Texto perdido</p>' +
+        '<p id="agua" style="color: rgba(255, 255, 255, 0.05)">Marca de agua</p><p id="contorno" style="color: transparent">Contorno</p></div>'
+      const before = window.document.documentElement.outerHTML
+      toggleTextInk('molde')
+      const marks = ['normal', 'agua', 'contorno'].map((id) => window.document.getElementById(id)!.getAttribute('data-lzx-tinta'))
+      expect(marks).toEqual([null, 'tenue', 'tenue'])
+      expect(window.document.getElementById('lzx-sin-letras')!.textContent).toContain(':not([data-lzx-tinta=tenue])')
+      toggleTextInk(false)
+      expect(window.document.documentElement.outerHTML).toBe(before)
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
   it('sin letras visibles no afirma nada', () => {
     const empty = frame([30, 0, 60], () => [30, 0, 60])

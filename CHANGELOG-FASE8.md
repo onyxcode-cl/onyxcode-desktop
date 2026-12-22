@@ -1,5 +1,11 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B469 — Aviso de texto ilegible cuando la letra es casi del color del fondo
+
+El aviso de contraste de F8-B468 comparaba el cuadro con y sin letras. Si el color de la letra era casi el del fondo, no veía diferencia y la tomaba por un espacio: se escapaba lo más ilegible. Pasó en un ensayo real (invitación a una junta: «Cuándo y dónde» en verde sobre verde, con 0 avisos). Ahora una tercera captura dice dónde hay letras. Los textos que el autor hizo tenues o de solo contorno no se marcan, y los rellenos con degradado también se miden.
+
+Prueba en `text-legibility.test.ts`; comprobado en Chromium con la invitación real y seis controles.
+
 ## F8-B468 — Videos: menos rechazos falsos, avisos que faltaban y salidas a los atascos
 
 El revisor acepta los datos de la persona aunque el video los escriba de otra forma (días en plural o en rango, horas con cero delante, «6to» y «6.º», los números de una cuenta regresiva) y los índices de un tutorial repartido en escenas. Los datos que no dio se siguen avisando. Un adorno tipográfico suelto («✦», «★») ya no cuenta como texto tapado o cortado.

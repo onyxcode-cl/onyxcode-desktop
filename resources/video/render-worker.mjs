@@ -375,9 +375,9 @@ async function main() {
     await seek(time)
     const frames = []
     try {
-      for (const hide of [false, true]) {
+      for (const mode of [false, true, 'molde']) {
         const file = join(work, `tinta-${frames.length}.png`)
-        await page.evaluate(toggleTextInk, hide)
+        await page.evaluate(toggleTextInk, mode)
         await page.screenshot({ path: file, type: 'png', clip: { x: 0, y: 0, width, height, scale: inkScale / density } })
         frames.push(await run(paths.ffmpeg, ['-v', 'error', '-i', file, '-pix_fmt', 'rgb24', '-f', 'rawvideo', '-threads', '1', 'pipe:1'], true, 32 * 1024 * 1024))
       }
@@ -385,7 +385,7 @@ async function main() {
       await page.evaluate(toggleTextInk, false) // las letras vuelven siempre: la misma página se exporta después
     }
     const w = Math.round(width * inkScale), h = Math.round(height * inkScale)
-    if (frames.every((f) => f.length === w * h * 3)) shots.push(...paleTextFindings([{ time, items, ink: frames[0], back: frames[1], width: w, height: h, scale: inkScale }]))
+    if (frames.every((f) => f.length === w * h * 3)) shots.push(...paleTextFindings([{ time, items, ink: frames[0], back: frames[1], mold: frames[2], width: w, height: h, scale: inkScale }]))
   }
   findings.push(...shots.slice(0, 3))
   findings.push(...smallTextFindings(textos, { width, height }), ...crossingTextFindings(textos), ...crossedByLineFindings(textos))
