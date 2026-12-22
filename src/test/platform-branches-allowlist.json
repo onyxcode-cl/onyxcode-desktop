@@ -439,6 +439,9 @@
     "src/main/util/paths.ts": {
       "win32": 3
     },
+    "src/main/util/real-path.ts": {
+      "win32": 1
+    },
     "src/main/video/composition.ts": {
       "darwin": 1
     },

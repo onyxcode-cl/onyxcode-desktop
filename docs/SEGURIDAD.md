@@ -3528,3 +3528,7 @@ Windows acepta la forma larga, la corta (8.3) y cualquier combinación de mayús
 - **¿Pasa por un enlace?** `hasNoLinks` exige que la ruta no cambie al resolver enlaces y que, en la forma del disco, cada tramo cuelgue del anterior. Lo segundo detecta las junctions hacia `\\?\Volume{GUID}\…`, que `lstat` de Node informa como carpetas corrientes. Lo usan el MP4 del visor, la vista previa y las entradas del video, la corrección de documentos y las presentaciones importadas.
 
 Las rutas relativas que escribe el modelo siguen rechazando `~` y los nombres cortos. Pruebas: `real-path.test.ts` y `file-scope-race.test.ts`.
+
+Abrir con el programa del sistema (F8-B464): Windows quita los puntos y espacios finales de cada nombre y lee `:` como un flujo del mismo
+archivo, así que `x.exe.` abriría `x.exe`. `windowsReadsOtherFile` rechaza esas rutas en `tasks/open-policy.ts` y en `files/chat-files.ts`, y la
+extensión se decide también con la forma del disco. Pruebas: `open-policy.test.ts`, con archivos reales en Windows.

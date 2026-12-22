@@ -1,5 +1,11 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B464 — Programas disfrazados con un nombre que Windows cambia
+
+- En Windows, un archivo llamado `x.exe.` (o con un espacio final) se ofrecía para abrir en Chat, Code y Overdrive, pero Windows quita ese
+  final y habría abierto el programa `x.exe` que estuviera al lado. Lo mismo con `x.exe::$DATA` en Overdrive. Ahora esos nombres solo
+  permiten «Mostrar en la carpeta», y un nombre corto (`AJUSTE~1.SET`) ya no esconde la extensión real.
+
 ## F8-B463 — Sondas del motor también en Windows
 
 - Las sondas de sesiones largas medían la memoria con `ps`, que no existe en Windows: tres de las diez comprobaciones de continuidad se

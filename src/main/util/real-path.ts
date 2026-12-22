@@ -49,3 +49,13 @@ export function isInsideCanonical(root: string, canonical: string): boolean {
   const rel = relative(canonicalPath(root), canonical)
   return rel === '' || (rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel))
 }
+
+/**
+ * ¿Los programas de Windows abrirían OTRO archivo al recibir esta ruta? Al normalizarla quitan los puntos y espacios finales de cada nombre
+ * (`x.exe.` pasa a ser `x.exe`) y leen `:` como un flujo del mismo archivo (`x.exe::$DATA`). Node usa la ruta literal, así que ve un archivo
+ * distinto del que se terminaría abriendo. En los demás sistemas esos nombres son normales.
+ */
+export function windowsReadsOtherFile(path: string, platform: NodeJS.Platform = process.platform): boolean {
+  if (platform !== 'win32') return false
+  return path.split(/[\\/]/).some((name) => name !== '.' && name !== '..' && !/^[a-z]:$/i.test(name) && /[. ]$|:/.test(name))
+}

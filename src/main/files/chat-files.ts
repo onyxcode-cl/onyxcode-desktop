@@ -11,7 +11,7 @@ import { MAX_ARTIFACT_HTML_BYTES } from '@shared/slides-html'
 import { closeSync, openSync, readSync, realpathSync, statSync } from 'node:fs'
 import { basename, extname, isAbsolute } from 'node:path'
 import { BLOCKED_OPEN_EXTENSIONS } from '../tasks/open-policy'
-import { canonicalPath, isInsideCanonical } from '../util/real-path'
+import { canonicalPath, isInsideCanonical, windowsReadsOtherFile } from '../util/real-path'
 import type { ChatFileInfo, ChatFileKind, ChatFileReadResult } from '@shared/ipc-extras'
 
 const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.avif', '.svg', '.ico'])
@@ -173,7 +173,7 @@ export function resolveChatFile(roots: readonly string[], path: string): ChatFil
   const kind = classifyChatFile(canonical)
   const ext = extname(canonical).toLowerCase()
   const executable = process.platform !== 'win32' && (st.mode & 0o111) !== 0
-  const blocked = kind === 'blocked' || executable || !ext
+  const blocked = kind === 'blocked' || executable || !ext || windowsReadsOtherFile(canonical)
   return {
     path: real,
     name: basename(real),

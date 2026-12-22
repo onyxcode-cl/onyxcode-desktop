@@ -1333,6 +1333,17 @@
       ],
       "nota": "El chat se aparta del objetivo y vuelve al pedir una respuesta. En Mac se excluye la propia aplicación de la captura del agente. Windows protege temporalmente la ventana durante esa lectura. Se probó el acoplamiento en ambos sistemas. En Windows con un monitor, dos ensayos con ventanas de colores confirmaron que BitBlt lee el fondo durante la captura y el panel antes y después.",
       "comprobacion": null
+    },
+    {
+      "id": "N36",
+      "funcion": "Nombres que Windows cambia al abrir un archivo",
+      "estado": "DIFERENTE A PROPÓSITO",
+      "evidencia": [
+        "src/main/util/real-path.ts:58",
+        "src/main/tasks/open-policy.test.ts:1"
+      ],
+      "nota": "Windows quita puntos y espacios finales y lee «:» como un flujo del archivo, así que esos nombres solo permiten «Mostrar en la carpeta». En Mac son nombres normales y se abren. Probado con archivos reales en el PC.",
+      "comprobacion": null
     }
   ]
 }
