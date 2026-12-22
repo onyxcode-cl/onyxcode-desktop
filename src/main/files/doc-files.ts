@@ -4,8 +4,9 @@
  * enlace simbólico que escapa se rechaza), extensión de documento (nunca ejecutables) y archivo regular sin bit de ejecución.
  */
 import { realpathSync, statSync } from 'node:fs'
-import { basename, extname, isAbsolute, sep } from 'node:path'
+import { basename, extname, isAbsolute } from 'node:path'
 import { assertSafeToOpen } from '../tasks/open-policy'
+import { canonicalPath, isInsideCanonical } from '../util/real-path'
 
 export const DOC_FILE_EXTS = ['.xlsx', '.xlsm', '.docx', '.pptx', '.pdf', '.html', '.htm', '.mp4'] as const
 const EXTS = new Set<string>(DOC_FILE_EXTS)
@@ -23,22 +24,24 @@ export class DocFileError extends Error {}
 export function resolveDocFile(root: string, path: string): DocFileInfo {
   if (typeof path !== 'string' || !path || path.includes('\0') || !isAbsolute(path)) throw new DocFileError('Ruta inválida')
   if (!EXTS.has(extname(path).toLowerCase())) throw new DocFileError('Tipo de archivo no permitido')
-  let realRoot: string
   let real: string
+  // Forma del disco: es la que decide la extensión (en Windows `INFORM~1.EXE` esconde el nombre completo) y la contención.
+  let canonical: string
+  let inside: boolean
   try {
-    realRoot = realpathSync(root)
     real = realpathSync(path)
+    canonical = canonicalPath(real) // a partir de `real`, no de `path`: un enlace cambiado entre medias no separa lo autorizado de lo devuelto
+    inside = canonical !== canonicalPath(root) && isInsideCanonical(root, canonical)
   } catch {
     throw new DocFileError('El archivo no existe')
   }
   // La extensión también se comprueba sobre la ruta real (un enlace «a.pdf» hacia «x.sh» se rechaza).
-  if (!EXTS.has(extname(real).toLowerCase())) throw new DocFileError('Tipo de archivo no permitido')
-  const base = realRoot.endsWith(sep) ? realRoot : realRoot + sep
-  if (!real.startsWith(base)) throw new DocFileError('El archivo está fuera de la carpeta del proyecto')
+  if (!EXTS.has(extname(canonical).toLowerCase())) throw new DocFileError('Tipo de archivo no permitido')
+  if (!inside) throw new DocFileError('El archivo está fuera de la carpeta del proyecto')
   const st = statSync(real)
   if (!st.isFile()) throw new DocFileError('No es un archivo')
   try {
-    assertSafeToOpen(real)
+    assertSafeToOpen(canonical)
   } catch {
     throw new DocFileError('Archivo no seguro para abrir')
   }

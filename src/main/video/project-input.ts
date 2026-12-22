@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path'
 import { relativeInputPath } from '../documents/input-path'
 import { sniffImage, MAX_IMAGE_PIXELS } from '../documents/image-files'
 import { isFreeImagePreview } from '../documents/free-image-preview'
+import { hasNoLinks } from '../util/real-path'
 
 export const MAX_TEXT_FILE = 512 * 1024
 export const MAX_TEXT_TOTAL = 4 * 1024 * 1024
@@ -197,7 +198,7 @@ async function readProjectInput(anchor: string, parts: string[], limit: number, 
       after.mtimeMs !== st.mtimeMs ||
       after.ctimeMs !== st.ctimeMs ||
       (await walk()).ids !== first.ids ||
-      (await realpath(dirname(first.path))) !== dirname(first.path)
+      !hasNoLinks(dirname(first.path))
     )
       throw Error('El recurso cambió durante la lectura.')
     return bytes.subarray(0, n)
@@ -219,7 +220,7 @@ export async function checkProjectUpdate(base: string, updates: { path: string; 
       if ((error as NodeJS.ErrnoException).code === 'ENOENT' && !prefix) return
       throw error
     }
-    if (!st.isDirectory() || st.isSymbolicLink() || (await realpath(dir)) !== dir) throw Error('La composición no puede contener enlaces.')
+    if (!st.isDirectory() || st.isSymbolicLink() || !hasNoLinks(dir)) throw Error('La composición no puede contener enlaces.')
     for (const entry of await readdir(dir, { withFileTypes: true })) {
       const path = prefix + entry.name
       const file = join(dir, entry.name),

@@ -1,5 +1,13 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B462 — Rutas escritas de otra forma en Windows y macOS
+
+Windows puede entregar una misma carpeta en forma corta (`C:\Users\RUNNER~1\…`), por ejemplo en `%TEMP%` cuando el nombre de usuario es largo o lleva espacios. Parte del código comparaba esa forma con la larga y rechazaba archivos legítimos: el visor no reproducía el MP4, la tarjeta de video quedaba sin duración ni miniatura, una presentación importada no se abría y cada corrección de un documento o video dejaba otra copia «(2)». En macOS ocurría al escribir una carpeta con otra caja.
+
+`src/main/util/real-path.ts` separa las dos preguntas que se mezclaban: `hasNoLinks` detecta enlaces y junctions sin depender de cómo se escribió la ruta, y `canonicalPath` / `isInsideCanonical` comparan sitios en la forma del disco. Las guardas contra enlaces, sustitución de carpetas y salida de la carpeta permitida se mantienen; una revisión independiente detectó dos debilidades en la primera versión (una carrera al autorizar archivos y las junctions por GUID de volumen), corregidas con su prueba. Las fotos de un HTML de Code usan la misma comparación. `viewer/scheme.ts` y `viewer/session.ts` pasan a la lista vigilada de zonas sensibles. En Chat y Code, el nombre reservado y la extensión se juzgan también sobre el nombre completo, no sobre el corto.
+
+Pruebas en `file-scope-race.test.ts`, `artifact-photos.test.ts` y `real-path.test.ts`, que usa nombres 8.3 reales en Windows y otra caja en macOS, además de las existentes del visor, video, documentos y presentaciones. Las de borrado propio preparan la carpeta como la entrega la app (`normalizeFolder`).
+
 ## F8-B461 — Nota con escritura durante el control del equipo
 
 La ventana acompaña la tarea con una nota flotante. Muestra la acción y, si el agente ha publicado un plan, sus pasos completados. Permite cambiar de lado, detener el control, dictar, adjuntar y enviar una instrucción al mismo turno. Al abrir el chat o recibir una pregunta se conserva el borrador. Al terminar se recupera la ventana original.

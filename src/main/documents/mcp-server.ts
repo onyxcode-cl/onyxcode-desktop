@@ -22,13 +22,14 @@ import { normalizeDocumentExtras } from './normalize-extras'
 import { moneyWithoutNumbers, specGapCells, templateLeftovers } from './review-checks'
 
 import { LoopbackMcpServer, type McpToolResult } from '../util/loopback-mcp'
+import { canonicalPath, hasNoLinks } from '../util/real-path'
 import { isPptxSpec, isXlsxSpec, isDocxSpec } from '@shared/chat-doc-spec'
 import { explainDocx, explainPptx, explainXlsx } from '../office/craft/doc-explain'
 import type { ChatDocInput } from './engine'
 import { createHash } from 'node:crypto'
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from 'node:fs'
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from 'node:fs'
 import { lstat, readFile, realpath } from 'node:fs/promises'
-import { basename, dirname, isAbsolute } from 'node:path'
+import { basename, dirname, isAbsolute, join } from 'node:path'
 import { OutputPathError, cleanName, isInside, parseSubfolder, writeNewFile, type WrittenFile } from './output-path'
 import { SafeTempFile } from '../tasks/safe-write'
 import { imagePathsOf } from '@shared/chat-doc-spec'
@@ -541,12 +542,17 @@ export function rewriteCreated(
   let tmp: SafeTempFile | undefined
   let fd: number | undefined
   try {
-    // `entry.abs` ya es la ruta real; la raíz puede llegar por un enlace del sistema (/var → /private/var en macOS).
-    tmp = SafeTempFile.create(realpathSync(root), dirname(entry.abs), { create: false })
+    // La raíz y la carpeta del archivo pueden venir escritas distinto (enlace del sistema, nombre corto 8.3): se comparan en la forma del disco.
+    // La carpeta del archivo no puede haberse cambiado por un enlace desde que se creó.
+    if (!hasNoLinks(dirname(entry.abs))) return null
+    const dir = canonicalPath(dirname(entry.abs))
+    // La huella se comprueba en la misma carpeta donde se publica.
+    const target = join(dir, basename(entry.abs))
+    tmp = SafeTempFile.create(canonicalPath(root), dir, { create: false })
     tmp.writeAll(bytes)
-    const st = lstatSync(entry.abs)
+    const st = lstatSync(target)
     if (!st.isFile() || st.isSymbolicLink() || st.nlink !== 1 || st.size > maxBytes) return null
-    fd = openSync(entry.abs, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+    fd = openSync(target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
     const opened = fstatSync(fd)
     if (opened.dev !== st.dev || opened.ino !== st.ino || opened.nlink !== 1 || opened.size > maxBytes) return null
     // El video nuevo ya está en memoria. Verifica el anterior sin cargar una segunda copia completa.
@@ -562,13 +568,13 @@ export function rewriteCreated(
     const read = fstatSync(fd)
     if (read.size !== opened.size || read.mtimeMs !== opened.mtimeMs || read.nlink !== 1) return null
     if (hash.digest('hex') !== entry.sha) return null
-    const after = lstatSync(entry.abs)
+    const after = lstatSync(target)
     if (after.isSymbolicLink() || after.dev !== opened.dev || after.ino !== opened.ino || after.nlink !== 1) return null
     closeSync(fd)
     fd = undefined
     // En un reemplazo condicionado no se reintenta tras esperar: una edición durante la espera invalidaría la huella comprobada.
-    const abs = tmp.commit(basename(entry.abs), { replace: true, refuseLinkTarget: true, noRenameRetry: true })
-    return abs ? { abs, rel: entry.rel, bytes: bytes.length } : null
+    const abs = tmp.commit(basename(target), { replace: true, refuseLinkTarget: true, noRenameRetry: true })
+    return abs ? { abs: entry.abs, rel: entry.rel, bytes: bytes.length } : null
   } catch {
     return null
   } finally {

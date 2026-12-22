@@ -17,6 +17,7 @@ import { VIEWER_SCHEME } from '../security/app-protocol'
 import { viewerSession } from './session'
 import { resolveToken } from './tokens'
 import { MAX_BYTES, sniffDocKind, type DocKind } from './doc-kind'
+import { hasNoLinks } from '../util/real-path'
 
 const VIEWER_HOST = 'viewer'
 
@@ -130,7 +131,7 @@ async function serveVideo(path: string, request: Request): Promise<Response> {
   try {
     const info = await file.stat()
     const current = await stat(path)
-    if (!info.isFile() || (await realpath(path)) !== path || current.dev !== info.dev || current.ino !== info.ino) return notFound()
+    if (!info.isFile() || !hasNoLinks(path) || current.dev !== info.dev || current.ino !== info.ino) return notFound()
     if (info.size > MAX_BYTES.mp4) return new Response('Payload too large', { status: 413, headers: baseHeaders() })
     const head = Buffer.alloc(Math.min(32, info.size))
     const { bytesRead } = await file.read(head, 0, head.length, 0)

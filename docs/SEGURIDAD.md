@@ -3519,3 +3519,12 @@ La comprobación distingue los permisos del proceso principal y los del ayudante
 La sesión y la carpeta comunicadas al escritorio sirven para ubicar el chat. El servicio sigue comprobando las concesiones antes de actuar. El canal local `computer:chatStatus` se deniega al cliente remoto. Una notificación solo permite revisar una petición vigente. Detener o revocar descarta las peticiones en preparación, incluso si la sesión se reanuda antes de que terminen de cargar.
 
 El controlador aparta la ventana antes de comprobar el punto y la aplicación bajo el cursor. En Control total, si la aplicación detectada como destino o en primer plano es Lazunox, se rechaza la entrada. Para evitar que el modelo vea su propio chat sobre la aplicación, macOS incluye a Lazunox en las exclusiones de ScreenCaptureKit y Windows solicita protección temporal para el panel acoplado durante la captura. La exclusión depende del sistema de captura y no sustituye las comprobaciones de permisos.
+
+### F8-B462 · Una misma carpeta escrita de otra forma
+
+Windows acepta la forma larga, la corta (8.3) y cualquier combinación de mayúsculas; macOS también ignora la caja. `src/main/util/real-path.ts` separa dos preguntas:
+
+- **¿Es el mismo sitio, o está dentro?** `canonicalPath` e `isInsideCanonical` comparan la forma del disco (`realpathSync.native`). `resolveChatFile` y `resolveDocFile` autorizan la misma resolución que devuelven: un enlace que cambia entre medias no entrega un archivo de fuera. El nombre reservado y la extensión se juzgan sobre el nombre completo.
+- **¿Pasa por un enlace?** `hasNoLinks` exige que la ruta no cambie al resolver enlaces y que, en la forma del disco, cada tramo cuelgue del anterior. Lo segundo detecta las junctions hacia `\\?\Volume{GUID}\…`, que `lstat` de Node informa como carpetas corrientes. Lo usan el MP4 del visor, la vista previa y las entradas del video, la corrección de documentos y las presentaciones importadas.
+
+Las rutas relativas que escribe el modelo siguen rechazando `~` y los nombres cortos. Pruebas: `real-path.test.ts` y `file-scope-race.test.ts`.

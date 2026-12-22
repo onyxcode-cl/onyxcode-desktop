@@ -5,6 +5,7 @@ import { lstat, mkdir, open, opendir, realpath, writeFile } from 'node:fs/promis
 import { dirname, join, relative } from 'node:path'
 import { relativeInputPath } from '../documents/input-path'
 import { isInside } from '../documents/output-path'
+import { hasNoLinks } from '../util/real-path'
 
 export const MAX_COMPOSITION_FILES = 256
 export const MAX_COMPOSITION_BYTES = 128 * 1024 * 1024
@@ -27,7 +28,7 @@ export async function copyComposition(
   for (const segment of parts.slice(0, -1)) {
     source = join(source, segment)
     const st = await lstat(source)
-    if (!st.isDirectory() || st.isSymbolicLink() || (await realpath(source)) !== source) throw invalid()
+    if (!st.isDirectory() || st.isSymbolicLink() || !hasNoLinks(source)) throw invalid()
   }
   const base = source
   let entries = 0
@@ -35,7 +36,7 @@ export async function copyComposition(
   const walk = async (dir: string, depth: number): Promise<void> => {
     signal.throwIfAborted()
     if (depth > 8) throw new Error('La composición tiene demasiados niveles.')
-    if ((await realpath(dir)) !== dir || !isInside(base, dir)) throw invalid()
+    if (!hasNoLinks(dir) || !isInside(base, dir)) throw invalid()
     const before = await lstat(dir)
     if (!before.isDirectory() || before.isSymbolicLink()) throw invalid()
     // opendir no lee archivos; la identidad de cada archivo se comprueba DESPUÉS de abrirlo.
@@ -77,7 +78,7 @@ export async function copyComposition(
           after.size !== st.size ||
           after.mtimeMs !== opened.mtimeMs ||
           after.ctimeMs !== opened.ctimeMs ||
-          (await realpath(dirname(file))) !== dirname(file)
+          !hasNoLinks(dirname(file))
         )
           throw invalid()
         total += count
@@ -89,7 +90,7 @@ export async function copyComposition(
       }
     }
     const after = await lstat(dir)
-    if (after.dev !== before.dev || after.ino !== before.ino || (await realpath(dir)) !== dir) throw invalid()
+    if (after.dev !== before.dev || after.ino !== before.ino || !hasNoLinks(dir)) throw invalid()
   }
   await walk(base, 0)
   const entry = join(dest, 'index.html')

@@ -9,8 +9,9 @@ import { MAX_ARTIFACT_HTML_BYTES } from '@shared/slides-html'
  * Módulo sin Electron: las carpetas permitidas las entrega quien lo llama.
  */
 import { closeSync, openSync, readSync, realpathSync, statSync } from 'node:fs'
-import { basename, extname, isAbsolute, sep } from 'node:path'
+import { basename, extname, isAbsolute } from 'node:path'
 import { BLOCKED_OPEN_EXTENSIONS } from '../tasks/open-policy'
+import { canonicalPath, isInsideCanonical } from '../util/real-path'
 import type { ChatFileInfo, ChatFileKind, ChatFileReadResult } from '@shared/ipc-extras'
 
 const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.avif', '.svg', '.ico'])
@@ -144,35 +145,33 @@ export function isSensitiveName(path: string): boolean {
   return SENSITIVE_NAME.test(basename(path))
 }
 
-function inside(real: string, realRoot: string): boolean {
-  const base = realRoot.endsWith(sep) ? realRoot : realRoot + sep
-  return real === realRoot || real.startsWith(base)
-}
-
 /** Valida y resuelve. `path` del resultado es la ruta real. Lanza `ChatFileError` si no es un archivo permitido. */
 export function resolveChatFile(roots: readonly string[], path: string): ChatFileInfo {
   if (typeof path !== 'string' || !path || path.includes('\0') || !isAbsolute(path)) throw new ChatFileError('Ruta inválida')
   let real: string
+  // Forma del disco: las carpetas permitidas y el archivo pueden venir escritos distinto (nombres cortos de Windows, mayúsculas) y, además,
+  // un nombre corto (`SECRET~1`) escondería el nombre y la extensión que deciden si el archivo es reservado o se puede abrir.
+  let canonical: string
   try {
     real = realpathSync(path)
+    canonical = canonicalPath(real) // a partir de `real`, no de `path`: un enlace cambiado entre medias no separa lo autorizado de lo devuelto
   } catch {
     throw new ChatFileError('El archivo no existe')
   }
-  const realRoots: string[] = []
-  for (const r of roots) {
+  const allowed = roots.some((r) => {
     try {
-      if (r) realRoots.push(realpathSync(r))
+      return !!r && isInsideCanonical(r, canonical)
     } catch {
-      // carpeta que ya no existe: no autoriza nada
+      return false // carpeta que ya no existe: no autoriza nada
     }
-  }
-  if (!realRoots.some((r) => inside(real, r))) throw new ChatFileError('El archivo está fuera de las carpetas permitidas')
+  })
+  if (!allowed) throw new ChatFileError('El archivo está fuera de las carpetas permitidas')
   const st = statSync(real)
   if (!st.isFile()) throw new ChatFileError('No es un archivo')
-  if (isSensitiveName(real) || isSensitiveName(path)) throw new ChatFileError('Archivo reservado')
+  if (isSensitiveName(canonical) || isSensitiveName(real) || isSensitiveName(path)) throw new ChatFileError('Archivo reservado')
   // El tipo se decide sobre la ruta real: un enlace «a.png» hacia «x.sh» no engaña.
-  const kind = classifyChatFile(real)
-  const ext = extname(real).toLowerCase()
+  const kind = classifyChatFile(canonical)
+  const ext = extname(canonical).toLowerCase()
   const executable = process.platform !== 'win32' && (st.mode & 0o111) !== 0
   const blocked = kind === 'blocked' || executable || !ext
   return {
@@ -180,7 +179,7 @@ export function resolveChatFile(roots: readonly string[], path: string): ChatFil
     name: basename(real),
     bytes: st.size,
     kind: blocked ? 'blocked' : kind,
-    canView: !blocked && canViewChatFile(real),
+    canView: !blocked && canViewChatFile(canonical),
     canOpen: !blocked && !NO_SYSTEM_OPEN_EXTENSIONS.has(ext)
   }
 }

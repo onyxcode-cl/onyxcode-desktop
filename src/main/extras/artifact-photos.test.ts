@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { otherSpelling } from '../../test/spelling'
 import { prepareArtifactPhotos, type ArtifactPhotoResolvers } from './artifact-photos'
 let dir: string, root: string, path: string
 const resolvers: ArtifactPhotoResolvers = { standalone: vi.fn(async (s) => s), chat: vi.fn(async (s) => s), file: vi.fn(async (s) => s) }
@@ -29,6 +31,12 @@ describe('contexto autorizado para fotos HTML', () => {
   it('resuelve solo dentro de la carpeta autorizada que contiene el HTML', async () => {
     await prepareArtifactPhotos('html', { kind: 'file', path, root }, [root], resolvers)
     expect(resolvers.file).toHaveBeenCalledWith('html', { root, agentRoots: [root], baseDir: '' })
+  })
+  it('reconoce el HTML y su carpeta aunque la ruta esté escrita de otra forma', async () => {
+    const other = otherSpelling(root) ?? root
+    await prepareArtifactPhotos('html', { kind: 'file', path: join(other, 'deck.html'), root: other }, [other], resolvers)
+    const real = realpathSync.native(root)
+    expect(resolvers.file).toHaveBeenCalledWith('html', { root: real, agentRoots: [real], baseDir: '' })
   })
   it('ancla las rutas relativas al directorio del HTML sin cambiar el ámbito del registro', async () => {
     await mkdir(join(root, 'decks'))

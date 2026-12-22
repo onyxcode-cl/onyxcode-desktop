@@ -5,6 +5,7 @@ import type { ArtifactContext } from '@shared/ipc-extras'
 import { OutputPathError } from '../documents/output-path'
 import { readTaskFile } from '../documents/input-path'
 import { readChatFile, resolveChatFile } from '../files/chat-files'
+import { canonicalPath } from '../util/real-path'
 
 export interface ArtifactPhotoResolvers {
   standalone(html: string): Promise<string>
@@ -29,8 +30,11 @@ export async function prepareArtifactPhotos(
     return resolvers.chat(html, context.sessionId)
   }
   let info: ReturnType<typeof resolveChatFile>
+  // Las carpetas se resuelven con `realpath` (forma del disco): el archivo se compara igual.
+  let file: string
   try {
     info = resolveChatFile(allowedRoots, context.path)
+    file = canonicalPath(info.path)
   } catch {
     throw new OutputPathError('name', 'El archivo HTML está fuera de las carpetas autorizadas o ya no existe.')
   }
@@ -40,7 +44,7 @@ export async function prepareArtifactPhotos(
       allowedRoots.map(async (root) => {
         try {
           const real = await realpath(root)
-          return (await stat(real)).isDirectory() && contains(real, info.path) ? real : null
+          return (await stat(real)).isDirectory() && contains(real, file) ? real : null
         } catch {
           return null
         }
@@ -54,7 +58,7 @@ export async function prepareArtifactPhotos(
     const requested = await realpath(context.root).catch(() => {
       throw new OutputPathError('name', 'La carpeta de las fotos ya no está disponible.')
     })
-    if (!roots.some((r) => r === requested || contains(r, requested)) || !contains(requested, info.path))
+    if (!roots.some((r) => r === requested || contains(r, requested)) || !contains(requested, file))
       throw new OutputPathError('name', 'La carpeta de las fotos está fuera del ámbito autorizado del HTML.')
     root = requested
   }
@@ -67,10 +71,10 @@ export async function prepareArtifactPhotos(
   }
   // Las tarjetas pueden conservar el primer borrador mientras el agente corrige rutas de fotos.
   // Toda acción de archivo lee la versión actual, igual que «Ver»; el HTML del renderer no es la fuente.
-  const current = await readTaskFile(root, info.path, [root], {}, 'html')
+  const current = await readTaskFile(root, file, [root], {}, 'html')
   return resolvers.file(current.bytes.toString('utf8'), {
     root,
     agentRoots: [root],
-    baseDir: relative(root, dirname(info.path)).split(sep).join('/')
+    baseDir: relative(root, dirname(file)).split(sep).join('/')
   })
 }

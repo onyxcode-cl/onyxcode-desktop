@@ -39,7 +39,8 @@ const partMessages = (command = body.command, workdir = body.workdir) => [
   }
 ]
 beforeEach(() => {
-  dir = realpathSync(mkdtempSync(join(tmpdir(), 'lzx-own-handler-')))
+  // Como en la app: la carpeta de una tarea llega ya en la forma del disco (`normalizeFolder`), sin nombres cortos 8.3, que WSL rechaza.
+  dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'lzx-own-handler-')))
   folder = join(dir, 'task')
   mkdirSync(folder)
   writeFileSync(join(folder, 'nuevo'), 'x')

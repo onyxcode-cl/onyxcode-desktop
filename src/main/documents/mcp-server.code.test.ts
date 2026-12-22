@@ -28,7 +28,8 @@ const DOCX = { blocks: [{ type: 'paragraph', text: 'Hola' }] }
 const PNG = Buffer.from('iVBORw0KGgo=', 'base64')
 
 beforeEach(() => {
-  base = realpathSync(mkdtempSync(join(tmpdir(), 'lzx-docs-code-')))
+  // `resolveCodeRoot` devuelve la forma del disco: lo esperado se escribe igual (en Windows %TEMP% puede venir en 8.3).
+  base = realpathSync.native(mkdtempSync(join(tmpdir(), 'lzx-docs-code-')))
   proyecto = join(base, 'proyecto')
   otro = join(base, 'ajena')
   mkdirSync(proyecto)

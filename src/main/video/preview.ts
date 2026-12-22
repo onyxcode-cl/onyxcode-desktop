@@ -1,10 +1,11 @@
 /** Miniatura de MP4 sin red ni rutas de medios para el decodificador. Nunca instala piezas. */
 import { spawn } from 'node:child_process'
-import { open, realpath, stat } from 'node:fs/promises'
+import { open, stat } from 'node:fs/promises'
 import type { FileHandle } from 'node:fs/promises'
 import type { VideoFilePreview } from '@shared/ipc-extras'
 import { readVideoWarnings } from './review-store'
 import { MAX_BYTES, sniffDocKind } from '../viewer/doc-kind'
+import { hasNoLinks } from '../util/real-path'
 
 async function durationOf(file: FileHandle, size: number): Promise<number | null> {
   let boxes = 0
@@ -204,7 +205,7 @@ export async function videoPreview(
   let file: FileHandle | undefined
   try {
     const real = assertPath(path)
-    if (!/\.mp4$/i.test(real) || (await realpath(real)) !== real) return undefined
+    if (!/\.mp4$/i.test(real) || !hasNoLinks(real)) return undefined
     file = await open(real, 'r')
     const info = await file.stat()
     const current = await stat(assertPath(path))

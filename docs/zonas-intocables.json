@@ -32,6 +32,8 @@
     "src/main/tasks/sandbox.ts": "1a6b2a707221b997336fc210896316130ad72a6c2174c84d06ff1244b673a84e",
     "src/main/tasks/ui-path.ts": "3d27bc53fdd9cf8e8c7d975f7779de8126fa9b420837a6442126248a31900810",
     "src/main/tasks/win-context.ts": "bc77e5ad444bc40fc3113798cc71eb65955f239221acd1991f3117cc9653d485",
+    "src/main/viewer/scheme.ts": "8e10c1e19aab2564b68886cde543e4a58a1f07f3444ffcc42617301ab00a9a1a",
+    "src/main/viewer/session.ts": "99b80c21cfbac9a04e57cebd87d19cefefa0ef9c74423af84a86840b21d403b8",
     "src/preload/assist.ts": "b51cbf39a22698cc16d9a4b2a2dc830b9806a652b71c5b498bc65261fa1147fc",
     "src/preload/browser-host.ts": "e93723b3eae93e3a0f7771a55835f3ab4ec492a34550776a1ad739d7e6aa314a",
     "src/preload/overlay.ts": "c53499ee83abda4d434aa1831124b7a5cf35767ca00868dd84ef4bb5ff0e4d51",
@@ -410,6 +412,16 @@
         "resources/computer-use/helper.swift"
       ],
       "nuevos": [],
+      "desaparecidos": []
+    },
+    {
+      "fecha": "2026-12-22",
+      "motivo": "Visor: la guarda contra enlaces del MP4 acepta la misma ruta en 8.3 u otra caja sin dejar de detectar enlaces ni junctions; se vigilan además scheme.ts y session.ts, que AGENTS.md ya declaraba zona",
+      "cambiados": [],
+      "nuevos": [
+        "src/main/viewer/scheme.ts",
+        "src/main/viewer/session.ts"
+      ],
       "desaparecidos": []
     }
   ]
