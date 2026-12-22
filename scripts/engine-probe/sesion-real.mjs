@@ -5,11 +5,12 @@
 // Uso: node scripts/engine-probe/sesion-real.mjs <motor> <salida-dir> [--modelo opencode/big-pickle] [--contexto 40000] [--salida 6000]
 //   [--turnos 16] [--minutos 120]
 // No lee ni copia claves: el proveedor `opencode` sin credenciales usa el acceso público y el motor descarta los modelos de pago.
-import { spawn, spawnSync } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { rssKiB } from './procesos.mjs'
 
 const args = process.argv.slice(2)
 const opt = (k, d) => (args.includes(k) ? args[args.indexOf(k) + 1] : d)
@@ -36,7 +37,6 @@ const freePort = () =>
       s.close(() => res(p))
     })
   })
-const rssKiB = (pid) => Number(spawnSync('ps', ['-o', 'rss=', '-p', String(pid)], { encoding: 'utf8' }).stdout.trim()) || 0
 
 // ── carpeta de trabajo: 12 regiones con datos deterministas (cada CSV ≈ 6 KB) ──
 const root = mkdtempSync(join(tmpdir(), 'lz-sesion-real-'))

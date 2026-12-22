@@ -1,0 +1,55 @@
+// Procesos del sistema para las sondas del motor, iguales en macOS, Linux y Windows (donde no hay `ps` ni `pgrep`). Sin dependencias.
+import { spawnSync } from 'node:child_process'
+
+const salida = (orden, args) => {
+  const r = spawnSync(orden, args, { encoding: 'utf8', windowsHide: true, maxBuffer: 32 * 1024 * 1024 })
+  if (r.error) throw new Error(`No se pudo ejecutar ${orden}: ${r.error.message}`)
+  return r.stdout.trim()
+}
+
+/** KiB de la última columna de `tasklist /FO CSV /NH` ("123.456 KB", "123,456 K"…: el separador depende del idioma). 0 si no hay fila. */
+export function kibDeTasklist(texto) {
+  const campos = [...(texto.split(/\r?\n/).find((l) => l.startsWith('"')) ?? '').matchAll(/"([^"]*)"/g)]
+  return Number((campos.at(-1)?.[1] ?? '').replace(/\D/g, '')) || 0
+}
+
+/** Memoria residente del proceso en KiB; 0 si ya no existe. */
+export function rssKiB(pid) {
+  if (!pid) return 0
+  if (process.platform === 'win32') return kibDeTasklist(salida('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH']))
+  return Number(salida('ps', ['-o', 'rss=', '-p', String(pid)])) || 0
+}
+
+/** Todos los procesos: `{ pid, padre, orden }`. */
+export function procesos() {
+  if (process.platform === 'win32') {
+    const consulta =
+      '[Console]::OutputEncoding=[Text.Encoding]::UTF8; ConvertTo-Json -Compress -InputObject @(Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,CommandLine)'
+    return JSON.parse(salida('powershell', ['-NoProfile', '-NonInteractive', '-Command', consulta])).map((p) => ({
+      pid: p.ProcessId,
+      padre: p.ParentProcessId,
+      orden: p.CommandLine ?? ''
+    }))
+  }
+  return salida('ps', ['-A', '-ww', '-o', 'pid=,ppid=,command='])
+    .split('\n')
+    .map((l) => /^\s*(\d+)\s+(\d+)\s*(.*)$/.exec(l))
+    .filter(Boolean)
+    .map(([, pid, padre, orden]) => ({ pid: Number(pid), padre: Number(padre), orden }))
+}
+
+/** Pids que cuelgan de `raiz`, a cualquier profundidad. */
+export function descendientes(raiz, lista = procesos()) {
+  const vistos = new Set([raiz])
+  const pila = [raiz]
+  while (pila.length) {
+    const padre = pila.pop()
+    for (const p of lista) {
+      if (p.padre !== padre || vistos.has(p.pid)) continue
+      vistos.add(p.pid)
+      pila.push(p.pid)
+    }
+  }
+  vistos.delete(raiz)
+  return [...vistos]
+}

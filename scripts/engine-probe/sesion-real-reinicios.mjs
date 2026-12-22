@@ -15,13 +15,14 @@
 // `--simulado`: el proveedor es un servidor falso local (sin red ni cuota); el motor lo usa a través del mismo proxy, con el proveedor `opencode`.
 // Sin `--simulado`: el proveedor real `opencode` (OpenCode, acceso anónimo, solo modelos con precio 0 en el catálogo del motor). Al primer
 // error de cuota se detiene SIN cambiar de modelo y anota hora, peticiones y tokens consumidos. No lee ni copia claves.
-import { spawn, spawnSync } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { descendientes, procesos, rssKiB } from './procesos.mjs'
 
 const args = process.argv.slice(2)
 const opt = (k, d) => (args.includes(k) ? args[args.indexOf(k) + 1] : d)
@@ -62,7 +63,6 @@ const freePort = () =>
       s.close(() => res(p))
     })
   })
-const rssKiB = (pid) => (pid ? Number(spawnSync('ps', ['-o', 'rss=', '-p', String(pid)], { encoding: 'utf8' }).stdout.trim()) || 0 : 0)
 const vivo = (pid) => {
   try {
     process.kill(pid, 0)
@@ -72,19 +72,6 @@ const vivo = (pid) => {
   }
 }
 const hash = (t) => createHash('sha1').update(String(t)).digest('hex').slice(0, 12)
-const descendientes = (raiz) => {
-  const filas = spawnSync('ps', ['-A', '-o', 'pid=,ppid='], { encoding: 'utf8' }).stdout.trim().split('\n')
-  const hijos = new Map()
-  for (const f of filas) {
-    const [p, pp] = f.trim().split(/\s+/).map(Number)
-    if (!hijos.has(pp)) hijos.set(pp, [])
-    hijos.get(pp).push(p)
-  }
-  const res = []
-  const pila = [raiz]
-  while (pila.length) for (const h of hijos.get(pila.pop()) ?? []) (res.push(h), pila.push(h))
-  return res
-}
 
 // ── carpeta de trabajo: 12 regiones con datos deterministas (como sesion-real.mjs) ──
 const root = mkdtempSync(join(tmpdir(), 'lz-sesion-reinicios-'))
@@ -590,7 +577,8 @@ const matarMotor = async (senal) => {
   }
   await sleep(2500)
   const huerfanos = hijos.filter((h) => vivo(h))
-  const detalle = huerfanos.map((h) => spawnSync('ps', ['-o', 'pid=,command=', '-p', String(h)], { encoding: 'utf8' }).stdout.trim().slice(0, 120))
+  const lista = huerfanos.length ? procesos() : []
+  const detalle = huerfanos.map((h) => `${h} ${lista.find((p) => p.pid === h)?.orden ?? ''}`.slice(0, 120))
   for (const h of huerfanos) {
     try {
       process.kill(h, 'SIGKILL')
@@ -917,6 +905,9 @@ try {
 } finally {
   fin()
   // Sin procesos propios vivos: los hijos del motor y el propio motor.
-  const restos = spawnSync('pgrep', ['-fl', root], { encoding: 'utf8' }).stdout.trim()
+  const restos = procesos()
+    .filter((p) => p.pid !== process.pid && p.orden.includes(root))
+    .map((p) => `${p.pid} ${p.orden}`)
+    .join('\n')
   if (restos) console.error('PROCESOS RESTANTES con la carpeta temporal:\n' + restos)
 }

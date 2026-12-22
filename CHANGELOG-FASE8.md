@@ -1,5 +1,11 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B463 — Sondas del motor también en Windows
+
+- Las sondas de sesiones largas medían la memoria con `ps`, que no existe en Windows: tres de las diez comprobaciones de continuidad se
+  detenían ahí sin llegar a probar el motor. La lectura de procesos queda en un solo módulo (`scripts/engine-probe/procesos.mjs`) para
+  macOS, Linux y Windows. No cambia la aplicación.
+
 ## F8-B462 — Rutas escritas de otra forma en Windows y macOS
 
 Windows puede entregar una misma carpeta en forma corta (`C:\Users\RUNNER~1\…`), por ejemplo en `%TEMP%` cuando el nombre de usuario es largo o lleva espacios. Parte del código comparaba esa forma con la larga y rechazaba archivos legítimos: el visor no reproducía el MP4, la tarjeta de video quedaba sin duración ni miniatura, una presentación importada no se abría y cada corrección de un documento o video dejaba otra copia «(2)». En macOS ocurría al escribir una carpeta con otra caja.

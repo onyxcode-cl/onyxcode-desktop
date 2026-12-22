@@ -5,10 +5,10 @@
 //   PROBE_CONTINUIDAD_TURNOS=<n>   turnos del escenario de memoria con historial largo (defecto 40).
 // El resumen falso puede ser «fiel» (repite las marcas que el motor le entrega: simula un modelo bueno) o «pobre» (solo encabezados):
 // así se separa lo que conserva el MOTOR de lo que depende de la calidad del modelo.
-import { spawnSync } from 'node:child_process'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { esResumen } from './checks-ola2.mjs'
+import { rssKiB } from './procesos.mjs'
 
 export const FAMILIAS = ['continuidad']
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -28,7 +28,6 @@ const textoDe = (body) => (body?.messages ?? []).map((m) => str(m.content)).join
 const tokensAprox = (body) => Math.round(JSON.stringify(body?.messages ?? []).length / 4)
 const LIM = { context: 100_000, output: 32_000 } // usable ≈ 68 000
 const ALTO = 70_000
-const rssKiB = (pid) => Number(spawnSync('ps', ['-o', 'rss=', '-p', String(pid)], { encoding: 'utf8' }).stdout.trim()) || 0
 
 // Marcas de lo que debe sobrevivir. `fuente`: de dónde puede salir tras compactar si el resumen es pobre.
 const MARCAS = {
