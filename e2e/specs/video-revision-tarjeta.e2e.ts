@@ -1,12 +1,14 @@
 // La nota de revisión de un MP4 pertenece al archivo que se publicó, no a su ruta. En la app real: un video revisado y limpio se ve listo;
-// al reemplazarlo por otro del mismo tamaño, la tarjeta dice «Sin revisar» en vez de heredar el resultado. Overdrive y Chat.
+// al reemplazarlo por otro del mismo tamaño, la tarjeta dice «Sin revisar» en vez de heredar el resultado. Overdrive, Chat y Code.
 import { createHash } from 'node:crypto'
 import { copyFileSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import type { ElectronApplication } from 'playwright-core'
+import { makeGitRepo, openCodeProject } from '../lib/fase6'
 import { useApp } from '../lib/harness'
 import { MODE } from '../lib/launch'
+import { rmTemp } from '../lib/limpieza'
 import { connectTasks, gotoMode, makeHomeFolder, prepareFakeBin, scriptFor, waitIdle } from '../lib/lru'
 import { storeState } from '../lib/stores'
 import { expectVisible } from '../lib/wait'
@@ -114,5 +116,32 @@ describe.skipIf(!DEV)('Tarjeta de un MP4: la revisión es de esa versión del ar
     replaceSameSize(file)
     await send('dame el video cambiado')
     await expectVisible(page.getByText(UNREVIEWED).last(), 30_000)
+  }, 90_000)
+
+  it('Code: el video reemplazado no hereda el resultado del anterior', async () => {
+    const a = app()
+    const { page, electronApp, fake } = a
+    const dir = makeGitRepo()
+    try {
+      const file = join(dir, 'promo.mp4')
+      copyFileSync(FIXTURE, file)
+      await register(electronApp, file, [])
+      await openCodeProject(a, dir)
+      await scriptFor(fake, 'entrega el video de la rama', `Listo: ${file}`)
+      await scriptFor(fake, 'entrega el video cambiado', `Cambiado: ${file}`)
+      const box = page.getByPlaceholder(/Pide un cambio en el código/)
+      const cards = page.getByRole('group', { name: 'promo.mp4' })
+      await box.fill('entrega el video de la rama')
+      await box.press('Enter')
+      await expectVisible(cards.first(), 30_000)
+      await expectVisible(cards.first().getByRole('button', { name: 'Abrir' }), 10_000)
+      expect(await cards.first().getByText(UNREVIEWED).count()).toBe(0)
+      replaceSameSize(file)
+      await box.fill('entrega el video cambiado')
+      await box.press('Enter')
+      await expectVisible(cards.last().getByText(UNREVIEWED), 30_000)
+    } finally {
+      rmTemp(dir)
+    }
   }, 90_000)
 })
