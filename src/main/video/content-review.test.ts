@@ -327,3 +327,37 @@ describe('la gravedad depende del tipo de aviso, no de lo que cita', () => {
     '0–15 s: promo o reel sin pista de audio; agrega música o respeta el pedido de silencio [audio].'
   ])('grave: %s', (warning) => expect(seriousWarning(warning)).toBe(true))
 })
+
+describe('índices tras un encabezado repetido en cada escena', () => {
+  const pedido = 'haz un video vertical de 20 segundos con 4 consejos para gastar menos luz en la casa, con dibujos simples'
+  const tips = [
+    'Apaga la luz Al salir de una pieza, apaga la luz.',
+    'Usa luz natural Abre cortinas.',
+    'Cambia a LED Consumen menos.',
+    'Desenchufa Si no lo usas.'
+  ]
+  const scene = (n: number, tip: string, at = n * 5, id = n): string =>
+    `@video-text:"Ahorra luz en casa ${n} ${tip}" (${at}–${at + 4} s) [#scene${id}]`
+  it('los consejos numerados que pidió la persona no son datos inventados', () => {
+    const all = tips.map((tip, i) => scene(i + 1, tip))
+    expect(contentWarnings(all, pedido)).toEqual([])
+    // Una escena que se revela por etapas repite su índice.
+    expect(contentWarnings([scene(1, 'Apaga la luz', 4.5), ...all], pedido)).toEqual([])
+    // El número asoma antes que su título.
+    expect(contentWarnings(['@video-text:"Ahorra luz en casa 2" (9–9.8 s) [#scene2]', ...all], pedido)).toEqual([])
+    expect(contentWarnings(['@video-text:"Ahorra luz en casa 2" (9–9.8 s) [#otro]', ...all], pedido)).toHaveLength(1)
+  })
+  it('un dato inventado dentro de un consejo se sigue avisando', () => {
+    const all = [scene(1, tips[0]!), scene(2, tips[1]!), scene(3, 'Cambia a LED y ahorra 80 %')]
+    expect(contentWarnings(all, pedido)).toEqual([expect.stringContaining('ahorra 80 %')])
+  })
+  it.each([
+    ['huecos en la secuencia', [scene(1, tips[0]!), scene(3, tips[1]!), scene(7, tips[2]!)]],
+    ['solo dos escenas', [scene(1, tips[0]!), scene(2, tips[1]!)]],
+    ['un contador en el mismo elemento', [1, 2, 3].map((n) => scene(n, 'Focos', n * 5, 1))],
+    ['todas a la vez, como una tabla', [1, 2, 3].map((n) => scene(n, 'Focos', 5, n))],
+    ['cantidades', [1, 2, 3].map((n) => scene(n, 'horas menos'))]
+  ])('no acepta como índices: %s', (_, captions) => {
+    expect(contentWarnings(captions, 'consejos para gastar menos luz').length).toBeGreaterThan(0)
+  })
+})

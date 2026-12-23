@@ -1,5 +1,10 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B479 — Videos: los consejos numerados no son datos inventados
+
+- Con «4 consejos para gastar menos luz», cada escena mostraba «Ahorra luz en casa», el número y el consejo. La app tomaba el 1, el 2 y el 3 por cifras inventadas: la IA gastó cuatro revisiones y entregó un video correcto como si tuviera avisos graves.
+- Ahora se aceptan como índices si el encabezado es idéntico, cada número está en su propia escena y forman 1, 2, 3… en orden. El resto del texto se comprueba igual: «ahorra 80 %» se sigue avisando.
+
 ## F8-B478 — Videos: avisa de una etiqueta que esconde letras
 
 - La revisión solo avisaba de un texto tapado si se cubría más de la mitad. En un video real, una burbuja «O₂» dejó «Alimento» en «imento» hasta el final y el MP4 salió sin avisos. Ahora basta con que algo opaco esconda el ancho de unas dos letras durante más de un segundo.

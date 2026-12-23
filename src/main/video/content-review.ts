@@ -359,10 +359,52 @@ function sceneBadges(captions: readonly (Caption | null)[]): Set<number> {
   return new Set(badges.size >= 3 ? badges.values() : [])
 }
 
+/**
+ * Índices tras un encabezado que se repite en cada escena: «Ahorra luz en casa 1 Apaga la luz», «Ahorra luz en casa 2 Usa luz natural»…
+ * Exige el mismo encabezado palabra por palabra, un elemento distinto por número y la secuencia 1, 2, 3… en orden de aparición.
+ * Devuelve dónde está el índice de cada texto; el resto del texto se comprueba igual.
+ */
+function headedIndices(captions: readonly (Caption | null)[]): Map<number, { start: number; end: number }> {
+  const series = new Map<string, { index: number; selector: string; value: number; from: number; start: number; end: number }[]>()
+  captions.forEach((c, index) => {
+    const from = c && !c.suffix.includes('en narración') && /^ \(([\d.]+)–[\d.]+ s\)/.exec(c.suffix)?.[1]
+    const match = c && /^(\P{N}*\p{L}\P{N}*\s)0?([1-9]\d?)(?=\s+(\p{L}{2,}))/u.exec(c.text)
+    if (!from || !match || !c.selector || isQuantity(match[3]!) || QUANTITY_LEAD.test(match[1]!) || /[$€£+]\s*$/.test(match[1]!)) return
+    const rows = series.get(match[1]!) ?? []
+    rows.push({ index, selector: c.selector, value: Number(match[2]), from: Number(from), start: match[1]!.length, end: match[0].length })
+    series.set(match[1]!, rows)
+  })
+  const found = new Map<number, { start: number; end: number }>()
+  for (const rows of series.values()) {
+    const steps: typeof rows = []
+    // Una escena que se revela por etapas da varios textos con el mismo índice y el mismo elemento.
+    for (const row of rows.sort((a, b) => a.from - b.from)) {
+      const last = steps.at(-1)
+      if (last && row.value === last.value && row.selector === last.selector) continue
+      if (row.value !== steps.length + 1 || (last && row.from <= last.from) || steps.some((s) => s.selector === row.selector)) {
+        steps.length = 0
+        break
+      }
+      steps.push(row)
+    }
+    if (steps.length < 3) continue
+    for (const { index, start, end } of rows) found.set(index, { start, end })
+    // El número puede asomar un momento antes que su título: vale si es el mismo elemento de un paso ya aceptado.
+    for (const step of steps) {
+      const alone = captions[step.index]!.text.slice(0, step.end)
+      captions.forEach((c, index) => {
+        if (c?.selector === step.selector && c.text === alone) found.set(index, { start: step.start, end: step.end })
+      })
+    }
+  }
+  return found
+}
+
 export function contentWarnings(warnings: readonly string[], evidence: string): string[] {
   const captions = warnings.map(parseCaption)
   const run = sequenceLength(captions.flatMap((c) => (c && !c.suffix.includes('en narración') ? [c.text] : [])))
   const badges = sceneBadges(captions)
+  const headed = headedIndices(captions)
   return warnings.flatMap((warning, i) => {
     const caption = captions[i]
     if (!caption) return warning.startsWith('@video-text:') ? [] : [warning]
@@ -387,7 +429,9 @@ export function contentWarnings(warnings: readonly string[], evidence: string): 
           }
         }
       }
-      if (markers) visible = withoutOrdinals(text, markers)
+      const step = headed.get(i)
+      if (step) visible = text.slice(0, step.start) + '.' + text.slice(step.end)
+      else if (markers) visible = withoutOrdinals(text, markers)
       visible = withoutStepLabel(visible.replace(/^\s*0[1-9]\s*·\s*(?=\p{L})/u, ''))
       visible = withoutSequenceIndices(visible, run)
     }
