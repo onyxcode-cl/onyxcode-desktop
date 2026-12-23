@@ -12,6 +12,7 @@ import { videoCorrection, videoEffort, withVideoCorrection, withVideoPrompt, typ
 import type { ChatProjectContext } from '@shared/personal-context'
 import type { ModelRef } from '@shared/types'
 import { deferWorkingChange } from '../../lib/working-change'
+import { latenciaAdmision, latenciaEnvio } from '../../lib/latencia'
 import { faseCompactacion, iniciarCompactacion, prepararEnvioCompactado, recuperarCompactaciones } from '../../lib/compactacion'
 import { CHAT_AGENT } from '@shared/types'
 import { isRemoteSurface } from '../../lib/platform'
@@ -462,6 +463,7 @@ async function sendChatPrompt(
     for (const p of fileParts) if ('id' in p) setDraft(sentOfficeKey(sessionID, p.id), [])
   }
   let error: unknown
+  latenciaEnvio('chat', sessionID, model, effort)
   try {
     const res = await client.session.promptAsync({
       sessionID,
@@ -479,7 +481,9 @@ async function sendChatPrompt(
       )
     })
     error = (res as { error?: unknown }).error
+    latenciaAdmision(sessionID, !error)
   } catch (err) {
+    latenciaAdmision(sessionID, false)
     forgetOriginals()
     // H4: sin respuesta del motor (red caída, excepción) la sesión no puede quedarse «ocupada» para siempre.
     sessions.setStatus(sessionID, 'idle')

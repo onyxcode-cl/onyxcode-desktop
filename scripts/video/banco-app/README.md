@@ -31,4 +31,6 @@ caffeinate -i node scripts/video/banco-app/banco-app.mjs --modo chat --modelo mu
   --pedido-id cumpleanos --salida ../Revision-Lazunox/continuacion-2026-12-18/app-real/app-cumpleanos-chat-muse-ember-1.1-free
 node scripts/video/banco/resumen.mjs ../Revision-Lazunox/continuacion-2026-12-18/app-real app-
 ```
+`--despues "Cambia el cierre y pon el logo más grande"` escribe un segundo mensaje en la misma conversación cuando el primero terminó; el tiempo límite vale para cada uno. Cada ensayo deja además `latencia.jsonl` (hitos sin contenido; se resume con `scripts/latencia/resumen.mjs`).
+
 Requisitos: `out/` compilado, piezas del banco (`banco.mjs --instalar-piezas`), caché de runtimes (`--preparar`). Una sola ejecución a la vez y nunca a la vez que `banco.mjs` (comparten la cuota gratuita por IP).

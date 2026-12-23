@@ -5,6 +5,7 @@ import { useState, useCallback } from 'react'
 import { AlertTriangle, CheckCircle2, ExternalLink, FolderOpen } from 'lucide-react'
 import type { TasksDeliverable } from '@shared/ipc-tasks'
 import { useT } from '../../../lib/i18n'
+import { useTarjetaVisible } from '../../../lib/latencia'
 import { isRemoteSurface } from '../../../lib/platform'
 import { fileIcon } from './Deliverables'
 import { FileReview } from './FileReview'
@@ -87,6 +88,7 @@ export function ResultCard({ taskId }: { taskId: string }): React.JSX.Element | 
   const entries = useSessions((s) => s.messages[taskId])
   // Abrir y mostrar en Finder son acciones del Mac: el celular no las ofrece.
   const visible = (files ?? []).filter((f) => !isHelperFile(f))
+  const caja = useTarjetaVisible(visible, { sesion: taskId })
   if (isRemoteSurface() || visible.length === 0) return null
   // Los borradores (`informe.docx`, `informe-v2.docx`…) quedan tras «Ver versiones anteriores»: solo se ve la última de cada documento.
   const split = splitVersions(visible)
@@ -104,6 +106,7 @@ export function ResultCard({ taskId }: { taskId: string }): React.JSX.Element | 
   const title = t(hasWarnings ? 'tasks.result.withWarnings' : 'tasks.result.title')
   return (
     <section
+      ref={caja}
       data-testid="result-card"
       aria-label={title}
       className={`animate-rise-in rounded-card border p-3 shadow-sm ${hasWarnings ? 'border-warning/30 bg-warning/5' : 'border-success/30 bg-success/5'}`}

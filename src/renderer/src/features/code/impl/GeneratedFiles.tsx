@@ -11,6 +11,7 @@ import type { Part } from '@opencode-ai/sdk/v2/client'
 import { getLang } from '@shared/i18n'
 import type { CodeApi, DocFileInfo } from '@shared/ipc-code'
 import { useT } from '../../../lib/i18n'
+import { useTarjetaVisible } from '../../../lib/latencia'
 import { formatFileSize } from '../../../lib/chatDocSize'
 import { DocThumb, type DocCardType } from '../../../components/artifacts/DocumentCard'
 import { isRemoteSurface, platformCaps } from '../../../lib/platform'
@@ -207,9 +208,10 @@ export function GeneratedFiles({
     }
   }, [key, root])
   const files = result?.key === key && result.root === root ? result.files : []
+  const caja = useTarjetaVisible(files, { parts })
   if (!root || files.length === 0) return null
   return (
-    <div className="flex flex-col gap-1">
+    <div ref={caja} className="flex flex-col gap-1">
       {files.map((f) => (
         <FileCard key={f.path} cwd={root} file={f} />
       ))}

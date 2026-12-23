@@ -258,6 +258,8 @@ async function main() {
     return { encuadres: count(layout), entradas: count(rhythm?.entradas), listas: count(rhythm?.listas), campos: count(fields?.campos), selectores: count(fields?.selectores), ...(repaired.length && { entradasNulas: repaired.length }) }
   }
   const ajustes = await prepare()
+  // Final de cada fase; solo sale del worker si main está midiendo.
+  const fases = { navegador: Date.now() }
   const findings = [], cobertura = []
   if (idWarning) findings.push({ message: idWarning })
   if (rootOnDocument === true) findings.push({ code: 'raiz-en-documento', message: 'Causa de root_missing_composition_id y root_missing_dimensions: data-composition-id está en <html> o <body>. Muévelo, con data-start, data-duration, data-fps, data-width y data-height, a un <div id="root"> dentro de <body> que envuelva todas las escenas.' })
@@ -459,6 +461,7 @@ async function main() {
     await page.screenshot({ path: file, type: 'png' })
     images.push(file)
   }
+  fases.revision = Date.now()
   // Las vistas previas necesitan la duración para evaluar el ritmo antes de exportar.
   // Al codificar, ffprobe la reemplaza por la duración verificada del MP4.
   let duration = metadata.duration, mp4, audioInfo
@@ -531,6 +534,7 @@ async function main() {
       await run(paths.ffmpeg, ['-v', 'error', '-y', '-i', mp4, ...inputs, '-filter_complex', audioFilter(mixed, job.seconds), '-map', '0:v:0', '-map', '[mix]', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-ar', '48000', '-t', String(job.seconds), '-movflags', '+faststart', '-threads', '4', '-fs', '268435456', out])
       await rename(out, mp4)
     }
+    fases.codificacion = Date.now()
     const info = JSON.parse(await run(paths.ffprobe, ['-v', 'error', '-show_entries', 'format=duration:stream=codec_type,codec_name,width,height,r_frame_rate,duration', '-of', 'json', mp4]))
     const audioStream = info.streams.find((s) => s.codec_type === 'audio')
     if (mixed.length && (!audioStream || audioStream.codec_name !== 'aac' || Math.abs(Number(audioStream.duration) - job.seconds) > 0.05)) throw new RenderFailure('audio_invalido', { console: 'AAC verification failed' })
@@ -555,8 +559,9 @@ async function main() {
       await rename(resized, file)
     }
   }
+  fases.verificacion = Date.now()
   // Filenames are fixed. Advisory page text is capped by inspectFrame; main never authorizes from these diagnostics.
-  return boundedResponse({ duration, mp4, images, reviewedTimes: job.times, imagenesOriginalesBytes, contactSheet, ownedPids, ...reviewWarnings(findings, unreadData), cobertura, movimiento, ajustes, audio: audioInfo, revision: { oficial, hojaOficial, fuentesLocales: fontProof.filter(Boolean).length, alcance: 'Lint y muestreo oficial de geometría y superposiciones, más revisión propia de movimiento y todos los cuadros del MP4 final para vacíos; geometría/texto en los cambios de escena por DOM, no OCR del MP4. No ejecuta el pipeline completo de check (contraste y craft).' } }, (limit) => readableText(textos, limit))
+  return boundedResponse({ ...(job.medir === true && { fases }), duration, mp4, images, reviewedTimes: job.times, imagenesOriginalesBytes, contactSheet, ownedPids, ...reviewWarnings(findings, unreadData), cobertura, movimiento, ajustes, audio: audioInfo, revision: { oficial, hojaOficial, fuentesLocales: fontProof.filter(Boolean).length, alcance: 'Lint y muestreo oficial de geometría y superposiciones, más revisión propia de movimiento y todos los cuadros del MP4 final para vacíos; geometría/texto en los cambios de escena por DOM, no OCR del MP4. No ejecuta el pipeline completo de check (contraste y craft).' } }, (limit) => readableText(textos, limit))
 }
 try {
   const output = await main()

@@ -9,6 +9,7 @@ import { create } from 'zustand'
 import { engineSelection, modelSelection, parseModelChanged, restoredSelection, sameModel } from '@shared/model-change'
 import { modelChangeAnchor, type ModelChangeNotice } from '../../../lib/model-change-notes'
 import { deferWorkingChange } from '../../../lib/working-change'
+import { latenciaAdmision, latenciaEnvio } from '../../../lib/latencia'
 import {
   compactacionConfirmada,
   faseCompactacion,
@@ -1278,6 +1279,7 @@ export const useCode = create<CodeState>((set, get) => {
     const effort = videoEffort(trimmed, chosenVariant, catalogModel(sendModel))
     try {
       useRejectionNotices.getState().clearConversation({ mode: 'code', directory: dir, sessionID: sid })
+      latenciaEnvio('code', sid, sendModel, effort)
       sdkData(
         await client.session.promptAsync({
           sessionID: sid,
@@ -1311,12 +1313,14 @@ export const useCode = create<CodeState>((set, get) => {
           )
         })
       )
+      latenciaAdmision(sid, true)
       if (trimmed) {
         markFirstStepDone('message')
         markFirstStepDone('model')
       }
       return true
     } catch (err) {
+      latenciaAdmision(sid, false)
       setError(sid, errorMessage(err))
       set((s) => ({ runState: { ...s.runState, [sid]: 'idle' } }))
       return false

@@ -10,6 +10,7 @@ import type { OpencodeConnection } from '@shared/types'
 import { t } from '@shared/i18n'
 import { isFolderNotTrusted } from '@shared/engine/errors'
 import type { SummarizeConn } from '@shared/compaction'
+import { latenciaEvento } from './latencia'
 import { desconectarCompactaciones, eventoCompactacion, reconectarCompactaciones } from './compactacion'
 
 export type { OpencodeClient }
@@ -60,6 +61,7 @@ export function startEventStream(
           if (stopped) return
         }
         if (hooks.connection) eventoCompactacion(hooks.connection, ev.directory, ev.payload)
+        latenciaEvento(ev.payload)
         onEvent(ev.payload, ev.directory)
       }
     } catch (err) {

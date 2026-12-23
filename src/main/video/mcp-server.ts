@@ -52,6 +52,7 @@ import {
   type AttemptRecord,
   type ReviewHistory
 } from './refinement'
+import { medirVideo } from '../diagnostics/latencia'
 import { configureVideoReviews, readVideoHistory, saveVideoHistory, saveVideoWarnings } from './review-store'
 /** Consultas seguidas sin respuesta del motor antes de dar la sesión por terminada. */
 const SESSION_MISSES = 3
@@ -415,6 +416,7 @@ export class VideoMcpServer extends LoopbackMcpServer<VideoBinding> {
     const cancel = (): void => ac.abort()
     signal?.addEventListener('abort', cancel, { once: true })
     if (signal?.aborted) ac.abort()
+    const medida = medirVideo(name === 'render' ? 'render' : 'cuadros')
     let timedOut = false
     const timeout = (): void => {
       timedOut = true
@@ -695,6 +697,7 @@ export class VideoMcpServer extends LoopbackMcpServer<VideoBinding> {
       const chosen = seen ? seen.value : videoRefinement(latest, renderAudio.length > 0, context)
       const refinement = chosen && lines.length ? { ...chosen, rhythm: false } : chosen
       if (name === 'cuadros') this.rememberRefinement(previewKey, refinement)
+      medida?.lanzar(chat ? 'chat' : binding.code ? 'code' : 'tasks', initial)
       const result = await this.deps.render(
         {
           work,
@@ -707,10 +710,12 @@ export class VideoMcpServer extends LoopbackMcpServer<VideoBinding> {
           refinement,
           paths: pieces.paths,
           node,
-          audio: renderAudio
+          audio: renderAudio,
+          ...(medida ? { medir: true as const } : {})
         },
         ac.signal
       )
+      medida?.fases(result.fases)
       ac.signal.throwIfAborted()
       const reviewed = result.reviewedTimes ?? times
       if (automatic) {
@@ -891,6 +896,7 @@ export class VideoMcpServer extends LoopbackMcpServer<VideoBinding> {
         args.nueva_version === true,
         ac.signal
       )
+      medida?.publicado()
       if (name === 'render' && reviewKey) await this.markExported(reviewKey)
       const avisos = orderWarnings([
         ...(result.avisos ?? []),
@@ -1028,6 +1034,7 @@ export class VideoMcpServer extends LoopbackMcpServer<VideoBinding> {
                 : 'No se pudo preparar el video.'
       )
     } finally {
+      medida?.cerrar()
       if (timer) clearInterval(timer)
       if (renderTimer) clearTimeout(renderTimer)
       clearTimeout(deadline)

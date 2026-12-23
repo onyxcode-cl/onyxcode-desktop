@@ -14,6 +14,7 @@ import { liveShellCount } from '@shared/engine-notes'
 import { sameModel } from '@shared/model-change'
 import { NoAiBanner } from '../../../components/NoAiBanner'
 import { useAiGate } from '../../../lib/ai-gate'
+import { conClic } from '../../../lib/latencia'
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import { ArrowUp, FileText, FolderPlus, Image as ImageIcon, Loader2, Paperclip, ShieldAlert, Square, X } from 'lucide-react'
 import { VoiceDictationButton } from '../../../components/VoiceDictationButton'
@@ -136,7 +137,7 @@ export const TasksComposer = forwardRef<TasksComposerHandle, Props>(function Tas
   const submit = (): void => {
     if (!canSend) return
     if (allowInstruction) ref.current?.focus({ preventScroll: true })
-    void onSend(text.trim())
+    void conClic(() => onSend(text.trim()))()
   }
 
   const attach = (): void => {

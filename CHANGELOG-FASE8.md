@@ -1,5 +1,11 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B505 — Medición optativa de tiempos, solo en este equipo
+
+- Con `LAZUNOX_MEDIR_LATENCIA=/ruta/medicion.jsonl`, la app anota cuándo ocurre cada hito: clic, envío, admisión, vueltas, reintentos, primer texto, primera herramienta, primer contenido pintado, fases del video, MP4 publicado y tarjeta visible. `node scripts/latencia/resumen.mjs` da medianas y p90.
+- Apagada por defecto. No escribe textos, rutas, claves ni títulos; las sesiones salen como contadores. Tope de 5 MB, sin red.
+- La admisión HTTP nunca cuenta como respuesta. Límite: no se registran transporte, clase de servicio ni la salida real de la petición, porque el motor no los informa. En Code, el video no se puede ligar a su turno.
+
 ## F8-B504 — El MP4 aparece apenas está listo
 
 - **Chat:** la tarjeta esperaba la miniatura (dos pasadas de ffmpeg, de 2 a 3,5 s por video y en serie). Ahora sale con nombre, duración, avisos y botones, y la miniatura llega después. Una miniatura lenta o fallida no frena a las demás.

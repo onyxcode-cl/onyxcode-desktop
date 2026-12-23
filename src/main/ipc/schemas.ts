@@ -15,6 +15,7 @@ import { MODEL_FALLBACK_MAX, MODEL_FALLBACK_REF_MAX, MODEL_FALLBACK_REF_RE } fro
 import { HELPER_LIMITS, HELPER_NAME_RE } from '@shared/helper-agents'
 import { HOOKS_MAX_FILE_BYTES } from '@shared/user-hooks'
 import { DIAG_SOURCES } from '@shared/diagnostics'
+import { HITOS_VENTANA, MODOS_LATENCIA } from '@shared/latencia'
 import { RATING_ID_RE, RATING_LABEL_RE, RATING_VALUES } from '@shared/ratings'
 import { MAX_ATTACHMENTS } from '@shared/attach-classify'
 import { OFFICE_MAX_BYTES } from '@shared/attach-office'
@@ -737,6 +738,18 @@ const APP_SCHEMAS: { [C in IpcInvokeChannel]: Validator<IpcRequest<C>> } = {
   'translate:pdfDiscard': obj({ jobId: str({ max: 16, min: 16 }) }),
   'diag:export': none,
   'diag:problem': obj({ message: str({ max: 2000 }), stack: optional(str({ max: 4000 })), origin: optional(literal('chat-doc')) }),
+  'diag:latency': obj({
+    hito: literal(...HITOS_VENTANA),
+    t: num({ min: 0 }),
+    modo: literal(...MODOS_LATENCIA),
+    sesion: str({ min: 1, max: 200 }),
+    turno: num({ int: true, min: 0 }),
+    n: optional(num({ int: true, min: 0 })),
+    aceptado: optional(bool),
+    proveedor: optional(str({ max: 200 })),
+    modelo: optional(str({ max: 200 })),
+    variante: optional(str({ max: 60 }))
+  }),
   'rating:set': obj({
     sessionId: str({ pattern: RATING_ID_RE }),
     messageId: str({ pattern: RATING_ID_RE }),

@@ -16,6 +16,7 @@ import { ActionIconButton, CopyActionButton, MessageActionsSheet } from '../../c
 import { TappableImage } from '../../components/mobile/ImageViewer'
 import { isRemoteSurface } from '../../lib/platform'
 import { useLongPress } from '../../lib/use-long-press'
+import { usePrimerVisible } from '../../lib/latencia'
 import { m } from '../../app/mobile/m'
 import '../../app/mobile/conversation.css'
 import { AssistantError } from '../../components/conversation/AssistantError'
@@ -579,6 +580,7 @@ export function ChatMessageList({
 }: Props): React.JSX.Element {
   const t = useT()
   const { scrollRef, atBottom, onScroll, scrollToBottom } = useStickToBottom(entries[0]?.info.id)
+  usePrimerVisible(entries, scrollRef)
   const mobile = isRemoteSurface()
   // Escritorio: las respuestas seguidas del asistente (el motor abre un mensaje por vuelta del modelo) se pintan como UNA sola.
   const rows = useMemo(() => (mobile ? entries : mergeAssistantRuns(entries)), [mobile, entries])

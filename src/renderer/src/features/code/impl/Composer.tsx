@@ -29,6 +29,7 @@ import { t as tg } from '@shared/i18n'
 import { liveShellCount } from '@shared/engine-notes'
 import { useComposerCompaction } from '../../../components/conversation/CompactionComposer'
 import { toChatAttachment } from '../../../lib/attachments'
+import { conClic } from '../../../lib/latencia'
 import { toCodeAttachment } from './attachments'
 import { splitPath } from '../../../lib/paths'
 import { isRemoteSurface, isWindowsPlatform } from '../../../lib/platform'
@@ -521,10 +522,10 @@ export function Composer({ busy: working, disabled }: { busy: boolean; disabled?
       if (!ok) restore(draft)
     }
     if (force) {
-      void sendNow(outgoing, used, atts).then(settle, () => settle(false))
+      void conClic(() => sendNow(outgoing, used, atts))().then(settle, () => settle(false))
       return
     }
-    void send(outgoing, used, atts).then(settle, () => settle(false))
+    void conClic(() => send(outgoing, used, atts))().then(settle, () => settle(false))
   }
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>): void => {

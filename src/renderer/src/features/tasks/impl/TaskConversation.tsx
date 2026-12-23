@@ -21,6 +21,7 @@ import { isOldRow, withCv } from '../../../lib/conversation/cv'
 import { lastAssistantFailed } from '../../../lib/conversation/errors'
 import { ConversationAnnouncer } from '../../../components/conversation/ConversationAnnouncer'
 import { errorMessage } from '../../../lib/opencode'
+import { usePrimerVisible } from '../../../lib/latencia'
 import type { ConvError } from '../../../lib/session-reducer'
 import type { MessageEntry } from '../../../stores/sessions'
 import { ActivityRow } from './ProgressPanel'
@@ -476,6 +477,7 @@ export function TaskConversation({
 }: Props): React.JSX.Element {
   const t = useT()
   const { scrollRef, stickRef, atBottom, onScroll, scrollToBottom } = useStickToBottom(entries[0]?.info.id)
+  usePrimerVisible(entries, scrollRef)
   const retrySid = taskId ?? entries[0]?.info.sessionID
   const compacting = !!useFaseCompactacion(retrySid)
   const modelChanges = useTasks((s) => (retrySid ? s.modelChanges?.[retrySid] : undefined))

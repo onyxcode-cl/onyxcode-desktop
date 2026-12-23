@@ -22,6 +22,7 @@ import type { ApprovalMode } from '@shared/approval-mode'
 import { confirmDialog } from '../../../components/ConfirmDialog'
 import { freeRequestParts, verifyFreeRequest } from '@shared/free-request'
 import { currentAiGate } from '../../../lib/ai-gate'
+import { latenciaAdmision, latenciaEnvio } from '../../../lib/latencia'
 import type { VideoReminderRequest } from '../../../lib/video-reminder'
 import { errorMessage } from '../../../lib/opencode'
 import { useSessions } from '../../../stores/sessions'
@@ -1001,7 +1002,9 @@ async function sendToTaskNow(
     if (run.error || run.data?.[sessionID]?.type !== 'busy' || !current()) return false
     if (!(await cw('computer:chatLayout', { sessionId: sessionID, layout: 'check' })) || !current()) return false
     // El turno original conserva su punto de restauración y su estado, incluso si falla esta petición.
+    latenciaEnvio('tasks', sessionID, useModel, effort)
     const { error } = await submit(sessionID)
+    latenciaAdmision(sessionID, !error)
     if (error) throw new Error(errorMessage(error))
     // Puede haber llegado idle antes del acuse de recibo. Solo importa si sigue siendo el mismo compositor.
     if (sameTaskConnection(target) && useTasks.getState().activeTaskId === sessionID) clearSentComposer(composer, folder)
@@ -1058,7 +1061,9 @@ async function sendToTaskNow(
     sessions.setStatus(sessionID, 'busy')
     markedBusy = true
     useRejectionNotices.getState().clearConversation({ mode: 'tasks', directory: folder, sessionID })
+    latenciaEnvio('tasks', sessionID, useModel, effort)
     const { error } = await submit(sessionID)
+    latenciaAdmision(sessionID, !error)
     if (error) {
       if (reminder) {
         // El motor lo rechazó: la tarea vuelve a reposo sin aviso de error (no lo pidió la persona).

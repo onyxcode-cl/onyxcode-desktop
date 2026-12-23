@@ -12,6 +12,7 @@ import { CopyActionButton, MessageActionsSheet, type MessageAction } from '../..
 import { PendingBar } from '../../../components/mobile/PendingBar'
 import { TappableImage } from '../../../components/mobile/ImageViewer'
 import { useLongPress } from '../../../lib/use-long-press'
+import { usePrimerVisible } from '../../../lib/latencia'
 import { m } from '../../../app/mobile/m'
 import '../../../app/mobile/conversation.css'
 import { t } from '@shared/i18n'
@@ -784,6 +785,7 @@ export function MessageStream(props: Props): React.JSX.Element {
     if (streamSessionID && !busy && !isRemoteSurface()) void loadTurns(streamSessionID)
   }, [streamSessionID, busy, loadTurns, entries.length])
   const { scrollRef, stickRef, atBottom, onScroll, scrollToBottom } = useStickToBottom(entries[0]?.info.id)
+  usePrimerVisible(entries, scrollRef)
 
   const visible = useMemo(
     () => (revertMessageID ? entries.filter((e) => e.info.id < revertMessageID) : entries),

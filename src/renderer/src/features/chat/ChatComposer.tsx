@@ -22,6 +22,7 @@ import {
   type OfficeAttachmentInfo
 } from '../../lib/attachments'
 import { handlePaste } from '../../lib/paste-attachments'
+import { conClic } from '../../lib/latencia'
 import { VoiceDictationButton } from '../../components/VoiceDictationButton'
 import { useComposerCompaction } from '../../components/conversation/CompactionComposer'
 import { markFirstStepDone } from '../../stores/first-steps'
@@ -230,10 +231,11 @@ export function ChatComposer({
       }
     }
     setOffer(null)
+    const enviar = conClic(() => onSend(value, files))
     if (paused) {
       // Mantener a la vista lo que se enviará. Los setters pertenecen a la sesión que originó el envío.
       void Promise.resolve()
-        .then(() => onSend(value, files))
+        .then(enviar)
         .then(
           (ok) => {
             if (ok === false) return
@@ -253,7 +255,7 @@ export function ChatComposer({
     }
     // H3: el borrador se vacía al instante pero vuelve si el envío falla.
     void Promise.resolve()
-      .then(() => onSend(value, files))
+      .then(enviar)
       .then((ok) => {
         if (ok === false) restore()
       }, restore)

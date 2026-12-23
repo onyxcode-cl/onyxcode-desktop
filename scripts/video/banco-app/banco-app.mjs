@@ -142,6 +142,7 @@ async function trabajador(o) {
     OPENCODE_SIDECAR_LOG: '1',
     LAZUNOX_E2E_HEADLESS: '1', // ventana transparente, sin foco ni Dock (la app la sigue tratando como visible)
     DO_NOT_TRACK: '1',
+    LAZUNOX_MEDIR_LATENCIA: join(salida, 'latencia.jsonl'), // solo tiempos (scripts/latencia/resumen.mjs)
     ...(o.motorFalso ? { FAKE_OPENCODE_HEARTBEAT_MS: '0', LAZUNOX_CRAFT_AUTOINSTALL: '0' } : {})
   }
   const electronApp = app.empaquetada ? await abrirEmpaquetada(app.empaquetada, perfil, env) : await lanzarApp(app.dir, perfil, env, (intento, error) => linea('lanzamiento-reintento', { intento, error }))
@@ -308,6 +309,9 @@ async function trabajador(o) {
     let proximaCaptura = Date.now() + 120_000
     let sinRespuestaRegistrada = false
     let motoresVistos = new Map()
+    // Segundo mensaje opcional en la misma conversación, escrito cuando el primero ya terminó («cambia el cierre…»).
+    let porEnviar = o.despues
+    let tTurno = tEnvio
     for (;;) {
       await dormir(3000)
       for (const p of procesosCon(motor.dir)) if (!motoresVistos.has(p.pid)) motoresVistos.set(p.pid, p.command.replace(perfil.raiz, '<perfil>').slice(0, 400))
@@ -351,16 +355,27 @@ async function trabajador(o) {
         await captura(`pantalla-${Math.round(transcurrido / 1000)}s.png`)
       }
       if (ultimo?.info?.error && (estado.type ?? 'idle') === 'idle') break
-      if (decidirCierre({ estado, ultimo, ultimoCambioMs: ultimoCambio, ahoraMs: Date.now(), quietoMs: o.quietoMs }) === 'terminado') break
-      if (transcurrido > o.limiteSeg * 1000) {
+      if (decidirCierre({ estado, ultimo, ultimoCambioMs: ultimoCambio, ahoraMs: Date.now(), quietoMs: o.quietoMs }) === 'terminado') {
+        if (!porEnviar) break
+        linea('primer-turno-terminado', { mensajes: msgs.length, ms: ultimoCambio - tEnvio })
+        const campo = page.getByPlaceholder(o.modo === 'chat' ? 'Escribe un mensaje…' : /./).last()
+        await campo.fill(porEnviar)
+        tTurno = Date.now()
+        await page.getByRole('button', { name: 'Enviar' }).click()
+        linea('segundo-pedido-enviado', { texto: porEnviar, ms: tTurno - tEnvio })
+        porEnviar = undefined
+        ultimoCambio = Date.now()
+        continue
+      }
+      if (Date.now() - tTurno > o.limiteSeg * 1000) {
         for (const m of msgs) if (m.info.role === 'assistant') linea('turno', turnoDe(m))
         throw Error('Tiempo límite del ensayo agotado (' + o.limiteSeg + ' s)')
       }
     }
     linea('motor-en-uso', { procesos: [...motoresVistos.values()], sandbox: [...motoresVistos.values()].some((c) => /sandbox-exec/.test(c)) })
     const { humanos, recordatorios } = mensajesDeUsuario(msgs)
-    if (humanos.length !== 1 || humanos[0].texto !== o.pedido) linea('aviso', { mensajesHumanos: humanos.length, coincide: humanos[0]?.texto === o.pedido })
-    linea('pedido-verificado', { mensajesHumanos: humanos.length, modelo: modelo.providerID + '/' + modelo.modelID, soloGratis: humanos.every((h) => h.soloGratis), recordatoriosApp: recordatorios.length })
+    if (humanos.length !== (o.despues ? 2 : 1) || humanos[0].texto !== o.pedido) linea('aviso', { mensajesHumanos: humanos.length, coincide: humanos[0]?.texto === o.pedido })
+    linea('pedido-verificado', { mensajesHumanos: humanos.length, modelo: modelo.providerID + '/' + modelo.modelID, soloGratis: humanos.every((h) => h.soloGratis), recordatoriosApp: recordatorios.length, sistema: msgs.filter((m) => m.info.role === 'user').map((m) => m.info.system?.length ?? 0) })
     const respuestas = []
     for (const m of msgs) {
       if (m.info.role !== 'assistant') continue
@@ -441,7 +456,7 @@ async function ensayo(o) {
       comando: process.execPath,
       args: [fileURLToPath(import.meta.url), '--trabajador', '--trabajo', trabajo, ...o.argv],
       env: { PATH: [dirname(process.execPath), '/usr/bin', '/bin'].join(':'), HOME: perfil.home, TMPDIR: perfil.tmp },
-      limiteSeg: o.limiteSeg + 120,
+      limiteSeg: o.limiteSeg * (o.despues ? 2 : 1) + 120,
       graciaSeg: 60
     })
   } finally {
@@ -592,6 +607,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       'limite-seg': { type: 'string', default: '900' },
       'quieto-seg': { type: 'string', default: '25' },
       etiqueta: { type: 'string' },
+      despues: { type: 'string' },
       'motor-falso': { type: 'boolean' },
       conservar: { type: 'boolean' },
       preparar: { type: 'boolean' },
@@ -617,6 +633,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         limiteSeg: Number(values['limite-seg']),
         quietoMs: Number(values['quieto-seg']) * 1000,
         etiqueta: values.etiqueta,
+        despues: values.despues,
         motorFalso: !!values['motor-falso'],
         conservar: !!values.conservar,
         trabajo: values.trabajo,

@@ -17,6 +17,7 @@ import { getLang } from '@shared/i18n'
 import { formatFileSize } from '../../lib/chatDocSize'
 import { getExtras } from '../../lib/extrasApi'
 import { useT } from '../../lib/i18n'
+import { useTarjetaVisible } from '../../lib/latencia'
 import { detectChatFiles } from '../../lib/chatFileDetect'
 import { viewChatFile } from '../../lib/chatFileView'
 import { isRemoteSurface } from '../../lib/platform'
@@ -199,9 +200,10 @@ export const ChatFiles = memo(function ChatFiles({ parts, done }: { parts: reado
       alive = false
     }
   }, [key, revision, done])
+  const caja = useTarjetaVisible(files, { parts })
   if (files.length === 0) return null
   return (
-    <div role="group" aria-label={t('chat.file.group')} className="flex flex-col gap-1">
+    <div ref={caja} role="group" aria-label={t('chat.file.group')} className="flex flex-col gap-1">
       {files.map((f) => (
         <FileCard key={f.path} file={f} />
       ))}

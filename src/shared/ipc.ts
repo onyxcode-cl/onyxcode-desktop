@@ -172,6 +172,8 @@ export interface IpcInvokeContract {
   'diag:export': { req: void; res: { saved: boolean } }
   /** La ventana avisa de un error suyo (error no capturado, fallo de render) para dejarlo en el registro de problemas. */
   'diag:problem': { req: { message: string; stack?: string; origin?: 'chat-doc' }; res: void }
+  /** Hito de latencia de la ventana (solo si se arrancó con `LAZUNOX_MEDIR_LATENCIA`). Sin texto: main lo sanea antes de escribirlo. */
+  'diag:latency': { req: import('./latencia').MarcaVentana; res: void }
   /** Valorar una respuesta de Code («buena»/«mala»; `value: null` la quita). Se guarda solo en el equipo, sin texto de la conversación. */
   'rating:set': { req: RatingInput; res: { saved: boolean } }
   /** Valoraciones ya guardadas de una conversación, para pintar el estado de los botones. */
@@ -271,6 +273,7 @@ export const IPC_INVOKE_CHANNELS = [
   'translate:pdfDiscard',
   'diag:export',
   'diag:problem',
+  'diag:latency',
   'rating:set',
   'rating:list',
   'settings:get',

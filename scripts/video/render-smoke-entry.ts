@@ -18,6 +18,7 @@ import { parseRenderError } from '../../src/main/video/render-errors'
 import { readVideoWarnings } from '../../src/main/video/review-store'
 import { seriousWarning } from '../../src/main/video/content-review'
 import { VideoMcpServer } from '../../src/main/video/mcp-server'
+import { initLatencia } from '../../src/main/diagnostics/latencia'
 import { createRenderProcess, renderEnvironment, type RenderProcess } from '../../src/main/video/render-process'
 
 async function main(): Promise<void> {
@@ -27,6 +28,7 @@ async function main(): Promise<void> {
   }
   const project = arg('--project')
   if (!project) throw Error('--project obligatorio')
+  initLatencia() // LAZUNOX_MEDIR_LATENCIA=<ruta .jsonl>: tramos del render real, sin modelo
   const diagnostic = process.argv.includes('--diagnostic-without-seatbelt')
   if (diagnostic && process.platform !== 'darwin') throw Error('El diagnóstico sin Seatbelt es solo para Mac; Windows usa su camino real.')
   const work = await mkdtemp(join(tmpdir(), 'lzx-video-render-real-'))

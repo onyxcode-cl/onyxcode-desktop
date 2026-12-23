@@ -17,6 +17,8 @@ export interface RenderJob {
   paths: VideoPaths
   node: string
   audio?: (import('./project-input').AudioInput & { file: string })[]
+  /** Medición de latencia encendida: el worker añade `fases`. */
+  medir?: true
 }
 /** `avisos`: los que no caben; `bloqueos`: cuántos de ellos son graves; `datos`: textos con cifras o fechas sin comparar con el pedido. */
 export interface ReviewCuts {
@@ -52,6 +54,8 @@ export interface RenderOutput {
   /** Lo que el worker dejó fuera para no pasar del tope de la respuesta. Con `textos`, un dato que no está en la lista no se da por ausente. */
   recortes?: ReviewCuts
   cobertura?: { segundo: number; proporcion: number; inferior?: number; textoInferior?: number }[]
+  /** Solo con `medir`: final de cada fase. No se devuelve al modelo. */
+  fases?: import('../diagnostics/latencia').FasesRender
 }
 /** Un worker que escribe más que esto está fuera de control. El suyo ajusta la respuesta a este tope (`RESPONSE_LIMIT` en offline-tools.mjs). */
 const MAX_RESPONSE = 64 * 1024
