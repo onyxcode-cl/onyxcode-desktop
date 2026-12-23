@@ -133,6 +133,12 @@ test('turno con el formato del banco y clasificación compatible con clasificar.
   assert.equal(clasificar({ codigo: 1, act, evaluacion: null, errorEval: null, cierre: null }).clasificacion, 'bloqueado por cuota/disponibilidad')
 })
 
+test('un turno hecho con otro modelo guarda el motivo del cambio', () => {
+  const cambio = { de: 'opencode/pedido', a: 'opencode/otro', motivo: 'cuota' }
+  assert.deepEqual(turnoDe(asistente('m1', [{ type: 'text', synthetic: true, text: '…', metadata: { lazunox_respaldo: cambio } }])).respaldo, cambio)
+  assert.equal(turnoDe(asistente('m2', [{ type: 'text', text: 'listo' }])).respaldo, undefined)
+})
+
 test('fidelidad declarada por modo', () => {
   assert.equal(fidelidadModo('chat'), 'app-real:chat')
   assert.equal(fidelidadModo('tasks', { aislamiento: 'seatbelt' }), 'app-real:overdrive-seatbelt')

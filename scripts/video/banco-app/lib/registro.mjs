@@ -59,7 +59,16 @@ export function turnoDe(msg) {
     error: i.error?.data?.message,
     status: i.error?.data?.statusCode,
     retryAfter: i.error?.data?.responseHeaders?.['retry-after'],
-    reason: i.error?.data?.action?.reason
+    reason: i.error?.data?.action?.reason,
+    respaldo: cambioDeModelo(msg)
+  }
+}
+
+/** Por qué respondió otro modelo que el pedido (`cuota`, `sobrecarga` o `sin-respuesta`), según la nota que deja el motor. */
+function cambioDeModelo(msg) {
+  for (const p of msg.parts ?? []) {
+    const r = obj(obj(p.metadata)?.lazunox_respaldo)
+    if (r) return { de: r.de, a: r.a, motivo: r.motivo }
   }
 }
 

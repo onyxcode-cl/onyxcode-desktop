@@ -1,5 +1,9 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B493 — Los ensayos de video guardan por qué cambió el modelo
+
+- Cuando el modelo gratuito pedido no responde y contesta otro, el registro del ensayo guarda el motivo que da el motor: cuota, sobrecarga o sin respuesta. Solo herramientas de prueba; no cambia la app.
+
 ## F8-B492 — El revisor de video avisa cuando un texto cruza el borde de su tarjeta
 
 - **Causa:** cada texto se medía contra su propio elemento, contra un contenedor que recorta y contra el lienzo. En un video entregado, dos pies y una palabra cruzaban el borde visible de su tarjeta y nada avisó.
