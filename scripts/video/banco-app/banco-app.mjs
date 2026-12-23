@@ -9,7 +9,7 @@
  *  node scripts/video/banco-app/banco-app.mjs --modo chat --modelo muse-ember-1.1-free --pedido-id cumpleanos --salida DIR
  *  node scripts/video/banco-app/banco-app.mjs --modo chat --motor-falso --salida DIR        # desarrollo sin cuota
  */
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, copyFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { basename, dirname, join, resolve } from 'node:path'
@@ -22,6 +22,7 @@ import {
   PIEZAS,
   REPO,
   carpetaTrabajo,
+  copiarEmpaquetada,
   crearPerfil,
   diferenciasPerfilReal,
   fotoPerfilReal,
@@ -73,6 +74,44 @@ async function lanzarApp(appDir, perfil, env, alReintentar = () => {}) {
   throw Error('No se pudo lanzar Electron')
 }
 
+/**
+ * App ya empaquetada (`BANCO_APP_EMPAQUETADA`): no admite el depurador de Node que usa Playwright, así que se abre como la abre la persona y se
+ * maneja por el puerto de la ventana, igual que `scripts/smoke-boot-mac.sh`. Usa su propio motor incluido. Devuelve lo que el arnés pide a Electron.
+ */
+async function abrirEmpaquetada(ruta, perfil, env) {
+  const { chromium } = require('playwright-core')
+  const proceso = spawn(join(ruta, 'Contents/MacOS/Lazunox'), ['--use-mock-keychain', `--user-data-dir=${perfil.userData}`, '--remote-debugging-port=0'], { env, stdio: ['ignore', 'pipe', 'pipe'] })
+  const archivo = join(perfil.userData, 'DevToolsActivePort')
+  // Se conecta cuando la ventana principal ya existe: antes, Playwright se queda esperando para siempre.
+  let puerto = null
+  for (let i = 0; i < 300 && !puerto; i++) {
+    if (proceso.exitCode !== null || proceso.signalCode !== null) throw Error('La app empaquetada se cerró al abrir')
+    await dormir(200)
+    if (!existsSync(archivo)) continue
+    const p = readFileSync(archivo, 'utf8').split('\n')[0].trim()
+    const paginas = await fetch(`http://127.0.0.1:${p}/json/list`, { signal: AbortSignal.timeout(2000) }).then((r) => r.json(), () => [])
+    if (paginas.some((x) => x.url?.startsWith('lazunox://app/index.html'))) puerto = p
+  }
+  if (!puerto) {
+    proceso.kill('SIGKILL')
+    throw Error('La app empaquetada no abrió su ventana')
+  }
+  const navegador = await chromium.connectOverCDP('http://127.0.0.1:' + puerto).catch((e) => {
+    proceso.kill('SIGKILL')
+    throw e
+  })
+  return {
+    process: () => proceso,
+    windows: () => navegador.contexts().flatMap((c) => c.pages()),
+    evaluate: () => Promise.reject(Error('La app empaquetada no permite sustituir los diálogos nativos')),
+    close: async () => {
+      const salio = new Promise((ok) => proceso.once('exit', ok))
+      proceso.kill('SIGTERM')
+      await salio
+    }
+  }
+}
+
 // ───────────────────────────── Trabajador (lo lanza el supervisor) ─────────────────────────────
 async function trabajador(o) {
   const salida = o.salida
@@ -99,13 +138,13 @@ async function trabajador(o) {
     XDG_CONFIG_HOME: perfil.xdg.config,
     XDG_CACHE_HOME: perfil.xdg.cache,
     XDG_STATE_HOME: perfil.xdg.state,
-    OPENCODE_BIN: motor.bin,
+    ...(app.empaquetada ? {} : { OPENCODE_BIN: motor.bin }),
     OPENCODE_SIDECAR_LOG: '1',
     LAZUNOX_E2E_HEADLESS: '1', // ventana transparente, sin foco ni Dock (la app la sigue tratando como visible)
     DO_NOT_TRACK: '1',
     ...(o.motorFalso ? { FAKE_OPENCODE_HEARTBEAT_MS: '0', LAZUNOX_CRAFT_AUTOINSTALL: '0' } : {})
   }
-  const electronApp = await lanzarApp(app.dir, perfil, env, (intento, error) => linea('lanzamiento-reintento', { intento, error }))
+  const electronApp = app.empaquetada ? await abrirEmpaquetada(app.empaquetada, perfil, env) : await lanzarApp(app.dir, perfil, env, (intento, error) => linea('lanzamiento-reintento', { intento, error }))
   const salidaMain = []
   for (const s of [electronApp.process().stdout, electronApp.process().stderr])
     s?.on('data', (d) => {
@@ -379,8 +418,14 @@ async function ensayo(o) {
   let cierre = null
   let motor, app
   try {
-    motor = await prepararMotor(trabajo, { falso: o.motorFalso })
-    app = await instantaneaApp(trabajo)
+    const empaquetada = process.env.BANCO_APP_EMPAQUETADA
+    if (empaquetada) {
+      if (o.modo !== 'chat' || o.motorFalso) throw Error('La app empaquetada solo se ensaya en Chat y con su propio motor: Code y Overdrive piden la carpeta en un diálogo nativo')
+      ;({ motor, app } = await copiarEmpaquetada(trabajo, resolve(empaquetada)))
+    } else {
+      motor = await prepararMotor(trabajo, { falso: o.motorFalso })
+      app = await instantaneaApp(trabajo)
+    }
     perfil = crearPerfil()
     const modelo = o.motorFalso ? { providerID: 'fake', modelID: 'fake-model' } : { providerID: 'opencode', modelID: o.modelo, freeOnly: true }
     sembrarAjustes(perfil, modelo)

@@ -106,6 +106,20 @@ export async function instantaneaApp(trabajo) {
   })
 }
 
+/** Copia propia de la app empaquetada, con su firma y su motor incluidos: la ruta única permite cerrar solo los procesos de este ensayo. */
+export async function copiarEmpaquetada(trabajo, origen) {
+  const destino = join(trabajo, 'Lazunox.app')
+  const r = spawnSync('/usr/bin/ditto', [origen, destino])
+  if (r.status !== 0) throw Error('No se pudo copiar la app empaquetada: ' + r.stderr)
+  const recursos = join(destino, 'Contents/Resources')
+  const bin = join(recursos, 'opencode/Lazunox Motor.app/Contents/MacOS/opencode')
+  const binSha256 = await sha256Archivo(bin)
+  return {
+    motor: { bin, dir: destino, tag: 'incluido-' + binSha256.slice(0, 12), zipSha256: null, binSha256, falso: false },
+    app: { empaquetada: destino, outSha256: await sha256Archivo(join(recursos, 'app.asar')), indexSha256: null, compiladoEn: statSync(join(origen, 'Contents/Resources/app.asar')).mtime.toISOString() }
+  }
+}
+
 export async function huellaCarpeta(dir) {
   const lista = []
   const walk = (d) => {

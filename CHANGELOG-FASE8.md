@@ -1,5 +1,9 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B480 — Ensayos de video con la app ya empaquetada
+
+- El programa de ensayos puede abrir un `Lazunox.app` armado, con su propio motor y un perfil limpio (`BANCO_APP_EMPAQUETADA`). Así se prueba lo mismo que recibe la persona. Solo en Chat: Code y Overdrive piden la carpeta en un diálogo nativo. No cambia la app.
+
 ## F8-B479 — Videos: los consejos numerados no son datos inventados
 
 - Con «4 consejos para gastar menos luz», cada escena mostraba «Ahorra luz en casa», el número y el consejo. La app tomaba el 1, el 2 y el 3 por cifras inventadas: la IA gastó cuatro revisiones y entregó un video correcto como si tuviera avisos graves.
