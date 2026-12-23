@@ -420,6 +420,104 @@ describe.skipIf(!DEV)('Lote D: navegador integrado', () => {
     expect(await tabTitle()).toBe('Tienda de prueba')
   })
 
+  // F8-B501: la pregunta depende de lo que se activa de verdad, no del nombre del elemento señalado.
+  it.each<[string, string, string, () => Promise<{ isError: boolean; text: string }>]>([
+    [
+      'un icono sin nombre dentro del botón',
+      '<button type="button" id="x" aria-label="Pagar pedido"><svg role="img" aria-label="icono" width="60" height="40"><rect width="60" height="40"/></svg></button>',
+      'pulsar "Pagar pedido" en 127.0.0.1',
+      async () => mcp.call(sessionId, 'click', { uid: await uidOf('icono') })
+    ],
+    [
+      'Espacio sobre el botón',
+      '<button type="button" id="x">Pagar pedido</button>',
+      'pulsar Space, que activa "Pagar pedido" en 127.0.0.1',
+      () => mcp.call(sessionId, 'press_key', { key: 'Space' })
+    ],
+    [
+      'Enter en un campo del formulario',
+      '<form action="/pagar" method="post"><input id="f" aria-label="Nota"><button id="x">Pagar pedido</button></form>',
+      'pulsar Enter, que activa "Pagar pedido" en 127.0.0.1',
+      () => mcp.call(sessionId, 'press_key', { key: 'Enter' })
+    ]
+  ])('acción sensible por %s: «Cancelar» no hace nada y «Permitir» la hace una vez', async (_n, html, summary, act) => {
+    const inPage = (code: string): Promise<{ isError: boolean; text: string }> =>
+      mcp.call(sessionId, 'evaluate_script', { function: `() => { ${code} }` })
+    try {
+      for (const [button, times] of [
+        ['Cancelar', 0],
+        ['Permitir', 1]
+      ] as const) {
+        await waitUserIdle(app().page, project.dir)
+        const ready = await inPage(`window.did = 0; document.body.innerHTML = ${JSON.stringify(html)};
+          const form = document.querySelector('form'); const count = (e) => { e.preventDefault(); window.did++ };
+          if (form) form.addEventListener('submit', count); else document.querySelector('#x').addEventListener('click', count);
+          document.querySelector('#f, #x').focus(); return document.activeElement.id`)
+        expect(ready.isError, ready.text).toBe(false)
+        const acting = act()
+        await expectVisible(card().getByText(summary), 30_000)
+        const answer = card().getByRole('button', { name: button, exact: true })
+        await expect.poll(() => answer.isEnabled(), { timeout: 5_000 }).toBe(true)
+        await answer.click()
+        const res = await acting
+        expect(res.isError, res.text).toBe(times === 0)
+        expect((await inPage('return "veces:" + window.did')).text).toContain(`veces:${times}`)
+      }
+    } finally {
+      await mcp.call(sessionId, 'navigate_page', { type: 'reload' })
+      await expect.poll(tabTitle).toBe('Tienda de prueba')
+    }
+  })
+
+  it('confirmar el botón no aprueba el diálogo que abre: se avisa enseguida, nadie lo responde solo y se pregunta aparte', async () => {
+    const context = app().electronApp.context()
+    let open = 0
+    const leaveOpen = (): void => void open++ // sin nadie escuchando, Playwright descarta los diálogos por su cuenta
+    context.on('dialog', leaveOpen)
+    const reply = async (text: string, button: string): Promise<void> => {
+      await expectVisible(card().getByText(text), 30_000)
+      const b = card().getByRole('button', { name: button, exact: true })
+      await expect.poll(() => b.isEnabled(), { timeout: 5_000 }).toBe(true)
+      await b.click()
+    }
+    try {
+      for (const [tool, args, summary] of [
+        ['click', {}, 'pulsar "Pagar pedido" en 127.0.0.1'],
+        ['press_key', { key: 'Enter' }, 'pulsar Enter, que activa "Pagar pedido" en 127.0.0.1']
+      ] as const) {
+        open = 0
+        await waitUserIdle(app().page, project.dir)
+        const set = await mcp.call(sessionId, 'evaluate_script', {
+          function: `() => { window.did = []; document.body.innerHTML = '<button type="button" id="x">Pagar pedido</button>';
+            const x = document.querySelector('#x'); x.focus();
+            x.addEventListener('click', () => { did.push('clic'); did.push(confirm('Total: 9.999 €. ¿Seguimos?') ? 'si' : 'no') }) }`
+        })
+        expect(set.isError, set.text).toBe(false)
+        const acting = mcp.call(sessionId, tool, tool === 'click' ? { uid: await uidOf('Pagar pedido') } : args)
+        await reply(summary, 'Permitir')
+        const allowed = Date.now()
+        const res = await acting
+        expect(Date.now() - allowed).toBeLessThan(5_000) // antes: más de 20 s y «tiempo agotado»
+        expect(res.isError, res.text).toBe(false)
+        expect(res.text).toContain('Se abrió un diálogo de la página (confirm): "Total: 9.999 €. ¿Seguimos?"')
+        const accepting = mcp.call(sessionId, 'handle_dialog', { action: 'accept' })
+        await reply('aceptar "Total: 9.999 €. ¿Seguimos?" en 127.0.0.1', 'Cancelar')
+        expect((await accepting).isError).toBe(true)
+        // Si alguien lo hubiera respondido por su cuenta, aquí ya no habría diálogo que descartar.
+        const dismissed = await mcp.call(sessionId, 'handle_dialog', { action: 'dismiss' })
+        expect(dismissed.isError, dismissed.text).toBe(false)
+        const did = await mcp.call(sessionId, 'evaluate_script', { function: '() => "did:" + window.did.join()' })
+        expect(did.text).toContain('did:clic,no')
+        expect(open).toBe(1)
+      }
+    } finally {
+      await mcp.call(sessionId, 'handle_dialog', { action: 'dismiss' }) // si algo falló a medias; si no hay diálogo, solo devuelve error
+      context.off('dialog', leaveOpen)
+      await mcp.call(sessionId, 'navigate_page', { type: 'reload' })
+      await expect.poll(tabTitle).toBe('Tienda de prueba')
+    }
+  })
+
   // F7-B2: `ApprovalCard` enfoca el botón de denegar en cuanto se arma (antes lo hacía al montar, con el botón `disabled`, y no recibía foco).
   it('la tarjeta sensible deja el foco por defecto en «Cancelar» una vez armada', async () => {
     const a = app()
@@ -591,6 +689,102 @@ describe.skipIf(!DEV)('Lote D: mailto: y tel: en el navegador integrado', () => 
     await expectVisible(notice)
     await notice.getByRole('button', { name: 'Cerrar' }).click()
     await expect.poll(() => notice.count()).toBe(0)
+  })
+
+  it('el aviso va solo en la respuesta del clic que lo provocó: ni en el siguiente ni en otra pestaña', async () => {
+    const WARN = 'no abre enlaces mailto:'
+    const uidIn = async (name: string): Promise<string> => {
+      const { text } = await callWhenIdle('take_snapshot', {})
+      const id = new RegExp(`"${name}" \\[uid=(s\\d+_\\d+)\\]`).exec(text)?.[1]
+      if (!id) throw new Error(`sin uid para ${name}:\n${text}`)
+      return id
+    }
+    const setPage = async (): Promise<void> => {
+      const r = await callWhenIdle('evaluate_script', {
+        function: `() => { document.body.innerHTML = '<a href="mailto:ventas@example.com">Correo</a> <button type="button" id="b">Sumar</button> <a href="mailto:ventas@example.com" id="n">Anulado</a>';
+          window.n = 0; document.querySelector('#b').addEventListener('click', () => { window.n++ })
+          document.querySelector('#n').addEventListener('click', (e) => { e.preventDefault(); window.n++ }) }`
+      })
+      expect(r.isError, r.text).toBe(false)
+    }
+    await waitUserIdle(app.page, project.dir)
+    const before = await tabUrl()
+    const notice = app.page.getByRole('status').filter({ hasText: WARN })
+    await setPage()
+    const [mail, plain, prevented] = [await uidIn('Correo'), await uidIn('Sumar'), await uidIn('Anulado')]
+    // El bloqueo llega por un evento aparte, antes o después de la respuesta al clic: se repite para cubrir los dos órdenes.
+    for (let i = 1; i <= 5; i++) {
+      const blocked = await callWhenIdle('click', { uid: mail })
+      expect(blocked.isError, blocked.text).toBe(false)
+      expect(blocked.text, `vuelta ${i}`).toContain(WARN)
+      const next = await callWhenIdle('click', { uid: plain })
+      expect(next.isError, next.text).toBe(false)
+      expect(next.text, `vuelta ${i}`).not.toContain(WARN)
+    }
+    await expectVisible(notice)
+    const quiet = await callWhenIdle('click', { uid: prevented }) // la página lo anuló: no se bloqueó nada
+    expect(quiet.isError, quiet.text).toBe(false)
+    expect(quiet.text).not.toContain(WARN)
+    expect((await callWhenIdle('evaluate_script', { function: '() => "n:" + window.n' })).text).toContain('n:6')
+
+    // Otra pestaña de la misma tarea, justo después de un bloqueo en la primera.
+    expect((await callWhenIdle('click', { uid: mail })).text).toContain(WARN)
+    const other = await callWhenIdle('new_page', { url: `${tienda.origin}/` })
+    expect(other.isError, other.text).toBe(false)
+    expect(other.text).toContain(`${tienda.origin}/`) // sitio ya aprobado: antes la pestaña quedaba en about:blank
+    expect(other.text).not.toContain(WARN)
+    await setPage()
+    const there = await callWhenIdle('click', { uid: await uidIn('Sumar') })
+    expect(there.isError, there.text).toBe(false)
+    expect(there.text).not.toContain(WARN)
+    const mine = Number(/^(\d+): .*seleccionada/m.exec((await callWhenIdle('list_pages', {})).text)?.[1])
+    expect((await callWhenIdle('close_page', { pageId: mine })).isError).toBe(false)
+    expect((await callWhenIdle('select_page', { pageId: mine - 1 })).isError).toBe(false)
+    expect(await opened()).toEqual([])
+    expect(await tabUrl()).toBe(before)
+    expect((await warns()).join('\n')).not.toContain('ventas@example.com')
+  })
+
+  it.each([
+    ['mailto: anulado y tel: diferido', 'mailto:', 'tel:', true],
+    ['tel: anulado y mailto: diferido', 'tel:', 'mailto:', true],
+    ['mailto: real con un tel: que se adelanta', 'mailto:', 'tel:', false],
+    ['tel: real con un mailto: que se adelanta', 'tel:', 'mailto:', false]
+  ] as const)('dos esquemas en la misma pestaña: %s', async (_n, mine, foreign, cancelled) => {
+    const secret = { 'mailto:': 'ventas@example.com', 'tel:': '+56912345678' }
+    const text = (s: string): string => `no abre enlaces ${s}`
+    await waitUserIdle(app.page, project.dir)
+    const before = await tabUrl()
+    const from = (await warns()).length
+    const set = await callWhenIdle('evaluate_script', {
+      function: `() => { document.body.innerHTML = '<a id="x" href="${mine}${secret[mine]}">Contacto</a> <button type="button">Sumar</button>';
+        const x = document.querySelector('#x'), other = () => { location.href = '${foreign}${secret[foreign]}' };
+        ${
+          cancelled
+            ? "x.addEventListener('click', (e) => { e.preventDefault(); setTimeout(other, 250) })" // llega durante la espera del clic
+            : "x.addEventListener('mousedown', other)" // se bloquea antes de que el enlace se active
+        } }`
+    })
+    expect(set.isError, set.text).toBe(false)
+    const snap = (await callWhenIdle('take_snapshot', {})).text
+    const uidOf = (name: string): string => new RegExp(`"${name}" \\[uid=(s\\d+_\\d+)\\]`).exec(snap)?.[1] ?? ''
+    const res = await callWhenIdle('click', { uid: uidOf('Contacto') })
+    expect(res.isError, res.text).toBe(false)
+    // El bloqueo ajeno ocurrió de verdad y durante el clic: sin esto, la prueba no probaría nada.
+    const during = (await warns()).slice(from).join('\n')
+    expect(during).toContain(`navegación bloqueada: ${foreign}`)
+    expect(res.text).not.toContain(text(foreign))
+    if (cancelled) expect(res.text).not.toContain(text(mine))
+    else expect(res.text).toContain(text(mine))
+    // El panel sí cuenta lo último que se bloqueó, sea de quien sea.
+    await expectVisible(app.page.getByRole('status').filter({ hasText: text(cancelled ? foreign : mine) }))
+    // Un clic normal no espera nada ni hereda avisos.
+    const next = await callWhenIdle('click', { uid: uidOf('Sumar') })
+    expect(next.isError, next.text).toBe(false)
+    expect(next.text).not.toContain('no abre enlaces')
+    expect(await opened()).toEqual([])
+    expect(await tabUrl()).toBe(before)
+    expect((await warns()).join('\n')).not.toMatch(/ventas@example\.com|56912345678/)
   })
 
   it('tel: por location.href tampoco abre nada ni tumba la app', async () => {

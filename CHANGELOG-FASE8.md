@@ -1,5 +1,25 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B502 — El aviso de un enlace externo es de su clic, y una pestaña nueva abre su página
+
+- **Aviso de `mailto:`/`tel:`:** se guardaba un solo aviso por conversación durante 5 s. Si el bloqueo llegaba después de la respuesta al clic, ese clic no lo contaba y lo heredaba el siguiente, aunque fuera inofensivo o en otra pestaña. Ahora cada acción cuenta solo lo bloqueado en su pestaña desde que empezó. La espera (máximo 1 s) existe solo al activar un enlace externo.
+- **Pestaña en blanco:** con el sitio ya aprobado, `new_page` pedía la dirección mientras la pestaña aún cargaba su `about:blank`; la dirección se perdía y se informaba como abierta. Ahora espera a que la pestaña esté lista.
+- La apertura externa sigue bloqueada, el panel sigue avisando y ni el registro ni el aviso llevan la dirección.
+- **Dos esquemas a la vez:** quien activa un `mailto:` solo cuenta un bloqueo de `mailto:`, aunque la página lance un `tel:` mientras se espera. El panel muestra lo último bloqueado, sea de quien sea.
+- Límite: si la página lanza un enlace por su cuenta, no se distingue de la acción en curso cuando es del mismo esquema, o cuando la acción no era un enlace externo (un botón cuyo código navega a `mailto:` se ve igual que un temporizador). No probado en Windows.
+
+## F8-B501 — Confirmar una compra depende de lo que se activa, no de lo que se señala
+
+- **Fallo:** solo se miraba el nombre del elemento pulsado. Con un icono dentro de «Comprar», Enter o Espacio sobre el botón, el envío de un formulario desde un campo o la tecla de envío de `type_text`, se compraba sin preguntar: 19 de 21 rutas probadas.
+- **Ahora** `activation.ts` calcula qué controles se activarían de verdad y todas las herramientas que pulsan algo pasan por ahí. También cuenta la ruta a la que envía el formulario («Continuar» que envía a `/pagar`).
+- **Una pregunta, una activación.** Si mientras se responde cambian el foco, el control, el destino o los datos del formulario, no se actúa. En una acción sensible el doble clic se queda en un clic y se dice.
+- **Diálogos de la página:** aceptar un `confirm` o `prompt` sensible se pregunta aparte, aunque el botón que lo abrió ya se hubiera confirmado.
+- **Diálogo abierto:** el clic y las teclas esperaban a que alguien respondiera y volvían como «tiempo agotado» (22 s), lo que invitaba a repetir la acción. Ahora vuelven enseguida diciendo qué diálogo hay y que se responde con `handle_dialog`; nadie lo responde solo.
+- **Menos preguntas de más:** pulsar un campo «Importe a pagar», «Apagar» o «Display» ya no pregunta.
+- La comprobación de contraseña de `type_text` también mira dentro de shadow DOM y de marcos del mismo origen.
+- 115 pruebas nuevas con Chromium real (se omiten sin `LAZUNOX_TEST_CHROMIUM`) y 4 en Electron.
+- Límites: ver `docs/SEGURIDAD.md`. No probado en Windows.
+
 ## F8-B500 — El navegador integrado pulsa lo que dice que pulsa
 
 - **Clic:** tras el resaltado se vuelve a comprobar documento, elemento, nombre, estado, posición y qué hay debajo, y se pulsa en el punto nuevo. Si algo cambió o no deja de moverse, da error en vez de anunciar un clic. El segundo clic de un doble clic también se comprueba.

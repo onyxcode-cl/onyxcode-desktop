@@ -13,6 +13,7 @@ import type { BrowserProduct, BrowserTab } from '@shared/ipc-browser'
 import { sleep } from '../util/async'
 import { pendingLabels } from './approvals'
 import { buildSnapshot, forgetTabSnapshot, infoForUid, type AXNode, type UidInfo } from './snapshot'
+import { assertStillPlanned, isSensitiveActionName, planAction, releasePlan, type ActionPlan, type Trigger } from './activation'
 import { visibleNodeIds } from './viewport-nodes'
 import {
   assertSameDocument,
@@ -22,9 +23,9 @@ import {
   dispatchWheel,
   fillField,
   focusedElementAttrs,
-  isSensitiveActionName,
   isSensitiveField,
   performClick,
+  planClick,
   performHover,
   resolveClickPoint,
   SENSITIVE_FIELD_MESSAGE,
@@ -163,23 +164,96 @@ async function runOnTab<T>(
   actor: AgentActor,
   tabId: string,
   kind: 'read' | 'input',
-  fn: (cdp: CdpSession) => Promise<T>
+  fn: (cdp: CdpSession) => Promise<T>,
+  external?: () => string | undefined
 ): Promise<{ result: T; verifyMsg: string | null }> {
   if (kind === 'input') await throttleInput(actor)
   const lease = api.beginAgentAction(actor, tabId, kind)
   try {
     const cdp = await api.cdp(tabId)
     const result = await fn(cdp)
-    const verifyMsg = kind === 'input' ? await api.verifyAfterAction(actor, tabId) : null
+    const verifyMsg =
+      kind === 'input' ? await api.verifyAfterAction(actor, tabId, { blockedBefore: lease.blockedBefore, external: external?.() }) : null
     return { result, verifyMsg }
   } catch (err) {
     // Una acción a medias (el primer clic de un doble clic, el clic que enfoca un campo) también puede haber navegado.
-    const verifyMsg = kind === 'input' ? await api.verifyAfterAction(actor, tabId).catch(() => null) : null
+    const verifyMsg =
+      kind === 'input' ? await api.verifyAfterAction(actor, tabId, { blockedBefore: lease.blockedBefore }).catch(() => null) : null
     if (!verifyMsg) throw err
     throw new Error(`${err instanceof Error ? err.message : err}\n${verifyMsg}`)
   } finally {
     lease.release()
   }
+}
+
+/**
+ * Acción que puede necesitar confirmación (B.6 punto 6). `plan` calcula qué se activaría; si es inofensivo se actúa en el mismo turno
+ * de control, y si es sensible se suelta el control, se pregunta UNA vez y `act` comprueba al final que sigue siendo lo mismo.
+ */
+async function runPlanned(
+  api: EmbeddedBrowserApi,
+  actor: AgentActor,
+  tabId: string,
+  how: { via?: string; denied: string },
+  plan: (cdp: CdpSession) => Promise<ActionPlan>,
+  act: (cdp: CdpSession, plan: ActionPlan) => Promise<unknown>
+): Promise<string | null> {
+  const opened = async (verifyMsg: string | null): Promise<string | null> => {
+    const dialog = (await api.cdp(tabId)).dialog()
+    if (!dialog) return verifyMsg
+    const note = `Se abrió un diálogo de la página (${dialog.type}): "${dialog.message.slice(0, 300)}". Respóndelo con handle_dialog.`
+    return verifyMsg ? `${note}\n${verifyMsg}` : note
+  }
+  let external: string | undefined // solo cuenta si de verdad se activó
+  const { result: pending, verifyMsg } = await runOnTab(
+    api,
+    actor,
+    tabId,
+    'input',
+    async (cdp) => {
+      const p = await plan(cdp)
+      if (p.sensitive) return p
+      cdp.markSensitive(false)
+      await act(cdp, p)
+      external = p.external
+      return null
+    },
+    () => external
+  )
+  if (!pending) return opened(verifyMsg)
+  try {
+    const tab = tabById(api, actor, tabId)
+    const name = pending.sensitive!.slice(0, 120)
+    const summary =
+      `${how.via ? `pulsar ${how.via}, que activa "${name}"` : `pulsar "${name}"`} en ${hostOfTab(tab) || tab?.url || 'esta página'}` +
+      (pending.otherHost ? ` (va a ${pending.otherHost})` : '')
+    if (!(await api.confirmSensitive(actor, tabId, summary))) {
+      throw new Error(`El usuario no confirmó esta acción sensible: ${how.denied}.`)
+    }
+    const done = await runOnTab(
+      api,
+      actor,
+      tabId,
+      'input',
+      (cdp) => {
+        cdp.markSensitive(true)
+        return act(cdp, pending)
+      },
+      () => pending.external
+    )
+    return await opened(done.verifyMsg)
+  } finally {
+    // Sin esperar: con un diálogo abierto la página no contesta hasta que se responda.
+    void api
+      .cdp(tabId)
+      .then((cdp) => releasePlan(cdp, pending))
+      .catch(() => undefined)
+  }
+}
+
+function keyTrigger(combo: string): Trigger {
+  const { key, modifiers = 0 } = parseKeyCombo(combo).down
+  return { kind: 'key', key, command: (modifiers & 6) !== 0 }
 }
 
 function withVerify(base: string, verifyMsg: string | null): string {
@@ -310,7 +384,7 @@ const TOOLS: ToolDef[] = [
       const url = String(args.url ?? '').slice(0, 2048)
       if (!url) throw new Error('url vacío')
       const tabId = await api.openTabAsAgent(actor, url, 20_000)
-      const verifyMsg = await api.verifyAfterAction(actor, tabId)
+      const verifyMsg = await api.verifyAfterAction(actor, tabId, { blockedBefore: 0 }) // pestaña recién creada
       const tab = tabById(api, actor, tabId)
       return withVerify(`Pestaña nueva abierta: ${tab ? pageLabel(tab) : url}`, verifyMsg)
     }
@@ -365,7 +439,7 @@ const TOOLS: ToolDef[] = [
       // lanza antes de llegar aquí y los uid/diagnósticos de la página actual siguen valiendo).
       forgetTabSnapshot(tabId)
       forgetTabDiagnostics(tabId)
-      const verifyMsg = await api.verifyAfterAction(actor, tabId)
+      const verifyMsg = await api.verifyAfterAction(actor, tabId, { blockedBefore: lease.blockedBefore })
       return withVerify(`Navegado a ${out.url} — ${out.title}`, verifyMsg)
     }
   },
@@ -442,15 +516,20 @@ const TOOLS: ToolDef[] = [
     run: async (api, actor, args) => {
       const tabId = requireTab(api, actor)
       const target = requireUid(tabId, args.uid)
-      if (isSensitiveActionName(target.name)) {
-        const tab = tabById(api, actor, tabId)
-        const ok = await api.confirmSensitive(actor, tabId, `pulsar "${target.name}" en ${hostOfTab(tab) || tab?.url || 'esta página'}`)
-        if (!ok) throw new Error('El usuario no confirmó esta acción sensible: no se hace clic.')
-      }
-      const { verifyMsg } = await runOnTab(api, actor, tabId, 'input', (cdp) =>
-        performClick(cdp, target, { dblClick: args.dblClick === true })
+      let onlyOne = false
+      const verifyMsg = await runPlanned(
+        api,
+        actor,
+        tabId,
+        { denied: 'no se hace clic' },
+        (cdp) => planClick(cdp, target),
+        async (cdp, plan) => {
+          onlyOne = args.dblClick === true && plan.sensitive !== null
+          await performClick(cdp, target, plan, { dblClick: args.dblClick === true })
+        }
       )
-      return withVerify(`Clic en "${target.name || target.role}" (uid=${args.uid}).`, verifyMsg)
+      const note = onlyOne ? ' Se hizo un solo clic, no el doble: cada confirmación permite activar una sola vez una acción sensible.' : ''
+      return withVerify(`Clic en "${target.name || target.role}" (uid=${args.uid}).${note}`, verifyMsg)
     }
   },
   {
@@ -533,12 +612,32 @@ const TOOLS: ToolDef[] = [
       const text = String(args.text ?? '').slice(0, 5000)
       if (!text) throw new Error('text vacío')
       const submitKey = typeof args.submitKey === 'string' ? args.submitKey : undefined
-      const { verifyMsg } = await runOnTab(api, actor, tabId, 'input', async (cdp) => {
+      const trigger = submitKey ? keyTrigger(submitKey) : null // valida la tecla antes de escribir nada
+      const checkField = async (cdp: CdpSession): Promise<void> => {
         const focused = await focusedElementAttrs(cdp) // si no se puede comprobar, no se escribe
         if (focused && isSensitiveField(focused)) throw new Error(SENSITIVE_FIELD_MESSAGE)
-        await cdp.send('Input.insertText', { text })
-        if (submitKey) await dispatchKeyCombo(cdp, submitKey)
-      })
+      }
+      const verifyMsg = await runPlanned(
+        api,
+        actor,
+        tabId,
+        { via: submitKey, denied: 'no se escribió nada' },
+        async (cdp) => {
+          await checkField(cdp)
+          return trigger ? planAction(cdp, trigger) : { sensitive: null, otherHost: '', field: true }
+        },
+        async (cdp, plan) => {
+          await checkField(cdp)
+          if (plan.sensitive) await assertStillPlanned(cdp, plan, trigger!)
+          await cdp.send('Input.insertText', { text })
+          if (!trigger) return
+          // Escribir puede haber cambiado la página (foco, importe del botón): la tecla no se manda a ciegas.
+          await assertStillPlanned(cdp, plan, trigger, { typed: true }).catch((err: unknown) => {
+            throw new Error(`Se escribió el texto, pero no se pulsó ${submitKey}. ${err instanceof Error ? err.message : err}`)
+          })
+          await dispatchKeyCombo(cdp, submitKey!)
+        }
+      )
       return withVerify(`Escrito: ${text.length} caracteres${submitKey ? ` + ${submitKey}` : ''}.`, verifyMsg)
     }
   },
@@ -551,8 +650,18 @@ const TOOLS: ToolDef[] = [
       const tabId = requireTab(api, actor)
       const key = String(args.key ?? '').trim()
       if (!key) throw new Error('key vacío')
-      parseKeyCombo(key) // valida (y bloquea combinaciones prohibidas) antes de tocar el control
-      const { verifyMsg } = await runOnTab(api, actor, tabId, 'input', (cdp) => dispatchKeyCombo(cdp, key))
+      const trigger = keyTrigger(key) // valida (y bloquea combinaciones prohibidas) antes de tocar el control
+      const verifyMsg = await runPlanned(
+        api,
+        actor,
+        tabId,
+        { via: key, denied: 'no se pulsa la tecla' },
+        (cdp) => planAction(cdp, trigger),
+        async (cdp, plan) => {
+          if (plan.sensitive) await assertStillPlanned(cdp, plan, trigger)
+          await dispatchKeyCombo(cdp, key)
+        }
+      )
       return withVerify(`Tecla pulsada: ${key}.`, verifyMsg)
     }
   },
@@ -619,9 +728,20 @@ const TOOLS: ToolDef[] = [
       const tabId = requireTab(api, actor)
       const accept = String(args.action) === 'accept'
       const promptText = typeof args.promptText === 'string' ? args.promptText : undefined
-      const { verifyMsg } = await runOnTab(api, actor, tabId, 'input', (cdp) =>
-        cdp.send('Page.handleJavaScriptDialog', { accept, promptText })
-      )
+      const dialog = (await api.cdp(tabId)).dialog()
+      // Aceptar «¿Pagar 50 €?» es una acción aparte: haber confirmado el botón que lo abrió no aprueba lo que diga el diálogo.
+      const asks = dialog?.type === 'confirm' || dialog?.type === 'prompt'
+      if (accept && dialog && asks && (dialog.sensitive || isSensitiveActionName(dialog.message))) {
+        const tab = tabById(api, actor, tabId)
+        const summary = `aceptar "${dialog.message.slice(0, 200)}" en ${hostOfTab(tab) || tab?.url || 'esta página'}`
+        if (!(await api.confirmSensitive(actor, tabId, summary))) {
+          throw new Error('El usuario no confirmó esta acción sensible: el diálogo sigue abierto sin responder.')
+        }
+      }
+      const { verifyMsg } = await runOnTab(api, actor, tabId, 'input', async (cdp) => {
+        if (accept && cdp.dialog() !== dialog) throw new Error('El diálogo cambió o ya no está: no se respondió.')
+        return cdp.send('Page.handleJavaScriptDialog', { accept, promptText })
+      })
       return withVerify(`Diálogo ${accept ? 'aceptado' : 'descartado'}.`, verifyMsg)
     }
   },

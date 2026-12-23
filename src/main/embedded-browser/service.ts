@@ -103,9 +103,8 @@ interface OwnerRuntime {
   taskApprovedLocalOrigins: Set<string>
   userVisitedHosts: Set<string>
   lastAgentActivityAt: number
-  /** Último aviso al usuario (enlace externo bloqueado); `noticeAt` = cuándo, para `verifyAfterAction`. */
+  /** Último aviso al usuario en el panel. */
   notice?: { id: number; text: string }
-  noticeAt: number
 }
 
 /** Selección de elemento activa: todo lo que hay que soltar al terminar o cancelar (F8-B71). */
@@ -147,8 +146,7 @@ function ownerRuntime(owner: BrowserOwner): OwnerRuntime {
       taskApprovedSites: new Set(),
       taskApprovedLocalOrigins: new Set(),
       userVisitedHosts: new Set(),
-      lastAgentActivityAt: 0,
-      noticeAt: 0
+      lastAgentActivityAt: 0
     }
     owners.set(key, rt)
   }
@@ -634,14 +632,16 @@ function normalizeInput(input: string): string {
 
 let noticeSeq = 0
 
+const externalText = (scheme: string | null): string =>
+  `El navegador integrado no abre enlaces ${scheme ?? 'de ese tipo'} (abrirían otra aplicación).`
+
 /** Aviso visible en el panel (sin canal nuevo: viaja en `BrowserOwnerState.notice`). */
 function setNotice(owner: BrowserOwner, scheme: string | null): void {
   const rt = ownerRuntime(owner)
   rt.notice = {
     id: ++noticeSeq,
-    text: `El navegador integrado no abre enlaces ${scheme ?? 'de ese tipo'} (abrirían otra aplicación).`
+    text: externalText(scheme)
   }
-  rt.noticeAt = Date.now()
   broadcastState(owner)
 }
 
@@ -711,6 +711,7 @@ function beginAgentAction(actor: AgentActor, tabId: string, kind: 'read' | 'inpu
   let released = false
   return {
     tabId: tab.id,
+    blockedBefore: tab.blocked.count,
     release: () => {
       if (released) return
       released = true
@@ -806,13 +807,41 @@ function selectAgentTab(actor: AgentActor, tabId: string): void {
   broadcastState(actor.owner)
 }
 
-async function verifyAfterAction(actor: AgentActor, tabId: string): Promise<string | null> {
+/** ¿Se bloqueó algo de ese esquema en la pestaña desde entonces? */
+const blockedScheme = (tab: TabRuntime, scheme: string, before: number): boolean => (tab.blocked.last.get(scheme) ?? 0) > before
+
+/** Espera al bloqueo que provoca un enlace externo: su evento puede llegar después de la respuesta al clic. */
+function waitBlocked(tab: TabRuntime, scheme: string, before: number, timeoutMs: number): Promise<void> {
+  if (blockedScheme(tab, scheme, before)) return Promise.resolve()
+  return new Promise((resolve) => {
+    const finish = (): void => {
+      clearTimeout(timer)
+      surfaceEvents.off('blocked', check)
+      resolve()
+    }
+    const check = (t: TabRuntime): void => {
+      if (t === tab && blockedScheme(tab, scheme, before)) finish()
+    }
+    // Tope por si la página anuló el enlace: entonces no hay nada que esperar.
+    const timer = setTimeout(finish, timeoutMs)
+    surfaceEvents.on('blocked', check)
+  })
+}
+
+async function verifyAfterAction(
+  actor: AgentActor,
+  tabId: string,
+  opts: { blockedBefore: number; external?: string }
+): Promise<string | null> {
   const tab = tabById(tabId)
   if (!tab || tab.destroyed) return 'La pestaña ya no existe.'
-  const rt = ownerRuntime(actor.owner)
-  // Un enlace externo bloqueado hace <5 s (p.ej. el clic del agente en un `mailto:`) se cuenta al agente.
-  const noticeText = rt.notice && Date.now() - rt.noticeAt < 5_000 ? rt.notice.text : null
+  const { external, blockedBefore } = opts
+  if (external) await waitBlocked(tab, external, blockedBefore, 1_000)
   const msg = await verifyNavigation(actor, tab)
+  // Solo lo bloqueado en ESTA pestaña desde que empezó ESTA acción: ni lo anterior ni lo de otra pestaña.
+  // Si activó un enlace externo, solo cuenta ese esquema: la página puede lanzar otro por su cuenta mientras se espera.
+  const happened = external ? blockedScheme(tab, external, blockedBefore) : tab.blocked.count > blockedBefore
+  const noticeText = happened ? externalText(external ?? tab.blocked.scheme) : null
   return noticeText ? (msg ? `${noticeText}\n${msg}` : noticeText) : msg
 }
 
@@ -947,7 +976,9 @@ function init(deps: { getMainWindow(): BrowserWindow | null; getMainConnection()
   surfaceEvents.on('destroyed', (tab: TabRuntime) => navBypass.clearTab(tab.id))
   surfaceEvents.on('updated', (tab: TabRuntime) => broadcastState(tab.owner))
   surfaceEvents.on('crashed', (tab: TabRuntime) => broadcastState(tab.owner))
-  surfaceEvents.on('blocked', (tab: TabRuntime, scheme: string | null) => setNotice(tab.owner, scheme))
+  surfaceEvents.on('blocked', (tab: TabRuntime, scheme: string | null, repeated: boolean) => {
+    if (!repeated) setNotice(tab.owner, scheme)
+  })
   surfaceEvents.on('destroyed', (tab: TabRuntime) => broadcastState(tab.owner))
   surfaceEvents.on('escape', (tab: TabRuntime, ev: { handled: boolean }) => {
     const rt = ownerRuntime(tab.owner)
@@ -1111,7 +1142,6 @@ function endPicking(rt: OwnerRuntime): void {
 function setPickNotice(owner: BrowserOwner, text: string): void {
   const rt = ownerRuntime(owner)
   rt.notice = { id: ++noticeSeq, text }
-  rt.noticeAt = Date.now()
 }
 
 export async function setPicking(owner: BrowserOwner, tabId: string, on: boolean): Promise<void> {

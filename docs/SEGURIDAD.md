@@ -462,7 +462,8 @@ conoce es decisión suya, y acotar por puerto de destino requeriría una lista d
 `about:blank`; subframes: `http(s):`, `about:`, `data:` y `blob:` (`sites.ts`, `subframeUrlAllowed`). Lo
 demás se cancela en `will-navigate`/`will-redirect`/`will-frame-navigate`, `window.open` se deniega y el
 permiso `openExternal` se rechaza; el registro solo lleva el esquema (nunca la dirección ni el
-teléfono) y el usuario recibe un aviso en el panel. El respaldo tras confirmarse una navegación va en
+teléfono) y el usuario recibe un aviso en el panel. Al agente se lo cuenta solo la acción que lo provocó,
+en esa pestaña. El respaldo tras confirmarse una navegación va en
 `did-navigate` con `setImmediate` (nunca `stop()`/`loadURL()` síncronos dentro de un evento de inicio de
 navegación: mataban el proceso principal, F7-B1).
 
@@ -495,6 +496,16 @@ confirmar compra, eliminar cuenta/repositorio, transferir…), se pide confirmac
 (`loaderId`), el nodo, su nombre, que no esté desactivado, su posición y qué hay debajo; lo último antes de pulsar es esto último. Si algo
 cambió no se actúa ni se anuncia éxito. Un `uid` es un solo nodo de un solo documento y no se reutiliza. Límite: entre esa comprobación y la
 pulsación quedan unos milisegundos, porque CDP no permite hacer las dos cosas a la vez.
+
+**La confirmación depende de lo que se activa, no del nombre señalado** (`activation.ts`). Antes de un clic, de Enter o Espacio y de la
+tecla de envío de `type_text` se calcula dentro de la página qué controles se activarían: el botón o enlace que contiene al icono, el que
+hay en el centro de un contenedor, el de una etiqueta, el que tiene el foco o el botón por defecto del formulario. Si alguno es sensible,
+por su nombre o por la ruta a la que envía por POST, se pregunta una vez. La respuesta vale para UNA activación de esos mismos nodos: si
+mientras tanto cambian el foco, el control, el destino o los datos del formulario, no se actúa. En una acción sensible el doble clic es uno
+solo. Aceptar un `confirm` o `prompt` que abre una acción sensible, o cuyo texto lo es, se pregunta aparte. Límites: no se puede saber qué
+hará el código de la página con otras teclas o con un campo sin formulario, ni leer un marco de otro origen (solo su título y dirección);
+`evaluate_script`, limitado a direcciones locales y a Code, no pasa por aquí.
+Si la acción abre un diálogo de la página, la herramienta vuelve enseguida y lo dice; nadie lo responde por su cuenta.
 
 **Descargas: cuarentena manual y siempre bajo revisión.** Las descargas atribuidas al agente quedan
 pausadas (`item.pause()`) hasta que el usuario decide en una tarjeta con nombre y destino

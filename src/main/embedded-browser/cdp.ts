@@ -14,7 +14,7 @@
  *   usuario real (el evento `input-event` de Electron no distingue una de otra).
  */
 import type { WebContents } from 'electron'
-import { ALLOWED_CDP, type AllowedCdpMethod, type CdpSession } from './api'
+import { ALLOWED_CDP, type AllowedCdpMethod, type CdpSession, type PageDialog } from './api'
 import { scaleInputParams } from './viewport'
 
 const PROTOCOL_VERSION = '1.3'
@@ -23,6 +23,8 @@ const ALLOWED = new Set<string>(ALLOWED_CDP)
 
 interface Managed {
   attached: boolean
+  dialog: PageDialog | null
+  sensitive: boolean
   listeners: Map<string, Set<(params: unknown) => void>>
   messageHandler: (event: Electron.Event, method: string, params: unknown) => void
   detachHandler: (event: Electron.Event, reason: string) => void
@@ -47,12 +49,20 @@ function ensureAttached(wc: WebContents): Managed {
   if (!m) {
     m = {
       attached: false,
+      dialog: null,
+      sensitive: false,
       listeners: new Map(),
       messageHandler: () => undefined,
       detachHandler: () => undefined
     }
     const managed = m
-    managed.messageHandler = (_event, method, params) => dispatchTo(managed, method, params)
+    managed.messageHandler = (_event, method, params) => {
+      if (method === 'Page.javascriptDialogOpening') {
+        const { type = '', message = '' } = params as Partial<PageDialog>
+        managed.dialog = { type, message, sensitive: managed.sensitive }
+      } else if (method === 'Page.javascriptDialogClosed') managed.dialog = null
+      dispatchTo(managed, method, params)
+    }
     managed.detachHandler = (_event, reason) => {
       console.warn(`[embedded-browser] CDP desconectado (${reason}); se readjunta al siguiente comando`)
       managed.attached = false
@@ -127,7 +137,16 @@ export function cdpSessionFor(wc: WebContents, opts: CdpSessionOptions = {}): Cd
     set.add(fn)
     return () => set?.delete(fn)
   }
-  return { send, on, isolatedContext: () => isolatedWorldId({ send }) } as CdpSession
+  const markSensitive = (on: boolean): void => {
+    ensureAttached(wc).sensitive = on
+  }
+  return {
+    send,
+    on,
+    isolatedContext: () => isolatedWorldId({ send }),
+    dialog: () => ensureAttached(wc).dialog,
+    markSensitive
+  } as CdpSession
 }
 
 /** Limpieza en cualquier ruta de error o al cerrar la pestaña (D0 corrección 5: siempre vista+debugger). */
