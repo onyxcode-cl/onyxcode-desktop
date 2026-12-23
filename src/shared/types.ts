@@ -259,12 +259,12 @@ export const CHAT_AGENT = 'chat'
 // ---- Notificaciones nativas + badge del Dock ----
 
 /** Modo al que pertenece la sesión/tarea que originó una notificación. */
-type NotifyMode = 'code' | 'tasks'
+type NotifyMode = 'chat' | 'code' | 'tasks'
 
 /** Dónde abrir al hacer clic en una notificación (o al restaurar desde el Dock). */
 export interface NotifyTarget {
   mode: NotifyMode
-  /** Id de la sesión (Code) o tarea (Tareas), siempre la sesión RAÍZ. */
+  /** Id de la sesión (Chat, Code) o tarea (Tareas), siempre la sesión RAÍZ. */
   id: string
   /** Carpeta del proyecto (Code) o de Tareas; si falta, se asume la ya abierta. */
   directory?: string

@@ -6,6 +6,8 @@ import { round7Commands } from '@shared/fixtures/auto-command-round7'
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  assistantMessage,
+  textPart,
   statusIdle,
   makeSession,
   msgUpdated,
@@ -664,7 +666,13 @@ describe('consultas web con Aprobar por mí', () => {
     const reply = vi.fn(() => Promise.resolve({ data: true }))
     useServer.setState({ client: { permission: { reply }, v2: { session: { permission: { reply } } } } as never })
     apply(sessionCreated(makeSession('s1', D, { permission })))
+    seen(page)
     return reply
+  }
+  /** La persona escribió la dirección: sin eso, en Code siempre pregunta. */
+  const seen = (text: string): void => {
+    apply(msgUpdated(userMessage('u0', 's1'), D))
+    apply(partUpdated(textPart('u0-p', 'u0', 's1', `Resume ${text}`), D))
   }
   const ask = (id: string, permission: string, pattern: string, metadata = {}, sessionID = 's1', api = 'v1', eventDir = D): void => {
     const properties = { id, sessionID, metadata }
@@ -701,6 +709,7 @@ describe('consultas web con Aprobar por mí', () => {
     const reply = vi.fn(() => Promise.resolve({ data: true }))
     const client = useServer.getState().client!
     apply(sessionCreated(makeSession('s1', D, { permission: rulesetFor('auto') })))
+    seen(page)
     useCode.setState({ openDirectories: [D, '/otro'] })
     const p = { id: 'ajena', sessionID: 's1', permission: 'webfetch', patterns: [page], metadata: {}, always: [] }
     Object.assign(client.permission, { list: () => Promise.resolve({ data: [p] }), reply })
@@ -737,6 +746,36 @@ describe('consultas web con Aprobar por mí', () => {
     for (const requestID of ['consulta', 'pagina'])
       expect(reply).toHaveBeenCalledWith(expect.objectContaining({ requestID, reply: 'once' }))
     expect(Object.keys(st().permissions)).toEqual(['secreto', 'local', 'protegido', 'otra'])
+  })
+
+  it('una página solo se abre sola si su dirección exacta ya estaba en la conversación', () => {
+    const reply = setup()
+    const found = 'https://noticias.example.org/chile/pensiones'
+    const search = (id: string, query: string, output: string): void =>
+      apply(
+        partUpdated(
+          toolPart(
+            id,
+            'm1',
+            's1',
+            'websearch',
+            { status: 'completed', input: { query }, output, title: '', metadata: {}, time: { start: 1, end: 2 } },
+            id
+          ),
+          D
+        )
+      )
+    apply(msgUpdated(assistantMessage('m1', 's1'), D))
+    apply(partUpdated(textPart('a-p', 'm1', 's1', 'Abro https://example.org/inventada'), D))
+    ask('inventada', 'webfetch', 'https://example.org/inventada')
+    expect(reply).not.toHaveBeenCalled()
+    search('b1', 'pensiones', `1. ${found} Pensiones`)
+    ask('hallada', 'webfetch', found)
+    ask('parecida', 'webfetch', `${found}/otra`)
+    search('b2', 'https://example.org/eco', 'Sin resultados para https://example.org/eco')
+    ask('eco', 'webfetch', 'https://example.org/eco')
+    expect(reply).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ requestID: 'hallada', reply: 'once' }))
+    expect(Object.keys(st().permissions)).toEqual(['inventada', 'parecida', 'eco'])
   })
 
   it('si hay una herramienta ligada comprueba que el destino sea el real', () => {

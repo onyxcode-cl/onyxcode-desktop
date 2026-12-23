@@ -106,6 +106,8 @@ export const chat = {
   'chat.modelUnavailable.send': 'The model “{model}” isn’t available. Pick another one in the selector to send.',
   'chat.placeholder.message': 'Type a message…',
   'chat.newConversation': 'New conversation',
+  'chat.notify.approval': 'A conversation needs your approval',
+  'chat.notify.approvalSub': 'A conversation’s helper needs your approval',
   'chat.composer.attach': 'Attach files',
   'chat.composer.attachSoon': 'Attach files (coming soon)',
   'chat.overdrive.action': 'Do this in Overdrive',

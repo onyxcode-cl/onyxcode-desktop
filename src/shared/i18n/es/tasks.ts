@@ -164,6 +164,10 @@ export const tasks = {
   'tasks.md.attachments': '_Adjuntos: {files}_',
   'tasks.md.tool': '> Herramienta `{tool}`{detail}',
   'tasks.md.fileName': 'tarea',
+  'tasks.act.noIsolationTitle': '¿Trabajar sin aislamiento?',
+  'tasks.act.noIsolationMessage':
+    'La IA dejará de estar limitada a una carpeta: podrá usar tus apps, tus archivos e internet. Antes de empezar te pedirá aprobar su plan.',
+  'tasks.act.noIsolationConfirm': 'Sí, activar',
   'tasks.act.scheduledTitle': 'Tarea programada',
   'tasks.act.scheduleHint': 'Repite esta tarea con la programación que elijas.',
   'tasks.act.stopped': 'El control del Mac está detenido. Pulsa «Reanudar control» para volver a darle el control al agente.',

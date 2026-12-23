@@ -127,7 +127,8 @@ export const code = {
   'code.question.answer': 'Responder',
   'code.question.skip': 'Omitir',
   'code.mode.manual': 'Solicitar aprobación',
-  'code.mode.manual.hint': 'Pregunta antes de editar archivos, ejecutar comandos o usar internet.',
+  'code.mode.manual.hint':
+    'Pregunta antes de editar archivos, ejecutar comandos, usar internet, lanzar ayudantes, leer archivos .env o salir de la carpeta.',
   'code.mode.manual.short': 'Preguntar',
   'code.mode.auto': 'Aprobar por mí',
   'code.mode.auto.hint': 'Solo pide aprobación cuando detecta una acción potencialmente insegura.',
@@ -148,13 +149,19 @@ export const code = {
   'code.mode.chat.photos': '¿Permitir la búsqueda de imágenes en internet?',
   'code.mode.chat.music': '¿Permitir la búsqueda de música en internet?',
   'code.mode.chat.request': '¿Permitir esta consulta de internet?',
+  'code.mode.chat.helper': 'Lo pide el ayudante de esta conversación.',
   'code.mode.chat.failed': 'No se pudo aplicar el modo de permisos. Inténtalo de nuevo.',
   'code.mode.chat.manual': 'Pregunta antes de hacer consultas web o buscar imágenes y música.',
   'code.mode.chat.auto': 'Aprueba las consultas habituales y pregunta ante solicitudes de riesgo.',
   'code.mode.chat.bypass': 'Permite todas las herramientas de Chat sin preguntar. Chat sigue aislado de tus archivos locales.',
-  'code.mode.routines.manual': 'Respeta tus reglas. Si falta un permiso, espera o lo rechaza según tus ajustes.',
-  'code.mode.routines.auto': 'Admite consultas web sencillas y lecturas de la carpeta. El resto sigue las reglas de la rutina.',
-  'code.mode.routines.bypass': 'Solo en Overdrive con acceso al equipo autorizado. Cada ejecución requiere que apruebes el plan.',
+  'code.mode.routines.manual':
+    'Solo hace lo que permiten tus reglas. Si falta un permiso, espera o lo rechaza según tus ajustes, y el resultado te dice qué faltó.',
+  'code.mode.routines.auto':
+    'Admite búsquedas y páginas web sencillas y lecturas de la carpeta. El resto sigue tus reglas, y el resultado te dice qué faltó.',
+  'code.mode.routines.bypass': 'En Overdrive necesita acceso al equipo autorizado, y tú apruebas el plan de cada ejecución.',
+  'code.mode.routines.bypass.chat': 'Busca en internet y abre páginas sin preguntar. No puede ver ni cambiar tus archivos.',
+  'code.mode.routines.bypass.code':
+    'Edita archivos, ejecuta comandos y usa internet sin preguntar. Trabaja en su carpeta: para salir de ella o leer archivos .env sigue haciendo falta permiso.',
   'code.mode.acceptEdits': 'Edición automática (sesión anterior)',
   'code.mode.plan': 'Planear',
   'code.mode.stalePlan':

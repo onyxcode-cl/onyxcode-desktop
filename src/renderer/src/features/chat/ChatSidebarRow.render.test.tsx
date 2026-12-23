@@ -7,7 +7,7 @@ import { ChatSidebarRow } from './ChatSidebarRow'
 
 const mk = (title: string, updated: number): Session => ({ id: 's1', title, time: { created: updated, updated } }) as unknown as Session
 
-const row = (over: { active?: boolean; busy?: boolean; updated?: number; title?: string } = {}): string =>
+const row = (over: { active?: boolean; busy?: boolean; waiting?: boolean; updated?: number; title?: string } = {}): string =>
   renderToStaticMarkup(
     createElement(
       SidebarTree,
@@ -16,6 +16,7 @@ const row = (over: { active?: boolean; busy?: boolean; updated?: number; title?:
         session: mk(over.title ?? 'Receta de pan casero', over.updated ?? Date.now() - 5 * 60_000),
         active: over.active ?? false,
         busy: over.busy ?? false,
+        waiting: over.waiting,
         onSelect: () => undefined,
         onRename: () => undefined,
         onDelete: () => undefined
@@ -42,6 +43,13 @@ describe('ChatSidebarRow: fila de dos líneas de la barra lateral de escritorio'
     expect(html).toContain('>Trabajando</div>')
     expect(html).toContain('aria-label="Receta de pan casero · trabajando"')
     expect(html).not.toContain('Terminado')
+  })
+
+  it('con un permiso pendiente lleva la marca de espera, aunque siga trabajando', () => {
+    const html = row({ busy: true, waiting: true })
+    expect(html).toContain('data-state="waiting"')
+    expect(html).toContain('text-warning')
+    expect(html).not.toContain('Trabajando')
   })
 
   it('terminado: «Terminado · ayer» pasado un día', () => {

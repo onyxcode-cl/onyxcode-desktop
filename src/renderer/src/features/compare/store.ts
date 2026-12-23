@@ -35,6 +35,8 @@ import {
   type ConvSlice
 } from '../../lib/session-reducer'
 import { onOpencodeEvent, onStreamReconnect, useServer } from '../../stores/server'
+import { flushPendingDeltas, useSessions } from '../../stores/sessions'
+import { setLiveColumnCheck } from '../../lib/live-column'
 import type { PendingPermission } from '../code/impl/types'
 import { compareApi } from './api'
 import { isActiveManifest, validateSelection } from './model'
@@ -257,22 +259,32 @@ function columnOf(sessionID: string | undefined, directory: string): { m: Compar
   return null
 }
 
+/** El ayudante web de una columna de Chat pregunta en su propia sesión: decide la columna de su madre directa, en la misma carpeta. */
+function requestColumn(sessionID: string, directory: string): ReturnType<typeof columnOf> {
+  const own = columnOf(sessionID, directory)
+  if (own) return own
+  const { sessions } = useSessions.getState()
+  const child = sessions[sessionID]
+  const hit = child?.parentID ? columnOf(child.parentID, '') : null
+  return hit?.m.mode === 'chat' && sameDir(child?.directory, columnDirectory(hit.m, hit.c)) ? hit : null
+}
+
 // En una comparación de Chat cada columna tiene su propia sesión. Valida la llamada de esa columna
 // sin consultar el proyecto de Code ni el borrador de Chat que esté abierto en ese momento.
 const tracker = approvalTracker()
 function considerChatWeb(id: string, m: CompareManifest, column: CompareColumnManifest, directory: string): void {
   const p = get().permissions[id]
+  if (!p || m.mode !== 'chat' || isRemoteSurface() || !sameDir(directory, columnDirectory(m, column))) return
+  const helper = p.sessionID !== column.sessionID
+  if (helper && p.permission !== 'webfetch' && p.permission !== 'websearch') return
+  if (m.permissionMode === 'bypass' ? !helper : m.permissionMode !== 'auto') return
   if (
-    !p ||
-    m.mode !== 'chat' ||
-    m.permissionMode !== 'auto' ||
-    p.sessionID !== column.sessionID ||
-    isRemoteSurface() ||
-    !sameDir(directory, columnDirectory(m, column))
-  )
-    return
-  if (
+    m.permissionMode === 'bypass' ||
     canApproveChatWeb(p, () => {
+      if (helper) {
+        flushPendingDeltas()
+        return useSessions.getState().messages[p.sessionID]
+      }
       queue.flush()
       return get().slice.messages[p.sessionID]
     })
@@ -285,7 +297,7 @@ export function handleEvent(ev: OcEvent, directory: string): void {
   switch (ev.type) {
     case 'permission.asked': {
       const p = ev.properties
-      const hit = columnOf(p.sessionID, directory)
+      const hit = requestColumn(p.sessionID, directory)
       if (!hit || get().permissions[p.id] || tracker.resolved(useServer.getState().client, p.id)) return
       set((s) => ({
         permissions: {
@@ -309,7 +321,7 @@ export function handleEvent(ev: OcEvent, directory: string): void {
     }
     case 'permission.v2.asked': {
       const p = ev.properties
-      const hit = columnOf(p.sessionID, directory)
+      const hit = requestColumn(p.sessionID, directory)
       if (!hit || get().permissions[p.id] || tracker.resolved(useServer.getState().client, p.id)) return
       set((s) => ({
         permissions: {
@@ -355,7 +367,7 @@ export function handleEvent(ev: OcEvent, directory: string): void {
 export async function replyPermission(p: PendingPermission, reply: 'once' | 'reject'): Promise<void> {
   const client = useServer.getState().client
   if (!client || get().permissions[p.id] !== p || !tracker.begin(client, p.id)) return
-  const hit = columnOf(p.sessionID, '')
+  const hit = requestColumn(p.sessionID, '')
   const dir = hit ? columnDirectory(hit.m, hit.c) : null
   try {
     const result =
@@ -788,6 +800,9 @@ export function isHiddenCompareSession(
   const col = m.columns.find((c) => c.sessionID === session.id)
   return !(col && col.adopted)
 }
+
+// Chat pregunta por aquí si una conversación es suya o todavía de una columna.
+setLiveColumnCheck((session) => isHiddenCompareSession(session, get()))
 
 /** Para pruebas: vuelve al estado inicial y suelta los buffers. */
 export function resetCompareForTests(): void {

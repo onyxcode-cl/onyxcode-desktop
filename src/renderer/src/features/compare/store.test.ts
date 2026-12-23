@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   assistantMessage,
+  makeSession,
   msgUpdated,
   partDelta,
   partUpdated,
@@ -11,6 +12,7 @@ import {
   textPart
 } from '../../../../test/fixtures/events'
 import { useServer } from '../../stores/server'
+import { useSessions } from '../../stores/sessions'
 import { compareApi } from './api'
 import { fakeCompare, installApi, mkCol, mkManifest } from './testkit'
 import {
@@ -196,6 +198,24 @@ describe('manifiestos y ciclo de vida de una columna', () => {
       expect(!!useCompare.getState().permissions.web).toBe(permissionMode === 'manual')
     }
   )
+  it.each([
+    ['manual', '/chat', 0],
+    ['auto', '/chat', 1],
+    ['bypass', '/chat', 1],
+    ['bypass', '/otra', 0]
+  ] as const)('el ayudante web de una columna de Chat sigue el modo %s (en %s)', async (permissionMode, directory, answered) => {
+    const reply = vi.fn(async () => ({ data: true }))
+    useServer.setState({ client: { permission: { reply } } as never, connection: { chatDirectory: '/chat' } as never })
+    applyManifest(mkManifest({ mode: 'chat', cwd: null, permissionMode }, [mkCol(0, { worktree: null }), mkCol(1, { worktree: null })]))
+    useSessions.getState().upsertSession(makeSession('ayudante', directory, { parentID: 'ses_1' }))
+    const event = permAsked({ id: 'web', sessionID: 'ayudante', permission: 'websearch', patterns: ['receta de pan'] }, directory).event
+    if (event.type !== 'permission.asked') throw new Error('fixture')
+    event.properties.metadata = { query: 'receta de pan' }
+    handleEvent(event, directory)
+    await flushMicrotasks()
+    expect(reply).toHaveBeenCalledTimes(answered)
+    if (permissionMode === 'manual') expect(useCompare.getState().permissions.web).toMatchObject({ index: 1 })
+  })
   it('conserva la tarjeta cuando el motor rechaza la respuesta', async () => {
     const reply = vi.fn(async () => ({ data: false }))
     useServer.setState({ client: { permission: { reply } } as never })

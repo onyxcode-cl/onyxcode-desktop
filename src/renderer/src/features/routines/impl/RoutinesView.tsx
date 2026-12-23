@@ -20,6 +20,7 @@ import {
   X,
   XCircle
 } from 'lucide-react'
+import { routineApprovalMode } from '@shared/approval-mode'
 import { TASKS_TERMS } from '@shared/tasks-glossary'
 import { needsRoutinesNotice } from '@shared/routines-terms'
 import type { RoutineInput, RoutineMode, RoutineRunRecord, ScheduledRoutine } from '@shared/ipc-tasks'
@@ -347,6 +348,7 @@ export function RoutineDetail({ r, now }: { r: ScheduledRoutine; now: number }):
   )
   const [starting, setStarting] = useState(false)
   const [showPrompt, setShowPrompt] = useState(false)
+  const approval = routineApprovalMode(r)
   const Icon = MODE_META[r.mode].icon
   const unavailable = r.mode === 'tasks' && !platformCaps().tasks
   const running = r.running || history.some((h) => h.status === 'running')
@@ -426,12 +428,10 @@ export function RoutineDetail({ r, now }: { r: ScheduledRoutine; now: number }):
           <dd className="truncate font-mono text-fg" title={`${r.model.providerID}/${r.model.modelID}`}>
             {r.model.modelID}
           </dd>
-          {r.approvalMode && (
-            <>
-              <dt className="text-subtle">{t('code.mode.title')}</dt>
-              <dd className={r.fullAccess ? 'text-warning' : 'text-fg'}>{t(`code.mode.${r.approvalMode}`)}</dd>
-            </>
-          )}
+          <dt className="text-subtle">{t('code.mode.title')}</dt>
+          <dd className={approval === 'bypass' ? 'text-warning' : 'text-fg'} data-testid="routine-detail-approval">
+            {t(`code.mode.${approval}`)}
+          </dd>
           {r.folder && (
             <>
               <dt className="text-subtle">{t('routines.detail.folder')}</dt>

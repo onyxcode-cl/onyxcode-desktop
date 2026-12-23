@@ -19,7 +19,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { isAbsolute, resolve } from 'node:path'
 import { MuxError, type CallRequest, type DispatchCtx, type HttpRequest, type MuxDispatch } from '@shared/remote/mux'
 import type { OpencodeConnection } from '@shared/types'
-import type { TasksConnection } from '@shared/ipc-tasks'
+import type { ScheduledRoutine, TasksConnection } from '@shared/ipc-tasks'
 import type { CallFrame, HttpFrame } from '@shared/remote/protocol'
 import type { AuditInput } from './audit'
 import { ApprovalLimiter } from './approval-limit'
@@ -276,17 +276,23 @@ export class EngineProxy implements MuxDispatch {
     if (ch === 'routines:delete' || ch === 'routines:toggle' || ch === 'routines:save') {
       const map = new Map<string, string | null>()
       const fileTrigger = new Map<string, boolean>()
+      const approval = new Map<string, Pick<ScheduledRoutine, 'mode' | 'approvalMode' | 'fullAccess'>>()
       for (const x of await list('routines:list')) {
         const o = (typeof x === 'object' && x !== null ? x : {}) as { id?: unknown; folder?: unknown; schedule?: { kind?: unknown } }
         if (typeof o.id !== 'string') continue
         fileTrigger.set(o.id, o.schedule?.kind === 'file')
+        approval.set(o.id, x as ScheduledRoutine)
         if (o.folder === undefined || o.folder === null) map.set(o.id, null)
         else {
           const f = real(o.folder)
           if (f !== undefined) map.set(o.id, f)
         }
       }
-      return { routineFolder: (id) => map.get(id), routineHasFileTrigger: (id) => fileTrigger.get(id) }
+      return {
+        routineFolder: (id) => map.get(id),
+        routineHasFileTrigger: (id) => fileTrigger.get(id),
+        routineApproval: (id) => approval.get(id)
+      }
     }
     if (ch === 'tasks:tasks:forget' || ch === 'tasks:restore:forget') {
       const map = new Map<string, string>()

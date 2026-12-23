@@ -34,7 +34,19 @@ function allText(): string[] {
     else if (v && typeof v === 'object') Object.values(v).forEach(walk)
   }
   for (const r of RECIPES) {
-    const { id: _id, icon: _i, audience: _a, mode: _m, schedule: _s, allow: _al, sessionMode: _sm, onAsk: _o, verifiedAt: _v, ...text } = r
+    const {
+      id: _id,
+      icon: _i,
+      audience: _a,
+      mode: _m,
+      schedule: _s,
+      allow: _al,
+      sessionMode: _sm,
+      approvalMode: _am,
+      onAsk: _o,
+      verifiedAt: _v,
+      ...text
+    } = r
     walk(text)
   }
   return out
@@ -318,5 +330,16 @@ describe('recetas de Rutinas: del formulario a la rutina', () => {
     const input = buildRecipeInput(recipeById('archivos-nuevos')!, 'es', {}, model)
     expect(input.schedule).toEqual({ kind: 'file', folder: '', patterns: [], on: 'create', settleSec: 10, maxPerHour: 6 })
     expect(input.prompt).toContain('{{archivos}}')
+  })
+
+  it('cada receta declara un modo con el que cumple lo que promete', () => {
+    for (const r of RECIPES) expect(buildRecipeInput(r, 'es', {}, model).approvalMode, r.id).toBe(r.approvalMode)
+    expect(errorsWith((c) => delete first(c, 'noticias-diarias').approvalMode)).toMatch(/approvalMode/)
+    expect(errorsWith((c) => (first(c, 'noticias-diarias').approvalMode = 'auto'))).toMatch(/necesita «approvalMode»/)
+    expect(errorsWith((c) => (first(c, 'repo-estado').approvalMode = 'manual'))).toMatch(/necesita «approvalMode»/)
+    expect(errorsWith((c) => (first(c, 'compras-semana').approvalMode = 'bypass'))).toMatch(/sin usar la web/)
+    expect(errorsWith((c) => (c.recipes.find((r: { mode: string }) => r.mode === 'tasks')!.approvalMode = 'bypass'))).toMatch(
+      /acceso al equipo/
+    )
   })
 })

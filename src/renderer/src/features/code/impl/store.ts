@@ -46,7 +46,7 @@ import {
   endsWithModeBlock,
   rulesetForMode
 } from '@shared/permission-rules'
-import { isRoutineWebRequest } from '@shared/approval-mode'
+import { isRoutineWebRequest, isSeenAddress } from '@shared/approval-mode'
 import { isProtectedPermission } from '@shared/protected-path'
 import { classifyAutoCommand } from './auto-command'
 import { approvalSession, autoHelperEdit } from './helper-auto'
@@ -1119,6 +1119,8 @@ export const useCode = create<CodeState>((set, get) => {
       const pattern = p.patterns[0]!
       if (md?.command !== undefined || (md?.[field] !== undefined && md[field] !== pattern)) return false
       if (p.tool && (tool?.type !== 'tool' || tool.tool !== web || input?.[field] !== pattern)) return false
+      // Aquí el modelo ve archivos del proyecto: una dirección que compuso él podría llevarse algo. Solo pasa la que ya estaba en la charla.
+      if (web === 'webfetch' && !isSeenAddress(pattern, get().messages[p.sessionID])) return false
       if (!canAutoApproveWeb(project, web, pattern, root.permission, linkedOf(project))) return false
       void get().replyPermission(p, 'once', false, { auto: true })
       return true

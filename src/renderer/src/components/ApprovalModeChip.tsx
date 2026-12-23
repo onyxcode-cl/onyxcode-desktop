@@ -13,6 +13,8 @@ interface Props {
   onSelect: (mode: ApprovalMode) => void
   testId: string
   confirmFull?: boolean
+  /** Rutinas: qué significa «Acceso completo» depende de dónde trabaja. */
+  fullHint?: string
   notice?: string
   disabled?: boolean
   disableAuto?: boolean
@@ -25,6 +27,7 @@ export function ApprovalModeChip({
   onSelect,
   testId,
   confirmFull = true,
+  fullHint,
   notice,
   disabled,
   disableAuto,
@@ -43,7 +46,7 @@ export function ApprovalModeChip({
     id,
     label: t(`code.mode.${id}`),
     shortLabel: t(`code.mode.${id}.short`),
-    hint: scope !== 'code' ? t(`code.mode.${scope}.${id}`) : t(`code.mode.${id}.hint`),
+    hint: id === 'bypass' && fullHint ? fullHint : scope !== 'code' ? t(`code.mode.${scope}.${id}`) : t(`code.mode.${id}.hint`),
     tone: id === 'bypass' ? 'warning' : undefined,
     disabled: id === 'bypass' ? disableFull : id === 'auto' ? disableAuto : false
   }))
@@ -52,7 +55,7 @@ export function ApprovalModeChip({
     const next = modes.find((mode) => mode === id)
     if (!next || disabled || options.find((o) => o.id === next)?.disabled) return
     const request = ++generation.current
-    // Overdrive verifica el consentimiento del equipo al cambiar de entorno.
+    // Overdrive confirma al cambiar de entorno (`selectTaskApproval`), con o sin consentimiento previo del equipo.
     if (confirmFull && next === 'bypass' && value !== next && scope !== 'tasks') {
       const ok = await confirmDialog({
         title: t('code.mode.confirm'),

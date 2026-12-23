@@ -1984,20 +1984,26 @@ Nuevo ítem de la barra lateral (modo `gallery`, solo escritorio) que junta en t
 - «Ver aquí» cambia a Chat y abre el panel de siempre (con una conversación nueva el panel usa el id `galeria` solo para cerrar la vista nativa).
 - No verificado: Windows real (solo rutas de Windows inyectadas en las pruebas), miles de archivos reales, Overdrive con carpetas autorizadas reales.
 
-## Aprobación de acciones en el escritorio (F8-B490)
+## Aprobación de acciones en el escritorio (F8-B490, F8-B491)
 
 El selector tiene tres opciones en los cuatro espacios. La columna de cada opción se refiere a lo que puede hacer el agente dentro de su entorno. Se mantienen las políticas de la organización, los permisos del sistema operativo y las reglas de los conectores.
 
 | Espacio | Solicitar aprobación | Aprobar por mí | Acceso completo |
 | --- | --- | --- | --- |
 | Chat | Pregunta antes de consultar la web o buscar imágenes y música. | Puede responder una vez a una búsqueda o lectura web sencilla. | Conserva las herramientas del agente Chat y su aislamiento del disco. |
-| Code | Pregunta por cambios, comandos, web, carpetas externas y subagentes. | Revisa los comandos y las consultas web y deriva las acciones dudosas a la persona. | Permite operar fuera del proyecto y usar la red. Planear mantiene sus restricciones de edición. |
-| Overdrive | Conserva el entorno aislado y sus solicitudes de permiso. | Activa la revisión de bajo riesgo de la conversación. | Cambia al agente de equipo con consentimiento previo y aprobación del plan. |
-| Rutinas | Usa las reglas configuradas. Una solicitud sin autorizar se rechaza o espera de acuerdo con la configuración. | Puede añadir lecturas acotadas de documentos de la carpeta y consultas web sencillas de la sesión raíz. | Disponible solo con Overdrive autorizado. Requiere una sesión nueva y aprobación humana del plan. |
+| Code | Pregunta por cambios, comandos, web, carpetas externas, archivos `.env` y subagentes. | Revisa los comandos y las búsquedas y deriva las acciones dudosas a la persona. Una página solo se abre sola si su dirección exacta ya estaba en la conversación. | Permite operar fuera del proyecto y usar la red. Planear mantiene sus restricciones de edición. |
+| Overdrive | Conserva el entorno aislado y sus solicitudes de permiso. | Activa la revisión de bajo riesgo de la conversación. | Cambia al agente de equipo con consentimiento previo, confirmación en cada cambio y aprobación del plan. |
+| Rutinas | Usa las reglas configuradas. Una solicitud sin autorizar se rechaza o espera de acuerdo con la configuración. | Puede añadir lecturas acotadas de documentos de la carpeta y consultas web sencillas de la sesión raíz y, en Chat, de su ayudante web. | En Chat y Code corre sin preguntar dentro de los límites de su agente (Chat sin archivos, Code en su carpeta). En Overdrive exige equipo autorizado, una sesión nueva y aprobación humana del plan. |
 
-Las sesiones antiguas de Code con `acceptEdits` o `plan` pasan a Solicitar aprobación. Las de planificación conservan el agente Planear. Las rutinas guardadas antes de este cambio mantienen su configuración al ejecutarse.
+Las sesiones antiguas de Code con `acceptEdits` o `plan` pasan a Solicitar aprobación. Las de planificación conservan el agente Planear. Las rutinas guardadas antes de este cambio mantienen su configuración al ejecutarse: sin modo guardado, las de Chat y Code corren sin preguntar y se muestran como Acceso completo.
 
-La revisión de consultas utiliza el texto, el destino declarado y la información de la herramienta. Rechaza para aprobación automática las entradas ambiguas, los secretos reconocibles y las direcciones locales detectables. Este filtro no verifica DNS ni las redirecciones y puede pasar por alto datos privados sin indicadores reconocibles. Para decidir sobre cada consulta se debe usar Solicitar aprobación.
+**Ayudante web de Chat.** `lazunox-chat-helper` declara la web en `ask`. Así nunca es más libre que la conversación que lo lanza y el guardián, sin cambios, lo admite en los tres modos. La app contesta por la conversación madre solo si el motor declara el parentesco (`parentID`), la madre es una raíz conocida del mismo servidor y la carpeta coincide. Solo se heredan `webfetch` y `websearch`. Una nieta o una sesión de otra carpeta no recibe respuesta.
+
+**Rutinas sin nadie mirando.** `approvalMode: 'bypass'` en Chat y Code no es `fullAccess`: el planificador no añade reglas a la sesión y `saveRoutine` rechaza `fullAccess` fuera de Overdrive. Una rutina nueva sin modo se guarda en Aprobar por mí, o en Solicitar aprobación si la organización lo apagó. Editar sin enviar modo conserva el anterior y cambiar de lugar de trabajo lo baja. Lo rechazado se nombra en el resultado. Desde el celular, `routines:save` sigue siendo de clase D y su confirmación muestra los permisos con los que queda la rutina.
+
+**Reglas ajenas en Chat.** Al elegir un modo se reemplazan las reglas de la sesión, y las `deny` que no son de Chat se reenvían al final para que sigan ganando.
+
+La revisión de consultas utiliza el texto, el destino declarado y la información de la herramienta. Rechaza para aprobación automática las entradas ambiguas, los secretos reconocibles y las direcciones locales detectables. En Code, donde el modelo ve archivos del proyecto, `webfetch` exige además que la dirección exacta la haya escrito la persona o venga en el resultado de una búsqueda de la misma sesión. Lo que la búsqueda repite de su propia consulta no cuenta. Este filtro no verifica DNS ni las redirecciones y puede pasar por alto datos privados sin indicadores reconocibles. Para decidir sobre cada consulta se debe usar Solicitar aprobación.
 
 El indicador de Chat se reconstruye desde las reglas de la sesión. Los cambios se comprueban en la respuesta del motor antes del envío. Las comparaciones respetan la opción de lanzamiento y resuelven por columna. La aplicación limita la repetición de permisos por conexión y mantiene disponible la tarjeta si falla la respuesta. El cliente remoto conserva sus restricciones de transporte.
 
@@ -2391,7 +2397,7 @@ argumentos que recibe (`scripts/engine-probe/run.mjs`, manual; 27 comprobaciones
    `bgshell_*` (antes solo `browser_*`), sobrescribiendo lo que ponga el modelo. Comprobado con el motor real: directa y desde
    `execute` llega la sesión que llama, no la que inventa el modelo; con el `bgshell` real el aviso `exit` lleva ese `sessionID`.
 4. _Subagentes del Chat_ (F8-B206): con la función encendida para el Chat, el agente `chat` recibe `task: { '*': deny,
-'lazunox-chat-helper': allow }`. `lazunox-chat-helper` tiene exactamente los permisos del Chat (salvo `question`): web y el `read`
+'lazunox-chat-helper': allow }`. `lazunox-chat-helper` tiene los permisos del Chat (salvo `question`, y desde F8-B491 con la web en `ask`): web y el `read`
    centinela, nada más; el motor le añade `task: deny`. El guardián de subagentes lo deja pasar y bloquea `general`, `explore` y
    `lazunox-helper` (comprobado con la config inline y el guardián reales). La variable de subagentes es por proceso (Chat y Code
    comparten motor): lo que separa al Chat es este permiso. Modo código en el Chat no aplica (el Chat no tiene conectores); Ajustes lo dice.

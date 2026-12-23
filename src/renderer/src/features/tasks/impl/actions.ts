@@ -311,7 +311,7 @@ export async function selectTaskApproval(mode: ApprovalMode): Promise<void> {
   if (mode === 'bypass' && (!platformCaps().computer || state.fullAccessInfo?.disabled || state.policy?.disableFullAccess)) return
   const current = taskApprovalMode(state, useUnified.getState())
   if (deferTaskChange(() => selectTaskApproval(mode), mode === current) || mode === current) return
-  if (mode === 'bypass') return setAccessMode(true)
+  if (mode === 'bypass') return setAccessMode(true, false, undefined, true)
   const on = mode === 'auto'
   if (current === 'bypass') return setAccessMode(false, false, on)
   useTasks.setState({ changingApproval: true })
@@ -375,9 +375,12 @@ async function switchTaskServer(folder: string, fullAccess: boolean): Promise<bo
   return !returned
 }
 
-/** El consentimiento de Acceso completo sigue siendo por equipo y solo lo registra main. */
-export async function setAccessMode(fullAccess: boolean, confirmed = false, isolatedAuto?: boolean): Promise<void> {
-  if (deferTaskChange(() => setAccessMode(fullAccess, confirmed, isolatedAuto))) return
+/**
+ * El consentimiento de Acceso completo sigue siendo por equipo y solo lo registra main. Con `ask` (el selector de permisos) el cambio se
+ * confirma siempre: sin consentimiento, con su diálogo; con él ya dado, con una confirmación corta, porque se pierde el aislamiento.
+ */
+export async function setAccessMode(fullAccess: boolean, confirmed = false, isolatedAuto?: boolean, ask = false): Promise<void> {
+  if (deferTaskChange(() => setAccessMode(fullAccess, confirmed, isolatedAuto, ask))) return
   const origin = useTasks.getState()
   if (origin.changingApproval || origin.sending) return
   useTasks.setState({ changingApproval: true })
@@ -410,6 +413,16 @@ export async function setAccessMode(fullAccess: boolean, confirmed = false, isol
     if (!info.consentAt && !confirmed) {
       useTasks.setState({ pendingFullAccess: target })
       return
+    }
+    if (ask && !confirmed) {
+      const ok = await confirmDialog({
+        title: t('tasks.act.noIsolationTitle'),
+        message: t('tasks.act.noIsolationMessage'),
+        confirmLabel: t('tasks.act.noIsolationConfirm'),
+        focusCancel: true,
+        danger: true
+      })
+      if (!ok || !current()) return
     }
     if (origin.pendingFullAccess && (target !== origin.pendingFullAccess || useTasks.getState().pendingFullAccess !== target)) {
       cancelFullAccess()

@@ -8,8 +8,22 @@ import { useSessions } from '../../stores/sessions'
 import { routeEventToSessions } from '../../stores/eventRouter'
 import * as platform from '../../lib/platform'
 import { useChat } from './store'
-import { answerChatApproval, loadChatApprovals, receiveChatApproval, selectChatApproval, useChatApprovals } from './approvals'
+import {
+  answerChatApproval,
+  chatApprovalRoot,
+  chatsWaiting,
+  continueChat,
+  loadChatApprovals,
+  receiveChatApproval,
+  selectChatApproval,
+  useChatApprovals
+} from './approvals'
 import { newChat } from './actions'
+import { useCompare } from '../compare/store'
+import { mkCol, mkManifest } from '../compare/testkit'
+import { sendNotification } from '../../lib/notify'
+
+vi.mock('../../lib/notify', () => ({ sendNotification: vi.fn(), setAttentionCount: vi.fn() }))
 
 const dir = '/chat'
 const marker = { permission: MODE_MARK_PERMISSION, pattern: 'modo', action: 'allow' } as const
@@ -149,5 +163,118 @@ describe('aprobación de acciones en Chat', () => {
     expect(useChatApprovals.getState().draft).toBe('bypass')
     newChat()
     expect(useChatApprovals.getState().draft).toBe('auto')
+  })
+})
+
+describe('ayudante web del Chat', () => {
+  const child = (over: Parameters<typeof makeSession>[2] = {}) =>
+    useSessions.getState().upsertSession(makeSession('ayudante', dir, { parentID: 'chat', ...over }))
+  const ask = (over: Partial<PermissionRequest> = {}) => receiveChatApproval(request({ sessionID: 'ayudante', ...over }))
+  const waiting = () => [...chatsWaiting(useChatApprovals.getState().pending)]
+
+  it.each(['auto', 'bypass'] as const)('en %s la consulta de su ayudante se contesta sola', async (mode) => {
+    open(mode)
+    child()
+    const id = `ayudante-${mode}`
+    ask({ id })
+    expect(reply).toHaveBeenCalledExactlyOnceWith({ requestID: id, reply: 'once', directory: dir })
+    await vi.waitFor(() => expect(useChatApprovals.getState().pending).toEqual({}))
+    expect(sendNotification).not.toHaveBeenCalled()
+  })
+  it('en manual la tarjeta aparece en la conversación madre y se puede contestar', async () => {
+    open('manual')
+    child()
+    ask()
+    expect(reply).not.toHaveBeenCalled()
+    expect(waiting()).toEqual(['chat'])
+    await answerChatApproval(useChatApprovals.getState().pending.approval, 'once')
+    expect(reply).toHaveBeenCalledExactlyOnceWith({ requestID: 'approval', reply: 'once', directory: dir })
+    expect(waiting()).toEqual([])
+  })
+  it('en auto una consulta dudosa del ayudante espera a la persona', () => {
+    child()
+    ask({ permission: 'webfetch', patterns: ['http://localhost/'], metadata: { url: 'http://localhost/' } })
+    expect(reply).not.toHaveBeenCalled()
+    expect(waiting()).toEqual(['chat'])
+  })
+  it.each([
+    ['otra carpeta', () => child({ directory: '/otro' })],
+    ['madre desconocida', () => child({ parentID: 'nadie' })],
+    [
+      'nieta',
+      () => {
+        useSessions.getState().upsertSession(makeSession('intermedia', dir, { parentID: 'chat' }))
+        child({ parentID: 'intermedia' })
+      }
+    ]
+  ])('no responde por una sesión con %s', (_name, prepare) => {
+    open('bypass')
+    prepare()
+    expect(chatApprovalRoot('ayudante')).toBeUndefined()
+    ask()
+    expect(reply).not.toHaveBeenCalled()
+  })
+  it('solo hereda la web: música, fotos o comandos de una hija no pasan', () => {
+    open('bypass')
+    child()
+    for (const [i, permission] of ['bash', 'edit', 'image_search'].entries()) ask({ id: `x${i}`, permission })
+    expect(reply).not.toHaveBeenCalled()
+  })
+})
+
+describe('un permiso pendiente en otra conversación', () => {
+  it('avisa una vez y marca la conversación, como Code y Overdrive', () => {
+    open('manual')
+    useChat.getState().setActive('otra')
+    receiveChatApproval(request({ id: 'cerrada' }))
+    receiveChatApproval(request({ id: 'cerrada' }))
+    expect(sendNotification).toHaveBeenCalledExactlyOnceWith(expect.any(String), expect.any(String), { mode: 'chat', id: 'chat' })
+    expect([...chatsWaiting(useChatApprovals.getState().pending)]).toEqual(['chat'])
+  })
+})
+
+describe('continuar en Chat la conversación de una rutina', () => {
+  const deny = { permission: 'websearch', pattern: '*privado*', action: 'deny' } as const
+  const routineRules = [...chatApprovalRules('manual').slice(1), deny]
+  beforeEach(() => {
+    useSessions.getState().upsertSession(makeSession('chat', dir, { title: '⏰ Noticias', permission: routineRules }))
+  })
+  it.each(['manual', 'auto', 'bypass'] as const)('admite elegir %s y conserva una prohibición ajena', async (mode) => {
+    await selectChatApproval('chat', mode)
+    const sent = update.mock.calls[0]![0].permission
+    expect(chatApprovalMode(sent)).toBe(mode)
+    expect(sent.at(-1)).toEqual(deny)
+    expect(chatApprovalMode(useSessions.getState().sessions.chat.permission)).toBe(mode)
+  })
+  it('mientras corre contesta el planificador; al continuarla, pregunta a la persona', () => {
+    receiveChatApproval(request())
+    expect(useChatApprovals.getState().pending).toEqual({})
+    continueChat('chat')
+    receiveChatApproval(request())
+    expect(reply).not.toHaveBeenCalled()
+    expect(useChatApprovals.getState().pending.approval).toBeDefined()
+  })
+})
+
+describe('comparación adoptada', () => {
+  const column = (adopted: boolean) =>
+    useCompare.setState({ loaded: true, manifests: { c1: mkManifest({ id: 'c1' }, [mkCol(0, { sessionID: 'chat', adopted }), mkCol(1)]) } })
+  beforeEach(() => {
+    const permission = [marker, ...chatApprovalRules('auto')]
+    useSessions.getState().upsertSession(makeSession('chat', dir, { permission, metadata: { compare: 'c1' } }))
+  })
+  it('elegida (con la comparación abierta o ya cerrada) sigue su modo como cualquier conversación', () => {
+    column(true)
+    receiveChatApproval(request())
+    expect(reply).toHaveBeenCalledTimes(1)
+    useCompare.setState({ manifests: {} })
+    receiveChatApproval(request({ id: 'despues' }))
+    expect(reply).toHaveBeenCalledTimes(2)
+  })
+  it('sin elegir la contesta su columna, no la conversación', () => {
+    column(false)
+    receiveChatApproval(request({ id: 'columna' }))
+    expect(reply).not.toHaveBeenCalled()
+    expect(sendNotification).not.toHaveBeenCalled()
   })
 })

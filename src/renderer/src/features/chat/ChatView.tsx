@@ -9,7 +9,7 @@ import { rootOf } from '../../lib/session-root'
 import { ErrorNotice } from '../../components/conversation/ErrorNotice'
 import { LogoMark } from '../../components/Logo'
 import { ChatMessageList } from './ChatMessageList'
-import { chatApprovalMode } from '@shared/chat-approvals'
+import { shownChatApproval } from '@shared/chat-approvals'
 import { ChatApprovalChip, ChatApprovalRequest } from './ChatApproval'
 import { useChatApprovals } from './approvals'
 import { ModelPicker } from '../../components/ModelPicker'
@@ -183,7 +183,7 @@ export function ChatView(): React.JSX.Element {
         directory: null,
         text,
         attachments: files,
-        permissionMode: activeId ? (chatApprovalMode(session?.permission) ?? 'manual') : useChatApprovals.getState().draft
+        permissionMode: activeId ? shownChatApproval(session?.permission) : useChatApprovals.getState().draft
       })
       if (!started) setInsert({ text, key: Date.now(), attachments: files })
       return started

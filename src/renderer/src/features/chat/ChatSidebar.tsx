@@ -17,6 +17,7 @@ import {
   toggleChatPin
 } from './actions'
 import { useCompare, useHiddenCompareSession } from '../compare'
+import { chatsWaiting, useChatApprovals } from './approvals'
 import { useChat } from './store'
 import { ProjectsSidebarSection } from '../projects/ProjectsSidebar'
 
@@ -93,6 +94,11 @@ export function ChatSidebar(): React.JSX.Element {
     [status]
   )
 
+  const pending = useChatApprovals((s) => s.pending)
+  // El parentesco y las comparaciones viven en otros almacenes: se enumeran para recalcular cuando cambian.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const waitingIds = useMemo(() => chatsWaiting(pending), [pending, allSessions, manifestsKey, compareLoaded])
+
   return (
     <>
       <ProjectsSidebarSection />
@@ -102,6 +108,7 @@ export function ChatSidebar(): React.JSX.Element {
           sessions={sessions}
           activeId={activeSessionId}
           busyIds={busyIds}
+          waitingIds={waitingIds}
           loading={listLoading || !connection}
           emptyText={t('chat.sidebar.empty')}
           onSelect={(id) => void openChatSession(id)}

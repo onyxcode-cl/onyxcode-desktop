@@ -7,7 +7,8 @@ import { cancelFullAccess, selectTaskApproval, sendToTask, setAccessMode } from 
 import { fullAccessFor, useTasks } from './store'
 import { taskApprovalMode, useUnified } from './unified'
 
-const h = vi.hoisted(() => ({ cw: vi.fn(), connect: vi.fn(), load: vi.fn() }))
+const h = vi.hoisted(() => ({ cw: vi.fn(), connect: vi.fn(), load: vi.fn(), confirm: vi.fn() }))
+vi.mock('../../../components/ConfirmDialog', () => ({ confirmDialog: h.confirm }))
 vi.mock('../../../lib/notify', () => ({ sendNotification: vi.fn(), setAttentionCount: vi.fn() }))
 vi.mock('../bridge', async (orig) => ({ ...(await orig<typeof import('../bridge')>()), cw: h.cw }))
 vi.mock('./store', async (orig) => ({ ...(await orig<typeof import('./store')>()), connectFolder: h.connect, loadTask: h.load }))
@@ -110,6 +111,20 @@ describe('Cambio de servidor y aprobación de Overdrive', () => {
     expect(useTasks.getState()).toMatchObject({ activeTaskId: 'computer', draft: 'solo en acceso completo', attachments: [] })
     expect(create).not.toHaveBeenCalled()
     expect(promptAsync).not.toHaveBeenCalled()
+  })
+
+  it('con el consentimiento ya dado, pasar a sin aislamiento se confirma igual', async () => {
+    attach(folder, false)
+    h.cw.mockImplementation(async (channel: string) => (channel === 'tasks:fullAccess:state' ? { ...info, consentAt: 1 } : null))
+    h.confirm.mockResolvedValueOnce(false)
+    await selectTaskApproval('bypass')
+    expect(h.confirm).toHaveBeenCalledOnce()
+    expect(h.connect).not.toHaveBeenCalled()
+    expect(fullAccessFor(folder)).toBe(false)
+    h.confirm.mockResolvedValueOnce(true)
+    await selectTaskApproval('bypass')
+    expect(h.confirm).toHaveBeenLastCalledWith(expect.objectContaining({ danger: true, focusCancel: true }))
+    expect(h.connect).toHaveBeenCalledWith(folder, true)
   })
 
   it('cancelar durante la comprobación no concede acceso', async () => {

@@ -167,6 +167,10 @@ export const tasks = {
   'tasks.md.attachments': '_Attachments: {files}_',
   'tasks.md.tool': '> Tool `{tool}`{detail}',
   'tasks.md.fileName': 'task',
+  'tasks.act.noIsolationTitle': 'Work without isolation?',
+  'tasks.act.noIsolationMessage':
+    'The AI will no longer be limited to one folder: it will be able to use your apps, your files and the internet. It will ask you to approve its plan before starting.',
+  'tasks.act.noIsolationConfirm': 'Yes, turn on',
   'tasks.act.scheduledTitle': 'Scheduled task',
   'tasks.act.scheduleHint': 'Repeat this task on the schedule you choose.',
   'tasks.act.stopped': 'Mac control is stopped. Press “Resume control” to give the agent control again.',

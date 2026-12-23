@@ -17,6 +17,7 @@ vi.mock('../../../lib/platform', async (importOriginal) => ({
 vi.mock('../../../components/ConfirmDialog', () => ({ confirmDialog: bridge.confirm }))
 vi.mock('./terms', () => ({ ensureRoutinesTermsAck: async () => true }))
 
+import { buildRecipeInput, recipeById } from '@shared/routine-recipes'
 import { RoutineEditor } from './RoutineEditor'
 
 const initial: RoutineInput = {
@@ -64,10 +65,11 @@ const save = async (): Promise<RoutineInput> => {
 describe('Aprobaciones de la rutina', () => {
   it.each(['chat', 'code', 'tasks'] as const)('guarda Aprobar por mí en %s sin autorizar Control total', async (mode) => {
     await open({ mode, folder: mode === 'chat' ? null : '/project' })
-    expect(chip().textContent).toContain('Solicitar aprobación')
+    // Una rutina nueva ya nace en Aprobar por mí.
+    expect(chip().textContent).toContain('Aprobar por mí')
     click(chip())
     expect(auto().disabled).toBe(false)
-    expect(full().disabled).toBe(mode !== 'tasks')
+    expect(full().disabled).toBe(false)
     click(auto())
     expect(chip().textContent).toContain('Aprobar por mí')
     expect(await save()).toMatchObject({ mode, approvalMode: 'auto', fullAccess: false, fullAccessConsentAt: null })
@@ -89,7 +91,7 @@ describe('Aprobaciones de la rutina', () => {
     click(chip())
     click(full())
     await act(async () => {})
-    expect(chip().textContent).toContain('Solicitar aprobación')
+    expect(chip().textContent).toContain('Aprobar por mí')
     click(chip())
     click(full())
     await act(async () => {})
@@ -112,6 +114,45 @@ describe('Aprobaciones de la rutina', () => {
 
   it('conserva la ausencia de modo en rutinas anteriores al editar sin elegir uno', async () => {
     await open({ id: 'r', mode: 'chat', folder: null })
+    // Corre sin preguntar, como siempre: el selector lo dice y guardar otra cosa no lo cambia.
+    expect(chip().textContent).toContain('Acceso completo')
     expect((await save()).approvalMode).toBeUndefined()
+  })
+
+  it.each([
+    ['chat', 'No puede ver ni cambiar tus archivos'],
+    ['code', 'Trabaja en su carpeta']
+  ] as const)('en %s confirma Acceso completo con su alcance y sin conceder el equipo', async (mode, scope) => {
+    consent = null
+    await open({ mode, folder: mode === 'chat' ? null : '/project' })
+    bridge.confirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+    click(chip())
+    click(full())
+    await act(async () => {})
+    expect(chip().textContent).toContain('Aprobar por mí')
+    click(chip())
+    click(full())
+    await act(async () => {})
+    expect(bridge.confirm).toHaveBeenLastCalledWith(expect.objectContaining({ message: expect.stringContaining(scope), danger: true }))
+    const saved = await save()
+    expect(saved).toMatchObject({ mode, approvalMode: 'bypass' })
+    expect([saved.fullAccess, saved.fullAccessConsentAt].some(Boolean)).toBe(false)
+  })
+
+  it('una receta llega con su modo elegido, se puede bajar y no pasa a otro lugar de trabajo', async () => {
+    await open(buildRecipeInput(recipeById('noticias-diarias')!, 'es', {}, initial.model))
+    expect(chip().textContent).toContain('Acceso completo')
+    expect(bridge.confirm).not.toHaveBeenCalled()
+    click(m.qa('button[aria-pressed]').find((b) => b.textContent?.includes('Code'))!)
+    expect(chip().textContent).toContain('Aprobar por mí')
+    click(chip())
+    click(m.q('[data-option="manual"]')!)
+    expect(chip().textContent).toContain('Solicitar aprobación')
+  })
+
+  it('con Aprobar por mí apagado por la organización, una rutina nueva nace en Solicitar aprobación', async () => {
+    policy = { disableAutoMode: true }
+    await open({ mode: 'chat', folder: null })
+    expect(await save()).toMatchObject({ approvalMode: 'manual' })
   })
 })

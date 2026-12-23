@@ -130,7 +130,8 @@ export const code = {
   'code.question.answer': 'Answer',
   'code.question.skip': 'Skip',
   'code.mode.manual': 'Request approval',
-  'code.mode.manual.hint': 'Ask before editing files, running commands or using the internet.',
+  'code.mode.manual.hint':
+    'Ask before editing files, running commands, using the internet, launching helpers, reading .env files or leaving the folder.',
   'code.mode.manual.short': 'Ask',
   'code.mode.auto': 'Approve for me',
   'code.mode.auto.hint': 'Ask for approval only when an action looks potentially unsafe.',
@@ -151,13 +152,19 @@ export const code = {
   'code.mode.chat.photos': 'Allow image search on the internet?',
   'code.mode.chat.music': 'Allow music search on the internet?',
   'code.mode.chat.request': 'Allow this internet request?',
+  'code.mode.chat.helper': 'This conversation’s helper is asking.',
   'code.mode.chat.failed': 'Could not apply the approval mode. Try again.',
   'code.mode.chat.manual': 'Ask before browsing the web or searching for music and images.',
   'code.mode.chat.auto': 'Approve routine queries and ask about risky requests.',
   'code.mode.chat.bypass': 'Allow all Chat tools without asking. Chat remains isolated from your local files.',
-  'code.mode.routines.manual': 'Follow your rules. Wait or reject missing permissions according to your settings.',
-  'code.mode.routines.auto': 'Allow simple web queries and folder reads. Other actions follow your routine rules.',
-  'code.mode.routines.bypass': 'Only in Overdrive with authorized computer access. Each run requires you to approve the plan.',
+  'code.mode.routines.manual':
+    'Only does what your rules allow. If a permission is missing, it waits or rejects it according to your settings, and the result tells you what was missing.',
+  'code.mode.routines.auto':
+    'Allows simple web searches and pages, and folder reads. Everything else follows your rules, and the result tells you what was missing.',
+  'code.mode.routines.bypass': 'In Overdrive it needs authorized computer access, and you approve the plan for each run.',
+  'code.mode.routines.bypass.chat': 'Searches the internet and opens pages without asking. It can’t see or change your files.',
+  'code.mode.routines.bypass.code':
+    'Edits files, runs commands and uses the internet without asking. It works in its folder: leaving it or reading .env files still needs permission.',
   'code.mode.acceptEdits': 'Automatic edits (older session)',
   'code.mode.plan': 'Plan',
   'code.mode.stalePlan':

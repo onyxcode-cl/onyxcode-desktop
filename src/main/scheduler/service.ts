@@ -24,14 +24,21 @@
  */
 import { isRoutineSession, markUnattended } from '../tasks/unattended'
 import { noteWork } from '../code/work-registry'
-import { getLang, t } from '@shared/i18n'
+import { getLang, t, type MsgKey } from '@shared/i18n'
 import { app, Notification, powerMonitor } from 'electron'
 import { EventEmitter } from 'node:events'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { createOpencodeClient, type AssistantMessage, type Message, type OpencodeClient, type Part } from '@opencode-ai/sdk/v2/client'
+import {
+  createOpencodeClient,
+  type AssistantMessage,
+  type Message,
+  type OpencodeClient,
+  type Part,
+  type PermissionRequest
+} from '@opencode-ai/sdk/v2/client'
 import type {
   RoutineAllowRule,
   RoutineFileSchedule,
@@ -56,6 +63,7 @@ import { stripSkillProposalBlock } from '@shared/skill-proposal'
 import { CHAT_AGENT_ID, COMPUTER_AGENT_ID, TASKS_AGENT_ID } from '@shared/agents'
 import { shouldRunUnattended } from '@shared/routines-terms'
 import { isProtectedPermission } from '@shared/protected-path'
+import { isSeenAddress, routineApprovalMode, savedRoutineApproval } from '@shared/approval-mode'
 import { chatApprovalRules } from '@shared/chat-approvals'
 import { rulesetForMode } from '@shared/permission-rules'
 import { decideUnattended } from './approvals'
@@ -183,6 +191,8 @@ interface RunCtx {
   active: () => boolean
   /** Sesiones descendientes (subagentes) conocidas. */
   children: Set<string>
+  /** Chat en «Acceso completo»: su ayudante consulta la web sin preguntar, como la propia conversación. */
+  helperWeb: boolean
   polling: boolean
 }
 
@@ -192,12 +202,17 @@ const AGENT_BY_MODE: Record<RoutineMode, string> = {
   code: 'build'
 }
 
-/** El selector nunca concede Control total por sí solo. Versiones anteriores usaban solo fullAccess. */
+/**
+ * El selector nunca concede Control total por sí solo. Versiones anteriores usaban solo fullAccess. En Chat y Code «Acceso completo» no
+ * es el acceso al equipo: corre sin preguntar dentro de los límites de su agente, como las rutinas anteriores al selector.
+ */
 function routineFullAccess(r: RoutineInput): boolean {
   const full = r.mode === 'tasks' && r.fullAccess === true
   if (
     r.approvalMode !== undefined &&
-    (!['manual', 'auto', 'bypass'].includes(r.approvalMode) || (r.approvalMode === 'bypass') !== full || (r.fullAccess === true && !full))
+    (!['manual', 'auto', 'bypass'].includes(r.approvalMode) ||
+      (r.mode === 'tasks' && (r.approvalMode === 'bypass') !== full) ||
+      (r.fullAccess === true && !full))
   )
     throw new Error(t('merr.routine.badMode'))
   if (full && loadManagedPolicy()?.disableFullAccess) throw new Error(t('merr.task.orgNoFullControl'))
@@ -321,6 +336,41 @@ function logEntry(list: Array<{ permission: string; patterns: string[] }>, permi
 function describeEntries(list: Array<{ permission: string; patterns: string[] }>, max = 3): string {
   const shown = list.slice(0, max).map((e) => (e.patterns[0] ? `${e.permission} (${truncate(e.patterns[0], 40)})` : e.permission))
   return shown.join(', ') + (list.length > max ? `, ${t('merr.routine.moreCount', { count: list.length - max })}` : '')
+}
+
+/** Nombre llano de cada permiso. Los que faltan aquí son herramientas de conectores y se nombran tal cual. */
+const MISSED_ACTIONS: Record<string, MsgKey> = {
+  websearch: 'merr.routine.missed.websearch',
+  webfetch: 'merr.routine.missed.webfetch',
+  bash: 'merr.routine.missed.bash',
+  bgshell_start: 'merr.routine.missed.bash',
+  edit: 'merr.routine.missed.edit',
+  write: 'merr.routine.missed.edit',
+  apply_patch: 'merr.routine.missed.edit',
+  read: 'merr.routine.missed.read',
+  external_directory: 'merr.routine.missed.external',
+  task: 'merr.routine.missed.task',
+  question: 'merr.routine.missed.question'
+}
+/** Ni «Acceso completo» abre esto: proponerlo sería engañoso. */
+const ALWAYS_ASKED = ['read', 'external_directory', 'question', 'doom_loop']
+
+/** Frase para la persona con lo que se rechazó porque no había nadie, o vacía si no se rechazó nada. */
+export function rejectionNotice(r: RoutineInput, rejected: ReadonlyArray<{ permission: string; patterns: string[] }>): string {
+  if (rejected.length === 0) return ''
+  const byAction = new Map<string, string[]>()
+  for (const { permission, patterns } of rejected) {
+    const key = MISSED_ACTIONS[permission]
+    const action = key ? t(key) : t('merr.routine.missed.other', { name: permission })
+    const details = byAction.get(action) ?? []
+    if (patterns[0] && patterns[0] !== '*') details.push(truncate(patterns[0].replace(/\s+/g, ' '), 80))
+    byAction.set(action, details)
+  }
+  const items = [...byAction].slice(0, 4).map(([action, d]) => (d[0] ? `${action} (${d[0]}${d.length > 1 ? ', …' : ''})` : action))
+  if (byAction.size > 4) items.push(t('merr.routine.moreCount', { count: byAction.size - 4 }))
+  const said = t('merr.routine.missed.notice', { items: items.join('; ') })
+  const fixable = rejected.some((x) => !ALWAYS_ASKED.includes(x.permission)) && routineApprovalMode(r) !== 'bypass'
+  return fixable ? `${said} ${t(r.mode === 'tasks' ? 'merr.routine.missed.fixRules' : 'merr.routine.missed.fixMode')}` : said
 }
 
 export class SchedulerService extends EventEmitter<SchedulerEvents> {
@@ -581,6 +631,7 @@ export class SchedulerService extends EventEmitter<SchedulerEvents> {
     const idx = input.id ? data.routines.findIndex((r) => r.id === input.id) : -1
     const prev = idx >= 0 ? data.routines[idx] : null
     const isTasks = input.mode === 'tasks'
+    const approvalMode = savedRoutineApproval(input, prev, !loadManagedPolicy()?.disableAutoMode)
 
     // Campos de Lote B (solo tienen sentido en modo Tareas; en otros modos se limpian).
     const sessionMode = input.sessionMode === 'continue' && isTasks ? 'continue' : 'fresh'
@@ -615,7 +666,7 @@ export class SchedulerService extends EventEmitter<SchedulerEvents> {
         name,
         prompt,
         mode: input.mode,
-        approvalMode: input.approvalMode,
+        approvalMode,
         folder: input.mode === 'chat' ? null : folder,
         model: input.model,
         schedule,
@@ -642,7 +693,7 @@ export class SchedulerService extends EventEmitter<SchedulerEvents> {
         name,
         prompt,
         mode: input.mode,
-        approvalMode: input.approvalMode,
+        approvalMode,
         folder: input.mode === 'chat' ? null : folder,
         model: input.model,
         schedule,
@@ -932,6 +983,7 @@ export class SchedulerService extends EventEmitter<SchedulerEvents> {
             // sin lista de archivos: el resumen basta
           }
         }
+        this.explainRejections(r, record)
         this.watch.runFinished(r.id)
         const current = this.load().routines.find((x) => x.id === r.id)
         if (current) current.lastResult = { ...record }
@@ -945,6 +997,14 @@ export class SchedulerService extends EventEmitter<SchedulerEvents> {
         this.notify(record)
       })
     return { ...record }
+  }
+
+  /** Lo que no se hizo por falta de permiso se dice en el resultado (bandeja, historial, aviso y celular), no solo en el registro. */
+  private explainRejections(r: ScheduledRoutine, record: RoutineRunRecord): void {
+    const notice = rejectionNotice(r, record.rejected ?? [])
+    if (!notice || record.error === 'Cancelada') return
+    if (record.status === 'success') record.summary = [notice, record.summary].filter(Boolean).join('\n\n')
+    else record.error = [record.error, notice].filter(Boolean).join('\n')
   }
 
   private async perform(
@@ -1034,10 +1094,10 @@ export class SchedulerService extends EventEmitter<SchedulerEvents> {
       // Las reglas de la lista blanca NO se pasan a `session.create`: si OpenCode las aplicara solo,
       // nunca pediría permiso y no quedaría constancia de lo aprobado. Se responden desde aquí
       // (`handlePending`), que además funciona igual en sesiones reutilizadas.
-      // Chat y Code con selector explícito dejan la decisión al planificador. Sin el marcador
+      // Chat y Code en «Solicitar aprobación» o «Aprobar por mí» dejan la decisión al planificador. Sin el marcador
       // de Chat interactivo y sin añadir ningún allow. No se reescriben los permisos de Overdrive.
       const permission =
-        !r.approvalMode || isTasks
+        isTasks || routineApprovalMode(r) === 'bypass'
           ? undefined
           : r.mode === 'chat'
             ? chatApprovalRules('manual').slice(1)
@@ -1082,6 +1142,7 @@ export class SchedulerService extends EventEmitter<SchedulerEvents> {
       routineName: r.name,
       mode: r.mode,
       auto: r.approvalMode === 'auto' && !fullAccess,
+      helperWeb: r.mode === 'chat' && routineApprovalMode(r) === 'bypass',
       client,
       directory: ocDirectory,
       folder: dirForSession,
@@ -1342,7 +1403,9 @@ export class SchedulerService extends EventEmitter<SchedulerEvents> {
         const allowed =
           !isProtectedPermission(p.metadata) &&
           (decideUnattended({ permission: p.permission, patterns }, run.allow) === 'allow' ||
-            (run.auto && p.sessionID === run.root && !loadManagedPolicy()?.disableAutoMode && isRoutineAutoRequest(p, run)))
+            (run.helperWeb && p.sessionID !== run.root && (p.permission === 'webfetch' || p.permission === 'websearch')) ||
+            (await this.autoAllows(run, p)))
+        if (!run.active()) return
         if (allowed) {
           const res = await client.permission.reply({ requestID: p.id, directory, reply: 'once' })
           if (!res.error && res.data === true) {
@@ -1404,6 +1467,18 @@ export class SchedulerService extends EventEmitter<SchedulerEvents> {
     }
   }
 
+  /**
+   * «Aprobar por mí»: la raíz y, en Chat, su ayudante web, que sigue el modo de la conversación. En Code el modelo ve archivos del
+   * proyecto, así que una página solo se abre sola si su dirección ya estaba en la instrucción o en una búsqueda de esta ejecución.
+   */
+  private async autoAllows(run: RunCtx, p: PermissionRequest): Promise<boolean> {
+    if (!run.auto || loadManagedPolicy()?.disableAutoMode || (p.sessionID !== run.root && run.mode !== 'chat')) return false
+    if (!isRoutineAutoRequest(p, run)) return false
+    if (run.mode !== 'code' || p.permission !== 'webfetch') return true
+    const { data } = await run.client.session.messages({ sessionID: run.root, directory: run.directory })
+    return isSeenAddress(p.patterns[0], data)
+  }
+
   /** Notificación nativa; al hacer clic abre la tarea en la ventana principal. */
   private notifyPlain(title: string, body: string, target?: NotifyTarget): void {
     if (this.deps.notificationsEnabled && !this.deps.notificationsEnabled()) return
@@ -1423,7 +1498,8 @@ export class SchedulerService extends EventEmitter<SchedulerEvents> {
     const ok = record.status === 'success'
     const rejected = record.rejected ?? []
     const extras: string[] = []
-    if (rejected.length > 0) {
+    // El resumen de una ejecución correcta ya empieza diciendo qué se rechazó; en un error el aviso va delante para que no se corte.
+    if (rejected.length > 0 && !ok) {
       extras.push(`${t('merr.notif.routineRejected', { count: rejected.length })}: ${describeEntries(rejected)}.`)
     }
     if ((record.blockedHosts?.length ?? 0) > 0) {

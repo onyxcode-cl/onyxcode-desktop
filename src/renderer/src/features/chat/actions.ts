@@ -3,8 +3,8 @@
  * Patrón reutilizable para Code/Tareas: cambiar `directory` y `agent`.
  */
 import { PERMISSION_REPLACE_BODY } from '@shared/permission-rules'
-import { chatApprovalMode, chatApprovalRules } from '@shared/chat-approvals'
-import { loadChatApprovals, selectChatApproval, useChatApprovals } from './approvals'
+import { chatApprovalMode, chatApprovalRules, shownChatApproval } from '@shared/chat-approvals'
+import { continueChat, loadChatApprovals, selectChatApproval, useChatApprovals } from './approvals'
 import { NO_AI_ERROR } from '@shared/ai-errors'
 import { t } from '@shared/i18n'
 import { buildChatSystemPrompt } from '@shared/chat-prompt'
@@ -429,8 +429,11 @@ async function sendChatPrompt(
   const effort = videoEffort(text, variant, catalogModel(model))
   const sessions = useSessions.getState()
   if (!sameChatConnection(target)) throw new Error(t('chat.server.notReady'))
-  if (!isRemoteSurface() && target.sessionID && !sessions.sessions[sessionID]?.permission?.length) {
-    await selectChatApproval(sessionID, 'auto')
+  if (target.sessionID) {
+    // Una conversación sin el modo de Chat (la de una rutina, una antigua) lo recibe al continuarla: el mismo que muestra el selector.
+    const rules = sessions.sessions[sessionID]?.permission
+    if (!isRemoteSurface() && !chatApprovalMode(rules)) await selectChatApproval(sessionID, shownChatApproval(rules))
+    continueChat(sessionID)
   }
   if (useChatApprovals.getState().saving === sessionID) throw new Error(t('code.mode.chat.failed'))
   const system = await chatSystemPrompt(sessionID, text)

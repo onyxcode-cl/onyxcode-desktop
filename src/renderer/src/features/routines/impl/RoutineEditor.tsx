@@ -10,6 +10,7 @@ import type {
   RoutineSchedule,
   SchedulePreview
 } from '@shared/ipc-tasks'
+import { routineApprovalMode } from '@shared/approval-mode'
 import { TASKS_TERMS } from '@shared/tasks-glossary'
 import { MODE_LABELS } from '@shared/labels'
 import { Button } from '../../../components/Button'
@@ -71,7 +72,7 @@ export function RoutineEditor({ initial }: { initial: RoutineInput }): React.JSX
   const hint = useRoutines((s) => s.editingHint)
   const recentFolders = useSettings((s) => s.settings.recentFolders)
   const [form, setForm] = useState<RoutineInput>(() =>
-    initial.id || initial.approvalMode || initial.fullAccess ? initial : { ...initial, approvalMode: 'manual' }
+    initial.id || initial.approvalMode || initial.fullAccess ? initial : { ...initial, approvalMode: 'auto' }
   )
   const [builder, setBuilder] = useState<Builder>(() => builderFor(initial.schedule))
   const [preview, setPreview] = useState<SchedulePreview | null>(null)
@@ -103,7 +104,14 @@ export function RoutineEditor({ initial }: { initial: RoutineInput }): React.JSX
 
   useEffect(() => {
     void cw('tasks:listFolders').then(setFolders, () => setFolders([]))
-    void cw('tasks:policy').then(setPolicy, () => setPolicy(undefined))
+    void cw('tasks:policy').then(
+      (p) => {
+        setPolicy(p)
+        // Una rutina nueva nace en «Aprobar por mí», salvo que la organización lo tenga apagado.
+        if (p?.disableAutoMode) setForm((f) => (!f.id && f.approvalMode === 'auto' ? { ...f, approvalMode: 'manual' } : f))
+      },
+      () => setPolicy(undefined)
+    )
     void cw('tasks:fullAccess:state').then(setFullState, () => setFullState(null))
   }, [])
 
@@ -172,7 +180,19 @@ export function RoutineEditor({ initial }: { initial: RoutineInput }): React.JSX
     !fullState.disabled &&
     (!!selectedFolder?.fullAccess || !!fullState.consentAt)
   const fullControl = isTasks && form.fullAccess === true
-  const approvalMode = fullControl ? 'bypass' : form.approvalMode === 'auto' ? 'auto' : 'manual'
+  const approvalMode = routineApprovalMode(form)
+  const modeText =
+    approvalMode === 'bypass' && form.mode !== 'tasks'
+      ? t(`code.mode.routines.bypass.${form.mode}`)
+      : approvalMode === 'auto'
+        ? t(policy?.disableAutoMode ? 'misc.auto.orgOff' : 'code.mode.routines.auto')
+        : t(isTasks ? 'routines.editor.unattendedTasks' : 'routines.editor.unattended')
+  /** El permiso se dio para un lugar de trabajo: en otro, «Acceso completo» permitiría cosas que la persona no vio al elegirlo. */
+  const approvalFor = (mode: RoutineInput['mode']): Partial<RoutineInput> => {
+    if (mode === form.mode) return {}
+    const kept = approvalMode === 'bypass' ? (policy?.disableAutoMode ? 'manual' : 'auto') : approvalMode
+    return { fullAccess: false, fullAccessConsentAt: null, approvalMode: kept }
+  }
 
   const addHost = (): void => {
     const h = hostDraft.trim().toLowerCase()
@@ -191,7 +211,20 @@ export function RoutineEditor({ initial }: { initial: RoutineInput }): React.JSX
       patch({ approvalMode: mode, fullAccess: false, fullAccessConsentAt: null })
       return
     }
-    if (!canFullControl || fullControl) return
+    if (approvalMode === 'bypass') return
+    if (form.mode !== 'tasks') {
+      const agreed = await confirmDialog({
+        title: t('code.mode.confirm'),
+        message: t(`code.mode.routines.bypass.${form.mode}`),
+        confirmLabel: t('code.mode.bypass'),
+        focusCancel: true,
+        danger: true
+      })
+      // La confirmación solo vale para el lugar de trabajo que se mostraba.
+      if (agreed) setForm((f) => (f.mode === form.mode ? { ...f, approvalMode: mode } : f))
+      return
+    }
+    if (!canFullControl) return
     const ok = await confirmDialog({
       title: t('routines.editor.fullTitle', { fullControl: TASKS_TERMS.fullControl }),
       message: (
@@ -560,9 +593,7 @@ export function RoutineEditor({ initial }: { initial: RoutineInput }): React.JSX
                       patch({
                         mode: m,
                         folder: m === 'chat' ? null : m === form.mode ? form.folder : null,
-                        ...(m === form.mode
-                          ? {}
-                          : { fullAccess: false, fullAccessConsentAt: null, approvalMode: fullControl ? 'manual' : form.approvalMode })
+                        ...approvalFor(m)
                       })
                     }
                     className={`flex flex-col items-start gap-1.5 rounded-xl border p-3 text-left transition desk:rounded-card ${on ? 'border-accent bg-accent-soft/50 ring-2 ring-accent/15' : 'border-border hover:border-border-strong hover:bg-hover'}`}
@@ -637,7 +668,8 @@ export function RoutineEditor({ initial }: { initial: RoutineInput }): React.JSX
               testId="routine-approval-mode"
               confirmFull={false}
               disableAuto={policy === undefined || policy?.disableAutoMode}
-              disableFull={!canFullControl}
+              disableFull={isTasks && !canFullControl}
+              fullHint={isTasks ? undefined : t(`code.mode.routines.bypass.${form.mode as 'chat' | 'code'}`)}
               disabled={saving}
             />
             {fullControl ? (
@@ -653,13 +685,7 @@ export function RoutineEditor({ initial }: { initial: RoutineInput }): React.JSX
                 </div>
               </div>
             ) : (
-              <p className="mt-1.5 text-xs text-subtle">
-                {approvalMode === 'auto'
-                  ? t(policy?.disableAutoMode ? 'misc.auto.orgOff' : 'code.mode.routines.auto')
-                  : isTasks
-                    ? t('routines.editor.unattendedTasks')
-                    : t('routines.editor.unattended')}
-              </p>
+              <p className={`mt-1.5 text-xs ${approvalMode === 'bypass' ? 'text-warning' : 'text-subtle'}`}>{modeText}</p>
             )}
           </section>
 

@@ -1,20 +1,19 @@
 import { ApprovalModeChip } from '../../components/ApprovalModeChip'
 import { useT } from '../../lib/i18n'
 import { useSessions } from '../../stores/sessions'
-import { chatApprovalMode } from '@shared/chat-approvals'
-import { answerChatApproval, selectChatApproval, useChatApprovals } from './approvals'
+import { shownChatApproval } from '@shared/chat-approvals'
+import { answerChatApproval, chatApprovalRoot, selectChatApproval, useChatApprovals } from './approvals'
 
 export function ChatApprovalChip({ id, disabled }: { id: string | null; disabled: boolean }): React.JSX.Element {
   const t = useT()
   const draft = useChatApprovals((s) => s.draft)
   const rules = useSessions((s) => (id ? s.sessions[id]?.permission : undefined))
   const saving = useChatApprovals((s) => s.saving)
-  const selected = chatApprovalMode(rules)
   return (
     <ApprovalModeChip
       scope="chat"
-      value={id ? (selected ?? (rules?.length ? 'manual' : 'auto')) : draft}
-      disabled={disabled || !!saving || (!!rules?.length && !selected)}
+      value={id ? shownChatApproval(rules) : draft}
+      disabled={disabled || !!saving}
       testId="chat-permission-chip"
       onSelect={(mode) =>
         void selectChatApproval(id, mode).catch(() => {
@@ -27,10 +26,10 @@ export function ChatApprovalChip({ id, disabled }: { id: string | null; disabled
 
 export function ChatApprovalRequest({ id }: { id: string }): React.JSX.Element | null {
   const t = useT()
-  const p = useChatApprovals((s) => Object.values(s.pending).find((r) => r.sessionID === id))
+  const p = useChatApprovals((s) => Object.values(s.pending).find((r) => chatApprovalRoot(r.sessionID) === id))
   const tool = useSessions((s) =>
     p?.tool
-      ? s.messages[id]
+      ? s.messages[p.sessionID]
           ?.find((m) => m.info.id === p.tool?.messageID)
           ?.parts.find((part) => part.type === 'tool' && part.callID === p.tool?.callID)
       : undefined
@@ -47,6 +46,7 @@ export function ChatApprovalRequest({ id }: { id: string }): React.JSX.Element |
   return (
     <section role="group" aria-label={label} className="mb-2 rounded-xl border border-border bg-elevated p-3 text-sm">
       <p className="font-medium">{label}</p>
+      {p.sessionID !== id && <p className="text-xs text-muted">{t('code.mode.chat.helper')}</p>}
       <p dir="auto" className="max-h-28 overflow-auto text-muted [overflow-wrap:anywhere]">
         {p.patterns.filter((x) => x !== '*').join(' · ') || (typeof detail === 'string' ? detail : '')}
       </p>

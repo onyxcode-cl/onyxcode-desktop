@@ -4,7 +4,7 @@ import { routeEventToSessions } from '../stores/eventRouter'
 import { reportProviderError } from '../lib/provider-error-report'
 import { useSettings } from '../stores/settings'
 import { initExtrasPrefs } from '../features/settings/preferences'
-import { newChat } from '../features/chat/actions'
+import { newChat, openChatSession } from '../features/chat/actions'
 import { subscribeQuickPrompts } from './quickPrompts'
 import { ensureCodeSubscription, openCodeTarget } from './code-runtime'
 import { openTasksTarget } from './tasks-runtime'
@@ -73,7 +73,10 @@ export function useAppRuntime(): void {
   useEffect(() => {
     return window.api.on('app:openTarget', (target) => {
       useUi.getState().openSettings(false)
-      if (target.mode === 'code') {
+      if (target.mode === 'chat') {
+        useUi.getState().setMode('chat')
+        void openChatSession(target.id)
+      } else if (target.mode === 'code') {
         useUi.getState().setMode('code')
         void openCodeTarget(target)
       } else if (platformCaps().tasks) {

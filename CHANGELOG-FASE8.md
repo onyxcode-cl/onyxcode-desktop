@@ -1,5 +1,17 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B491 — Las tres opciones de aprobación dejan de bloquear lo que ya funcionaba
+
+- **Ayudante web de Chat:** vuelve a arrancar en los tres modos. Sus consultas siguen el modo de la conversación madre: en Aprobar por mí se aprueba lo mismo, en Solicitar aprobación la tarjeta sale en la madre y en Acceso completo no pregunta. Vale también en Comparar y en Rutinas.
+- **Conversaciones de una rutina:** se pueden continuar en Chat y cambiar de modo. Si sus reglas no se reconocen, se tratan como Solicitar aprobación y se conservan las prohibiciones que ya tuvieran.
+- **Rutinas de Chat y Code:** se puede elegir Acceso completo, que es lo que hacían antes del selector y no concede el equipo. Las nuevas nacen en Aprobar por mí. Cada receta trae elegido el modo que necesita. Una rutina antigua muestra lo que hace de verdad.
+- **Resultado de una rutina:** si algo se rechazó porque no había nadie, el resultado lo dice con palabras corrientes y explica cómo permitirlo. Al guardar desde el celular, la confirmación muestra los permisos con los que queda.
+- **Direcciones y búsquedas:** el filtro detecta claves partidas, datos personales y datos en el subdominio, y deja pasar búsquedas corrientes que rechazaba. En Code, una página solo se abre sola si su dirección exacta la escribió la persona o salió en una búsqueda de esa sesión.
+- **Avisos:** un permiso pendiente en otra conversación de Chat avisa y deja su marca en la lista y en el Dock.
+- **Overdrive:** pasar a Acceso completo con el selector se confirma siempre, aunque el consentimiento ya estuviera dado.
+- **Textos:** una comparación elegida en Chat sigue el modo que muestra. Solicitar aprobación en Code vuelve a nombrar los ayudantes, los archivos `.env` y salir de la carpeta.
+- Pruebas en `service.recetas.test.ts`, `actions.rutina.test.ts`, `approvals.test.ts`, `subagent-guard.test.ts`, `approval-mode.test.ts`, `store.permisos.test.ts`, `RoutineEditor.approvals.test.tsx`, `policy.test.ts` y `actions.approval.test.ts`.
+
 ## F8-B490 — Tres opciones de aprobación en el escritorio
 
 Chat, Code, Overdrive y Rutinas comparten **Solicitar aprobación**, **Aprobar por mí** y **Acceso completo**. El menú explica el alcance en cada espacio. Planear sigue en el selector de trabajo de Code. Los perfiles de proyecto mantienen sus carpetas, conectores y permisos específicos.

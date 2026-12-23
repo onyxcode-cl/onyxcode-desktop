@@ -173,7 +173,7 @@ const compareModels: Validator<ReturnType<typeof compareModel>[]> = (v, path = '
   return list
 }
 const openFolderOpts = optional(obj({ title: optional(shortText), defaultPath: optional(absPath) }))
-const notifyTarget = obj({ mode: literal('code', 'tasks'), id, directory: optional(absPath), fullAccess: optional(bool) })
+const notifyTarget = obj({ mode: literal('chat', 'code', 'tasks'), id, directory: optional(absPath), fullAccess: optional(bool) })
 /**
  * Como `optional(nullable(x))` pero CONSERVANDO `null` (`optional` lo colapsa a `undefined`):
  * necesario cuando `null` significa "quitar" (p.ej. `group: null`).

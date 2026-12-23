@@ -193,9 +193,11 @@ describe('rutina sin nadie mirando', () => {
     expect(isRoutineSession(projectDir, 'sess-1')).toBe(false)
     expect(fakeClient.permission.reply).toHaveBeenCalledTimes(3)
     expect(fakeClient.permission.reply).toHaveBeenCalledWith(expect.objectContaining({ requestID: 'query', reply }))
-    for (const id of ['protected', 'child'])
-      expect(fakeClient.permission.reply).toHaveBeenCalledWith(expect.objectContaining({ requestID: id, reply: 'reject' }))
-    expect(rec.approved?.length ?? 0).toBe(reply === 'once' ? 1 : 0)
+    expect(fakeClient.permission.reply).toHaveBeenCalledWith(expect.objectContaining({ requestID: 'protected', reply: 'reject' }))
+    // En Chat el ayudante web sigue el modo de su conversación; en Code y Overdrive nadie aprueba por un ayudante.
+    const helper = mode === 'chat' && approvalMode !== 'manual' ? 'once' : 'reject'
+    expect(fakeClient.permission.reply).toHaveBeenCalledWith(expect.objectContaining({ requestID: 'child', reply: helper }))
+    expect(rec.approved?.length ?? 0).toBe(reply === 'once' || helper === 'once' ? 1 : 0)
     if (mode !== 'tasks' && approvalMode)
       expect(fakeClient.session.create).toHaveBeenCalledWith(
         expect.objectContaining({
