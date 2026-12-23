@@ -47,6 +47,7 @@ const {
     issues: string[]
     details: { message: string; selector: string; excess?: Partial<Record<'left' | 'right' | 'top' | 'bottom', number>> }[]
     visibleText: number
+    unreadData: number
     coverage: number
     lowerText: number
   }
@@ -129,6 +130,21 @@ describe('reloj de la captura', () => {
 })
 describe('revisión automática de composiciones', () => {
   it('una composición limpia no genera avisos', () => expect(scene('clean')().issues).toEqual([]))
+  it('cuenta los textos con datos que no llega a leer en un instante; los que no tienen datos no ocupan sitio', () => {
+    const review = scene('clean')
+    const section = document.querySelector('section')!
+    const add = (text: string): void => {
+      const row = document.createElement('p')
+      row.textContent = text
+      section.append(row)
+    }
+    expect(review().unreadData).toBe(0)
+    for (const name of ['uno', 'dos', 'tres']) add('texto ' + name)
+    for (let i = 0; i < 42; i++) add('$' + (1000 + i))
+    const full = review()
+    expect(full.details.filter((d) => d.message.startsWith('@video-text:'))).toHaveLength(40)
+    expect(full.unreadData).toBe(2)
+  })
   it('avisa de texto fuera del lienzo y de su caja', () => {
     const review = scene('overflow')
     const el = document.querySelector('p')!

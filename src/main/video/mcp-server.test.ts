@@ -1408,6 +1408,30 @@ it('Overdrive con cuadros voluminosos acepta horario/dirección y sigue bloquean
   expect(text(invented)).toContain('Dato que la persona no dio')
 })
 
+it('una consulta perdida al motor no tira un render; una respuesta distinta o el silencio seguido, sí', async () => {
+  const run = async (sessions: (string | null)[], requests: (string | null)[] = []) => {
+    const next = (list: (string | null)[], rest: string) => async () => (list.length ? list.shift()! : rest)
+    binding = {
+      folder: root,
+      session: next(['ses_viva', ...sessions], 'ses_viva'),
+      request: next(['msg_pedido', ...requests], 'msg_pedido')
+    }
+    deps.render = async (job, signal) => {
+      await new Promise((resolve) => setTimeout(resolve, 60))
+      if (signal.aborted) throw new Error('El video se canceló.')
+      return result(job)
+    }
+    const response = await server.invoke(binding, 'cuadros', { composicion: args.composicion, formato: 'vertical', segundos: [1] })
+    return response.isError ? text(response) : 'entregado'
+  }
+  expect(await run([null, null])).toBe('entregado')
+  expect(await run([], [null, null])).toBe('entregado')
+  expect(await run(['ses_otra'])).toContain('se canceló')
+  expect(await run(Array.from({ length: 50 }, () => null))).toContain('se canceló')
+  expect(await run([], [null, null, null])).toContain('No se pudo confirmar el pedido')
+  expect(await run([], ['msg_correccion'])).toContain('El pedido cambió')
+})
+
 it('dice qué dato del pedido falta en pantalla y no impide exportar', async () => {
   let textos = ['2 kilos de tomate a $1.990']
   deps.render = vi.fn(async (job) => ({ ...(await result(job)), avisos: [], textos }))
@@ -1718,5 +1742,190 @@ describe('el servidor no remite a versiones que ya no existen ni se contradice',
     const whole = await preview({ html: '<html>completo</html>' })
     expect(whole.avisos).toEqual([expect.stringContaining('El pedido menciona "$1.990", "Don Tito"')])
     expect(whole).not.toHaveProperty('revisionParcial')
+  })
+
+  const revisar = (extra: object) => {
+    deps.render = vi.fn(async (job) => ({ ...(await result(job)), textos, avisos: [], ...extra }))
+  }
+
+  it('con cifras sin comparar no dice que no hay bloqueos: pide una sola cosa y no manda rehacer', async () => {
+    revisar({ recortes: { datos: 3 } })
+    const reply = await chat('datos')({ html: '<html>tabla</html>' })
+    expect(reply.accion).toBe(
+      'Sin bloqueos en la parte revisada, pero 3 textos con cifras o fechas quedaron sin comprobar. Compara cada precio, cifra y fecha de tu composición con el pedido y cambia solo lo que no coincida. Si todo coincide, pasa a video_render con la composicion devuelta.'
+    )
+    expect(reply.revisionParcial).toContain('Sin comprobar: 3 textos con cifras o fechas')
+  })
+
+  it('un bloqueo que no cupo impide dar el video por limpio y exportarlo', async () => {
+    revisar({ recortes: { avisos: 2, bloqueos: 2 } })
+    const reply = await chat('oculto')({ html: '<html>enorme</html>' })
+    expect(reply.accion).toMatch(/^No exportes todavía: hay 2 avisos graves/)
+    expect(JSON.stringify(reply)).not.toContain('Sin bloqueos')
+    const mp4 = await server.invoke(binding, 'render', {
+      composicion: reply.composicion,
+      formato: 'vertical',
+      duracion: 15,
+      fps: 30,
+      nombre: 'Enorme'
+    })
+    expect(mp4.isError).toBe(true)
+    expect(text(mp4)).toContain('No exportes todavía')
+  })
+
+  it('si toca exportar, el plan no pide correcciones', async () => {
+    revisar({ avisos: ['Revisión oficial (css_transition_used): usa la línea de tiempo'] })
+    const reply = await chat('limpio')({ html: '<html>limpio</html>' })
+    expect(reply.accion).toMatch(/^Sin bloqueos técnicos\. /)
+    expect(reply.progreso).not.toHaveProperty('plan')
+    expect(reply.avisos).toHaveLength(1)
+  })
+
+  it('un aviso grave sí lleva plan, con la corrección de ese aviso', async () => {
+    revisar({ avisos: ['el texto "Evento" queda casi ilegible: se confunde con lo que tiene detrás en el 80 % de sus letras. [#a]'] })
+    const reply = await chat('contraste')({ html: '<html>pálido</html>' })
+    expect(reply.progreso.plan).toHaveLength(1)
+    expect(reply.progreso.plan[0].correccion).toContain('Cambia el color del texto')
+  })
+
+  it('al detenerse y al entregar no queda ninguna instrucción de corregir', async () => {
+    revisar({ avisos: ['5.4 s: cuadro casi vacío'], recortes: { datos: 1 } })
+    const preview = chat('sin-ordenes')
+    const first = await preview({ html: '<html>1</html>' })
+    expect(first.reparaciones).toHaveLength(1)
+    let last
+    for (let n = 2; n <= 6; n++) last = await preview({ html: `<html>${n}</html>` })
+    expect(last.accion).toContain('sin modificarla')
+    const render = { composicion: first.composicion, formato: 'vertical', duracion: 15, fps: 30, nombre: 'Final' }
+    const mp4 = await server.invoke(binding, 'render', render)
+    expect(mp4.isError, text(mp4)).toBeUndefined()
+    const delivered = JSON.parse(text(mp4))
+    expect(delivered.accion).toBe('Entrega este MP4 a la persona y explícale los avisos pendientes. No sigas corrigiendo.')
+    for (const reply of [last, delivered]) {
+      expect(reply).not.toHaveProperty('reparaciones')
+      expect(reply.progreso ?? {}).not.toHaveProperty('plan')
+      expect(reply.revisionParcial).toBe(
+        'La revisión automática no cubrió todo el video. Sin comparar con el pedido: 1 texto con cifras o fechas. Díselo a la persona al entregar.'
+      )
+      expect(reply.avisos).toEqual(['5.4 s: cuadro casi vacío'])
+    }
+  })
+})
+
+describe('una versión limpia se exporta en vez de seguir puliéndola', () => {
+  // Caso real (fotosíntesis, Overdrive): cinco revisiones «Sin bloqueos técnicos» sobre el mismo archivo y ningún video_render en 25 minutos.
+  const LINT = 'Revisión oficial (gsap_fullscreen_overlay_starts_visible): Full-frame overlay "#s2-in" starts visible. [index.html]'
+  const video = { composicion: 'promo/index.html', formato: 'vertical' }
+  let request: string
+  const versions: Record<string, object> = {
+    limpia: { avisos: [LINT] },
+    rota: { avisos: [LINT, '5.4 s: cuadro casi vacío'] },
+    incompleta: { avisos: [LINT], textos: ['otra cosa'] }
+  }
+  beforeEach(() => {
+    request = 'video para la verduleria Don Tito, sin musica'
+    binding = { folder: root, session: async () => 'ses_pulir', request: async () => request }
+    deps.render = vi.fn(async (job) => {
+      const html = await readFile(job.composition, 'utf8')
+      const kind = Object.keys(versions).find((k) => html.includes(k))!
+      return { ...(await result(job)), textos: ['Verdulería Don Tito'], ...versions[kind] }
+    })
+  })
+  let edits = 0
+  /** Edita el mismo index.html, como en el caso real, y pide cuadros. */
+  const edit = async (kind: keyof typeof versions) => {
+    await writeFile(join(root, 'promo/index.html'), `<html>${String(kind)} ${++edits}</html>`)
+    return preview()
+  }
+  const preview = async () => {
+    const response = await server.invoke(binding, 'cuadros', { ...video, segundos: [1] })
+    expect(response.isError, text(response)).toBeUndefined()
+    return JSON.parse(text(response))
+  }
+  const render = () => server.invoke(binding, 'render', { ...video, duracion: 15, fps: 30, nombre: 'Pieza' })
+  const ORDER = /^Exporta ya: llama ahora a video_render con composicion "promo\/index\.html" sin modificarla\./
+
+  it('limpia, edición, limpia, edición, limpia: la primera deja mirar; desde la segunda, una sola orden de exportar', async () => {
+    const first = await edit('limpia')
+    expect(first.accion).toMatch(/^Sin bloqueos técnicos\. /)
+    // Ese plan («Corrige primero el error de la revisión oficial») era lo que el modelo perseguía.
+    expect(JSON.stringify(first)).not.toContain('Corrige primero')
+    for (let n = 2; n <= 3; n++) {
+      const next = await edit('limpia')
+      expect(next.accion).toMatch(ORDER)
+      expect(next.progreso).toMatchObject({ intento: n, detener: false, accion: next.accion })
+      for (const key of ['plan', 'exportar']) expect(next.progreso).not.toHaveProperty(key)
+      expect(next).not.toHaveProperty('reparaciones')
+      expect(next.avisos).toEqual([LINT])
+    }
+    const mp4 = await render()
+    expect(mp4.isError).toBeUndefined()
+    // Con el MP4 hecho tampoco se manda seguir corrigiendo por avisos informativos.
+    expect(JSON.parse(text(mp4)).accion).toBe('Entrega este MP4 a la persona: no tiene bloqueos y los avisos que quedan son informativos.')
+  })
+  it('la cuenta sobrevive a un reinicio de la app', async () => {
+    await edit('limpia')
+    await server.stop()
+    server = new Server(deps)
+    expect((await edit('limpia')).accion).toMatch(ORDER)
+  })
+  it('un pedido nuevo o una exportación hecha reinician la cuenta', async () => {
+    await edit('limpia')
+    request += ', con el título en rojo'
+    expect((await edit('limpia')).accion).toMatch(/^Sin bloqueos técnicos\. /)
+    expect((await render()).isError).toBeUndefined()
+    expect((await edit('limpia')).accion).toMatch(/^Sin bloqueos técnicos\. /)
+    expect((await edit('limpia')).accion).toMatch(ORDER)
+  })
+  it('un dato que falta se pide una vez; si sigue faltando se exporta y se dice', async () => {
+    await edit('limpia')
+    expect((await edit('incompleta')).accion).toContain('"Don Tito" viene en el pedido y no aparece escrito')
+    const again = await edit('incompleta')
+    expect(again.accion).toMatch(ORDER)
+    expect(again.accion).toMatch(/Al entregar, di a la persona: no aparece escrito "Don Tito"\.$/)
+  })
+  it('un bloqueo nunca se manda exportar aunque hubiera una versión limpia en esa ruta', async () => {
+    await edit('limpia')
+    for (let n = 0; n < 3; n++) expect((await edit('rota')).accion).not.toContain('Exporta ya')
+    expect((await render()).isError).toBe(true)
+    expect((await edit('limpia')).accion).toMatch(ORDER)
+  })
+  it('si el MP4 de una versión limpia sale rechazado, no se manda exportar esa misma versión otra vez', async () => {
+    await edit('limpia')
+    await edit('limpia')
+    versions.limpia = { avisos: [LINT, 'MP4 final: cuadro casi vacío entre 5 y 8 s'] }
+    try {
+      expect((await render()).isError).toBe(true)
+    } finally {
+      versions.limpia = { avisos: [LINT] }
+    }
+    expect((await preview()).accion).not.toContain('Exporta ya')
+    expect((await edit('limpia')).accion).toMatch(ORDER)
+  })
+  it('en Chat, con bloqueos que no se cierran, ofrece la última versión limpia, que sigue intacta', async () => {
+    binding = {
+      folder: '<sidecar>',
+      chat: { directory: join(dir, 'limpia'), activeSession: async () => 'ses_limpia' },
+      request: async () => request
+    }
+    const send = async (html: string) =>
+      JSON.parse(text(await server.invoke(binding, 'cuadros', { formato: 'vertical', segundos: [1], html })))
+    const clean = await send('<html>limpia</html>')
+    const broken = await send('<html>rota 1</html>')
+    expect(broken.accion).not.toContain('Exporta ya')
+    expect(broken.progreso.plan.map((p: { categoria: string }) => p.categoria)).toContain('visibilidad')
+    const second = await send('<html>rota 2</html>')
+    expect(second.accion).toContain('Exporta ya la última versión sin bloqueos (intento 1)')
+    expect(second.accion).toContain(`video_render con composicion "${clean.composicion}" sin modificarla`)
+    expect(second.progreso).not.toHaveProperty('plan')
+    for (const key of ['reparaciones', 'htmlDePartida']) expect(second).not.toHaveProperty(key)
+    const mp4 = await server.invoke(binding, 'render', {
+      composicion: clean.composicion,
+      formato: 'vertical',
+      duracion: 15,
+      fps: 30,
+      nombre: 'Limpia'
+    })
+    expect(mp4.isError, text(mp4)).toBeUndefined()
   })
 })

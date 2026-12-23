@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { contentWarnings } from './content-review'
+import { missingRequestedWarning } from './requested-data'
 import {
   MAX_ATTEMPTS,
   orderWarnings,
@@ -242,6 +243,38 @@ describe('el recordatorio automático y la orden de entregar la mejor versión',
       }
     ])
     expect(d.send && d.text).toContain('video_render (composicion ".lazunox/trabajo/video/composicion-2/index.html") sin modificarla')
+  })
+})
+
+describe('la corrección del plan corresponde al problema', () => {
+  const missing = missingRequestedWarning(['$1.990', 'Don Tito'])
+  const invented = 'Dato que la persona no dio: "$99" (0–3 s) [#precio]'
+  it('lo que falta se añade; lo inventado se comprueba; nunca al revés', () => {
+    const [only] = priorityPlan([missing])
+    expect(only).toMatchObject({ categoria: 'datos', avisos: 1, aviso: missing.slice(0, 160) })
+    expect(only!.correccion).toMatch(/^Añade al video lo que falta/)
+    const both = priorityPlan([missing, invented])
+    expect(both.map((p) => [p.prioridad, p.categoria, p.avisos, p.aviso.slice(0, 4)])).toEqual([
+      [1, 'datos', 1, 'Dato'],
+      [2, 'datos', 1, 'El p']
+    ])
+    expect(both[0]!.correccion).toMatch(/^Comprueba cada dato con el pedido/)
+    expect(both[1]!.correccion).toBe(only!.correccion)
+  })
+  it('un texto que no se lee por el color no manda ocultar escenas', () => {
+    const [point] = priorityPlan(['el texto "a" queda casi ilegible: se confunde con lo que tiene detrás en el 80 % de sus letras [#a]'])
+    expect(point!.correccion).toContain('Cambia el color del texto')
+    expect(point!.correccion).not.toContain('opacity:0')
+  })
+  it('la orden de entregar sin cambios no trae plan', () => {
+    let h: ReviewHistory | undefined
+    let last
+    for (let n = 1; n <= MAX_ATTEMPTS; n++) {
+      last = attempt(h, n, [missing, invented])
+      expect(last.progress.plan).toHaveLength(n < MAX_ATTEMPTS ? 2 : 0)
+      h = last.history
+    }
+    expect(last!.progress.detener).toBe(true)
   })
 })
 

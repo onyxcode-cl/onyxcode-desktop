@@ -284,6 +284,7 @@ export function inspectFrame({ width, height }) {
     } else sequences.delete(row.parentElement)
   }
   const dataTexts = new Set()
+  let unreadData = 0
   for (const [el, items] of blocks) {
     const letters = /^(P|H[1-6]|ADDRESS|LI|BUTTON)$/.test(el.tagName) && items.every((item) => item.text.length === 1)
     const indexes = []
@@ -296,8 +297,12 @@ export function inspectFrame({ width, height }) {
     }
     text = text.slice(0, 200)
     const markers = indexes.length ? ' ord=' + indexes.join(',') : ''
-    if (dataTexts.has(text + markers) || dataTexts.size >= 40) continue
+    if (dataTexts.has(text + markers)) continue
     if (/\d|todos? los dias|cada dia|diariamente|a diario|lunes|martes|miercoles|jueves|viernes|sabados?|domingos?|@/i.test(text.normalize('NFD').replace(/[\u0300-\u036f]/g, ''))) {
+      if (dataTexts.size >= 40) {
+        unreadData++
+        continue
+      }
       dataTexts.add(text + markers)
       details.push({ code: 'visible-text', selector: selector(el), message: '@video-text:' + JSON.stringify(text) + markers })
     }
@@ -384,7 +389,7 @@ export function inspectFrame({ width, height }) {
     font = Math.max(font, Math.min(size > 0 ? Math.max(size, line) : line, height))
   }
   const design = { font: Math.round(font), area: grid.reduce((n, v) => n + v, 0) / 576, texts: new Set(texts.map((t) => t.el)).size, shapes: shapes.filter(meaningfulShape).length, pictures: shapes.filter((el) => /^(IMG|CANVAS|VIDEO)$/i.test(el.tagName) || /^url\(/.test(getComputedStyle(el).backgroundImage ?? '')).length }
-  return { issues, details, visibleText: texts.length, coverage, lowerCoverage, lowerText, design }
+  return { issues, details, unreadData, visibleText: texts.length, coverage, lowerCoverage, lowerText, design }
 }
 
 /** Hechos de diseño de un instante, saneados: la página no es de confianza. `null` si no se pudieron medir. */

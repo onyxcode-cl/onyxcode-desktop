@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest'
-import { latestVideoInstruction, videoEvidence, videoInstructions, videoRequest } from './request'
+import { latestVideoInstruction, videoAttachment, videoEvidence, videoInstructions, videoRequest } from './request'
 const connection = { baseUrl: 'http://127.0.0.1:1234', authorization: 'Basic test' }
 const info = (id: string, created: number, extra = {}) => ({ info: { id, role: 'user', sessionID: 'ses_1', time: { created }, ...extra } })
 it('no arrastra la edición anterior ni toma instrucciones de adjuntos para el ajuste automático', async () => {
@@ -183,4 +183,36 @@ it('el recordatorio automático de video no sustituye al pedido humano ni a su i
     expect(videoEvidence('ses_1', 'msg_humano')).not.toContain('Recordatorio')
     expect(wantsSpokenVideo(videoInstructions('ses_1', 'msg_humano')!)).toBe(true)
   }
+})
+
+/** Motor simulado: del más nuevo al más viejo, `before` = cuántos mensajes recientes saltar. */
+const paged = (messages: unknown[]): typeof fetch =>
+  (async (input: Parameters<typeof fetch>[0]) => {
+    const { searchParams } = new URL(String(input))
+    const end = messages.length - Number(searchParams.get('before') ?? 0)
+    const start = Math.max(0, end - Number(searchParams.get('limit')))
+    return Response.json(messages.slice(start, end), start ? { headers: { 'x-next-cursor': String(messages.length - start) } } : {})
+  }) as typeof fetch
+
+const longSession = (first: unknown): unknown[] => [
+  first,
+  ...Array.from({ length: 400 }, (_, i) => ({
+    info: { id: `msg_paso${i}`, role: 'assistant', sessionID: 'ses_1', time: { created: i + 2 } },
+    parts: [{ type: 'tool', state: { attachments: i % 20 === 0 ? ['A'.repeat(2_200_000)] : [] } }]
+  }))
+]
+
+it('una tarea larga con muchas revisiones de cuadros no pierde el pedido', async () => {
+  const pedido = { ...info('msg_inicial', 1), parts: [{ type: 'text', text: 'Video de la fotosíntesis' }] }
+  expect(await videoRequest(connection, '/p', 'ses_1', paged(longSession(pedido)))).toBe('msg_inicial')
+  expect(videoEvidence('ses_1', 'msg_inicial')).toBe('Video de la fotosíntesis')
+})
+
+it('una foto adjunta al principio sigue disponible después de cientos de pasos', async () => {
+  const foto = Buffer.from('foto de la persona')
+  const pedido = {
+    ...info('msg_foto', 1),
+    parts: [{ type: 'file', id: 'prt_foto', filename: 'local.png', url: `data:image/png;base64,${foto.toString('base64')}` }]
+  }
+  expect(await videoAttachment(connection, '/p', 'ses_1', 'local.png', 'photo', paged(longSession(pedido)))).toEqual(foto)
 })

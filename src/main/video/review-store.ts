@@ -114,7 +114,8 @@ export async function readVideoHistory(key: string): Promise<{ attempts: unknown
         typeof x.score === 'number' &&
         typeof x.total === 'number' &&
         Array.isArray(x.keys) &&
-        x.keys.every((k) => typeof k === 'string')
+        x.keys.every((k) => typeof k === 'string') &&
+        (x.clean === undefined || (Array.isArray(x.clean) && x.clean.every((k) => typeof k === 'string')))
       )
     })
     return { attempts: valid.slice(-8) }

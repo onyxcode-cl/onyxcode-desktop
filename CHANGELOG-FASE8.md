@@ -1,5 +1,20 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B477 — Videos: una tarea larga no pierde el pedido ni un render ya hecho
+
+- Para saber qué pidió la persona, la app relee la conversación. Una revisión de cuadros con siete imágenes pesa unos 2 MB: a partir de ahí leía de un mensaje en uno y se rendía a los 128. Una tarea larga se quedaba sin comprobar los datos del pedido. Ahora la página vuelve a crecer y no hay ese tope.
+- Una foto adjunta solo se buscaba en los últimos 100 mensajes. Ahora se busca en toda la conversación.
+- Mientras exporta, la app pregunta al motor si la tarea sigue activa. Una sola consulta sin respuesta, por ejemplo con el equipo muy cargado, cancelaba el render entero. Ahora hacen falta tres seguidas. Si la tarea cambia de verdad se cancela igual que antes.
+- Si al terminar no se puede confirmar el pedido, lo dice y pide repetir la llamada. Antes decía «El pedido cambió», y no era cierto.
+
+## F8-B476 — Videos: avisos que no se pierden y exportación a tiempo
+
+- **Texto casi ilegible:** el revisor y la app usan el mismo criterio de gravedad, y una prueba impide que diverjan. Al recortar se conservan primero los bloqueos. Si alguno no cabe, la app no da el video por limpio.
+- **Datos:** lo que falta se añade y lo inventado se comprueba, en puntos distintos del plan. Al detenerse o exportar ya no se envían correcciones.
+- **Precios tras un contador:** las cifras que se quedan en pantalla van antes que las de paso, y se dice cuántas quedaron sin comprobar.
+- **Exportar a tiempo:** desde la segunda revisión sin bloqueos, la app manda exportar esa versión. Si después aparecen bloqueos que no se cierran, manda exportar la última versión limpia que siga intacta. En un ensayo real hubo cinco revisiones limpias y ningún MP4.
+- Límite: en Code y Overdrive, si la IA edita siempre el mismo archivo, la versión limpia anterior queda sobrescrita y no se puede ofrecer.
+
 ## F8-B475 — Las sondas de reinicio comprueban que contesta el motor nuevo
 
 - Daban un reinicio por bueno aunque el proceso anterior no hubiera salido y siguiera contestando en el mismo puerto. Ahora exigen que salga y que el proceso nuevo anuncie que escucha.

@@ -7,7 +7,7 @@ import { join, resolve, sep, extname } from 'node:path'
 import { pathToFileURL, fileURLToPath } from 'node:url'
 import { vendorAsset } from './vendor-assets.mjs'
 import { randomBytes } from 'node:crypto'
-import { FONT_NAMES, embeddedFonts, groupWarnings, audioFilter, boundedResponse } from './offline-tools.mjs'
+import { FONT_NAMES, embeddedFonts, reviewWarnings, seriousWarning, audioFilter, boundedResponse } from './offline-tools.mjs'
 import { once } from 'node:events'
 import { refineLayout } from './auto-layout.mjs'
 import { refineRhythm } from './auto-rhythm.mjs'
@@ -322,12 +322,14 @@ async function main() {
     if (hint) findings.push({ message: hint })
   }
   const hiddenSamples = [], unpaintedSamples = [], stacked = [], faint = [], scenes = [], textos = []
+  let unreadData = 0
   for (const time of checkTimes) {
     await seek(time)
     const review = await page.evaluate(inspectFrame, { width, height })
     // Tamaño y opacidad visible de cada texto: texto diminuto y textos que se cruzan (avisos leves).
     textos.push(textSample(time, await page.evaluate(textSamples, { width, height }).catch(() => null)))
     scenes.push(designSample(review.design))
+    unreadData = Math.max(unreadData, review.unreadData)
     for (const issue of review.details) findings.push({ time, ...issue })
     const hiddenNow = await page.evaluate(hiddenTextContainers)
     hiddenSamples.push(Array.isArray(hiddenNow) ? hiddenNow.filter((s) => typeof s === 'string').slice(0, 12) : [])
@@ -389,7 +391,8 @@ async function main() {
     const w = Math.round(width * inkScale), h = Math.round(height * inkScale)
     if (frames.every((f) => f.length === w * h * 3)) shots.push(...paleTextFindings([{ time, items, ink: frames[0], back: frames[1], mold: frames[2], width: w, height: h, scale: inkScale }]))
   }
-  findings.push(...shots.slice(0, 3))
+  // Cada instante trae los suyos: el casi ilegible va antes que los leves de un instante anterior.
+  findings.push(...shots.sort((a, b) => Number(seriousWarning(b.message)) - Number(seriousWarning(a.message))).slice(0, 3))
   findings.push(...smallTextFindings(textos, { width, height }), ...crossingTextFindings(textos), ...crossedByLineFindings(textos))
   findings.push(...timelineFindings({ hidden: hiddenSamples, explanations: Array.isArray(explanations) ? explanations : [], stacked, faint, repaired, adoption, gsapWarnings, cssSynced, transitions, overrun, duration: metadata.duration, unpainted }))
   const auditPixels = await run(paths.ffmpeg, ['-v', 'error', '-i', join(work, 'audit-%04d.png'), '-vf', 'scale=16:16', '-pix_fmt', 'rgb24', '-f', 'rawvideo', '-threads', '1', 'pipe:1'], true, 8 * 1024 * 1024)
@@ -553,7 +556,7 @@ async function main() {
     }
   }
   // Filenames are fixed. Advisory page text is capped by inspectFrame; main never authorizes from these diagnostics.
-  return boundedResponse({ duration, mp4, images, reviewedTimes: job.times, imagenesOriginalesBytes, contactSheet, ownedPids, avisos: groupWarnings(findings), cobertura, movimiento, ajustes, audio: audioInfo, revision: { oficial, hojaOficial, fuentesLocales: fontProof.filter(Boolean).length, alcance: 'Lint y muestreo oficial de geometría y superposiciones, más revisión propia de movimiento y todos los cuadros del MP4 final para vacíos; geometría/texto en los cambios de escena por DOM, no OCR del MP4. No ejecuta el pipeline completo de check (contraste y craft).' } }, (limit) => readableText(textos, limit))
+  return boundedResponse({ duration, mp4, images, reviewedTimes: job.times, imagenesOriginalesBytes, contactSheet, ownedPids, ...reviewWarnings(findings, unreadData), cobertura, movimiento, ajustes, audio: audioInfo, revision: { oficial, hojaOficial, fuentesLocales: fontProof.filter(Boolean).length, alcance: 'Lint y muestreo oficial de geometría y superposiciones, más revisión propia de movimiento y todos los cuadros del MP4 final para vacíos; geometría/texto en los cambios de escena por DOM, no OCR del MP4. No ejecuta el pipeline completo de check (contraste y craft).' } }, (limit) => readableText(textos, limit))
 }
 try {
   const output = await main()
