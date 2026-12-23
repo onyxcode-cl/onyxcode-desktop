@@ -1128,6 +1128,10 @@ if (only === 'no-verificable') {
 }
 const selectedAll = only ? checks.filter((x) => (x.familia ? x.familia === only : x.name.includes(only) && !FAMILIAS_OLA3.includes(only) && !FAMILIAS_OLA6.includes(only) && !FAMILIAS_OLA7.includes(only) && !FAMILIAS_OLAA.includes(only) && !FAMILIAS_CONT.includes(only))) : checks
 // PROBE_SLICE=a-b: corre solo las comprobaciones a..b-1 (para repartir la corrida larga de Windows en tramos con tiempo máximo cada uno).
+if (process.env.PROBE_SLICE && !/^\d+-\d+$/.test(process.env.PROBE_SLICE)) {
+  console.error(`PROBE_SLICE debe ser a-b, no «${process.env.PROBE_SLICE}»`)
+  process.exit(2)
+}
 const selected = process.env.PROBE_SLICE ? selectedAll.slice(...process.env.PROBE_SLICE.split('-').map(Number)) : selectedAll
 if (process.env.PROBE_COUNT) { console.log(selectedAll.length); process.exit(0) }
 for (const c of selected) {
