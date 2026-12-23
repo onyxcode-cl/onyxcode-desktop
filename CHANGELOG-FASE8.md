@@ -1,5 +1,11 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B497 — El revisor de video entiende mejor el audio pedido y las listas numeradas
+
+- **Audio:** la app y los ensayos leen el pedido con la misma regla (`expectedAudio`). «Sin voz ni música» es silencio; «narración, sin música» exige pista; «con música sobre el silencio» ya no se toma como un pedido de silencio.
+- **Listas:** los consejos numerados escritos todo en minúsculas o todo en mayúsculas dejan de avisarse como datos inventados cuando la persona pidió una lista. Las cantidades («1 kWh», «2 motos») y las cifras inventadas dentro de un consejo se siguen avisando.
+- Límite: en ese estilo, un título que empieza con un sustantivo en plural («3 ventanas abiertas») se sigue avisando, porque no se distingue de una cantidad.
+
 ## F8-B496 — Los ensayos de video no se quedan esperando a macOS
 
 - El programa de ensayos copia `rg` junto a la app de prueba. Antes lo enlazaba bajo `~/Documents`, y un ensayo de Overdrive quedó detenido 13 minutos con `rg` parado al abrir su propio archivo.

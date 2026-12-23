@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { contentWarnings, coverageWarnings, needsMusic, seriousWarning, unsupportedData, visibleFacts } from './content-review'
+import {
+  contentWarnings,
+  coverageWarnings,
+  expectedAudio,
+  needsMusic,
+  seriousWarning,
+  unsupportedData,
+  visibleFacts
+} from './content-review'
 
 it.each(['ABRIMOS CADA DÍA', 'Todos los días de 8:00 a 20:00', 'Lunes a viernes', 'Sábados y domingos'])(
   'detecta datos no dados: %s',
@@ -135,6 +143,32 @@ it('música solo obligatoria en promos/reels sin petición de silencio', () => {
   for (const text of ['sin música', 'sin audio', 'mudo', 'en silencio', 'no pongas sonido'])
     expect(needsMusic('Una promo ' + text)).toBe(false)
   expect(needsMusic('Un tutorial')).toBe(false)
+})
+
+it.each([
+  ['silent', 'sin voz ni música'],
+  ['silent', 'con texto cortito, sin musica ni voz'],
+  ['silent', 'sin musica'],
+  ['silent', 'Un video sobre bicicletas sin sonido'],
+  ['silent', 'English text only, no voice and no music'],
+  ['silent', 'Una promo en silencio'],
+  ['silent', 'Un reel con música\nMejor déjalo sin audio'],
+  ['silent', 'Sin música, sobre la historia de la música'],
+  ['required', 'Un anuncio con música'],
+  ['required', 'Un video con narración de voz, sin música'],
+  ['required', 'Un video con música sobre el silencio en la biblioteca'],
+  ['required', 'Un reel sin música\nAhora que la música sea alegre'],
+  ['required', 'A short video with upbeat music'],
+  ['any', 'Un anuncio de bicicletas'],
+  ['any', 'Un video sin voz'],
+  ['any', 'Un video sobre la historia de la música'],
+  ['any', 'Un video sobre el silencio'],
+  ['any', 'Un video sobre leer en silencio'],
+  ['any', 'Consejos para ver cine mudo'],
+  ['any', 'Una escuela con clases de música para niños']
+])('pista de audio «%s»: %s', (audio, request) => expect(expectedAudio(request)).toBe(audio))
+it('una promoción con música que habla del silencio sigue necesitando su música', () => {
+  expect(needsMusic('Una promo con música sobre el silencio en la biblioteca')).toBe(true)
 })
 
 it('un porcentaje no se autoriza por coincidir con una hora o con parte de otra cifra', () => {
@@ -356,6 +390,40 @@ describe('índices tras un encabezado repetido en cada escena', () => {
     expect(contentWarnings(all, pedido)).toHaveLength(3)
     const steps = tips.map((tip, i) => `@video-text:"${i + 1} ${tip}" (${i * 4}–${i * 4 + 4} s) [#scene${i}]`)
     expect(contentWarnings(steps, pedido)).toEqual([])
+  })
+  describe.each([
+    ['minúsculas', (t: string) => t.toLowerCase()],
+    ['minúsculas, salvo las siglas', (t: string) => t.toLowerCase().replace(/\bled\b/g, 'LED')],
+    ['mayúsculas', (t: string) => t.toUpperCase()]
+  ])('todo en %s', (_, style) => {
+    const headed = (titles: string[]): string[] =>
+      titles.map((t, i) => `@video-text:"${style(`Ahorra luz en casa ${i + 1} ${t}`)}" (${i * 4}–${i * 4 + 3} s) [#scene${i}]`)
+    const plain = (titles: string[]): string[] =>
+      titles.map((t, i) => `@video-text:"${style(`${i + 1} ${t}`)}" (${i * 4}–${i * 4 + 3} s) [#scene${i}]`)
+    it.each([
+      [['Usa luz natural', 'Usa luces LED', 'Usa temporizadores']],
+      [['Apaga la luz', 'Luz natural', 'Desenchufa el cargador']],
+      [['Cerrar cortinas', 'Abrir ventanas', 'No dejes nada en espera']]
+    ])('los consejos pedidos son índices: %s', (titles) => {
+      expect(contentWarnings(headed(titles), pedido)).toEqual([])
+      expect(contentWarnings(plain(titles), pedido)).toEqual([])
+    })
+    it.each([
+      [['kWh', 'kWh', 'kWh']],
+      [['UF enero', 'UF febrero', 'UF marzo']],
+      [['bicicleta', 'motos', 'autos']],
+      [['cliente nuevo', 'clientes nuevos', 'clientes felices']]
+    ])('las cantidades se siguen avisando: %s', (titles) => {
+      expect(contentWarnings(headed(titles), pedido).length).toBeGreaterThan(0)
+    })
+    it('sin una lista en el pedido no se dan por buenos', () => {
+      expect(
+        contentWarnings(headed(['Usa luz natural', 'Usa luces LED', 'Usa temporizadores']), 'un video de mi tienda').length
+      ).toBeGreaterThan(0)
+    })
+    it('una cifra inventada dentro de un consejo se avisa', () => {
+      expect(contentWarnings(headed(['Usa luz natural', 'Usa LED y ahorra 80 %', 'Usa temporizadores']), pedido)).toHaveLength(1)
+    })
   })
   it('un dato inventado dentro de un consejo se sigue avisando', () => {
     const all = [scene(1, tips[0]!), scene(2, tips[1]!), scene(3, 'Cambia a LED y ahorra 80 %')]

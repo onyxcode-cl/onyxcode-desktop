@@ -279,13 +279,16 @@ const QUANTITY_LEAD =
 const QUANTITY_FOLLOW =
   /^(?:por|de|del|x|veces|vez|o|y|a|al|en|con|sin|para|mil|millon(?:es)?|k|m|h|hs|min|s|seg|kg|g|km|cm|mm|l|ml|usd|eur|clp|ano|anos|mes|meses|semana|semanas|dia|dias|hora|horas|minuto|minutos|segundo|segundos|euro|euros|peso|pesos|dolar|dolares|usuario|usuarios|cliente|clientes|persona|personas|punto|puntos|item|items|opcion|opciones|razon|razones|motivo|motivos|consejo|consejos|truco|trucos|idea|ideas|tips?|reasons?|ways?|things?|times?|years?|days?|hours?|users?|people|steps?)$/u
 
-const isQuantity = (word: string): boolean =>
-  QUANTITY_FOLLOW.test(
-    word
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .toLowerCase()
-  )
+// Órdenes y consejos: nunca son la unidad ni lo que se cuenta detrás de una cifra. Los infinitivos se reconocen por su terminación.
+const ACTION =
+  /^(?:usa|apaga|evita|cambia|revisa|lava|cierra|abre|pon|haz|compra|come|bebe|toma|elige|limpia|guarda|desenchufa|aprovecha|instala|reduce|ahorra|baja|sube|prende|enciende|corta|mezcla|agrega|anade|sirve|calienta|deja|espera|busca|escribe|lee|mira|pide|paga|planifica|organiza|ordena|respira|estira|camina|corre|duerme|descansa|recicla|separa|riega|planta|cuida|habla|escucha|practica|aprende|define|crea|publica|comparte|envia|llama|visita|reserva|llega|lleva|trae|usar|no|nunca|siempre|use|turn|avoid|choose|buy|make|keep|check|clean|close|open|wash|drink|eat|walk|write|read|plan|set|switch|unplug|add|mix|cut|cook|serve|try|start|stop|never|always|don|do|find|take|get|go|save|share|call|book)$|^[a-zñ]{3,}(?:ar|er|ir)$/
+const unaccented = (word: string): string =>
+  word
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+const isQuantity = (word: string): boolean => QUANTITY_FOLLOW.test(unaccented(word))
+const isAction = (word: string): boolean => ACTION.test(unaccented(word)) && !isQuantity(word)
 
 function indexTokens(text: string, units: ReadonlySet<string>): IndexToken[] {
   const found: IndexToken[] = []
@@ -322,7 +325,7 @@ function repeatedUnits(texts: readonly string[]): Set<string> {
   const values = new Map<string, Set<number>>()
   for (const text of texts) {
     const match = /^\s*(\d{1,2})\s+(\p{L}{2,})/u.exec(text)
-    if (!match || /^\p{Lu}\p{Ll}/u.test(match[2]!)) continue
+    if (!match || /^\p{Lu}\p{Ll}/u.test(match[2]!) || isAction(match[2]!)) continue
     values.set(match[2]!, (values.get(match[2]!) ?? new Set()).add(Number(match[1])))
   }
   return new Set([...values].flatMap(([word, seen]) => (seen.size >= 3 ? [word] : [])))
@@ -351,9 +354,21 @@ const ASKED_LIST = /(?<!\p{L})(?:consejos|pasos|trucos|recomendaciones|razones|m
  * ¿Lo que sigue a los números 1, 2, 3… son títulos de pasos? Que los números vayan seguidos no lo prueba: «1 kWh», «2 kWh», «3 kWh» también lo
  * hacen. Un título empieza con mayúscula y cambia en cada paso; una unidad o lo que se cuenta se repite («UF») o va en minúscula. Solo si la
  * persona pidió consejos o pasos se admite que el título se repita.
+ *
+ * Si todos los títulos empiezan en minúscula, o todo va en mayúsculas, falta esa pista. Si la persona pidió una lista, vale lo que no puede contarse: una
+ * acción, o una palabra que no se repite y que tras un dos o más no va en plural («2 motos» es una cantidad; «2 luz natural», no).
  */
 function areStepTitles(titles: readonly string[], evidence: string): boolean {
   const first = titles.map((title) => /^[¿¡"«“]?(\p{L}+)/u.exec(title)?.[1] ?? '')
+  const letters = titles.join('')
+  if (first.every((word) => /^\p{Ll}/u.test(word)) || letters === letters.toUpperCase())
+    return (
+      ASKED_LIST.test(evidence) &&
+      first.every(
+        (word, i) =>
+          isAction(word) || (word.length > 1 && first.indexOf(word) === first.lastIndexOf(word) && (i === 0 || !/s$/i.test(word)))
+      )
+    )
   if (first.some((word) => !/^\p{Lu}/u.test(word))) return false
   if (new Set(titles).size < titles.length && !ASKED_LIST.test(evidence)) return false
   // «1 UF enero», «2 UF febrero»: una sigla repetida es una unidad. «Usa luz natural», «Usa LED» son dos pasos.
@@ -475,26 +490,62 @@ export function contentWarnings(warnings: readonly string[], evidence: string): 
   })
 }
 
-function musicIntent(text: string): boolean | undefined {
-  const silent =
-    /\b(?:sin|ni|no|without) (?:musica|audio|sonido|banda sonora|music|sound|soundtrack)\b(?:\s+(?:ni|o|or)\s+(?:musica|audio|sonido|music|sound))*|\b(?:mud[oa]|silent|mute)\b|silenci\w*|no (?:pongas|agregues|anadas|incluyas|quiero|lleve|debe llevar)(?: que (?:tenga|lleve))? (?:musica|audio|sonido)/g
-  // La última indicación humana sobre audio manda: una corrección puede pedir música tras un reel mudo.
-  const mentions = [...text.matchAll(new RegExp(silent.source + '|\\b(?:musica|audio|sonido|banda sonora|music|sound|soundtrack)\\b', 'g'))]
-  const last = mentions.at(-1)?.[0]
-  return last ? !new RegExp('^(?:' + silent.source + ')$').test(last) : undefined
+const MUSIC = '(?:musica|music|musiquita|soundtrack|banda sonora|cancion(?:es)?|songs?)'
+const VOICE = '(?:voz|voces|voice|voiceover|voice-over|voces? en off|narracion|narration|narrador[ae]?|narrator|locucion|locutor[ae]?)'
+const SOUND = '(?:audio|sonidos?|sounds?|som)'
+const HEARD = `(?:${MUSIC}|${VOICE}|${SOUND})`
+const DENIED = `(?:sin|ni|no|without|sem|cero|zero|nada de)(?: (?:nada de|any|ninguna?|la|el|una?))? ${HEARD}\\b(?:(?:\\s*,\\s*|\\s+)(?:ni |o |or |nor )?(?:sin |de )?${HEARD}\\b)*`
+const REFUSED = `\\bno (?:le |les |me )?(?:pongas|agregues|anadas|incluyas|uses|quiero|lleve|tenga|debe (?:llevar|tener))(?: que (?:tenga|lleve))?(?: (?:ningun|ninguna|la|el|una?))? ${HEARD}\\b(?:\\s*,?\\s*(?:ni|o)\\s+${HEARD}\\b)*`
+// «Cine mudo» y «leer en silencio» son temas; «una promo en silencio» o «déjalo mudo» describen el video.
+const MUTED =
+  '(?<!\\b(?:cine|peliculas?|personajes?|era)\\s)\\bmud[oa]s?\\b|(?<!\\b\\w+(?:ar|er|ir|ando|iendo)\\s)\\ben (?:completo |total )?silencio\\b|\\bsilencios[oa]\\b|\\bsilenci(?:ad[oa]|alo)\\b|\\b(?:silent|muted?)\\b(?!\\s+(?:films?|movies?|night|era|cinema))'
+const ASKED = `\\b(?:con|with|pon(?:le|gas|ga|er(?:le)?)?|agreg\\w+|anad\\w+|incluy\\w+|add|include|lleve|tenga|quiero)\\s+(?:(?:algo|un poco) de\\s+)?(?:(?!(?:sin|no|cero|zero|ni|de)\\b)[\\w-]+\\s+){0,2}?${HEARD}\\b|\\b${MUSIC} (?:de fondo|sea)\\b|\\bbackground music\\b|\\bvoz en off\\b|\\bnarrad[oa]\\b|\\bnarrated\\b`
+const AUDIO = new RegExp(`(?<refused>${REFUSED}|\\b${DENIED})|(?<muted>${MUTED})|(?<asked>${ASKED})|(?<named>\\b${HEARD}\\b)`, 'g')
+
+type Wish = 'pedido' | 'rechazado' | 'mencionado' | undefined
+
+/**
+ * Qué dijo la persona de la música y de la voz. La última indicación manda: una corrección puede pedir música tras un reel mudo.
+ * Nombrarlas sin pedirlas («un video sobre la historia de la música») no es una instrucción, salvo que sea una corrección posterior.
+ */
+function audioWishes(text: string): { music: Wish; voice: Wish } {
+  const wish: { music: Wish; voice: Wish } = { music: undefined, voice: undefined }
+  text.split('\n').forEach((line) => {
+    const inherited = { ...wish }
+    for (const { 0: found, groups } of normalized(line).matchAll(AUDIO)) {
+      const both = !!groups?.muted || new RegExp(`\\b${SOUND}\\b`).test(found)
+      const to: Wish = groups?.refused || groups?.muted ? 'rechazado' : groups?.asked ? 'pedido' : 'mencionado'
+      const about = {
+        music: both || new RegExp(`\\b${MUSIC}\\b`).test(found),
+        voice: both || new RegExp(`\\b${VOICE}\\b|narra`).test(found)
+      }
+      for (const kind of ['music', 'voice'] as const)
+        if (about[kind] && (to !== 'mencionado' || !wish[kind] || wish[kind] === inherited[kind])) wish[kind] = to
+    }
+  })
+  return wish
+}
+
+/**
+ * Qué pista debe llevar el video según el pedido: `silent` si la persona no quiere música y tampoco pidió voz, `required` si pidió música, voz
+ * o sonido, `any` si no lo dijo. «Sin voz» a secas deja libre la música.
+ */
+export function expectedAudio(request: string): 'silent' | 'required' | 'any' {
+  const { music, voice } = audioWishes(request)
+  if (music === 'pedido' || voice === 'pedido') return 'required'
+  return music === 'rechazado' ? 'silent' : 'any'
 }
 
 const promotional = /\bpromo|\breel\b|publicitari|\banunci/
 
 export function needsMusic(request: string): boolean {
-  const text = normalized(request)
-  return promotional.test(text) && musicIntent(text) !== false
+  return promotional.test(normalized(request)) && audioWishes(request).music !== 'rechazado'
 }
 
 /** En cuadros, reserva los tiempos de la pista que puede llegar recién en el MP4. */
 export function expectsSoundtrack(request: string): boolean {
-  const text = normalized(request)
-  return musicIntent(text) ?? promotional.test(text)
+  const { music } = audioWishes(request)
+  return music ? music !== 'rechazado' : promotional.test(normalized(request))
 }
 
 type CoverageSample = { segundo: number; proporcion: number; inferior?: number; textoInferior?: number }

@@ -32,6 +32,7 @@ import {
   sembrarAjustes,
   sembrarPiezas
 } from './lib/entorno.mjs'
+import { expectedAudio } from '../../../src/main/video/content-review.ts'
 import { Observador, bloqueoPorReintento, decidirCierre, enEsperaDeCuota, fidelidadModo, mensajesDeUsuario, operacionesVideo, turnoDe } from './lib/registro.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -455,8 +456,8 @@ async function ensayo(o) {
   let evaluacion = null
   let errorEval = null
   try {
-    // La app pone música en las promociones salvo que la persona pida silencio: solo entonces una pista de audio es un fallo.
-    const audio = /\b(sin|sem|no|without)\s+(m[úu]sica|music|sonido|som|sound|audio)|silenci/i.test(o.pedido) ? 'silent' : 'any'
+    // La misma lectura del pedido que hace la app: silencio, pista obligatoria o lo que elija el modelo.
+    const audio = expectedAudio(o.pedido)
     evaluacion = await evaluateRun(o.salida, { seconds: o.segundos, size: o.tamano, audio, ffprobe, freeOnly: !o.motorFalso })
     writeFileSync(join(o.salida, 'evaluacion.json'), JSON.stringify(evaluacion, null, 2))
   } catch (e) {
