@@ -1,10 +1,11 @@
 # Fase 8 — Onboarding y distribución
 
-## F8-B495 — Tres pruebas que dependían de la velocidad del equipo
+## F8-B495 — Cuatro pruebas que dependían de la velocidad del equipo
 
 - `mcp-bridge-effect.test.ts`: el acceso se retiraba a los 450 ms de reloj; con carga eso ocurría antes de escribir. Ahora se retira cuando empieza la segunda lectura.
+- Mismo archivo: la relectura de texto en menos de 500 ms toma la mejor de hasta tres medidas; el límite no cambia.
 - `EngineExperimentsSection.test.tsx`: se espera a que termine el cálculo de la huella antes de mirar el aviso.
-- `mcp-server.recreate.test.ts`: límite de 30 s para la creación real de dos documentos de Word.
+- `mcp-server.recreate.test.ts`: límite de 30 s en todo el archivo, porque crea documentos de Word reales.
 - Sin cambios en la app ni en lo que exigen las pruebas.
 
 ## F8-B494 — Overdrive confirma el paso a Acceso completo solo donde lo hacía

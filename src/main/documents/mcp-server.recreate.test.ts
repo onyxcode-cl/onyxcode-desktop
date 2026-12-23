@@ -44,6 +44,9 @@ let server: Server
 let output: Buffer
 let deps: DocumentsDeps
 
+// Crean documentos de Word reales: con el equipo cargado, cada uno puede tardar varios segundos.
+vi.setConfig({ testTimeout: 30_000 })
+
 beforeEach(() => {
   folder = realpathSync(mkdtempSync(join(tmpdir(), 'lzx-recreate-')))
   outside = realpathSync(mkdtempSync(join(tmpdir(), 'lzx-recreate-out-')))
@@ -95,7 +98,7 @@ describe('documentos: correcciones sobre archivos reales', () => {
     const preview = await server.invoke(binding, { ruta: join(folder, 'Informe.docx') }, 'renderizar')
     expect(preview.isError).toBeUndefined()
     expect(deps.preview).toHaveBeenLastCalledWith('docx', output)
-  }, 30_000)
+  })
 
   it('un archivo previo queda idéntico y las correcciones actualizan solo el « (2)» propio', async () => {
     writeFileSync(join(folder, 'Informe.docx'), original)
