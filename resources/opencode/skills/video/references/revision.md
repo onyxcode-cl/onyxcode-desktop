@@ -18,6 +18,7 @@ Revisa siempre: en cada video nuevo y en cada cambio que mueva tiempos o posicio
 | `el texto "…" se sale del área segura del lienzo` | En vertical: a menos de 90 px de los lados o de 200 px arriba/abajo. En cuadrado y horizontal: a menos de 54 px del borde | Mueve o reduce el bloque; en vertical esa franja la tapan los controles de las redes |
 | `el texto "…" queda recortado por su contenedor` | Un padre con `overflow` lo corta | Agranda el contenedor o cambia el recorte. Si es una máscara a propósito (texto que entra desde un recorte), confirma que al terminar el movimiento queda entero |
 | `el texto "…" queda tapado por otro elemento` | Una forma, foto u otro texto lo cubre | Separa capas, cambia `z-index` o el momento en que se cruzan |
+| `el texto "…" queda tapado en parte por otro elemento` | Una etiqueta o figura opaca esconde algunas letras más de un segundo | Mueve la etiqueta a un espacio libre o termina su recorrido fuera del texto |
 | `el contenido ocupa solo el N % del lienzo; revisa el espacio vacío` | Texto y formas visibles ocupan menos del 60 % del cuadro | Agranda el sujeto, acerca la cámara, usa todo el lienzo. Puede ser correcto en una entrada o salida breve |
 | `cuadro casi vacío: sin texto visible y con poca variación de color` | Un cuadro liso, sin nada | Casi siempre es un hueco entre escenas: cruza las escenas para que siempre haya algo visible |
 

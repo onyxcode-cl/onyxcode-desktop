@@ -194,6 +194,27 @@ describe('revisión automática de composiciones', () => {
     label.appendChild(cover)
     expect(review().issues.join(' ')).toContain('"HORARIO" queda tapado')
   })
+  // «Alimento (glucosa)» con una burbuja «O₂» opaca encima se leía «imento (glucosa)» hasta el final del video.
+  it.each([
+    ['etiqueta opaca sobre dos letras', 'left:80px;top:60px;width:90px;height:90px;background-color:rgb(255, 255, 255)', true],
+    ['velo translúcido', 'left:80px;top:60px;width:90px;height:90px;background-color:rgba(255, 255, 255, 0.4)', false],
+    ['etiqueta casi invisible', 'left:80px;top:60px;width:90px;height:90px;background-color:rgb(255, 255, 255);opacity:0.2', false],
+    ['viñeta más angosta que una letra', 'left:95px;top:60px;width:24px;height:90px;background-color:rgb(255, 165, 0)', false],
+    ['línea fina que tacha', 'left:80px;top:98px;width:300px;height:5px;background-color:rgb(255, 0, 0)', false],
+    ['tarjeta que roza el pie de las letras', 'left:80px;top:125px;width:300px;height:90px;background-color:rgb(255, 255, 255)', false]
+  ])('letras escondidas en un renglón largo: %s', (_, css, hidden) => {
+    const review = scene('clean')
+    const stage = document.querySelector('[data-composition-id]')!
+    stage.innerHTML = '<p style="position:absolute;left:100px;top:70px;width:800px;height:60px;font-size:48px">Alimento (glucosa)</p>'
+    const label = document.createElement('div')
+    label.id = 'o2'
+    label.style.cssText = 'position:absolute;pointer-events:none;' + css
+    stage.append(label)
+    const text = review().issues.join(' ')
+    if (hidden) expect(text).toContain('"Alimento (glucosa)" queda tapado en parte por otro elemento (#o2)')
+    else expect(text).not.toContain('tapado')
+    expect(label.style.pointerEvents).toBe('none')
+  })
   it('detecta contenido en una franja angosta', () => {
     const review = scene('narrow')()
     expect(review.coverage).toBeLessThan(0.1)

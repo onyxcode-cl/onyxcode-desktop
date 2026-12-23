@@ -142,6 +142,46 @@ export function inspectFrame({ width, height }) {
   const shapes = shown.filter(painted)
   // «✦», «★» o «→» sueltos son dibujo hecho con una letra: que asomen por el borde o pasen detrás de un título no corta ninguna lectura.
   const ornament = /^[\u2190-\u2bff\p{Extended_Pictographic}\ufe0f\u200d\s]+$/u
+  // Una etiqueta opaca puede esconder dos letras de un renglón largo sin llegar a la mitad: «Alimento» se lee «imento».
+  // Cuenta solo lo que tapa de alto a bajo la zona de lectura, seguido y al menos el ancho de una eme. No cuentan los velos,
+  // las líneas finas ni las imágenes, cuya transparencia no se conoce desde aquí.
+  const opaque = (el) => {
+    if (/^(IMG|IMAGE|CANVAS|VIDEO|SVG)$/.test(el.tagName.toUpperCase())) return false
+    let opacity = 1
+    for (let p = el; p; p = parent(p)) opacity *= Number(getComputedStyle(p).opacity || '1')
+    const s = getComputedStyle(el)
+    if (/^(PATH|RECT|CIRCLE|POLYGON|ELLIPSE)$/.test(el.tagName.toUpperCase()))
+      return s.fill !== 'none' && opacity * colorAlpha(s.fill) * Number(s.fillOpacity || '1') >= 0.6
+    const image = s.backgroundImage
+    const stops = /gradient/.test(image) && !/url\(/.test(image) ? image.match(/rgba?\([^)]*\)|transparent/g) ?? [] : []
+    return opacity * Math.max(colorAlpha(s.backgroundColor), stops.length ? Math.min(...stops.map(colorAlpha)) : 0) >= 0.6
+  }
+  const hidesLetters = (el, rects, other, b) => {
+    const em = parseFloat(getComputedStyle(el).fontSize) || 0
+    const near = rects.filter((r) => Math.min(r.right, b.right) - Math.max(r.left, b.left) >= em * 0.9 && b.top < r.top + r.height * 0.4 && b.bottom > r.top + r.height * 0.6)
+    if (!em || !near.length || !opaque(other)) return false
+    const saved = [el, other].map((e) => [e, e.style.getPropertyValue('pointer-events'), e.style.getPropertyPriority('pointer-events')])
+    for (const [e] of saved) e.style.setProperty('pointer-events', 'auto', 'important')
+    const step = Math.max(2, em * 0.15)
+    const hidden = near.some((r) => {
+      let run = 0
+      for (let x = Math.max(r.left, b.left, 0) + 1; x < Math.min(r.right, b.right, width); x += step) {
+        const over = [0.4, 0.5, 0.6].every((fy) => {
+          const stack = document.elementsFromPoint(x, r.top + r.height * fy)
+          const above = stack.indexOf(other), below = stack.indexOf(el)
+          return above >= 0 && below >= 0 && above < below
+        })
+        run = over ? run + step : 0
+        if (run >= em * 0.9) return true
+      }
+      return false
+    })
+    for (const [e, value, priority] of saved) {
+      if (value) e.style.setProperty('pointer-events', value, priority)
+      else e.style.removeProperty('pointer-events')
+    }
+    return hidden
+  }
   for (const { el, rects, text } of texts) {
     if (ornament.test(text)) continue
     currentElement = el
@@ -216,6 +256,7 @@ export function inspectFrame({ width, height }) {
         if (inside && blocked / inside > 0.5) { covered = true; break }
       }
       if (covered) { add(`el texto "${text}" queda tapado por otro elemento (${selector(other)})`); break }
+      if (hidesLetters(el, rects, other, b)) { add(`el texto "${text}" queda tapado en parte por otro elemento (${selector(other)})`); break }
     }
   }
   // Un <svg> recorta por defecto lo que sale de su marco: una figura que se mueve dentro de un svg pequeño se corta en el aire.

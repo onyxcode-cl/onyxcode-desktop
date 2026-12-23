@@ -1,5 +1,10 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B478 — Videos: avisa de una etiqueta que esconde letras
+
+- La revisión solo avisaba de un texto tapado si se cubría más de la mitad. En un video real, una burbuja «O₂» dejó «Alimento» en «imento» hasta el final y el MP4 salió sin avisos. Ahora basta con que algo opaco esconda el ancho de unas dos letras durante más de un segundo.
+- No cuentan los velos translúcidos, las líneas finas, las viñetas, lo que solo roza el pie de las letras ni las imágenes. Medido en Chrome: 13 casos de 13, y ningún aviso falso en las composiciones de ensayos anteriores hechas por la IA.
+
 ## F8-B477 — Videos: una tarea larga no pierde el pedido ni un render ya hecho
 
 - Para saber qué pidió la persona, la app relee la conversación. Una revisión de cuadros con siete imágenes pesa unos 2 MB: a partir de ahí leía de un mensaje en uno y se rendía a los 128. Una tarea larga se quedaba sin comprobar los datos del pedido. Ahora la página vuelve a crecer y no hay ese tope.
