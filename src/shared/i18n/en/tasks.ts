@@ -491,6 +491,7 @@ export const tasks = {
   'tasks.deliv.noPreview': 'There’s no preview for this type of file. Open it with its app.',
   'tasks.deliv.truncated': 'Preview truncated ({size} in total).',
   'tasks.result.withWarnings': 'Ready with warnings',
+  'tasks.result.unreviewed': 'Ready, video not checked',
   'tasks.result.title': 'Done: here’s what I left for you',
   'tasks.review.ok': 'Structure checked',
   'tasks.review.issues': { one: '1 structural issue', other: '{count} structural issues' },

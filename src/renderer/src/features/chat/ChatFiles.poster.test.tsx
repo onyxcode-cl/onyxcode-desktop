@@ -129,3 +129,46 @@ it('al cambiar de conversación, el póster tardío no se pinta ni se piden más
   expect(poster(cards()[0])).toBeNull()
   expect(posters.has('/old/3.mp4')).toBe(false)
 })
+
+it('un MP4 sin revisión registrada lo dice; uno revisado y limpio, no', async () => {
+  fakeMain([info('/r/ajeno.mp4'), info('/r/limpio.mp4', []), { ...info('/r/ilegible.mp4'), video: undefined }])
+  await render('/r/ajeno.mp4', '/r/limpio.mp4', '/r/ilegible.mp4')
+  expect(cards().map((c) => c.textContent!.includes('Sin revisar'))).toEqual([true, false, true])
+})
+
+it('el MP4 se reemplaza por otro del mismo peso: ni la miniatura ni el «sin avisos» anteriores pasan al nuevo', async () => {
+  const v = (version: string, warnings?: string[]): ChatFileInfo => {
+    const f = info('/s/promo.mp4', warnings)
+    return { ...f, video: { ...f.video, version } }
+  }
+  fakeMain([v('1', [])])
+  await render('/s/promo.mp4')
+  posters.get('/s/promo.mp4')!.ok('data:image/jpeg;base64,v1')
+  await flush()
+  expect(poster(cards()[0])).toBe('data:image/jpeg;base64,v1')
+  fakeMain([v('2')])
+  posters.clear()
+  act(() => root.render(createElement(ChatFiles, { parts: [], done: true })))
+  await render('/s/promo.mp4')
+  expect(poster(cards()[0])).toBeNull()
+  expect(cards()[0].textContent).toContain('Sin revisar')
+})
+
+it('si el MP4 cambia mientras se prepara su miniatura, la tarjeta pasa a la versión nueva entera', async () => {
+  const base = info('/w/promo.mp4', [])
+  let responder!: (files: ChatFileInfo[]) => void
+  invoke.mockImplementation(async (_: string, req: { posters?: boolean }) =>
+    req.posters === false
+      ? [{ ...base, video: { ...base.video, version: '1' } }]
+      : new Promise((resolve) => {
+          responder = resolve
+        })
+  )
+  await render('/w/promo.mp4')
+  expect(cards()[0].textContent).not.toContain('Sin revisar')
+  responder([{ ...base, video: { duration: 9, version: '2', poster: 'data:image/jpeg;base64,v2' } }])
+  await flush()
+  expect(poster(cards()[0])).toBe('data:image/jpeg;base64,v2')
+  expect(cards()[0].textContent).toContain('0:09')
+  expect(cards()[0].textContent).toContain('Sin revisar')
+})

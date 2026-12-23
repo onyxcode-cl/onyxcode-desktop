@@ -627,7 +627,7 @@ export function markUnread(sessionID: string): void {
 const LAST_FOLDER_KEY = 'tasks.lastFolder'
 const FULL_ACCESS_KEY = 'tasks.fullAccess'
 let stopStream: (() => void) | null = null
-let deliverablesTimer: ReturnType<typeof setTimeout> | null = null
+const deliverablesTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
 export function rememberFolder(folder: string | null): void {
   try {
@@ -751,14 +751,23 @@ export function refreshTaskFallback(conn: TasksConnection): Promise<TasksConnect
   return refresh
 }
 
-/** Programa una recarga (con debounce) de los entregables de la tarea activa. */
+/** Programa una recarga (con debounce) de los entregables de la tarea activa AHORA: si la persona cambia de tarea, sigue siendo la suya. */
 export function scheduleDeliverablesRefresh(delay = 800): void {
-  if (deliverablesTimer) clearTimeout(deliverablesTimer)
-  deliverablesTimer = setTimeout(() => {
-    deliverablesTimer = null
-    void refreshDeliverables()
-  }, delay)
+  const { folder, activeTaskId: id } = useTasks.getState()
+  if (!folder || !id) return
+  clearTimeout(deliverablesTimers.get(id))
+  deliverablesTimers.set(
+    id,
+    setTimeout(() => {
+      deliverablesTimers.delete(id)
+      if (useTasks.getState().folder === folder) void refreshDeliverables(id)
+    }, delay)
+  )
 }
+
+let deliverablesRequest = 0
+/** Última petición aplicada por tarea: una respuesta más vieja que llega tarde no la pisa. */
+const deliverablesApplied = new Map<string, number>()
 
 export async function refreshDeliverables(sessionID?: string): Promise<void> {
   const { folder, activeTaskId } = useTasks.getState()
@@ -766,9 +775,12 @@ export async function refreshDeliverables(sessionID?: string): Promise<void> {
   if (!folder || !id) return
   const session = useSessions.getState().sessions[id]
   if (!session) return
+  const request = ++deliverablesRequest
   try {
     // Pequeño margen por diferencias de reloj/mtime.
     const files = await cw('tasks:deliverables', { folder, since: session.time.created - 2000 })
+    if (useTasks.getState().folder !== folder || (deliverablesApplied.get(id) ?? 0) > request) return
+    deliverablesApplied.set(id, request)
     useTasks.setState((s) => ({ deliverables: { ...s.deliverables, [id]: files } }))
   } catch {
     // ignorar: carpeta quizá movida

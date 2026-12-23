@@ -1,47 +1,66 @@
 import { useEffect, useState } from 'react'
 import { Film } from 'lucide-react'
 import type { VideoFilePreview } from '@shared/ipc-extras'
-import { getExtras } from '../../lib/extrasApi'
 import { useT } from '../../lib/i18n'
-import { cw } from '../../features/tasks/bridge'
+import { requestVideo } from '../../lib/videoReview'
+
+let running = 0
+const queue: (() => void)[] = []
+/** Dos miniaturas a la vez. La función devuelta suelta el turno (o la espera) de una tarjeta que ya no se ve. */
+function takeTurn(job: () => Promise<void>): () => void {
+  let state: 'waiting' | 'running' | 'done' = 'waiting'
+  const release = (): void => {
+    if (state === 'waiting') queue.splice(queue.indexOf(start), 1)
+    else if (state === 'running') {
+      running--
+      queue.shift()?.()
+    }
+    state = 'done'
+  }
+  const start = (): void => {
+    state = 'running'
+    running++
+    void job().then(release, release)
+  }
+  if (running < 2) start()
+  else queue.push(start)
+  return release
+}
 
 export function VideoThumbnail({
   path,
   onOpen,
   task = false,
   preview,
-  onPreview
+  known
 }: {
   path: string
   onOpen: () => void
   task?: boolean
-  onPreview?: (video: VideoFilePreview | undefined) => void
+  /** Quien ya pide la miniatura por su cuenta (Chat) la pasa aquí. */
   preview?: VideoFilePreview
+  /** Lo que ya se sabe (la duración) mientras llega la miniatura. */
+  known?: VideoFilePreview
 }): React.JSX.Element {
   const t = useT()
   const [result, setResult] = useState<{ path: string; video?: VideoFilePreview } | null>(null)
   useEffect(() => {
     if (preview) return
     let alive = true
-    const request = task
-      ? cw('tasks:previewFile', { path }).then((r) => r.video)
-      : getExtras()
-          ?.invoke('extras:chatFile:info', { paths: [path] })
-          .then((r) => r[0]?.video)
-    void request
-      ?.then((video) => {
-        if (alive) {
-          setResult({ path, video })
-          onPreview?.(video)
-        }
-      })
-      .catch(() => undefined)
+    const release = takeTurn(async () => {
+      const video = await requestVideo(path, task, true)
+      if (alive) setResult({ path, video })
+    })
     return () => {
       alive = false
+      release()
     }
-  }, [path, task, preview, onPreview])
-  const video = preview ?? (result?.path === path ? result.video : undefined)
-  const seconds = video ? Math.round(video.duration) : null
+  }, [path, task, preview])
+  // Una miniatura de otra versión del archivo no representa lo que hay ahora.
+  const own = result?.path === path ? result.video : undefined
+  const stale = known?.version !== undefined && own?.version !== undefined && own.version !== known.version
+  const video = preview ?? (stale ? known : (own ?? known))
+  const seconds = video?.duration === undefined ? null : Math.round(video.duration)
   const duration = seconds === null ? null : `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
   return (
     <button

@@ -1,4 +1,5 @@
-import { videoInfo, videoPreview } from '../video/preview'
+import { videoCardInfo } from '../video/card-info'
+import { videoPreview } from '../video/preview'
 import { videoService } from '../video/service'
 import { importPptxAttachment, presentPptxFile } from '../viewer/present-pptx'
 import { showExportSaveDialog } from '../extras/export-dialog'
@@ -317,18 +318,7 @@ export function registerExtrasHandlers(ipcMain: IpcMain, deps: ExtrasDeps): void
     const files = chatFilesInfo(allFileRoots(), paths)
     for (const file of files) {
       if (!file.canView || !/\.mp4$/i.test(file.name)) continue
-      // La tarjeta del Chat pide primero sin miniatura (duración y avisos) y la miniatura después.
-      if (posters === false) {
-        file.video = await videoInfo(file.path, (p) => assertNativeViewable(allFileRoots(), p))
-        continue
-      }
-      const pieces = videoService().asegurarPiezasVideo()
-      file.video = await videoPreview(
-        file.path,
-        (p) => assertNativeViewable(allFileRoots(), p),
-        pieces.state === 'ready' ? pieces.paths.ffmpeg : undefined,
-        { wait: posters === true }
-      )
+      file.video = await videoCardInfo(file.path, (p) => assertNativeViewable(allFileRoots(), p), posters)
     }
     return files
   })

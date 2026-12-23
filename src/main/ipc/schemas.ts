@@ -1014,7 +1014,11 @@ const TASKS_SCHEMAS: { [C in TasksInvokeChannel]: Validator<TasksRequest<C>> } =
   }),
   'tasks:pasteFromClipboard': folderReq,
   'tasks:reviewFile': pathReq,
-  'tasks:previewFile': obj({ path: absPath, maxBytes: optional(num({ int: true, min: 1, max: MAX_ARTIFACT_HTML_BYTES })) }),
+  'tasks:previewFile': obj({
+    path: absPath,
+    maxBytes: optional(num({ int: true, min: 1, max: MAX_ARTIFACT_HTML_BYTES })),
+    posters: optional(bool)
+  }),
   'tasks:project:get': folderReq,
   'tasks:project:save': obj({
     folder: absPath,

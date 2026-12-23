@@ -1,5 +1,6 @@
 import { VideoWarnings } from '../../components/artifacts/VideoWarnings'
 import { getVideoInfo, nextVideoInfoRequest, publishVideoInfo, subscribeVideoInfo } from '../../lib/chatVideoInfo'
+import { reviewOf } from '../../lib/videoReview'
 import { VideoThumbnail } from '../../components/artifacts/VideoThumbnail'
 import { PptxFileActions } from '../../components/artifacts/PptxFileActions'
 /**
@@ -126,7 +127,7 @@ function FileCard({ file: original }: { file: ChatFileInfo }): React.JSX.Element
           {file.name}
         </span>
         <div className="truncate text-meta text-muted">{meta}</div>
-        <VideoWarnings warnings={file.video?.warnings} />
+        {/\.mp4$/i.test(file.name) && <VideoWarnings review={reviewOf(file.video)} />}
         {file.kind === 'blocked' && <div className="text-meta text-muted">{t('chat.file.blocked')}</div>}
         <div className="mt-0.5 flex flex-wrap items-center gap-2">
           {file.canView && (
@@ -142,11 +143,11 @@ function FileCard({ file: original }: { file: ChatFileInfo }): React.JSX.Element
   )
 }
 
-/** Mientras llega la nueva, conserva la miniatura ya pintada del mismo archivo (mismo peso y duración). */
+/** Mientras llega la nueva, conserva la miniatura ya pintada del mismo archivo (misma versión). */
 function keepPoster(file: ChatFileInfo): ChatFileInfo {
   const seen = getVideoInfo(file.path)
   const poster = seen?.video?.poster
-  if (!poster || !file.video || seen.bytes !== file.bytes || seen.video?.duration !== file.video.duration) return file
+  if (!poster || !file.video || seen.bytes !== file.bytes || seen.video?.version !== file.video.version) return file
   return { ...file, video: { ...file.video, poster } }
 }
 
@@ -177,7 +178,10 @@ export const ChatFiles = memo(function ChatFiles({ parts, done }: { parts: reado
       for (let file = queue.shift(); alive && file; file = queue.shift()) {
         try {
           const [fresh] = await extras.invoke('extras:chatFile:info', { paths: [file.path], posters: true })
-          if (alive && fresh?.video?.poster && fresh.bytes === file.bytes)
+          if (!alive || !fresh?.video) continue
+          // Si el archivo cambió entre las dos consultas, vale entera la respuesta nueva: no se mezclan versiones.
+          if (fresh.video.version !== file.video?.version) publishVideoInfo([fresh], request)
+          else if (fresh.video.poster && fresh.bytes === file.bytes)
             publishVideoInfo([{ ...file, video: { ...file.video, ...fresh.video } }], request)
         } catch {
           /* la tarjeta se queda sin miniatura */

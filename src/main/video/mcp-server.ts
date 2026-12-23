@@ -1174,8 +1174,9 @@ export class VideoMcpServer extends LoopbackMcpServer<VideoBinding> {
           rewriteCreated(root, { abs: previous.abs, rel: previous.rel, sha: previous.sha }, bytes, maxBytes)) ||
         (await writeNewFile(root, { name, ext, bytes, maxBytes, subfolder }))
       if (!outputs.has(key) && outputs.size >= 256) outputs.delete(outputs.keys().next().value!)
-      outputs.set(key, { ...outputs.get(key), ...written, sha: createHash('sha256').update(bytes).digest('hex') })
-      return written
+      const sha = createHash('sha256').update(bytes).digest('hex')
+      outputs.set(key, { ...outputs.get(key), ...written, sha })
+      return { ...written, sha }
     }
     const frames = `.lazunox/trabajo/video/${createHash('sha256').update(composition).digest('hex').slice(0, 16)}`
     for (const [i, file] of result.images.entries()) {
@@ -1216,7 +1217,10 @@ export class VideoMcpServer extends LoopbackMcpServer<VideoBinding> {
         throw new Error('El MP4 supera los límites.')
       const bytes = await readFile(result.mp4)
       const written = await write(name, 'mp4', bytes, 256 * 1024 * 1024)
-      await saveVideoWarnings(written.abs, (result.avisos ?? []).filter(seriousWarning))
+      await saveVideoWarnings(written.abs, (result.avisos ?? []).filter(seriousWarning), {
+        sha: written.sha,
+        bytes: bytes.length
+      })
       info.ruta = path(written.abs)
       info.bytes = written.bytes
     }

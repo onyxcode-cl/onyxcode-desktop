@@ -1,5 +1,14 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B508 — La revisión de un MP4 pertenece a ese archivo, y lo pendiente no sale en verde
+
+- **Fallo 1:** con dos miniaturas en curso, el tercer MP4 de Overdrive volvía sin datos y se mostraba como listo aunque tuviera avisos. Los avisos ya no dependen de la miniatura.
+- **Fallo 2:** los avisos se guardaban solo por ruta. Al reemplazar el archivo, o si fallaba el registro, la tarjeta heredaba el resultado anterior. Ahora se guarda la huella SHA-256 de lo publicado; un archivo distinto queda «Sin revisar».
+- **Cuatro estados** en Chat, Code y Overdrive: revisando, sin avisos, con avisos y sin revisar. Code no mostraba avisos de video.
+- El video se lee entero una sola vez por versión y solo si el tamaño coincide; no se vuelve a leer al repintar.
+- **Cambio de tarea:** el refresco de entregables se queda en la tarea que terminó el video, y una respuesta vieja no pisa a una nueva.
+- Límites: los MP4 entregados antes de este cambio quedan «Sin revisar» (el registro no se borra). Un reemplazo hecho fuera de la app se nota en la próxima consulta. Sin probar en Windows ni en discos con hora poco precisa.
+
 ## F8-B507 — Dos versiones de un video no se confunden, y una corrección sin exportar se recuerda
 
 - **Versiones:** tras pedir «otra versión», «cambia el cierre» se seguía dirigiendo a un único video. Ahora la identidad de una entrega la da el archivo que publicó el exportador, no lo que escribió el modelo. Volver a exportar al mismo archivo es la misma entrega; con dos archivos, una versión aparte o una salida ilegible sigue el camino completo y no se indica cuál corregir.

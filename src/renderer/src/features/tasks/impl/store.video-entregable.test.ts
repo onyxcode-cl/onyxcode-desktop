@@ -45,3 +45,66 @@ describe('entregable de video durante la tarea', () => {
     expect(await termina(tool, status, sesion)).toBeUndefined()
   })
 })
+
+describe('cambiar de sesión o de carpeta durante el refresco', () => {
+  const otro = { path: '/proj/otro.mp4', name: 'otro.mp4' }
+  /** Respuestas de main retenidas, en el orden en que se pidieron. */
+  let respuestas: Array<{ since: number; ok: (files: unknown[]) => void }>
+  beforeEach(async () => {
+    respuestas = []
+    h.cw.mockImplementation(
+      (channel: string, req: { since: number }) =>
+        new Promise((resolve) =>
+          channel === 'tasks:deliverables' ? respuestas.push({ since: req.since, ok: resolve }) : resolve(undefined)
+        )
+    )
+    const { useSessions } = await import('../../../stores/sessions')
+    useSessions.setState({
+      sessions: { t1: { id: 't1', time: { created: 5000 } }, t2: { id: 't2', time: { created: 9000 } } } as never
+    })
+  })
+  const lista = (id: string): unknown => C.useTasks.getState().deliverables[id]
+  const renderTerminado = (id: string): void => {
+    const { event, directory } = partUpdated(toolPart('p1', 'm1', id, 'video_render', { status: 'completed', input: {} } as never), D)
+    C.handleEvent(event, directory)
+  }
+
+  it('el MP4 de la tarea A se anota en A aunque la persona pase a B antes del refresco', async () => {
+    renderTerminado('t1')
+    C.useTasks.setState({ activeTaskId: 't2' })
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(respuestas.map((r) => r.since)).toEqual([3000])
+    respuestas[0]!.ok([mp4])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(lista('t1')).toEqual([mp4])
+    expect(lista('t2')).toBeUndefined()
+  })
+
+  it('el refresco pendiente de A no se pierde si B programa el suyo', async () => {
+    renderTerminado('t1')
+    C.useTasks.setState({ activeTaskId: 't2' })
+    renderTerminado('t2')
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(respuestas.map((r) => r.since)).toEqual([3000, 7000])
+  })
+
+  it('una respuesta vieja que llega tarde no borra el MP4 que ya se veía', async () => {
+    void C.refreshDeliverables('t1')
+    void C.refreshDeliverables('t1')
+    respuestas[1]!.ok([mp4, otro])
+    await vi.advanceTimersByTimeAsync(0)
+    respuestas[0]!.ok([otro])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(lista('t1')).toEqual([mp4, otro])
+  })
+
+  it('una respuesta de la carpeta anterior no entra en la nueva, ni un refresco programado consulta la nueva por la tarea vieja', async () => {
+    void C.refreshDeliverables('t1')
+    renderTerminado('t1')
+    C.useTasks.setState({ folder: '/otra', activeTaskId: null, deliverables: {} })
+    respuestas[0]!.ok([mp4])
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(C.useTasks.getState().deliverables).toEqual({})
+    expect(respuestas).toHaveLength(1)
+  })
+})

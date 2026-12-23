@@ -8,6 +8,7 @@ import { lstatSync, realpathSync, statSync } from 'node:fs'
 import { basename, extname, isAbsolute } from 'node:path'
 import { isHtmlDocName, isShortName } from '@shared/doc-files'
 import { assertSafeToOpen } from '../tasks/open-policy'
+import { fileVersion } from '../util/file-version'
 import { canonicalPath, isInsideCanonical } from '../util/real-path'
 
 export const DOC_FILE_EXTS = ['.xlsx', '.xlsm', '.docx', '.pptx', '.pdf', '.html', '.htm', '.mp4'] as const
@@ -20,6 +21,8 @@ export interface DocFileInfo {
   path: string
   name: string
   bytes: number
+  /** Solo MP4: distingue dos exportaciones a la misma ruta. */
+  version?: string
 }
 
 export class DocFileError extends Error {}
@@ -50,14 +53,14 @@ export function resolveDocFile(root: string, path: string): DocFileInfo {
   // El detector no puede juzgar el nombre de una página que le llega abreviada.
   if (isShortName(path) && /^\.html?$/.test(ext) && !isHtmlDocName(canonical)) throw new DocFileError('No es un documento')
   if (!inside) throw new DocFileError('El archivo está fuera de la carpeta del proyecto')
-  const st = statSync(real)
+  const st = statSync(real, { bigint: true })
   if (!st.isFile()) throw new DocFileError('No es un archivo')
   try {
     assertSafeToOpen(canonical)
   } catch {
     throw new DocFileError('Archivo no seguro para abrir')
   }
-  return { path: canonical, name: basename(canonical), bytes: st.size }
+  return { path: canonical, name: basename(canonical), bytes: Number(st.size), ...(ext === '.mp4' ? { version: fileVersion(st) } : {}) }
 }
 
 /** Información de los candidatos que sí son válidos (los demás se omiten en silencio). Máximo 40. */

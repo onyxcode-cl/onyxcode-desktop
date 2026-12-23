@@ -1,8 +1,10 @@
 /** Registro privado de main: los textos del modelo y los archivos del proyecto no pueden borrar la nota. */
 import { createHash } from 'node:crypto'
-import { readFile, mkdir, rm } from 'node:fs/promises'
+import type { BigIntStats } from 'node:fs'
+import { mkdir, open, readFile, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { safeWriteFile } from '../tasks/safe-write'
+import { fileVersion } from '../util/file-version'
 import { canonicalPath } from '../util/real-path'
 let directory: string | undefined
 let pending: Promise<unknown> = Promise.resolve()
@@ -18,7 +20,12 @@ function warningsKey(path: string): string {
     return path
   }
 }
-export async function saveVideoWarnings(path: string, warnings: readonly string[]): Promise<void> {
+/** Lo que se publicó de verdad: la revisión pertenece a ese contenido, no a la ruta. */
+export interface ReviewedVersion {
+  sha: string
+  bytes: number
+}
+export async function saveVideoWarnings(path: string, warnings: readonly string[], version: ReviewedVersion): Promise<void> {
   const dir = directory
   if (!dir) return
   const key = warningsKey(path)
@@ -26,29 +33,77 @@ export async function saveVideoWarnings(path: string, warnings: readonly string[
     .catch(() => undefined)
     .then(async () => {
       await mkdir(dir, { recursive: true, mode: 0o700 })
-      const note = warnings.slice(0, 3).map((s) => s.slice(0, 240))
-      safeWriteFile(dir, filename(dir, key), Buffer.from(JSON.stringify(note)), { replace: true, refuseLinkTarget: true, mode: 0o600 })
+      const file = filename(dir, key)
+      // Primero se retira la anterior: si guardar la nueva falla, el archivo queda por revisar y no hereda nada.
+      await rm(file, { force: true })
+      const avisos = warnings.slice(0, 3).map((s) => s.slice(0, 240))
+      const record = { sha: version.sha, bytes: version.bytes, avisos }
+      safeWriteFile(dir, file, Buffer.from(JSON.stringify(record)), { replace: true, refuseLinkTarget: true, mode: 0o600 })
     })
   pending = operation
   await operation
 }
-export async function readVideoWarnings(path: string): Promise<string[]> {
+
+/** Huellas ya calculadas: cada versión de un archivo se lee entera una sola vez, no en cada consulta. */
+const hashes = new Map<string, { version: string; sha: Promise<string | undefined> }>()
+// `ctime` lo cambia el sistema y no se puede fijar: detecta un reemplazo que conserve tamaño y hora.
+const exactVersion = (st: BigIntStats): string => `${fileVersion(st)}:${st.ctimeNs}`
+
+async function hashOf(path: string, version: string): Promise<string | undefined> {
+  const file = await open(path, 'r')
+  try {
+    if (exactVersion(await file.stat({ bigint: true })) !== version) return undefined
+    const hash = createHash('sha256')
+    for await (const chunk of file.createReadStream({ start: 0, autoClose: false })) hash.update(chunk as Buffer)
+    return exactVersion(await file.stat({ bigint: true })) === version ? hash.digest('hex') : undefined
+  } finally {
+    await file.close().catch(() => undefined)
+  }
+}
+
+/** ¿El archivo que hay ahora es el que se revisó? Con otro tamaño no hace falta leerlo. */
+async function isVersion(path: string, reviewed: ReviewedVersion): Promise<boolean> {
+  const st = await stat(path, { bigint: true })
+  if (Number(st.size) !== reviewed.bytes) return false
+  const version = exactVersion(st)
+  let hit = hashes.get(path)
+  if (hit?.version !== version) {
+    const entry = { version, sha: hashOf(path, version).catch(() => undefined) }
+    hashes.delete(path)
+    hashes.set(path, entry)
+    if (hashes.size > 256) hashes.delete(hashes.keys().next().value!)
+    // Una lectura fallida no se recuerda: la próxima consulta vuelve a intentarlo.
+    void entry.sha.then((sha) => {
+      if (!sha && hashes.get(path) === entry) hashes.delete(path)
+    })
+    hit = entry
+  }
+  return (await hit.sha) === reviewed.sha
+}
+
+/**
+ * `[]` = esta versión del archivo se revisó y no tiene avisos. `undefined` = no hay una revisión de esta versión (se reemplazó, falló el
+ * registro, es de antes de guardar la versión o no se puede leer): nunca equivale a «sin avisos».
+ */
+export async function readVideoWarnings(path: string): Promise<string[] | undefined> {
   if (!directory) {
     try {
       const { app } = await import('electron')
       directory = join(app.getPath('userData'), 'video-reviews')
     } catch {
-      return []
+      return undefined
     }
   }
   await pending.catch(() => undefined)
   try {
     const bytes = await readFile(filename(directory, warningsKey(path)))
-    if (bytes.length > 4096) return []
-    const entry: unknown = JSON.parse(bytes.toString())
-    return Array.isArray(entry) ? entry.filter((s): s is string => typeof s === 'string').slice(0, 3) : []
+    if (bytes.length > 8192) return undefined
+    const { sha, bytes: size, avisos } = JSON.parse(bytes.toString()) as { sha?: unknown; bytes?: unknown; avisos?: unknown }
+    if (typeof sha !== 'string' || typeof size !== 'number') return undefined
+    if (!Array.isArray(avisos) || !avisos.every((s): s is string => typeof s === 'string')) return undefined
+    return (await isVersion(path, { sha, bytes: size })) ? avisos.slice(0, 3) : undefined
   } catch {
-    return []
+    return undefined
   }
 }
 

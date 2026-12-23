@@ -1199,7 +1199,8 @@ export interface TasksInvokeContract {
    */
   'tasks:pasteFromClipboard': { req: { folder: string }; res: { files: TasksDeliverable[]; rejected: PasteRejected[] } }
   /** Lee un archivo de una carpeta autorizada para previsualizarlo (texto recortado / imagen). */
-  'tasks:previewFile': { req: { path: string; maxBytes?: number }; res: TasksFilePreview }
+  /** `posters` (solo MP4): como en `extras:chatFile:info`. */
+  'tasks:previewFile': { req: { path: string; maxBytes?: number; posters?: boolean }; res: TasksFilePreview }
   /** Revisa la calidad de un Word/Excel/PowerPoint de una carpeta autorizada (sin tocarlo): alimenta el indicador de la tarjeta del archivo. */
   'tasks:reviewFile': { req: { path: string }; res: TasksFileReview }
 

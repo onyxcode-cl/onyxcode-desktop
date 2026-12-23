@@ -1,4 +1,5 @@
 import { useT } from '../../lib/i18n'
+import type { VideoReview } from '../../lib/videoReview'
 
 /** Conserva texto y tiempos; los selectores sirven al modelo, no a la tarjeta. */
 export function readableVideoWarning(warning: string): string {
@@ -9,10 +10,17 @@ export function readableVideoWarning(warning: string): string {
     .trim()
 }
 
-/** Nota de main: independiente de la respuesta escrita por el modelo. */
-export function VideoWarnings({ warnings }: { warnings?: readonly string[] }): React.JSX.Element | null {
+/** Nota de main: independiente de la respuesta escrita por el modelo. Solo un video revisado y sin avisos queda sin nota. */
+export function VideoWarnings({ review }: { review: VideoReview }): React.JSX.Element | null {
   const t = useT()
-  if (!warnings?.length) return null
+  if (review.state === 'clean') return null
+  if (review.state !== 'warnings')
+    return (
+      <p role="note" className="basis-full text-meta text-muted">
+        {t(review.state === 'pending' ? 'viewer.video.reviewing' : 'viewer.video.unreviewed')}
+      </p>
+    )
+  const warnings = review.video?.warnings ?? []
   return (
     <p role="note" className="basis-full text-meta text-warning">
       {t('viewer.video.warnings', {

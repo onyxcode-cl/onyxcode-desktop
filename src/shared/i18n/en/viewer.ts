@@ -5,6 +5,8 @@ export const viewer = {
   'viewer.video.ready': 'Video ready. Press play to watch.',
   'viewer.video.unsupplied': 'Data you did not provide:',
   'viewer.video.warnings': 'Unresolved warnings: {warnings}',
+  'viewer.video.reviewing': 'Checking the video…',
+  'viewer.video.unreviewed': 'Not checked. Watch the video before using it.',
   'viewer.video.kind': 'MP4',
   'viewer.video.preview': 'View video',
   'viewer.pptx.present': 'Present',

@@ -1,11 +1,12 @@
 import { VideoThumbnail } from '../../../components/artifacts/VideoThumbnail'
+import { VideoWarnings } from '../../../components/artifacts/VideoWarnings'
 /**
  * Tarjetas de archivo del modo Code: un documento (Excel, Word, PowerPoint, PDF, HTML) que el asistente dejó en disco.
  * Reutiliza la miniatura del Chat y su panel para «Ver»; «Abrir» usa el programa del sistema. Solo escritorio.
  * Main confirma existencia, ámbito y tipo (`files:docInfo`); las herramientas de documentos exitosas se muestran
  * al completarse, el resto al terminar el turno. El visor vuelve a validar por los canales existentes del Chat.
  */
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Eye, Film, FileSpreadsheet, FileText, FolderOpen, Presentation, SquareArrowOutUpRight } from 'lucide-react'
 import type { Part } from '@opencode-ai/sdk/v2/client'
 import { getLang } from '@shared/i18n'
@@ -17,6 +18,7 @@ import { DocThumb, type DocCardType } from '../../../components/artifacts/Docume
 import { isRemoteSurface, platformCaps } from '../../../lib/platform'
 import { getExtras } from '../../../lib/extrasApi'
 import { viewChatFile } from '../../../lib/chatFileView'
+import { useVideoReviews } from '../../../lib/videoReview'
 import { nativeCode } from './client'
 import { detectDocFiles, isDocumentTool } from './doc-files'
 import { PptxFileActions } from '../../../components/artifacts/PptxFileActions'
@@ -75,7 +77,12 @@ async function viewFile(cwd: string, path: string, isCurrent: () => boolean): Pr
 function FileCard({ cwd, file }: { cwd: string; file: DocFileInfo }): React.JSX.Element {
   const t = useT()
   const type = fileCardType(file.name)
-  const Icon = /\.mp4$/i.test(file.name) ? Film : ICON[type]
+  const isVideo = /\.mp4$/i.test(file.name)
+  const Icon = isVideo ? Film : ICON[type]
+  // `file` se renueva con cada exportación del turno: vuelve a pedir la revisión aunque la ruta sea la misma.
+  const videos = useMemo(() => (isVideo ? [{ path: file.path, version: file.version ?? String(file.bytes) }] : []), [isVideo, file])
+  const reviewFor = useVideoReviews(videos, false)
+  const review = videos[0] && reviewFor(videos[0])
   const [error, setError] = useState(false)
   const [viewError, setViewError] = useState(false)
   const viewRequest = useRef(0)
@@ -86,7 +93,7 @@ function FileCard({ cwd, file }: { cwd: string; file: DocFileInfo }): React.JSX.
     [cwd, file.path]
   )
   const canView = platformCaps().docViewer && /\.(pdf|docx|xlsx|pptx|mp4|html|htm)$/i.test(file.name)
-  const kind = t(/\.mp4$/i.test(file.name) ? 'viewer.video.kind' : KIND_KEY[type])
+  const kind = t(isVideo ? 'viewer.video.kind' : KIND_KEY[type])
   const meta = [kind, formatFileSize(file.bytes, getLang())].filter(Boolean).join(' · ')
   const actions = fileCardActions(nativeCode('dialogs')?.files, cwd, file.path)
   const btn =
@@ -98,9 +105,11 @@ function FileCard({ cwd, file }: { cwd: string; file: DocFileInfo }): React.JSX.
       data-file-card={type}
       className="my-1 flex w-full max-w-[34rem] items-center gap-3 rounded-card border border-border bg-elevated p-2.5"
     >
-      {/\.mp4$/i.test(file.name) ? (
+      {isVideo ? (
         <VideoThumbnail
+          key={file.version ?? file.bytes}
           path={file.path}
+          known={review?.video}
           onOpen={() => {
             const request = ++viewRequest.current
             void viewFile(cwd, file.path, () => viewRequest.current === request)
@@ -125,6 +134,7 @@ function FileCard({ cwd, file }: { cwd: string; file: DocFileInfo }): React.JSX.
           </span>
         </div>
         <div className="truncate text-meta text-muted">{meta}</div>
+        {review && <VideoWarnings review={review} />}
         <div className="mt-0.5 flex flex-wrap items-center gap-2">
           {canView && (
             <button
@@ -192,6 +202,11 @@ export function GeneratedFiles({
   // Solo cuenta lo que cambia las rutas, no cada actualización del stream.
   const candidates = done ? parts : parts.filter((p) => p.type === 'tool' && isDocumentTool(p.tool))
   const key = root ? detectDocFiles({ parts: candidates, root }).join('\n') : ''
+  // Otra exportación a la misma ruta cambia el archivo y sus avisos sin cambiar la lista.
+  const revision = candidates
+    .filter((p) => p.type === 'tool' && p.state.status === 'completed')
+    .map((p) => p.id)
+    .join('|')
   useEffect(() => {
     const api = isRemoteSurface() ? null : nativeCode('dialogs')
     if (!key || !root || !api) {
@@ -202,11 +217,11 @@ export function GeneratedFiles({
     api.files
       .docInfo(root, key.split('\n'))
       .then((files) => alive && setResult({ key, root, files }))
-      .catch(() => alive && setResult(null))
+      .catch(() => alive && setResult((prev) => (prev?.key === key && prev.root === root ? prev : null)))
     return () => {
       alive = false
     }
-  }, [key, root])
+  }, [key, root, revision])
   const files = result?.key === key && result.root === root ? result.files : []
   const caja = useTarjetaVisible(files, { parts })
   if (!root || files.length === 0) return null

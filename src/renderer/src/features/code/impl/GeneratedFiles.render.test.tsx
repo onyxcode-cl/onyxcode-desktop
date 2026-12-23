@@ -311,3 +311,69 @@ it.each(['darwin', 'win32'])('%s: MP4 aparece al completar video_render y su min
   await flush()
   expect(invoke).toHaveBeenCalledWith('extras:chatFile:viewNative', expect.objectContaining({ path: file.path }))
 })
+
+describe('revisión del MP4 en Code', () => {
+  const render2 = (ids: string[]): Part[] =>
+    ids.map((id) => ({ ...tool('video_render', {}, JSON.stringify({ ruta: file.path, duracion: 15, bytes: file.bytes })), id }) as Part)
+  beforeEach(() => {
+    file = { path: '/proyecto/promo.mp4', name: 'promo.mp4', bytes: 1200000 }
+    info = { ...file, kind: 'other', canView: true, canOpen: true, video: { duration: 15, warnings: ['Texto fuera de su caja'] } }
+    // El IPC entrega objetos nuevos en cada consulta.
+    docInfo.mockImplementation(async () => [{ ...file }])
+  })
+
+  it('muestra los avisos aunque la miniatura falle', async () => {
+    invoke.mockImplementation(async (channel: string, req: { posters?: boolean }) => {
+      if (channel === 'extras:chatFile:info' && req.posters === false) return [info]
+      throw new Error('sin miniatura')
+    })
+    render(render2(['p1']))
+    await flush()
+    expect(host.textContent).toContain('Avisos sin corregir: Texto fuera de su caja')
+  })
+
+  it('sin revisión registrada lo dice, y otra exportación a la misma ruta en el mismo turno la renueva', async () => {
+    info = { ...info, video: { duration: 15 } }
+    render(render2(['p1']))
+    await flush()
+    expect(host.textContent).toContain('Sin revisar')
+    info = { ...info, video: { duration: 15, warnings: ['Sin pista de audio'] } }
+    render(render2(['p1', 'p2']))
+    await flush()
+    await flush()
+    expect(host.textContent).toContain('Avisos sin corregir: Sin pista de audio')
+    info = { ...info, video: { duration: 15, warnings: [] } }
+    render(render2(['p1', 'p2', 'p3']))
+    await flush()
+    await flush()
+    expect(host.textContent).not.toContain('Avisos sin corregir')
+    expect(host.textContent).not.toContain('Sin revisar')
+  })
+  it('reexportar con el mismo peso: lo que llega tarde de la versión anterior no pinta la nueva', async () => {
+    const pedidos: Array<{ posters?: boolean; ok: (video: ChatFileInfo['video']) => void }> = []
+    invoke.mockImplementation(
+      (_: string, req: { posters?: boolean }) =>
+        new Promise((resolve) => pedidos.push({ posters: req.posters, ok: (video) => resolve([{ ...info, video }]) }))
+    )
+    Object.assign(file, { version: '1' })
+    render(render2(['p1']))
+    await flush()
+    const viejos = pedidos.splice(0)
+    expect(viejos.map((p) => p.posters)).toEqual([true, false])
+    file = { ...file, version: '2' } as DocFileInfo
+    render(render2(['p1', 'p2']))
+    await flush()
+    await flush()
+    expect(pedidos.map((p) => p.posters)).toEqual([true, false])
+    await act(async () => viejos.forEach((p) => p.ok({ duration: 9, warnings: [], poster: 'data:image/jpeg;base64,v1' })))
+    await flush()
+    expect(host.querySelector('img')).toBeNull()
+    expect(host.textContent).toContain('Revisando el video…')
+    await act(async () =>
+      pedidos.forEach((p) => p.ok({ duration: 15, warnings: ['Sin pista de audio'], poster: 'data:image/jpeg;base64,v2' }))
+    )
+    await flush()
+    expect(host.querySelector('img')?.getAttribute('src')).toContain('v2')
+    expect(host.textContent).toContain('Avisos sin corregir: Sin pista de audio')
+  })
+})

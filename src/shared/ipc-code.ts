@@ -348,6 +348,8 @@ export interface DocFileInfo {
   path: string
   name: string
   bytes: number
+  /** Solo MP4: distingue dos exportaciones a la misma ruta. */
+  version?: string
 }
 
 export interface FilesOpResult {

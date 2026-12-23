@@ -1,9 +1,16 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { mkdtempSync, writeFileSync, realpathSync, rmSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { mkdtempSync, readdirSync, readFileSync, renameSync, writeFileSync, realpathSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { videoPreview } from './preview'
 const dirs: string[] = []
+/** Registra la revisión del contenido actual del archivo, como al publicarlo. */
+async function revisar(path: string, avisos: string[]): Promise<void> {
+  const { saveVideoWarnings } = await import('./review-store')
+  const bytes = readFileSync(path)
+  await saveVideoWarnings(path, avisos, { sha: createHash('sha256').update(bytes).digest('hex'), bytes: bytes.length })
+}
 afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
@@ -30,7 +37,7 @@ function mp4(version = 0): string {
 }
 describe('videoPreview', () => {
   it.each([0, 1])('lee duración mvhd v%i sin cargar el video completo ni necesitar piezas', async (v) => {
-    expect(await videoPreview(mp4(v), realpathSync)).toEqual({ duration: 15 })
+    expect(await videoPreview(mp4(v), realpathSync)).toEqual({ version: expect.any(String), duration: 15 })
   })
   it('no consulta archivos fuera del ámbito', async () => {
     expect(
@@ -48,21 +55,25 @@ describe('videoPreview', () => {
     expect(await videoPreview(truncated, realpathSync)).toBeUndefined()
   })
   it('un decodificador ausente conserva la duración y cierra el descriptor', async () => {
-    expect(await videoPreview(mp4(), realpathSync, '/inexistente/ffmpeg')).toEqual({ duration: 15 })
+    expect(await videoPreview(mp4(), realpathSync, '/inexistente/ffmpeg')).toEqual({ version: expect.any(String), duration: 15 })
   })
 })
 
 it('los avisos de main sobreviven a volver a configurar el registro y solo se borran con una revisión limpia', async () => {
-  const { configureVideoReviews, saveVideoWarnings } = await import('./review-store')
+  const { configureVideoReviews } = await import('./review-store')
   const file = mp4()
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'lzx-video-reviews-')))
   dirs.push(dir)
   configureVideoReviews(dir)
-  await saveVideoWarnings(file, ['Texto fuera de su caja'])
+  await revisar(file, ['Texto fuera de su caja'])
   configureVideoReviews(dir)
-  expect(await videoPreview(file, realpathSync)).toEqual({ duration: 15, warnings: ['Texto fuera de su caja'] })
-  await saveVideoWarnings(file, [])
-  expect(await videoPreview(file, realpathSync)).toEqual({ duration: 15 })
+  expect(await videoPreview(file, realpathSync)).toEqual({
+    version: expect.any(String),
+    duration: 15,
+    warnings: ['Texto fuera de su caja']
+  })
+  await revisar(file, [])
+  expect(await videoPreview(file, realpathSync)).toEqual({ version: expect.any(String), duration: 15, warnings: [] })
 })
 
 it('videoInfo da duración y avisos; sin cupo, videoPreview espera turno solo si se pide', async () => {
@@ -72,12 +83,73 @@ it('videoInfo da duración y avisos; sin cupo, videoPreview espera turno solo si
   const info = videoInfo(file, realpathSync)
   const dropped = videoPreview(file, realpathSync)
   const queued = videoPreview(file, realpathSync, undefined, { wait: true })
-  expect(await info).toEqual({ duration: 15 })
-  expect(await dropped).toBeUndefined()
-  expect(await queued).toEqual({ duration: 15 })
+  expect(await info).toEqual({ version: expect.any(String), duration: 15 })
+  expect(await dropped).toEqual({ version: expect.any(String), duration: 15 })
+  expect(await queued).toEqual({ version: expect.any(String), duration: 15 })
   await Promise.all(busy)
   // El cupo queda libre después de vaciar la cola.
-  expect(await videoPreview(file, realpathSync)).toEqual({ duration: 15 })
+  expect(await videoPreview(file, realpathSync)).toEqual({ version: expect.any(String), duration: 15 })
+})
+
+describe('los avisos no dependen de la miniatura', () => {
+  async function registro(): Promise<void> {
+    const store = await import('./review-store')
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'lzx-video-reviews-')))
+    dirs.push(dir)
+    store.configureVideoReviews(dir)
+  }
+
+  it('con los dos cupos ocupados, un tercer MP4 devuelve igual su duración y sus avisos', async () => {
+    await registro()
+    const third = mp4()
+    await revisar(third, ['Texto fuera de su caja'])
+    const busy = [videoPreview(mp4(), realpathSync), videoPreview(mp4(), realpathSync)]
+    expect(await videoPreview(third, realpathSync, '/inexistente/ffmpeg')).toEqual({
+      version: expect.any(String),
+      duration: 15,
+      warnings: ['Texto fuera de su caja']
+    })
+    await Promise.all(busy)
+  })
+
+  it('un MP4 que no se puede interpretar conserva sus avisos, y sin avisos no pasa por revisado', async () => {
+    await registro()
+    const broken = mp4()
+    writeFileSync(broken, 'no se puede interpretar')
+    await revisar(broken, ['Sin pista de audio'])
+    expect(await videoPreview(broken, realpathSync, '/inexistente/ffmpeg')).toEqual({
+      version: expect.any(String),
+      warnings: ['Sin pista de audio']
+    })
+    await revisar(broken, [])
+    expect(await videoPreview(broken, realpathSync)).toBeUndefined()
+  })
+
+  it('distingue «revisado sin avisos» de «sin revisión registrada» y de un registro dañado', async () => {
+    await registro()
+    const file = mp4()
+    expect((await videoPreview(file, realpathSync))?.warnings).toBeUndefined()
+    await revisar(file, [])
+    expect((await videoPreview(file, realpathSync))?.warnings).toEqual([])
+    const dir = dirs.find((d) => d.includes('lzx-video-reviews-'))!
+    writeFileSync(join(dir, readdirSync(dir)[0]!), '{"roto":')
+    expect((await videoPreview(file, realpathSync))?.warnings).toBeUndefined()
+  })
+})
+
+it('si el archivo cambia mientras se prepara la respuesta, no se mezclan versiones', async () => {
+  const file = mp4()
+  let veces = 0
+  // La segunda validación de ámbito ocurre con el archivo ya abierto: ahí se reemplaza por otro del mismo peso.
+  const reemplaza = (p: string): string => {
+    if (++veces === 2) {
+      writeFileSync(file + '.nuevo', readFileSync(file))
+      renameSync(file + '.nuevo', file)
+    }
+    return realpathSync(p)
+  }
+  expect(await videoPreview(file, reemplaza)).toBeUndefined()
+  expect(await videoPreview(file, realpathSync)).toMatchObject({ duration: 15 })
 })
 
 describe('posterTime', () => {

@@ -130,8 +130,12 @@ export type ChatDocOpenResult = { ok: true; bytes?: number } | { ok: false; reas
 export type ChatFileKind = 'image' | 'pdf' | 'office' | 'html' | 'markdown' | 'text' | 'code' | 'other' | 'blocked'
 
 export interface VideoFilePreview {
+  /** Versión del archivo a la que pertenece todo lo demás: cambia al reemplazarlo. */
+  version?: string
+  /** `[]` = revisado y sin avisos. Ausente = no hay revisión de esta versión (nunca se presenta como «sin avisos»). */
   warnings?: string[]
-  duration: number
+  /** Ausente si el archivo ya no se puede leer. */
+  duration?: number
   poster?: string
 }
 

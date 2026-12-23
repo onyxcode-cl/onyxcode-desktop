@@ -1,5 +1,4 @@
-import { videoPreview } from '../video/preview'
-import { videoService } from '../video/service'
+import { videoCardInfo } from '../video/card-info'
 /**
  * Handlers IPC de Tareas (`tasks:*`), Rutinas (`routines:*`) y computer use (`computer:*`).
  * Contrato en src/shared/ipc-tasks.ts; expuesto en `window.api.tasks`.
@@ -244,15 +243,10 @@ export function registerTasksHandlers(ipcMain: IpcMain, getWindow: () => Browser
   })
   handle('tasks:attachDroppedFile', (req) => attachDroppedFile(req, tasks))
   handle('tasks:reviewFile', ({ path }) => reviewFile(tasks.assertInsideApproved(path)))
-  handle('tasks:previewFile', async ({ path, maxBytes }) => {
+  handle('tasks:previewFile', async ({ path, maxBytes, posters }) => {
     const real = tasks.assertInsideApproved(path)
     if (/\.mp4$/i.test(real)) {
-      const pieces = videoService().asegurarPiezasVideo()
-      const video = await videoPreview(
-        real,
-        (p) => tasks.assertInsideApproved(p),
-        pieces.state === 'ready' ? pieces.paths.ffmpeg : undefined
-      )
+      const video = await videoCardInfo(real, (p) => tasks.assertInsideApproved(p), posters)
       return { path, size: 0, kind: 'unsupported' as const, video }
     }
     return previewFile(real, maxBytes)
