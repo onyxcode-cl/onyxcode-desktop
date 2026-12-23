@@ -18,7 +18,6 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
 import {
   CACHE_RUNTIMES,
-  EVIDENCIA,
   PIEZAS,
   REPO,
   carpetaTrabajo,
