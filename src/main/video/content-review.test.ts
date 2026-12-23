@@ -347,6 +347,16 @@ describe('índices tras un encabezado repetido en cada escena', () => {
     expect(contentWarnings(['@video-text:"Ahorra luz en casa 2" (9–9.8 s) [#scene2]', ...all], pedido)).toEqual([])
     expect(contentWarnings(['@video-text:"Ahorra luz en casa 2" (9–9.8 s) [#otro]', ...all], pedido)).toHaveLength(1)
   })
+  it('dos consejos pueden empezar con el mismo verbo', () => {
+    const all = ['Usa luz natural', 'Usa ampolletas LED', 'Aleja el refrigerador del horno'].map((t, i) => scene(i + 1, t))
+    expect(contentWarnings(all, pedido)).toEqual([])
+  })
+  it.each(['kWh', 'UF', 'bicicletas vendidas'])('tres cifras seguidas al inicio con «%s» son datos, no pasos', (unit) => {
+    const all = [1, 2, 3].map((n) => `@video-text:"${n} ${unit}" (${n * 4}–${n * 4 + 4} s) [#scene${n}]`)
+    expect(contentWarnings(all, pedido)).toHaveLength(3)
+    const steps = tips.map((tip, i) => `@video-text:"${i + 1} ${tip}" (${i * 4}–${i * 4 + 4} s) [#scene${i}]`)
+    expect(contentWarnings(steps, pedido)).toEqual([])
+  })
   it('un dato inventado dentro de un consejo se sigue avisando', () => {
     const all = [scene(1, tips[0]!), scene(2, tips[1]!), scene(3, 'Cambia a LED y ahorra 80 %')]
     expect(contentWarnings(all, pedido)).toEqual([expect.stringContaining('ahorra 80 %')])
@@ -356,7 +366,12 @@ describe('índices tras un encabezado repetido en cada escena', () => {
     ['solo dos escenas', [scene(1, tips[0]!), scene(2, tips[1]!)]],
     ['un contador en el mismo elemento', [1, 2, 3].map((n) => scene(n, 'Focos', n * 5, 1))],
     ['todas a la vez, como una tabla', [1, 2, 3].map((n) => scene(n, 'Focos', 5, n))],
-    ['cantidades', [1, 2, 3].map((n) => scene(n, 'horas menos'))]
+    ['cantidades', [1, 2, 3].map((n) => scene(n, 'horas menos'))],
+    ['una unidad con sigla', [1, 2, 3].map((n) => scene(n, 'kWh'))],
+    ['una unidad en mayúsculas', [1, 2, 3].map((n) => scene(n, 'UF'))],
+    ['una unidad con su fecha', ['UF Enero', 'UF Febrero', 'UF Marzo'].map((t, i) => scene(i + 1, t))],
+    ['lo que se cuenta', [1, 2, 3].map((n) => scene(n, 'bicicletas vendidas'))],
+    ['lo que se cuenta, distinto en cada escena', ['bicicletas', 'motos', 'autos'].map((t, i) => scene(i + 1, t))]
   ])('no acepta como índices: %s', (_, captions) => {
     expect(contentWarnings(captions, 'consejos para gastar menos luz').length).toBeGreaterThan(0)
   })

@@ -287,7 +287,7 @@ const isQuantity = (word: string): boolean =>
       .toLowerCase()
   )
 
-function indexTokens(text: string): IndexToken[] {
+function indexTokens(text: string, units: ReadonlySet<string>): IndexToken[] {
   const found: IndexToken[] = []
   const lead = (at: number): boolean => !QUANTITY_LEAD.test(text.slice(Math.max(0, at - 24), at))
   // «1.», «2)», «(3)» seguido de una palabra o de otro dato. No «1.200», «$9.», «24/7.» ni «Top 3.».
@@ -312,26 +312,52 @@ function indexTokens(text: string): IndexToken[] {
     found.push({ value: Number(m[1]), start: m.index, end: m.index + m[0].length, kind: 'ordinal' })
   // «1 Abre…» al comienzo del texto, sin puntuación. Necesita una secuencia de al menos tres.
   const bare = /^(\s*)(\d{1,2})(?=\s+(\p{L}{2,}))/u.exec(text)
-  if (bare && !isQuantity(bare[3]!))
+  if (bare && !isQuantity(bare[3]!) && !units.has(bare[3]!))
     found.push({ value: Number(bare[2]), start: bare[1]!.length, end: bare[1]!.length + bare[2]!.length, kind: 'bare' })
   return found.sort((a, b) => a.start - b.start)
 }
 
+/** «1 kWh», «2 kWh», «3 kWh»: lo que se repite detrás de tres cifras distintas es una unidad o lo que se cuenta, no el título de un paso. */
+function repeatedUnits(texts: readonly string[]): Set<string> {
+  const values = new Map<string, Set<number>>()
+  for (const text of texts) {
+    const match = /^\s*(\d{1,2})\s+(\p{L}{2,})/u.exec(text)
+    if (!match || /^\p{Lu}\p{Ll}/u.test(match[2]!)) continue
+    values.set(match[2]!, (values.get(match[2]!) ?? new Set()).add(Number(match[1])))
+  }
+  return new Set([...values].flatMap(([word, seen]) => (seen.size >= 3 ? [word] : [])))
+}
+
 /** Mayor k tal que los índices 1…k aparecen en algún texto de la composición. */
-function sequenceLength(texts: readonly string[]): number {
-  const values = new Set(texts.flatMap((text) => indexTokens(text).map((token) => token.value)))
+function sequenceLength(texts: readonly string[], units: ReadonlySet<string>): number {
+  const values = new Set(texts.flatMap((text) => indexTokens(text, units).map((token) => token.value)))
   let run = 0
   while (values.has(run + 1)) run++
   return run
 }
 
-function withoutSequenceIndices(text: string, run: number): string {
-  const accepted = indexTokens(text).filter(
+function withoutSequenceIndices(text: string, run: number, units: ReadonlySet<string>): string {
+  const accepted = indexTokens(text, units).filter(
     (token) => token.kind === 'word' || (token.value <= run && (token.kind === 'bare' ? run >= 3 : run >= 2))
   )
   let result = text
   for (const token of accepted.reverse()) result = result.slice(0, token.start) + (token.start ? '.' : '') + result.slice(token.end)
   return result
+}
+
+const ASKED_LIST = /(?<!\p{L})(?:consejos|pasos|trucos|recomendaciones|razones|motivos|ideas|tips|steps|reasons|ways)(?!\p{L})/iu
+
+/**
+ * ¿Lo que sigue a los números 1, 2, 3… son títulos de pasos? Que los números vayan seguidos no lo prueba: «1 kWh», «2 kWh», «3 kWh» también lo
+ * hacen. Un título empieza con mayúscula y cambia en cada paso; una unidad o lo que se cuenta se repite («UF») o va en minúscula. Solo si la
+ * persona pidió consejos o pasos se admite que el título se repita.
+ */
+function areStepTitles(titles: readonly string[], evidence: string): boolean {
+  const first = titles.map((title) => /^[¿¡"«“]?(\p{L}+)/u.exec(title)?.[1] ?? '')
+  if (first.some((word) => !/^\p{Lu}/u.test(word))) return false
+  if (new Set(titles).size < titles.length && !ASKED_LIST.test(evidence)) return false
+  // «1 UF enero», «2 UF febrero»: una sigla repetida es una unidad. «Usa luz natural», «Usa LED» son dos pasos.
+  return !first.some((word, i) => /^\p{Lu}+$/u.test(word) && word.length <= 4 && first.indexOf(word) !== i)
 }
 
 type Caption = NonNullable<ReturnType<typeof parseCaption>>
@@ -361,10 +387,11 @@ function sceneBadges(captions: readonly (Caption | null)[]): Set<number> {
 
 /**
  * Índices tras un encabezado que se repite en cada escena: «Ahorra luz en casa 1 Apaga la luz», «Ahorra luz en casa 2 Usa luz natural»…
- * Exige el mismo encabezado palabra por palabra, un elemento distinto por número y la secuencia 1, 2, 3… en orden de aparición.
+ * Exige el mismo encabezado palabra por palabra, un elemento distinto por número, la secuencia 1, 2, 3… en orden de aparición y un título
+ * propio detrás de cada número.
  * Devuelve dónde está el índice de cada texto; el resto del texto se comprueba igual.
  */
-function headedIndices(captions: readonly (Caption | null)[]): Map<number, { start: number; end: number }> {
+function headedIndices(captions: readonly (Caption | null)[], evidence: string): Map<number, { start: number; end: number }> {
   const series = new Map<string, { index: number; selector: string; value: number; from: number; start: number; end: number }[]>()
   captions.forEach((c, index) => {
     const from = c && !c.suffix.includes('en narración') && /^ \(([\d.]+)–[\d.]+ s\)/.exec(c.suffix)?.[1]
@@ -387,7 +414,14 @@ function headedIndices(captions: readonly (Caption | null)[]): Map<number, { sta
       }
       steps.push(row)
     }
-    if (steps.length < 3) continue
+    if (
+      steps.length < 3 ||
+      !areStepTitles(
+        steps.map((s) => captions[s.index]!.text.slice(s.end).trim()),
+        evidence
+      )
+    )
+      continue
     for (const { index, start, end } of rows) found.set(index, { start, end })
     // El número puede asomar un momento antes que su título: vale si es el mismo elemento de un paso ya aceptado.
     for (const step of steps) {
@@ -402,9 +436,11 @@ function headedIndices(captions: readonly (Caption | null)[]): Map<number, { sta
 
 export function contentWarnings(warnings: readonly string[], evidence: string): string[] {
   const captions = warnings.map(parseCaption)
-  const run = sequenceLength(captions.flatMap((c) => (c && !c.suffix.includes('en narración') ? [c.text] : [])))
+  const shown = captions.flatMap((c) => (c && !c.suffix.includes('en narración') ? [c.text] : []))
+  const units = repeatedUnits(shown)
+  const run = sequenceLength(shown, units)
   const badges = sceneBadges(captions)
-  const headed = headedIndices(captions)
+  const headed = headedIndices(captions, evidence)
   return warnings.flatMap((warning, i) => {
     const caption = captions[i]
     if (!caption) return warning.startsWith('@video-text:') ? [] : [warning]
@@ -433,7 +469,7 @@ export function contentWarnings(warnings: readonly string[], evidence: string): 
       if (step) visible = text.slice(0, step.start) + '.' + text.slice(step.end)
       else if (markers) visible = withoutOrdinals(text, markers)
       visible = withoutStepLabel(visible.replace(/^\s*0[1-9]\s*·\s*(?=\p{L})/u, ''))
-      visible = withoutSequenceIndices(visible, run)
+      visible = withoutSequenceIndices(visible, run, units)
     }
     return unsupportedData(visible, evidence) ? [`Dato que la persona no dio: "${text}"${suffix}`] : []
   })

@@ -1,5 +1,9 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B481 — Tres cantidades seguidas no son una lista de pasos
+
+- El revisor de video daba por índices «1 kWh», «2 kWh» y «3 kWh» repartidos en tres escenas, y dejaba pasar esos datos inventados. Ahora, además de la secuencia, exige que detrás de cada número haya un título: con mayúscula y distinto en cada paso, o repetido solo si la persona pidió consejos o pasos. Vale igual cuando el número abre el texto. Los consejos numerados siguen sin avisos falsos.
+
 ## F8-B480 — Ensayos de video con la app ya empaquetada
 
 - El programa de ensayos puede abrir un `Lazunox.app` armado, con su propio motor y un perfil limpio (`BANCO_APP_EMPAQUETADA`). Así se prueba lo mismo que recibe la persona. Solo en Chat: Code y Overdrive piden la carpeta en un diálogo nativo. No cambia la app.
