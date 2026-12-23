@@ -4,18 +4,20 @@
  * entrega quien lo llama; la plataforma se puede inyectar para probar rutas de Windows).
  *  - Tope: 500 entradas (al pasarse se descartan las más antiguas).
  *  - Lo que se lee del disco se trata como no confiable: cada campo se revisa y lo que no encaja se descarta.
+ *  - Las rutas guardadas con otra grafía (antes de F8-B470) pasan a la forma del disco al cargar; ver `migrate`.
  *  - La escritura es atómica (archivo temporal + renombrar) y nunca lanza: un fallo de disco no rompe la app.
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import type { GalleryOrigin, GalleryType } from '@shared/ipc-extras'
+import { diskSpeller, isFullPath } from './gallery-index-spelling'
 
 export const MAX_GALLERY_ITEMS = 500
 const MAX_FILE_BYTES = 2 * 1024 * 1024
 const MAX_PATH = 4096
 
 export interface GalleryEntry {
-  /** Ruta real del archivo. */
+  /** Ruta real del archivo, en la forma del disco. */
   path: string
   type: GalleryType
   origin: GalleryOrigin
@@ -92,10 +94,28 @@ function cleanEntry(raw: unknown): GalleryEntry | null {
   return e
 }
 
+/**
+ * Dos entradas del mismo archivo. Queda la que más sabe de él: título, luego permiso propio, luego sesión (el recorrido de carpetas no pone
+ * ninguno). Si empatan, la que ya estaba, como en `add`. La otra completa el permiso o la sesión que falten si son del mismo origen.
+ */
+function mergeEntries(first: GalleryEntry, second: GalleryEntry): GalleryEntry {
+  const weight = (e: GalleryEntry): number => (e.title ? 4 : 0) + (e.root ? 2 : 0) + (e.session ? 1 : 0)
+  const [keep, other] = weight(second) > weight(first) ? [second, first] : [first, second]
+  const out = { ...keep }
+  if (keep.origin !== other.origin) return out
+  if (!out.session && other.session) out.session = other.session
+  if (!out.root && other.root) out.root = other.root === other.path ? out.path : other.root
+  return out
+}
+
 export class GalleryIndex {
   private map: Map<string, GalleryEntry> | null = null
   /** Rutas que la persona quitó de la lista: el recorrido de carpetas no las vuelve a agregar. */
   private dismissedKeys: string[] = []
+  /** Claves ya comprobadas en el disco: no se vuelven a mirar. */
+  private readonly settled = new Set<string>()
+  /** Quedó algo sin comprobar (archivo borrado o disco sin montar). */
+  private unsettled = false
 
   constructor(
     private readonly file: string,
@@ -127,8 +147,54 @@ export class GalleryIndex {
       // archivo ilegible o roto: se parte de una lista vacía
     }
     this.map = map
+    const migrated = this.migrate()
     this.trim()
+    if (migrated) this.save()
     return this.map
+  }
+
+  /**
+   * Pasa entradas y descartes a la forma del disco, la misma con la que trabajan el recorrido y el visor. Lo que no se puede comprobar se
+   * conserva. Si dos entradas resultan ser el mismo archivo se juntan (`mergeEntries`), y un descarte de la persona manda sobre cualquier
+   * entrada. `true` si cambió algo.
+   */
+  private migrate(): boolean {
+    const spell = diskSpeller()
+    let changed = false
+    this.unsettled = false
+    const current = (path: string): string => {
+      const key = galleryKey(path, this.win)
+      if (this.settled.has(key) || !isFullPath(path)) return path
+      const disk = spell(path)
+      const diskKey = galleryKey(disk.path, this.win)
+      if (disk.state === 'missing') this.unsettled = true
+      else this.settled.add(disk.state === 'found' ? diskKey : key)
+      if (diskKey === key) return path
+      changed = true
+      return disk.path
+    }
+    const dismissed = new Set(this.dismissedKeys.map((k) => galleryKey(current(k), this.win)))
+    const map = new Map<string, GalleryEntry>()
+    for (const e of this.map?.values() ?? []) {
+      const path = current(e.path)
+      const entry = path === e.path ? e : { ...e, path, type: galleryTypeOf(path) ?? e.type }
+      if (e.root === e.path) entry.root = path // permiso de ese archivo exacto
+      const key = galleryKey(path, this.win)
+      const twin = map.get(key)
+      if (dismissed.has(key)) changed = true
+      else map.set(key, twin ? mergeEntries(twin, entry) : entry)
+    }
+    if (changed) {
+      this.map = map
+      this.dismissedKeys = [...dismissed]
+    }
+    return changed
+  }
+
+  /** Antes de listar: reintenta solo lo que no se pudo comprobar (p. ej. un disco que se montó después). */
+  refresh(): void {
+    if (!this.map) this.load()
+    else if (this.unsettled && this.migrate()) this.save()
   }
 
   private trim(): void {
@@ -191,9 +257,19 @@ export class GalleryIndex {
     return ok
   }
 
-  isDismissed(path: string): boolean {
+  /**
+   * `written`: la misma ruta como la habría guardado una versión anterior, por si ese descarte no se pudo traducir al cargar (la clave de
+   * Windows va en minúsculas y no siempre lleva de vuelta al archivo). Si aparece así, queda corregido.
+   */
+  isDismissed(path: string, written = path): boolean {
     this.load()
-    return this.dismissedKeys.includes(galleryKey(path, this.win))
+    const key = galleryKey(path, this.win)
+    if (this.dismissedKeys.includes(key)) return true
+    const old = galleryKey(written, this.win)
+    if (!this.dismissedKeys.includes(old)) return false
+    this.dismissedKeys = this.dismissedKeys.map((k) => (k === old ? key : k))
+    this.save()
+    return true
   }
 
   get(path: string): GalleryEntry | undefined {

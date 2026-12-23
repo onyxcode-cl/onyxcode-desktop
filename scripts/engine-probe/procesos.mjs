@@ -82,3 +82,25 @@ export async function cerrarArbol(
   clearTimeout(tope)
   return resultado
 }
+
+/**
+ * Vigila un motor recién lanzado (con stdout/stderr en tubería). `/global/health` no dice quién contesta: en el mismo puerto puede
+ * responder un motor anterior. `escucha()` solo es verdad si ESTE proceso anunció que escucha en `url` y sigue vivo; `salio()` es
+ * verdad si ya terminó o no llegó a lanzarse.
+ */
+export function vigilarMotor(child, url) {
+  const anuncio = new RegExp(`listening on ${url.replaceAll('.', '\\.')}(?!\\d)`)
+  let anunciado = false
+  let fallo = false
+  for (const flujo of [child.stdout, child.stderr]) {
+    let cola = ''
+    flujo?.on('data', (d) => {
+      if (anunciado) return
+      cola = (cola + d).slice(-4000)
+      anunciado = anuncio.test(cola)
+    })
+  }
+  child.on('error', () => (fallo = true))
+  const salio = () => fallo || child.exitCode !== null || child.signalCode !== null
+  return { salio, escucha: () => anunciado && !salio() }
+}

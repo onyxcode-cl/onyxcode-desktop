@@ -9,7 +9,7 @@ import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { cerrarArbol } from './procesos.mjs'
+import { cerrarArbol, vigilarMotor } from './procesos.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const freePort = () =>
@@ -302,6 +302,8 @@ export async function runEngine(bin, sc) {
   }
   let log = ''
   let child
+  let vigia
+  const url = `http://127.0.0.1:${port}`
   const startChild = () => {
     child = spawn(bin, ['serve', '--port', String(port), '--hostname', '127.0.0.1'], {
       cwd: proj,
@@ -311,9 +313,10 @@ export async function runEngine(bin, sc) {
     })
     child.stdout.on('data', (d) => (log += d))
     child.stderr.on('data', (d) => (log += d))
+    vigia = vigilarMotor(child, url)
+    return vigia
   }
   startChild()
-  const url = `http://127.0.0.1:${port}`
   // Cada llamada al motor tiene tope propio (antes, una que no recibía respuesta esperaba los 300 s de undici y la comprobación
   // seguía en silencio): ahora falla pronto y dice QUÉ ruta se quedó sin respuesta.
   const q = async (p, init = {}) => {
@@ -355,9 +358,9 @@ export async function runEngine(bin, sc) {
     out.elicitReplies.push({ id: ev.id, action: spec.action, status: r.status })
   }
   try {
-    for (let i = 0; i < 150 && !out.ok; i++) {
+    for (let i = 0; i < 150 && !out.ok && !vigia.salio(); i++) {
       try {
-        out.ok = (await fetch(url + '/global/health', { signal: AbortSignal.timeout(5_000) })).ok
+        out.ok = (await fetch(url + '/global/health', { signal: AbortSignal.timeout(5_000) })).ok && vigia.escucha()
       } catch {
         /* aún no */
       }
@@ -444,13 +447,15 @@ export async function runEngine(bin, sc) {
       }
       const restart = async ({ signal = 'SIGKILL' } = {}) => {
         events.abort()
-        await cerrarArbol(child, { signal })
+        // Con el anterior vivo, el nuevo no puede abrir el puerto y la salud la contestaría el viejo: éxito falso.
+        if (!(await cerrarArbol(child, { signal }))) throw new Error(`no se reinicia: el motor anterior (pid ${child.pid}) no salió al cerrarlo`)
         await sleep(1500)
-        startChild()
+        const nuevo = startChild()
         let vivo = false
-        for (let i = 0; i < 150 && !vivo; i++) {
+        for (let i = 0; i < 150 && !vivo && !nuevo?.salio?.(); i++) {
           try {
-            vivo = (await fetch(url + '/global/health', { signal: AbortSignal.timeout(5_000) })).ok
+            // Además de responder, el proceso NUEVO tiene que haber anunciado el puerto.
+            vivo = (await fetch(url + '/global/health', { signal: AbortSignal.timeout(5_000) })).ok && nuevo?.escucha?.() !== false
           } catch {
             /* aún no */
           }
@@ -486,7 +491,7 @@ export async function runEngine(bin, sc) {
     out.log = log.slice(-3000)
   } finally {
     events.abort()
-    await cerrarArbol(child)
+    if (!(await cerrarArbol(child))) out.error ??= `el motor (pid ${child.pid}) no salió al cerrarlo`
     provider.close()
     // Windows suelta los archivos del motor (.node extraídos) unos instantes después de morir: se reintenta y, si no se puede,
     // la comprobación ya tiene su resultado y la carpeta temporal queda para el sistema.

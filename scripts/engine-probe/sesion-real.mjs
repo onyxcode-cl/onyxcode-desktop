@@ -10,7 +10,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSyn
 import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { cerrarArbol, rssKiB } from './procesos.mjs'
+import { cerrarArbol, rssKiB, vigilarMotor } from './procesos.mjs'
 
 const args = process.argv.slice(2)
 const opt = (k, d) => (args.includes(k) ? args[args.indexOf(k) + 1] : d)
@@ -114,24 +114,32 @@ const child = spawn(bin, ['serve', '--port', String(port), '--hostname', '127.0.
 child.stdout.on('data', (d) => (log += d))
 child.stderr.on('data', (d) => (log += d))
 const url = `http://127.0.0.1:${port}`
+const vigia = vigilarMotor(child, url)
 const q = (p, init = {}) => fetch(url + p + (p.includes('?') ? '&' : '?') + 'directory=' + encodeURIComponent(proj), { ...init, signal: init.signal ?? AbortSignal.timeout(900_000) })
 const post = (o) => ({ method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(o) })
 const resumen = { modelo: `${providerID}/${modelID}`, contexto: CONTEXTO, salida: SALIDA, inicio: new Date().toISOString(), turnos: [], controles: [], detenido: null }
 const guardar = () => writeFileSync(join(out, 'resumen.json'), JSON.stringify(resumen, null, 2))
 const fin = async () => {
-  await cerrarArbol(child)
+  const cerrado = await cerrarArbol(child)
   writeFileSync(join(out, 'motor.log'), log.replace(/(api[_-]?key|authorization|token)[^\n]{0,200}/gi, '$1 [omitido]').slice(-200_000))
+  if (!cerrado) {
+    console.error(`el motor (pid ${child.pid}) no salió al cerrarlo; se conserva ${root}`)
+    process.exitCode = 1
+    return
+  }
   rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 })
 }
 try {
-  for (let i = 0; i < 150; i++) {
+  let listo = false
+  for (let i = 0; i < 150 && !listo && !vigia.salio(); i++) {
     try {
-      if ((await fetch(url + '/global/health', { signal: AbortSignal.timeout(2000) })).ok) break
+      listo = (await fetch(url + '/global/health', { signal: AbortSignal.timeout(2000) })).ok && vigia.escucha()
     } catch {
       /* aún no */
     }
-    await sleep(200)
+    if (!listo) await sleep(200)
   }
+  if (!listo) throw new Error('el motor no arrancó: ' + log.slice(-400))
   // Catálogo del motor: el modelo debe existir con precio 0 (entrada, salida, caché) y herramientas.
   const prov = await (await q('/provider')).json()
   const m = (prov.all ?? prov.providers ?? []).find((p) => p.id === providerID)?.models?.[modelID]

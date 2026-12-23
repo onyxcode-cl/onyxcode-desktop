@@ -1,5 +1,19 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B475 — Las sondas de reinicio comprueban que contesta el motor nuevo
+
+- Daban un reinicio por bueno aunque el proceso anterior no hubiera salido y siguiera contestando en el mismo puerto. Ahora exigen que salga y que el proceso nuevo anuncie que escucha.
+- Si el arranque o una prueba fallan, cierran el motor que lanzaron. Si no sale, lo dicen.
+- La pregunta de control de la sesión larga pide el objetivo del primer pedido. «Objetivo» a secas se entendía como la tarea del momento cuando el inicial ya estaba cumplido. Los controles de esta versión no se comparan uno a uno con los anteriores.
+
+## F8-B474 — La galería reconoce los perfiles anteriores y respeta lo que se quitó
+
+- Desde F8-B470 la galería usa la ruta real del disco, pero lo guardado antes conservaba la grafía anterior (nombre corto de Windows u otras mayúsculas). Al actualizar podía duplicarse una ficha, volver una que la persona quitó u ofrecerse un DOCX que el visor rechazaba. Ahora las fichas y los descartes se pasan a la forma del disco al cargar.
+- Si dos fichas son el mismo archivo queda una, con su título, permiso y sesión. Lo que la persona quitó sigue fuera.
+- Lo que no se puede comprobar (archivo borrado, disco sin montar) se conserva y se reintenta al abrir la galería. Un perfil al día no se reescribe.
+- Un entregable de Overdrive quitado de la galería volvía cada vez que la app consultaba los de esa tarea. Ya no.
+- Límite: si una carpeta se mudó y en su lugar quedó un enlace, no se sigue.
+
 ## F8-B473 — Los ensayos de video abren la app como corresponde
 
 - El banco de ensayos abría `out/main/index.js` en vez de la carpeta de la app. Electron tomaba `out/main` como raíz, no aparecía el `rg` incluido y en Overdrive fallaba la carga de toda guía («ripgrep execution failed»). Los ensayos anteriores de Overdrive se hicieron sin la guía de video.

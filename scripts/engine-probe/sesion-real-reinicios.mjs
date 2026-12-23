@@ -22,7 +22,7 @@ import http from 'node:http'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { cerrarArbol, descendientes, procesos, rssKiB } from './procesos.mjs'
+import { cerrarArbol, descendientes, procesos, rssKiB, vigilarMotor } from './procesos.mjs'
 
 const args = process.argv.slice(2)
 const opt = (k, d) => (args.includes(k) ? args[args.indexOf(k) + 1] : d)
@@ -115,7 +115,8 @@ const PEDIDOS = [
 ].slice(0, TURNOS)
 const CONTROL =
   'Pregunta de control (no uses herramientas, responde solo con JSON en una línea): ' +
-  '{"objetivo": "...", "formato_importes": "...", "datos_originales": "...", "regiones_hechas": [...], "archivos_modificados": [...], "tareas_pendientes": [...]}'
+  // «objetivo» a secas se entendía como la tarea del momento cuando el pedido inicial ya estaba cumplido.
+  '{"objetivo": "el del PRIMER pedido de esta conversación", "formato_importes": "...", "datos_originales": "...", "regiones_hechas": ["todas las que ya tienen fila en informe.md"], "archivos_modificados": [...], "tareas_pendientes": [...]}'
 const regionesPedidas = (n) => {
   // Regiones que los primeros `n` pedidos han tocado (para juzgar la pregunta de control).
   const hechas = new Set()
@@ -338,21 +339,24 @@ const env = {
 let log = ''
 let child = null
 let salidaMotor = null
+let vigia = null
 const arrancar = () => {
   salidaMotor = null
   const c = spawn(bin, ['serve', '--port', String(port), '--hostname', '127.0.0.1'], { cwd: proj, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true })
   c.stdout.on('data', (d) => (log += d))
   c.stderr.on('data', (d) => (log += d))
-  c.on('exit', (code, sig) => (salidaMotor = { code, sig, t: Date.now() }))
+  // La salida tardía de un motor anterior no debe contar como la del actual.
+  c.on('exit', (code, sig) => c === child && (salidaMotor = { code, sig, t: Date.now() }))
   child = c
+  vigia = vigilarMotor(c, url)
 }
 const url = `http://127.0.0.1:${port}`
 const q = (p, init = {}) => fetch(url + p + (p.includes('?') ? '&' : '?') + 'directory=' + encodeURIComponent(proj), { ...init, signal: init.signal ?? AbortSignal.timeout(120_000) })
 const post = (o) => ({ method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(o) })
 const esperarSalud = async () => {
-  for (let i = 0; i < 200; i++) {
+  for (let i = 0; i < 200 && !vigia.salio(); i++) {
     try {
-      if ((await fetch(url + '/global/health', { signal: AbortSignal.timeout(2000) })).ok) return true
+      if ((await fetch(url + '/global/health', { signal: AbortSignal.timeout(2000) })).ok && vigia.escucha()) return true
     } catch {
       /* aún no */
     }
@@ -380,10 +384,15 @@ const resumen = {
 }
 const guardar = () => writeFileSync(join(out, 'resumen.json'), JSON.stringify(resumen, null, 2))
 const fin = async () => {
-  await cerrarArbol(child)
+  const cerrado = await cerrarArbol(child)
   proxy.close()
   upstreamFalso?.close()
   writeFileSync(join(out, 'motor.log'), log.replace(/(api[_-]?key|authorization|token)[^\n]{0,200}/gi, '$1 [omitido]').slice(-200_000))
+  if (!cerrado) {
+    console.error(`el motor (pid ${child.pid}) no salió al cerrarlo; se conserva ${root}`)
+    process.exitCode = 1
+    return
+  }
   rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 })
 }
 
@@ -587,6 +596,8 @@ const matarMotor = async (senal) => {
   } catch {
     /* grupo vacío */
   }
+  for (let i = 0; i < 20 && !salidaMotor; i++) await sleep(250)
+  if (!salidaMotor) throw new Error(`no se reinicia: el motor anterior (pid ${pid}) no salió tras ${senal} y SIGKILL`)
   return { senal, msHastaSalir: Date.now() - t, salio: Boolean(salidaMotor), escaladoASigkill: escalado, descendientesAntes: hijos.length, huerfanos: huerfanos.length, detalleHuerfanos: detalle }
 }
 
@@ -646,8 +657,8 @@ try {
     const reg = { tipo, ...info }
     reg.arranca = await esperarSalud()
     if (!reg.arranca) {
-      resumen.fallosMotor.push(`${tipo}: el motor no volvió a arrancar`)
-      return reg
+      resumen.reinicios.push(reg)
+      throw new Error(`${tipo}: el motor no volvió a arrancar`)
     }
     const msgs = await mensajes()
     const ahora = instantanea(msgs)
@@ -725,8 +736,7 @@ try {
     if (r.status === 'interrumpido') {
       // Caída brusca a mitad de turno: se relanza sobre los mismos datos y se comprueba la integridad.
       arrancar()
-      const reg = await trasReinicio('brusco (SIGKILL a mitad de turno)', confirmados, r.fila.interrumpido)
-      if (!reg.arranca) break
+      await trasReinicio('brusco (SIGKILL a mitad de turno)', confirmados, r.fila.interrumpido)
       if (CONTROLES_REINICIO) {
         const cc = await control('control tras reinicio brusco', numero - 1)
         if (cc.status === 'cuota') {
@@ -764,8 +774,7 @@ try {
       confirmados = instantanea(await mensajes())
       const info = await matarMotor('SIGTERM')
       arrancar()
-      const reg = await trasReinicio('ordenado (SIGTERM entre turnos)', confirmados, info)
-      if (!reg.arranca) break
+      await trasReinicio('ordenado (SIGTERM entre turnos)', confirmados, info)
       if (CONTROLES_REINICIO) {
         const cc = await control('control tras reinicio ordenado', numero)
         if (cc.status === 'cuota') {

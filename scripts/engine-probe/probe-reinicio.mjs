@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { cerrarArbol } from './procesos.mjs'
+import { cerrarArbol, vigilarMotor } from './procesos.mjs'
 
 const bin = process.argv[2]
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -49,69 +49,86 @@ async function boot() {
   const child = spawn(bin, ['serve', '--port', String(port), '--hostname', '127.0.0.1'], {
     cwd: home,
     env,
-    stdio: 'ignore',
+    stdio: ['ignore', 'pipe', 'pipe'],
     detached: true
   })
   const url = `http://127.0.0.1:${port}`
-  for (let i = 0; i < 100; i++) {
+  const vigia = child.stdout && vigilarMotor(child, url)
+  for (let i = 0; i < 100 && !vigia?.salio(); i++) {
     try {
-      await fetch(url + '/path')
-      return {
-        url,
-        stop: () => cerrarArbol(child)
-      }
+      await fetch(url + '/path', { signal: AbortSignal.timeout(5_000) })
+      // Responder no basta: tiene que ser ESTE proceso el que anunció el puerto.
+      if (vigia?.escucha() !== false)
+        return {
+          url,
+          stop: async () => {
+            if (!(await cerrarArbol(child))) throw new Error(`el motor (pid ${child.pid}) no salió al cerrarlo`)
+          }
+        }
     } catch {
-      await sleep(200)
+      /* aún no */
     }
+    await sleep(200)
   }
-  throw new Error('el motor no arrancó')
+  const cerrado = await cerrarArbol(child)
+  throw new Error(`el motor no arrancó${cerrado ? '' : ` y su proceso (pid ${child.pid}) sigue vivo`}`)
 }
 const out = []
-// Fase A
-let a = await boot()
-await fetch(`${a.url}/session?directory=${encodeURIComponent(dir)}`, {
-  method: 'POST',
-  headers: { 'content-type': 'application/json' },
-  body: '{}'
-})
-await sleep(2500)
-out.push(`fase A (crear sesión en la carpeta): complemento cargado = ${existsSync(marker) ? 'SI' : 'no'}`)
-await a.stop()
-await sleep(1000)
-rmSync(marker, { force: true })
-// Fase B: motor nuevo, misma base
-const b = await boot()
-const probe = async (name, path) => {
+let vivo = null // motor en marcha: se cierra aunque algo falle a mitad
+const arrancar = async () => (vivo = await boot())
+const parar = async () => {
+  await vivo?.stop()
+  vivo = null
+}
+try {
+  // Fase A
+  const a = await arrancar()
+  await fetch(`${a.url}/session?directory=${encodeURIComponent(dir)}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: '{}'
+  })
+  await sleep(2500)
+  out.push(`fase A (crear sesión en la carpeta): complemento cargado = ${existsSync(marker) ? 'SI' : 'no'}`)
+  await parar()
+  await sleep(1000)
   rmSync(marker, { force: true })
-  const r = await fetch(b.url + path, { signal: AbortSignal.timeout(15000) }).catch(() => null)
-  const text = r ? await r.text() : ''
+  // Fase B: motor nuevo, misma base
+  const b = await arrancar()
+  const probe = async (name, path) => {
+    rmSync(marker, { force: true })
+    const r = await fetch(b.url + path, { signal: AbortSignal.timeout(15000) }).catch(() => null)
+    const text = r ? await r.text() : ''
+    await sleep(3000)
+    out.push(
+      `${name.padEnd(46)} http=${r?.status} complemento_cargado=${existsSync(marker) ? 'SI' : 'no'} ${name.startsWith('GET /experimental') ? 'filas=' + (JSON.parse(text || '[]').length ?? '?') + ' ' + text.slice(0, 160) : ''}`
+    )
+  }
+  await probe('GET /experimental/session (sin directory)', '/experimental/session?limit=200&archived=false')
+  await probe('GET /api/session/active (sin directory)', '/api/session/active')
+  await probe('GET /session/status (sin directory)', '/session/status')
+  await probe('GET /session/status?directory=<reciente>', `/session/status?directory=${encodeURIComponent(dir)}`)
+  // El código real de la app sobre un motor RECIÉN arrancado (la carpeta reciente aún NO está cargada): fetchSessionsIdle con la carpeta no dada
+  // no debe cargarla; el control (misma carpeta pedida con directory=) sí la carga en ese mismo motor. Se importa con vite-node:
+  // `npx vite-node --config vitest.config.ts scripts/engine-probe/probe-reinicio.mjs <motor>`.
+  await parar()
+  await sleep(1000)
+  const c = await arrancar()
+  const { fetchSessionsIdle } = await import('../../src/main/opencode/engine-flags-restart.ts')
+  rmSync(marker, { force: true })
+  const idle1 = await fetchSessionsIdle(c.url, '', [home], () => Date.now() + 10 * 60_000) // «ahora» = 10 min después: la sesión de la fase A ya no es reciente
   await sleep(3000)
   out.push(
-    `${name.padEnd(46)} http=${r?.status} complemento_cargado=${existsSync(marker) ? 'SI' : 'no'} ${name.startsWith('GET /experimental') ? 'filas=' + (JSON.parse(text || '[]').length ?? '?') + ' ' + text.slice(0, 160) : ''}`
+    `motor nuevo: fetchSessionsIdle(url, [chat]) -> ocioso=${idle1} complemento_cargado=${existsSync(marker) ? 'SI' : 'no'}   (esperado: true / no)`
   )
+  await fetch(`${c.url}/session/status?directory=${encodeURIComponent(dir)}`)
+  await sleep(3000)
+  out.push(
+    `control en ese mismo motor: GET /session/status?directory=<reciente> -> complemento_cargado=${existsSync(marker) ? 'SI' : 'no'}   (esperado: SI)`
+  )
+  await parar()
+  console.log(out.join('\n'))
+} finally {
+  await parar()
+  rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 })
 }
-await probe('GET /experimental/session (sin directory)', '/experimental/session?limit=200&archived=false')
-await probe('GET /api/session/active (sin directory)', '/api/session/active')
-await probe('GET /session/status (sin directory)', '/session/status')
-await probe('GET /session/status?directory=<reciente>', `/session/status?directory=${encodeURIComponent(dir)}`)
-// El código real de la app sobre un motor RECIÉN arrancado (la carpeta reciente aún NO está cargada): fetchSessionsIdle con la carpeta no dada
-// no debe cargarla; el control (misma carpeta pedida con directory=) sí la carga en ese mismo motor. Se importa con vite-node:
-// `npx vite-node --config vitest.config.ts scripts/engine-probe/probe-reinicio.mjs <motor>`.
-await b.stop()
-await sleep(1000)
-const c = await boot()
-const { fetchSessionsIdle } = await import('../../src/main/opencode/engine-flags-restart.ts')
-rmSync(marker, { force: true })
-const idle1 = await fetchSessionsIdle(c.url, '', [home], () => Date.now() + 10 * 60_000) // «ahora» = 10 min después: la sesión de la fase A ya no es reciente
-await sleep(3000)
-out.push(
-  `motor nuevo: fetchSessionsIdle(url, [chat]) -> ocioso=${idle1} complemento_cargado=${existsSync(marker) ? 'SI' : 'no'}   (esperado: true / no)`
-)
-await fetch(`${c.url}/session/status?directory=${encodeURIComponent(dir)}`)
-await sleep(3000)
-out.push(
-  `control en ese mismo motor: GET /session/status?directory=<reciente> -> complemento_cargado=${existsSync(marker) ? 'SI' : 'no'}   (esperado: SI)`
-)
-await c.stop()
-console.log(out.join('\n'))
-rmSync(root, { recursive: true, force: true })
