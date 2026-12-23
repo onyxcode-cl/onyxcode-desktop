@@ -141,6 +141,14 @@ function FileCard({ file: original }: { file: ChatFileInfo }): React.JSX.Element
   )
 }
 
+/** Mientras llega la nueva, conserva la miniatura ya pintada del mismo archivo (mismo peso y duración). */
+function keepPoster(file: ChatFileInfo): ChatFileInfo {
+  const seen = getVideoInfo(file.path)
+  const poster = seen?.video?.poster
+  if (!poster || !file.video || seen.bytes !== file.bytes || seen.video?.duration !== file.video.duration) return file
+  return { ...file, video: { ...file.video, poster } }
+}
+
 /** Tarjetas de los archivos de una respuesta terminada. No pinta nada en el celular, mientras escribe o sin archivos. */
 export const ChatFiles = memo(function ChatFiles({ parts, done }: { parts: readonly Part[]; done: boolean }): React.JSX.Element | null {
   const t = useT()
@@ -163,12 +171,28 @@ export const ChatFiles = memo(function ChatFiles({ parts, done }: { parts: reado
     }
     let alive = true
     const request = nextVideoInfoRequest()
+    // Las miniaturas van después, de dos en dos: una lenta o fallida no frena a las demás ni toca la tarjeta.
+    const loadPosters = async (queue: ChatFileInfo[]): Promise<void> => {
+      for (let file = queue.shift(); alive && file; file = queue.shift()) {
+        try {
+          const [fresh] = await extras.invoke('extras:chatFile:info', { paths: [file.path], posters: true })
+          if (alive && fresh?.video?.poster && fresh.bytes === file.bytes)
+            publishVideoInfo([{ ...file, video: { ...file.video, ...fresh.video } }], request)
+        } catch {
+          /* la tarjeta se queda sin miniatura */
+        }
+      }
+    }
     extras
-      .invoke('extras:chatFile:info', { paths: key.split('\n') })
+      .invoke('extras:chatFile:info', { paths: key.split('\n'), posters: false })
       .then((r) => {
         if (!alive) return
-        publishVideoInfo(r, request)
-        setFiles(r)
+        const cards = r.map(keepPoster)
+        publishVideoInfo(cards, request)
+        setFiles(cards)
+        const videos = cards.filter((f) => f.canView && f.video && /\.mp4$/i.test(f.name))
+        void loadPosters(videos)
+        void loadPosters(videos)
       })
       .catch(() => alive && setFiles([]))
     return () => {

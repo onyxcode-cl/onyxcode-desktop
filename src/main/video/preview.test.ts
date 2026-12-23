@@ -65,6 +65,21 @@ it('los avisos de main sobreviven a volver a configurar el registro y solo se bo
   expect(await videoPreview(file, realpathSync)).toEqual({ duration: 15 })
 })
 
+it('videoInfo da duración y avisos; sin cupo, videoPreview espera turno solo si se pide', async () => {
+  const { videoInfo } = await import('./preview')
+  const file = mp4()
+  const busy = [videoPreview(file, realpathSync), videoPreview(file, realpathSync)]
+  const info = videoInfo(file, realpathSync)
+  const dropped = videoPreview(file, realpathSync)
+  const queued = videoPreview(file, realpathSync, undefined, { wait: true })
+  expect(await info).toEqual({ duration: 15 })
+  expect(await dropped).toBeUndefined()
+  expect(await queued).toEqual({ duration: 15 })
+  await Promise.all(busy)
+  // El cupo queda libre después de vaciar la cola.
+  expect(await videoPreview(file, realpathSync)).toEqual({ duration: 15 })
+})
+
 describe('posterTime', () => {
   it('elige el candidato con más contenido y, sin muestras completas o sin contenido, el 40 %', async () => {
     const { posterTime, POSTER_FRACTIONS } = await import('./preview')

@@ -930,6 +930,14 @@ export function handleEvent(event: OcEvent, directory: string): void {
       break
     case 'message.part.updated': {
       const part = event.properties.part
+      // El MP4 ya está validado y publicado en la carpeta: se lista ahora, no al cerrar el turno.
+      if (
+        part.type === 'tool' &&
+        part.sessionID === st.activeTaskId &&
+        part.state.status === 'completed' &&
+        /video_render$/.test(part.tool)
+      )
+        scheduleDeliverablesRefresh(0)
       if (st.folder && ['text', 'tool'].includes(part.type))
         useRejectionNotices.getState().turnStatus({ mode: 'tasks', directory: st.folder, sessionID: rootTaskId(part.sessionID) }, true)
       if (

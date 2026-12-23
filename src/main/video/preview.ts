@@ -194,14 +194,36 @@ function candidateFrames(file: FileHandle, size: number, ffmpeg: string, duratio
 }
 
 let active = 0
-/** Quien llama valida el ámbito ANTES y DESPUÉS de preparar la miniatura. */
+/** Miniaturas en espera de uno de los dos cupos (solo quien pide `wait`). */
+const waiting: (() => void)[] = []
+
+/** Duración y avisos, sin decodificar: no ocupa cupo, así una miniatura lenta no retrasa ni borra los avisos. */
+export function videoInfo(path: string, assertPath: (path: string) => string): Promise<VideoFilePreview | undefined> {
+  return readPreview(path, assertPath)
+}
+
+/** Con los dos cupos ocupados devuelve `undefined`, o espera turno si se pide `wait`. */
 export async function videoPreview(
   path: string,
   assertPath: (path: string) => string,
-  ffmpeg?: string
+  ffmpeg?: string,
+  { wait = false }: { wait?: boolean } = {}
 ): Promise<VideoFilePreview | undefined> {
-  if (active >= 2) return undefined
-  active++
+  if (active < 2) active++
+  else if (wait)
+    await new Promise<void>((resolve) => waiting.push(resolve)) // hereda el cupo de quien termina
+  else return undefined
+  try {
+    return await readPreview(path, assertPath, ffmpeg)
+  } finally {
+    const next = waiting.shift()
+    if (next) next()
+    else active--
+  }
+}
+
+/** Quien llama valida el ámbito ANTES y DESPUÉS de preparar la miniatura. */
+async function readPreview(path: string, assertPath: (path: string) => string, ffmpeg?: string): Promise<VideoFilePreview | undefined> {
   let file: FileHandle | undefined
   try {
     const real = assertPath(path)
@@ -236,6 +258,5 @@ export async function videoPreview(
     return undefined
   } finally {
     await file?.close()
-    active--
   }
 }

@@ -1368,7 +1368,7 @@ const EXTRAS_SCHEMAS: { [C in IpcExtrasInvokeChannel]: Validator<ExtrasReq<C>> }
     name: str({ min: 1, max: 255, pattern: /\.pptx$/i }),
     base64: str({ min: 4, max: Math.ceil(OFFICE_MAX_BYTES / 3) * 4, pattern: /^[A-Za-z0-9+/]+={0,2}$/ })
   }),
-  'extras:chatFile:info': obj({ paths: arr(str({ max: 4096, min: 1 }), 40) }),
+  'extras:chatFile:info': obj({ paths: arr(str({ max: 4096, min: 1 }), 40), posters: optional(bool) }),
   'extras:chatFile:read': pathReq,
   'extras:chatFile:viewNative': obj({ path: absPath, lang: literal('es', 'en'), theme: literal('light', 'dark') }),
   'extras:chatFile:open': pathReq,

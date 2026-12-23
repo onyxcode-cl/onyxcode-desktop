@@ -434,7 +434,8 @@ export interface IpcExtrasInvokeContract {
   /** Archivos del Chat: solo dentro de las carpetas del chat y de los proyectos (`files/chat-files.ts`); cada acción revalida la ruta. */
   'extras:presentPptx': { req: { path: string }; res: void }
   'extras:importPptx': { req: { name: string; base64: string }; res: ChatFileInfo }
-  'extras:chatFile:info': { req: { paths: string[] }; res: ChatFileInfo[] }
+  /** `posters: false` = sin miniatura (rápido); `true` = esperar turno para generarla. */
+  'extras:chatFile:info': { req: { paths: string[]; posters?: boolean }; res: ChatFileInfo[] }
   'extras:chatFile:read': { req: { path: string }; res: ChatFileReadResult }
   /** PDF/Word/Excel/PowerPoint en el visor nativo del panel lateral del Chat. */
   'extras:chatFile:viewNative': { req: { path: string; lang: 'es' | 'en'; theme: 'light' | 'dark' }; res: ChatFileViewResult }

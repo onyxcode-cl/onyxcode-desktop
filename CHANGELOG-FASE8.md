@@ -1,5 +1,11 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B504 — El MP4 aparece apenas está listo
+
+- **Chat:** la tarjeta esperaba la miniatura (dos pasadas de ffmpeg, de 2 a 3,5 s por video y en serie). Ahora sale con nombre, duración, avisos y botones, y la miniatura llega después. Una miniatura lenta o fallida no frena a las demás.
+- **Overdrive:** los entregables se actualizan al terminar `video_render`, sin esperar el cierre del turno.
+- Límite: en Chat la tarjeta sigue apareciendo al terminar la respuesta.
+
 ## F8-B503 — Corregir un video no vuelve a cargar el manual de documentos
 
 - **Fallo:** en Chat, «cambia el cierre y pon el logo más grande» después de recibir un video no se reconocía como trabajo de video, y las instrucciones pasaban de unos 7.000 a 35.000 caracteres.
