@@ -168,7 +168,8 @@ it('un adjunto sin texto sí cambia el pedido y su contenido no se convierte en 
 })
 
 it('el recordatorio automático de video no sustituye al pedido humano ni a su intención', async () => {
-  const { VIDEO_REMINDER_HEAD, VIDEO_REMINDER_KEY, videoTurnReminder, wantsSpokenVideo } = await import('@shared/video-intent')
+  const { VIDEO_REMINDER_HEAD, VIDEO_REMINDER_KEY, videoTurnReminder } = await import('@shared/video-intent')
+  const { wantsSpokenVideo } = await import('@shared/video-request')
   const pedido = 'Hazme un video narrado de 20 segundos sobre el sistema solar'
   const recordatorio = `${VIDEO_REMINDER_HEAD}\n${videoTurnReminder(pedido, [], false)}`
   for (const marca of [{ metadata: { lazunox: VIDEO_REMINDER_KEY } }, {}]) {

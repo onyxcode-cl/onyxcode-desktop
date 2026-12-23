@@ -1,5 +1,5 @@
-import { suggestsSpokenVideo, wantsVideo } from '@shared/video-intent'
-import { expectsSoundtrack, seriousWarning, withoutCitations } from './content-review'
+import { expectsSoundtrack, suggestsSpokenVideo, wantsVideo } from '@shared/video-request'
+import { seriousWarning, withoutCitations } from './content-review'
 import type { RenderOutput } from './render-process'
 
 const plainText = (text: string): string =>

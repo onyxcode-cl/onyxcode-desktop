@@ -1,73 +1,9 @@
 /** Refuerzo de la skill de video para pedidos de producción. Solo se clasifica el texto
  * del turno. Ni el pedido ni el contenido de los adjuntos se copian al sistema. */
 import { isAutoVariant } from './model-change'
+import { audioWishes, isProduction, normalizeRequest as normalize, suggestsSpokenVideo, wantsVideo } from './video-request'
 
 type VideoMode = 'chat' | 'code' | 'tasks'
-
-// Diminutivos y faltas frecuentes («videito», «vidio») también piden un video.
-const VIDEO = /\b(?:videos?|videitos?|vidios?|videoclips?|reels?|shorts|youtube short|un short|short film|mp4|motion graphics)\b/
-// «Un TikTok» designa una pieza. Una cuenta, un perfil o material para una publicación son otros encargos.
-const SOCIAL_CLIP =
-  /\b(un|otro|a|another) tik ?tok\b(?![ -](?:account|profile|channel|shop|bio|caption|thumbnail|script|logo|clone|bot|page)\b)/g
-const ANIMATION = /\b(?:animacion(?:es)?|animations?|animated clip|clip animado|anima(?:r|me)?|animate)\b/
-const CREATE =
-  /\b(?:haz(?:me|lo|la)?|hac(?:er(?:me|lo|la|nos)?|eme)|crea(?:me|r(?:me|lo|la)?|lo|la)?|genera(?:me|r(?:me|lo|la)?|lo|la)?|produce(?:me)?|producir|arma(?:me|r)?|prepara(?:me|r)?|monta(?:me|r)?|disena(?:me|r)?|renderiza(?:me|r|lo|la)?|exporta(?:me|r|lo|la)?|convierte(?:me|lo|la)?|pasa(?:me|lo|la)?|anima(?:me|r)?|animate|make|create|build|generate|produce|render|export|turn|convert)\b/
-const WANT =
-  /\b(?:quiero|necesito|me gustaria|i want|i need|i'd like) (?:que me hagas |que me crees )?(?:un[ao]? |an? )?(?:video|reel|mp4|animacion|animation|short film|animated)\b/
-// «Quiero mostrar los resultados … en un video horizontal»: el video llega después de lo que se quiere contar.
-const WANT_IN =
-  /\b(?:quiero|necesito|me gustaria|i want|i need|i'd like) [^.?!\n]{0,90}?\b(?:en|con|as|in) (?:un[ao]? |an? )?(?:video|videito|reel|animacion|animated video)\b/
-const ADVICE =
-  /\b(?:como (?:puedo|se|hacer|crear|generar|renderizar|exportar|animar)|se puede|es posible|sabes (?:hacer|crear)|how (?:to|do|can|would)|can i|is it possible|expli(?:ca|came)|ensename|explain|tutorial|instrucciones|instructions|consejos|tips|ideas? (?:para|de|for|to)|guion(?:es)?|script for|script to|script para|codigo para|prompt para|prompt for|storyboard|analiza(?:me|r)?|analy[sz]e|transcrib\w*|resum(?:e|en)|summari[sz]e)\b/
-const QUERY =
-  /^(?:[¿\s]*(?:que|cual|cuanto|puedo|podemos|what|which|why|where|when)\b|[¿\s]*(?:puedes|can you|do you) (?:crear|hacer|generar|make|create|generate) (?:videos?|reels?)\s*\?*$)/
-const WEB =
-  /\b(?:reproductor(?:es)?|video players?|video games?|video calls?|video editor|editor de video|videollamada|videojuego|autoplay|playback|controles de video|video controls|embed|iframe|widget|hover|loader|spinner|boton|button|background video|video de fondo)\b|<video\b/
-const WEB_TARGET = /\b(?:pagina web|sitio web|webpage|website|landing page|componente|component)\b/
-const NEGATIVE =
-  /\b(?:no|nunca|sin|evita|not|don't|do not|dont|never|without) (?:(?:quiero|necesito|que|me|un[ao]?|el|la|want|need|you|to|an?|the) ){0,5}(?:videos?|reels?|mp4|animacion(?:es)?|animation|crea\w*|crees|genera\w*|generes|hacer|hagas|producir|produzcas|render\w*|export\w*|mak(?:e|ing)|creat\w*|generat\w*|animat\w*)\b/
-
-function normalize(text: string): string {
-  return text
-    .slice(0, 8192)
-    .replace(/```[\s\S]*?(?:```|$)/g, ' ')
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/’/g, "'")
-    .replace(/[ \t]+/g, ' ')
-    .replace(SOCIAL_CLIP, (match, article: string, index: number, source: string) => {
-      const before = source.slice(Math.max(0, index - 48), index)
-      const verb = before.match(/\b\w+ $/)?.[0] ?? ''
-      const alias = article + ' video'
-      return CREATE.test(verb) || WANT.test(before + alias) ? alias : match
-    })
-}
-
-// Sin verbo, un pedido que empieza por el video y fija formato o duración («video horizontal de 20 s del ciclo del agua»).
-const SPEC =
-  /^[\s¡¿]*(?:(?:un|una|otro|a|an) )?(?:videos?|videitos?|vidios?|reels?|animacion|animated video)\b[^.?!\n]{0,60}\b(?:\d+\s*(?:s|seg|segundos?|seconds?)\b|vertical|horizontal|cuadrado|square|landscape|portrait)/
-
-function isProduction(plain: string): boolean {
-  const target = VIDEO.exec(plain) ?? ANIMATION.exec(plain)
-  if (!target || NEGATIVE.test(plain) || QUERY.test(plain) || WEB.test(plain)) return false
-  // «Dame ideas para crear un video» pide consejo. «Crea un video con esta idea» pide el archivo.
-  const beforeTarget = plain.slice(0, target.index)
-  if (ADVICE.test(beforeTarget) || WEB_TARGET.test(beforeTarget)) return false
-  if (
-    !CREATE.test(plain) &&
-    !WANT.test(plain) &&
-    !(WANT_IN.test(plain) && !plain.includes('?')) &&
-    (!SPEC.test(plain) || plain.includes('?'))
-  )
-    return false
-  // Una animación CSS puede ser solo para la web. Hace falta una señal de entrega audiovisual.
-  return VIDEO.test(plain) || /\b(?:\d+\s*(?:s|segundos?|seconds?)|fps|reels?|tiktok|renderiza\w*|export\w*)\b/.test(plain)
-}
-
-export function wantsVideo(text: string): boolean {
-  return isProduction(normalize(text))
-}
 
 const SCREEN = /\b(?:capturas?(?: de pantalla)?|screenshots?)\b/
 const PHOTO = /\b(?:fotos?|fotografias?|imagen(?:es)?|capturas?(?: de pantalla)?|screenshots?|photos?|photographs?|pictures?|images?)\b/
@@ -126,36 +62,6 @@ const original =
   'Haz reconocible el motivo desde la apertura a tamaño de móvil. Si empieza pequeño, muestra primero un detalle y abre el encuadre para revelar el contexto. En una transformación conserva un punto de unión y muestra las etapas intermedias. Da al sujeto volumen, textura y una iluminación coherente con el estilo pedido. Mantén contraste durante las transiciones. ' +
   'Si hay referencia, conserva su ritmo, jerarquía y modo de mostrar la acción sin copiar su guion. Para una demo usa capturas auténticas disponibles, encuadra la zona relevante y muestra acción y resultado. Si faltan, identifica cualquier ilustración como tal. Respeta logos y materiales específicos.'
 
-const VOICE =
-  /\b(?:voz|voces|locucion|locutora?|hablad[oa]s?|hablando|narracion|narra(?:r|me|d[oa]s?|ndo)?|voice(?:[ -]?over)?|narrat(?:e|ed|ing|ion)|spoken|talking about)\b/
-const NO_VOICE =
-  /\b(?:(?:sin|ni|no quiero|no uses|no|without|quita(?:le)?(?: la)?|saca(?:le)?(?: la)?) (?:voz|voces|locucion|narracion|voice(?:[ -]?over)?|narration|audio|sonido|sound)|en silencio|mud[oa]|silent|mute)\b/
-// «Un video sobre la voz» describe el tema. Solo un encargo explícito de locución exige una pista.
-const SPOKEN =
-  /\b(?:hablad[oa]s?|narrad[oa]s?|narrando|narrated|spoken|voz en off|con (?:una )?(?:voz|locucion|narracion|locutor|locutora)|(?:anade|agrega|pon(?:le|e)?|incluye|lleva) (?:una )?(?:voz|locucion|narracion)|with (?:a )?(?:voice[ -]?over|voiceover|narration)|(?:add|include) (?:a )?(?:voice[ -]?over|voiceover|narration))\b/
-// «Un video hablando de X» suele significar «sobre X»: sugiere locución, pero no la exige.
-const TALKING = /\b(?:hablando (?:de|del|sobre|acerca de)|talking about)\b/
-
-function spokenIntent(instructions: string, pattern: RegExp): boolean {
-  const lines = normalize(instructions.slice(-8192)).split('\n')
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const line = lines[i]!
-    if (NO_VOICE.test(line)) return false
-    if (pattern.test(line)) return true
-    if (isProduction(line)) return false
-  }
-  return false
-}
-
-/** Pedido inequívoco de voz: sin pista de audio el render se rechaza. El pedido de un video nuevo sustituye al anterior. */
-export function wantsSpokenVideo(instructions: string): boolean {
-  return spokenIntent(instructions, SPOKEN)
-}
-
-/** Pedido que puede ser hablado («hablando de…», «talking about…»): solo se sugiere la locución. */
-export function suggestsSpokenVideo(instructions: string): boolean {
-  return spokenIntent(instructions, new RegExp(SPOKEN.source + '|' + TALKING.source))
-}
 const narration =
   'Si piden locución sintética o un video hablado, solo en video_render añade narracion con frases breves de voz local (texto, inicio, hasta, idioma es o en). Usa tiempos en segundos sin superponer frases. Si piden una voz concreta usa su grabación en audio o solicítala. No clones voces. Añade música de fondo solo si la piden.'
 
@@ -201,17 +107,19 @@ export function withVideoPrompt(system: string | undefined, text: string, mode?:
   const plain = normalize(text)
   if (!isProduction(plain)) return system
   const useTemplate = TEMPLATE.test(plain) && !NO_TEMPLATE.test(plain) && !PHOTO.test(plain)
+  const { voice } = audioWishes(text)
+  const spoken = !!voice && voice !== 'rechazado'
   return [
     system,
     'Si faltan video_cuadros o video_render, indica la limitación. Respeta los permisos del modo. Si ya dieron el tema, decide el diseño y empieza. No vuelvas a preguntar por decisiones explícitas de audio, formato o duración.',
-    useTemplate || (PHOTO.test(plain) && !NO_PHOTOS.test(plain)) || (VOICE.test(plain) && !NO_VOICE.test(plain))
+    useTemplate || (PHOTO.test(plain) && !NO_PHOTOS.test(plain)) || spoken
       ? 'Para integrar recursos o plantillas carga la skill video. Consulta references/animacion.md si necesitas componer escenas originales. Lee otras guías solo ante una necesidad concreta.'
       : directAnimation,
     useTemplate ? graphics : original,
     'Respeta el formato, la duración y el movimiento pedidos. En ausencia de voz el video debe entenderse al verlo en silencio. Usa solo cifras aportadas por la persona y evita notas de producción en pantalla.',
     destination[mode],
     photoPrompt(plain, mode),
-    VOICE.test(plain) && !NO_VOICE.test(plain) && narration,
+    spoken && narration,
     suggestsSpokenVideo(text) && spokenClip,
     'Verifica con video_cuadros (formato y planos con inicio y fin en segundos, o segundos con 1 a 6 instantes). Comprueba apertura, cambios de plano y cierre. Si se repite la composición sin explicar algo nuevo, rediseña el plano. Revisa ajustes y reparaciones. Corrige los avisos en la misma ruta antes de exportar. Conserva la última composicion devuelta. Resuelve los defectos de encuadre y ritmo sin pedir decisiones de diseño a la persona. No uses aceptar_avisos sin su petición expresa.',
     'Llama a video_render con composicion, formato, duracion, fps 30 y nombre. Entrega el MP4 solo si devuelve ruta y bytes positivos. Informa los avisos pendientes y cualquier revisión visual que no pudiste hacer.',

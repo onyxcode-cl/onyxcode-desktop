@@ -490,64 +490,6 @@ export function contentWarnings(warnings: readonly string[], evidence: string): 
   })
 }
 
-const MUSIC = '(?:musica|music|musiquita|soundtrack|banda sonora|cancion(?:es)?|songs?)'
-const VOICE = '(?:voz|voces|voice|voiceover|voice-over|voces? en off|narracion|narration|narrador[ae]?|narrator|locucion|locutor[ae]?)'
-const SOUND = '(?:audio|sonidos?|sounds?|som)'
-const HEARD = `(?:${MUSIC}|${VOICE}|${SOUND})`
-const DENIED = `(?:sin|ni|no|without|sem|cero|zero|nada de)(?: (?:nada de|any|ninguna?|la|el|una?))? ${HEARD}\\b(?:(?:\\s*,\\s*|\\s+)(?:ni |o |or |nor )?(?:sin |de )?${HEARD}\\b)*`
-const REFUSED = `\\bno (?:le |les |me )?(?:pongas|agregues|anadas|incluyas|uses|quiero|lleve|tenga|debe (?:llevar|tener))(?: que (?:tenga|lleve))?(?: (?:ningun|ninguna|la|el|una?))? ${HEARD}\\b(?:\\s*,?\\s*(?:ni|o)\\s+${HEARD}\\b)*`
-// «Cine mudo» y «leer en silencio» son temas; «una promo en silencio» o «déjalo mudo» describen el video.
-const MUTED =
-  '(?<!\\b(?:cine|peliculas?|personajes?|era)\\s)\\bmud[oa]s?\\b|(?<!\\b\\w+(?:ar|er|ir|ando|iendo)\\s)\\ben (?:completo |total )?silencio\\b|\\bsilencios[oa]\\b|\\bsilenci(?:ad[oa]|alo)\\b|\\b(?:silent|muted?)\\b(?!\\s+(?:films?|movies?|night|era|cinema))'
-const ASKED = `\\b(?:con|with|pon(?:le|gas|ga|er(?:le)?)?|agreg\\w+|anad\\w+|incluy\\w+|add|include|lleve|tenga|quiero)\\s+(?:(?:algo|un poco) de\\s+)?(?:(?!(?:sin|no|cero|zero|ni|de)\\b)[\\w-]+\\s+){0,2}?${HEARD}\\b|\\b${MUSIC} (?:de fondo|sea)\\b|\\bbackground music\\b|\\bvoz en off\\b|\\bnarrad[oa]\\b|\\bnarrated\\b`
-const AUDIO = new RegExp(`(?<refused>${REFUSED}|\\b${DENIED})|(?<muted>${MUTED})|(?<asked>${ASKED})|(?<named>\\b${HEARD}\\b)`, 'g')
-
-type Wish = 'pedido' | 'rechazado' | 'mencionado' | undefined
-
-/**
- * Qué dijo la persona de la música y de la voz. La última indicación manda: una corrección puede pedir música tras un reel mudo.
- * Nombrarlas sin pedirlas («un video sobre la historia de la música») no es una instrucción, salvo que sea una corrección posterior.
- */
-function audioWishes(text: string): { music: Wish; voice: Wish } {
-  const wish: { music: Wish; voice: Wish } = { music: undefined, voice: undefined }
-  text.split('\n').forEach((line) => {
-    const inherited = { ...wish }
-    for (const { 0: found, groups } of normalized(line).matchAll(AUDIO)) {
-      const both = !!groups?.muted || new RegExp(`\\b${SOUND}\\b`).test(found)
-      const to: Wish = groups?.refused || groups?.muted ? 'rechazado' : groups?.asked ? 'pedido' : 'mencionado'
-      const about = {
-        music: both || new RegExp(`\\b${MUSIC}\\b`).test(found),
-        voice: both || new RegExp(`\\b${VOICE}\\b|narra`).test(found)
-      }
-      for (const kind of ['music', 'voice'] as const)
-        if (about[kind] && (to !== 'mencionado' || !wish[kind] || wish[kind] === inherited[kind])) wish[kind] = to
-    }
-  })
-  return wish
-}
-
-/**
- * Qué pista debe llevar el video según el pedido: `silent` si la persona no quiere música y tampoco pidió voz, `required` si pidió música, voz
- * o sonido, `any` si no lo dijo. «Sin voz» a secas deja libre la música.
- */
-export function expectedAudio(request: string): 'silent' | 'required' | 'any' {
-  const { music, voice } = audioWishes(request)
-  if (music === 'pedido' || voice === 'pedido') return 'required'
-  return music === 'rechazado' ? 'silent' : 'any'
-}
-
-const promotional = /\bpromo|\breel\b|publicitari|\banunci/
-
-export function needsMusic(request: string): boolean {
-  return promotional.test(normalized(request)) && audioWishes(request).music !== 'rechazado'
-}
-
-/** En cuadros, reserva los tiempos de la pista que puede llegar recién en el MP4. */
-export function expectsSoundtrack(request: string): boolean {
-  const { music } = audioWishes(request)
-  return music ? music !== 'rechazado' : promotional.test(normalized(request))
-}
-
 type CoverageSample = { segundo: number; proporcion: number; inferior?: number; textoInferior?: number }
 
 /** El análisis usa todas las muestras. Al modelo le basta el mínimo de cada tramo y los extremos. */

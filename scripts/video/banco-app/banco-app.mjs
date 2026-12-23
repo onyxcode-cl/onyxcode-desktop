@@ -32,7 +32,7 @@ import {
   sembrarAjustes,
   sembrarPiezas
 } from './lib/entorno.mjs'
-import { expectedAudio } from '../../../src/main/video/content-review.ts'
+import { expectedAudio } from '../../../src/shared/video-request.ts'
 import { Observador, bloqueoPorReintento, decidirCierre, enEsperaDeCuota, fidelidadModo, mensajesDeUsuario, operacionesVideo, turnoDe } from './lib/registro.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))

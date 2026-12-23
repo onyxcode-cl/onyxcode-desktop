@@ -10,12 +10,10 @@ import {
   videoEffort,
   videoReminderOf,
   videoTurnReminder,
-  suggestsSpokenVideo,
-  wantsSpokenVideo,
-  wantsVideo,
   withVideoPrompt,
   type ReminderMessage
 } from './video-intent'
+import { suggestsSpokenVideo, wantsSpokenVideo, wantsVideo } from './video-request'
 
 it('distingue pedir voz, hablar de ella y cambiar de encargo', () => {
   const first = 'Haz un video hablado sobre el folclore'

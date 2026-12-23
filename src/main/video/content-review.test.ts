@@ -1,13 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import {
-  contentWarnings,
-  coverageWarnings,
-  expectedAudio,
-  needsMusic,
-  seriousWarning,
-  unsupportedData,
-  visibleFacts
-} from './content-review'
+import { contentWarnings, coverageWarnings, seriousWarning, unsupportedData, visibleFacts } from './content-review'
 
 it.each(['ABRIMOS CADA DÍA', 'Todos los días de 8:00 a 20:00', 'Lunes a viernes', 'Sábados y domingos'])(
   'detecta datos no dados: %s',
@@ -137,50 +129,9 @@ it('la cobertura exige más de dos segundos continuos; no une escenas separadas'
     ])
   ).toEqual([])
 })
-it('música solo obligatoria en promos/reels sin petición de silencio', () => {
-  for (const request of ['Una promo', 'Reel para mi panadería', 'Anuncio de una cafetería', 'Un video para anunciar una cafetería'])
-    expect(needsMusic(request)).toBe(true)
-  for (const text of ['sin música', 'sin audio', 'mudo', 'en silencio', 'no pongas sonido'])
-    expect(needsMusic('Una promo ' + text)).toBe(false)
-  expect(needsMusic('Un tutorial')).toBe(false)
-})
-
-it.each([
-  ['silent', 'sin voz ni música'],
-  ['silent', 'con texto cortito, sin musica ni voz'],
-  ['silent', 'sin musica'],
-  ['silent', 'Un video sobre bicicletas sin sonido'],
-  ['silent', 'English text only, no voice and no music'],
-  ['silent', 'Una promo en silencio'],
-  ['silent', 'Un reel con música\nMejor déjalo sin audio'],
-  ['silent', 'Sin música, sobre la historia de la música'],
-  ['required', 'Un anuncio con música'],
-  ['required', 'Un video con narración de voz, sin música'],
-  ['required', 'Un video con música sobre el silencio en la biblioteca'],
-  ['required', 'Un reel sin música\nAhora que la música sea alegre'],
-  ['required', 'A short video with upbeat music'],
-  ['any', 'Un anuncio de bicicletas'],
-  ['any', 'Un video sin voz'],
-  ['any', 'Un video sobre la historia de la música'],
-  ['any', 'Un video sobre el silencio'],
-  ['any', 'Un video sobre leer en silencio'],
-  ['any', 'Consejos para ver cine mudo'],
-  ['any', 'Una escuela con clases de música para niños']
-])('pista de audio «%s»: %s', (audio, request) => expect(expectedAudio(request)).toBe(audio))
-it('una promoción con música que habla del silencio sigue necesitando su música', () => {
-  expect(needsMusic('Una promo con música sobre el silencio en la biblioteca')).toBe(true)
-})
-
 it('un porcentaje no se autoriza por coincidir con una hora o con parte de otra cifra', () => {
   expect(unsupportedData('20 %', 'De 8 a 20 h')).toBe(true)
   expect(unsupportedData('742', 'Dirección 17420')).toBe(true)
-})
-it('una corrección puede pedir música después de un reel mudo y volver a pedir silencio', () => {
-  expect(needsMusic('Un reel sin música\nAhora que la música sea alegre')).toBe(true)
-  expect(needsMusic('Un reel con música\nMejor déjalo sin audio')).toBe(false)
-  expect(needsMusic('Una promo sin música o audio')).toBe(false)
-  expect(needsMusic('Haz un reel sin voz ni música')).toBe(false)
-  expect(needsMusic('Make a reel without music')).toBe(false)
 })
 
 describe('seriousWarning y la revisión oficial', () => {

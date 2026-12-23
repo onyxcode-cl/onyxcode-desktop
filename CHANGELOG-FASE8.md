@@ -1,5 +1,11 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B499 — La app y los ensayos leen igual qué debe sonar en un video
+
+- «Un video hablado sin música» exigía pista en la app y la prohibía en el evaluador; «debe quedar en silencio» y «silencio total» no se entendían como silencio. Había tres lecturas del pedido; queda una, `src/shared/video-request.ts`, para las instrucciones, el rechazo del render, los avisos y el banco de ensayos.
+- «Con música sobre el silencio en la biblioteca», «leer en silencio» y «cine mudo» se leen como temas.
+- Límite: se comprueba que haya pista AAC, que la fuente sea audio válido y que dure lo que el video. En la voz que sintetiza la app, además, que cada frase traiga señal. No se mide el volumen de los archivos aportados ni de la mezcla final: **una pista presente no certifica que se oigan voz o música**, ni que sea lo pedido.
+
 ## F8-B498 — Un solo responsable de los permisos entre Comparar y Chat
 
 - Si al elegir una columna fallaba el cierre, Comparar conservaba su permiso y podía contestar aunque en Chat estuviera «Solicitar aprobación»; en Automático salían dos respuestas. Ahora `approvalOwner` decide quién contesta y hay un único registro de respuestas.
