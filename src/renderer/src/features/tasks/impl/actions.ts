@@ -311,7 +311,8 @@ export async function selectTaskApproval(mode: ApprovalMode): Promise<void> {
   if (mode === 'bypass' && (!platformCaps().computer || state.fullAccessInfo?.disabled || state.policy?.disableFullAccess)) return
   const current = taskApprovalMode(state, useUnified.getState())
   if (deferTaskChange(() => selectTaskApproval(mode), mode === current) || mode === current) return
-  if (mode === 'bypass') return setAccessMode(true, false, undefined, true)
+  // En el modo unificado se sale del aislamiento y se confirma cada vez, como en Ajustes. En el antiguo el consentimiento es único.
+  if (mode === 'bypass') return setAccessMode(true, false, undefined, useUnified.getState().on)
   const on = mode === 'auto'
   if (current === 'bypass') return setAccessMode(false, false, on)
   useTasks.setState({ changingApproval: true })

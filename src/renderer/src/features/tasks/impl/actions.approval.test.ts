@@ -127,6 +127,15 @@ describe('Cambio de servidor y aprobación de Overdrive', () => {
     expect(h.connect).toHaveBeenCalledWith(folder, true)
   })
 
+  it('en el modo antiguo el consentimiento es único: volver a sin aislamiento no pregunta otra vez', async () => {
+    useUnified.setState({ on: false })
+    attach(folder, false)
+    h.cw.mockImplementation(async (channel: string) => (channel === 'tasks:fullAccess:state' ? { ...info, consentAt: 1 } : null))
+    await selectTaskApproval('bypass')
+    expect(h.confirm).not.toHaveBeenCalled()
+    expect(h.connect).toHaveBeenCalledWith(folder, true)
+  })
+
   it('cancelar durante la comprobación no concede acceso', async () => {
     await selectTaskApproval('bypass')
     const pending = setAccessMode(true, true)
