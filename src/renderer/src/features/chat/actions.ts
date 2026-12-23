@@ -8,7 +8,7 @@ import { continueChat, loadChatApprovals, selectChatApproval, useChatApprovals }
 import { NO_AI_ERROR } from '@shared/ai-errors'
 import { t } from '@shared/i18n'
 import { buildChatSystemPrompt } from '@shared/chat-prompt'
-import { videoEffort, withVideoPrompt } from '@shared/video-intent'
+import { videoCorrection, videoEffort, withVideoCorrection, withVideoPrompt, type ReminderMessage } from '@shared/video-intent'
 import type { ChatProjectContext } from '@shared/personal-context'
 import type { ModelRef } from '@shared/types'
 import { deferWorkingChange } from '../../lib/working-change'
@@ -436,7 +436,7 @@ async function sendChatPrompt(
     continueChat(sessionID)
   }
   if (useChatApprovals.getState().saving === sessionID) throw new Error(t('code.mode.chat.failed'))
-  const system = await chatSystemPrompt(sessionID, text)
+  const system = await chatSystemPrompt(sessionID, text, files)
   if (!sameChatConnection(target)) throw new Error(t('chat.server.notReady'))
   const effectiveApproval = chatApprovalMode(useSessions.getState().sessions[sessionID]?.permission)
   if (
@@ -520,7 +520,7 @@ async function chatProjectContext(sessionID: string, text: string): Promise<Chat
 }
 
 /** `system` de Chat: instrucciones de la persona + las de esta conversación + las del proyecto y sus pasajes + memoria de usuario aprobada. `undefined` desde el celular. */
-async function chatSystemPrompt(sessionID: string, text: string): Promise<string | undefined> {
+async function chatSystemPrompt(sessionID: string, text: string, files: readonly ResendFile[]): Promise<string | undefined> {
   if (isRemoteSurface()) return undefined
   const s = useSettings.getState().settings
   const mem = s.learningEnabled === false ? null : await loadPromptMemory()
@@ -532,7 +532,8 @@ async function chatSystemPrompt(sessionID: string, text: string): Promise<string
     learnedUser: mem?.usuario ?? null,
     project: await chatProjectContext(sessionID, text)
   })
-  return withVideoPrompt(system, text, 'chat')
+  const correction = videoCorrection(text, files, (useSessions.getState().messages[sessionID] ?? []) as ReminderMessage[])
+  return correction ? withVideoCorrection(system, text, correction) : withVideoPrompt(system, text, 'chat')
 }
 
 /** Texto (sin partes sintéticas) y adjuntos de un mensaje de usuario. */

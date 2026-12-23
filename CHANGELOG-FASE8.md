@@ -1,5 +1,12 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B503 — Corregir un video no vuelve a cargar el manual de documentos
+
+- **Fallo:** en Chat, «cambia el cierre y pon el logo más grande» después de recibir un video no se reconocía como trabajo de video, y las instrucciones pasaban de unos 7.000 a 35.000 caracteres.
+- **Ahora** la corrección usa instrucciones breves (unos 3.800 caracteres) con las mismas reglas de revisar y entregar.
+- **Solo con un destino inequívoco:** una única pieza pedida y entregada en toda la conversación. Con dos videos, dos formatos, una referencia a otro («el primero», «el anterior»), una exportación fallida después o cambios sin exportar, sigue el camino completo y no se le dice al modelo cuál corregir. Repetir la exportación de la misma pieza no cuenta como otra.
+- Los pedidos mixtos, los cambios de tema, los documentos adjuntos y las conversaciones sin MP4 conservan el manual. Límite: es tamaño de instrucciones medido, no tiempo ni calidad con un modelo real.
+
 ## F8-B502 — El aviso de un enlace externo es de su clic, y una pestaña nueva abre su página
 
 - **Aviso de `mailto:`/`tel:`:** se guardaba un solo aviso por conversación durante 5 s. Si el bloqueo llegaba después de la respuesta al clic, ese clic no lo contaba y lo heredaba el siguiente, aunque fuera inofensivo o en otra pestaña. Ahora cada acción cuenta solo lo bloqueado en su pestaña desde que empezó. La espera (máximo 1 s) existe solo al activar un enlace externo.
