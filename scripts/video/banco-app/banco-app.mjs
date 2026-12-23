@@ -58,7 +58,8 @@ async function lanzarApp(appDir, perfil, env, alReintentar = () => {}) {
     try {
       return await _electron.launch({
         executablePath: require('electron'),
-        args: ['--use-mock-keychain', join(appDir, 'out/main/index.js'), `--user-data-dir=${perfil.userData}`],
+        // La carpeta, no `out/main/index.js`: con el archivo, la raíz de la app es `out/main` y no se encuentran `resources/` (el `rg` incluido).
+        args: ['--use-mock-keychain', appDir, `--user-data-dir=${perfil.userData}`],
         cwd: appDir,
         env,
         timeout: 10_000

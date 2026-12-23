@@ -1,5 +1,10 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B473 — Los ensayos de video abren la app como corresponde
+
+- El banco de ensayos abría `out/main/index.js` en vez de la carpeta de la app. Electron tomaba `out/main` como raíz, no aparecía el `rg` incluido y en Overdrive fallaba la carga de toda guía («ripgrep execution failed»). Los ensayos anteriores de Overdrive se hicieron sin la guía de video.
+- Solo cambia el banco. La app empaquetada busca `rg` en `Contents/Resources`.
+
 ## F8-B472 — Videos: siete fallos hallados en la auditoría externa
 
 - **Mucho texto en pantalla:** la respuesta del revisor podía pasar de 64 KiB y la app detenía la exportación. Ahora se ajusta a ese tope, reparte lo leído por todo el video y declara lo recortado: un dato que quedó fuera de la lectura se informa como «no se pudo comprobar», nunca como ausente. El tope no cambió y ahora se cumple aunque el proceso termine antes de que la app lo detenga, como pasaba en Windows.

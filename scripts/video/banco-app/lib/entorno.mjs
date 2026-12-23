@@ -93,7 +93,7 @@ export async function conCerrojo(fn, { esperaMaxMs = 30 * 60_000 } = {}) {
  * Devuelve la huella agregada de `out/` (qué revisión de la app corrió).
  */
 export async function instantaneaApp(trabajo) {
-  const app = join(trabajo, 'app')
+  const app = join(trabajo, 'lazunox') // no «app»: Electron resolvería antes el `app.json` de al lado
   return conCerrojo(async () => {
     if (!existsSync(join(REPO, 'out/main/index.js'))) throw Error('Falta out/main/index.js: compila la app (npm run build) con el cerrojo')
     mkdirSync(app, { recursive: true })
