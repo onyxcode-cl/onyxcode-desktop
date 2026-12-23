@@ -268,8 +268,15 @@ describe('EngineExperimentsSection', () => {
     const mountHooks = async (extra: Partial<Settings>): Promise<void> => {
       update = vi.fn(async () => undefined)
       useSettings.setState({ settings: { ...DEFAULT_SETTINGS, ...extra }, update })
+      const digest = vi.spyOn(globalThis.crypto.subtle, 'digest')
       await act(async () => root.render(createElement(EngineExperimentsSection)))
+      // La huella se calcula fuera del hilo: se espera a que termine antes de mirar el aviso.
+      if (useSettings.getState().settings.userHooksEnabled && hooksFile.value.exists) {
+        await vi.waitFor(() => expect(digest).toHaveBeenCalled())
+        await act(async () => void (await Promise.all(digest.mock.results.map((r) => r.value as Promise<ArrayBuffer>))))
+      }
       await act(async () => undefined)
+      digest.mockRestore()
     }
     const notice = (): string => host.querySelector('[role="status"]')?.textContent ?? ''
 

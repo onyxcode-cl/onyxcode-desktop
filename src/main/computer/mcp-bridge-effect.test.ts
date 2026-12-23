@@ -150,6 +150,12 @@ async function shot(m: McpProc, session = SES, app = 'Notes'): Promise<number> {
   return Number(/Captura #(\d+)/.exec(textOf(r))?.[1] ?? 0)
 }
 
+/** Ejecuta `fn` cuando el ayudante recibe la llamada número `n` a `cmd`: ata el momento a lo que ocurre y no al reloj. */
+async function onCall(m: McpProc, cmd: string, n: number, fn: () => void): Promise<void> {
+  await vi.waitFor(() => expect(m.calls().filter((c) => c.cmd === cmd).length).toBeGreaterThanOrEqual(n), { timeout: 15_000, interval: 10 })
+  fn()
+}
+
 const firstLine = (r: { content: Array<{ type: string; text?: string }> }): string => textOf(r).split('\n')[0]
 const hasImage = (r: { content: Array<{ type: string }> }): boolean => r.content.some((c) => c.type === 'image')
 const clicks = (m: McpProc): string[][] =>
@@ -2121,8 +2127,9 @@ describe.skipIf(!posixOnly)('veredicto de accesibilidad (macOS, helper falso)', 
       responses: { 'ax-tree': [tree(node({ value: '' })), { sleepMs: 900, then: tree(node({ value: 'hola' })) }] }
     })
     try {
-      setTimeout(() => (revoked = true), 450)
+      const revoking = onCall(a.mcp, 'ax-tree', 2, () => (revoked = true))
       const r = await set(a.mcp, 'hola')
+      await revoking
       expect(textOf(r)).not.toContain('efecto:')
       expect(textOf(r)).toContain('Valor escrito')
       expect(textOf(r)).not.toContain('hola mundo')
@@ -2136,14 +2143,15 @@ describe.skipIf(!posixOnly)('veredicto de accesibilidad (macOS, helper falso)', 
       responses: { 'ax-tree': [tree(btn), { sleepMs: 900, then: tree(node({ role: 'AXButton', title: 'Otro', actions: ['AXPress'] })) }] }
     })
     try {
-      setTimeout(() => (stopped = true), 450)
+      const stopping = onCall(b.mcp, 'ax-tree', 2, () => (stopped = true))
       const r = await call(b.mcp, 'app_press', { app: 'Notes', ref: REF })
+      await stopping
       expect(textOf(r)).not.toContain('efecto:')
       expect(textOf(r)).not.toContain('Otro')
     } finally {
       await b.done()
     }
-  }, 20_000)
+  }, 40_000)
 
   it('hallazgo 4: mayúsculas distintas no confirman; set que ya tenía el valor y insert sin cambio no confirman', async () => {
     const a = await bootMac({ responses: { 'ax-tree': [tree(node({ value: '' })), tree(node({ value: 'ABC123' }))] } })

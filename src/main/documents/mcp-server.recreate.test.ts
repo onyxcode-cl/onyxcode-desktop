@@ -95,7 +95,7 @@ describe('documentos: correcciones sobre archivos reales', () => {
     const preview = await server.invoke(binding, { ruta: join(folder, 'Informe.docx') }, 'renderizar')
     expect(preview.isError).toBeUndefined()
     expect(deps.preview).toHaveBeenLastCalledWith('docx', output)
-  })
+  }, 30_000)
 
   it('un archivo previo queda idéntico y las correcciones actualizan solo el « (2)» propio', async () => {
     writeFileSync(join(folder, 'Informe.docx'), original)
