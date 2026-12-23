@@ -94,12 +94,12 @@ describe('conexión propia de la app', () => {
     await expectVisible(d().getByRole('heading', { name: 'Conecta tu IA' }))
     expect(settingsOf(userData).onboarded).toBe(false)
 
-    // Conecta una IA (clave de OpenCode Go) y termina el asistente.
+    // Conecta una IA (clave de Go) y termina el asistente.
     await d().getByText('Otras formas de conectar').click()
-    const go = d().getByRole('region', { name: 'OpenCode Go' })
+    const go = d().getByRole('region', { name: 'Go', exact: true })
     await go.getByLabel('Clave de acceso').fill('sk-e2e-reabrir')
     await go.getByRole('button', { name: 'Guardar' }).click()
-    await expectVisible(d().getByText('OpenCode Go conectado'))
+    await expectVisible(d().getByText('Go conectado', { exact: true }))
     expect(JSON.parse(readFileSync(join(ownData(userData), 'opencode', 'auth.json'), 'utf8'))).toHaveProperty('opencode-go')
     await d().getByRole('button', { name: 'Continuar' }).click()
     await expectVisible(d().getByRole('heading', { name: 'Elige tu modelo' }))

@@ -3,7 +3,7 @@
 ## F8-B494 — Overdrive confirma el paso a Acceso completo solo donde lo hacía
 
 - El selector pedía confirmar siempre, también en el modo antiguo de Overdrive, donde el consentimiento es único. Ahora confirma cada vez solo en el modo unificado, donde se sale del aislamiento. Lo encontró `control-total.e2e.ts`.
-- `routines-terms.e2e.ts` y `calidad-rc.e2e.ts` esperaban textos anteriores a la 1.9.0: el aviso de Zen y Go en Rutinas y el del motor externo en el asistente. Se actualizan los textos, con las mismas comprobaciones.
+- `routines-terms.e2e.ts`, `calidad-rc.e2e.ts` y `own-auth.e2e.ts` esperaban textos anteriores a la 1.9.0: el aviso de Zen y Go en Rutinas, el del motor externo en el asistente y el nombre de la tarjeta «Go». Se actualizan los textos, con las mismas comprobaciones.
 
 ## F8-B493 — Los ensayos de video guardan por qué cambió el modelo
 
