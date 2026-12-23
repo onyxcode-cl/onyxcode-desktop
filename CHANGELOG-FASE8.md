@@ -23,6 +23,15 @@
 - **Recordatorio:** en un ensayo real, la corrección terminó prometiendo un MP4 que no se exportó y la app no lo recordó, porque el pedido no decía «video». Ahora se recuerda una vez, y dice que el MP4 anterior no incluye el cambio. No insiste si la persona pidió solo una vista previa, si el modelo pregunta algo o si se cambió de tema.
 - Límite: falta repetir el ensayo real desde la app; el día del cambio no había cuota gratuita.
 
+## F8-B506 — El render de video no espera el refresco de una pantalla que no existe
+
+- **Causa:** cada captura del Chromium sin ventana aguardaba el ritmo de 60 Hz, unos 35 ms aunque la imagen fuera de 8×14 píxeles. Un video de 8 s necesita más de 500 capturas entre revisar y codificar.
+- **Ahora** el proceso de render arranca con `--disable-frame-rate-limit`. No se quitó ninguna revisión, instante, captura ni cuadro, y no cambian resolución, fps ni codificación. Vale para vistas previas y MP4, en los tres modos.
+- **Medido en Mac** con el mismo HTML antes y después: entre un 21 y un 36 % menos por exportación.
+- **Cuadros decodificados**, diez piezas, varias exportaciones por versión: seis salen siempre idénticas. Tres ya variaban entre dos exportaciones sin el cambio. En la décima, 10 de 11 exportaciones con el cambio son idénticas a las 11 anteriores y una difiere en 29 de 600 cuadros (hasta 35 de 255 de luz, 0,013 de media).
+- **Avisos:** los mismos. En algunas piezas, el borde de un tramo de «imagen quieta» se mueve 0,25 s o más entre revisiones. Ya pasaba antes; en una pieza es más frecuente con el cambio.
+- Límite: sin medir en Windows, donde Chromium usa otro camino de dibujo.
+
 ## F8-B505 — Medición optativa de tiempos, solo en este equipo
 
 - Con `LAZUNOX_MEDIR_LATENCIA=/ruta/medicion.jsonl`, la app anota cuándo ocurre cada hito: clic, envío, admisión, vueltas, reintentos, primer texto, primera herramienta, primer contenido pintado, fases del video, MP4 publicado y tarjeta visible. `node scripts/latencia/resumen.mjs` da medianas y p90.

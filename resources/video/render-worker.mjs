@@ -118,7 +118,9 @@ async function main() {
     '--disable-quic', '--disable-extensions', '--disable-breakpad', '--disable-crash-reporter',
     '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
     '--proxy-server=http://127.0.0.1:9', `--proxy-bypass-list=<-loopback>;127.0.0.1:${server.address().port}`,
-    '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'
+    '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
+    // Sin ventana no hay pantalla que esperar: cada captura aguardaba el refresco de 60 Hz. Los cuadros salen de `seek`, no del reloj.
+    '--disable-frame-rate-limit'
   ]
   // Seatbelt supplies the OS boundary on macOS. One process avoids LaunchServices/mach services outside that boundary.
   if (process.platform === 'darwin') args.push('--single-process', '--no-sandbox', '--disable-gpu-compositing')
