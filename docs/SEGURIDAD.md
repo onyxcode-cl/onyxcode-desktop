@@ -491,6 +491,11 @@ qué va a pulsar. Si el nombre accesible del objetivo casa con un patrón de acc
 confirmar compra, eliminar cuenta/repositorio, transferir…), se pide confirmación explícita
 (`confirmSensitive`) antes de dispatchar el clic real.
 
+**El clic se decide después del resaltado.** Durante esos 400 ms la página sigue viva, así que se comprueban otra vez el documento
+(`loaderId`), el nodo, su nombre, que no esté desactivado, su posición y qué hay debajo; lo último antes de pulsar es esto último. Si algo
+cambió no se actúa ni se anuncia éxito. Un `uid` es un solo nodo de un solo documento y no se reutiliza. Límite: entre esa comprobación y la
+pulsación quedan unos milisegundos, porque CDP no permite hacer las dos cosas a la vez.
+
 **Descargas: cuarentena manual y siempre bajo revisión.** Las descargas atribuidas al agente quedan
 pausadas (`item.pause()`) hasta que el usuario decide en una tarjeta con nombre y destino
 (`<carpeta>/.lazunox/trabajo/descargas/` en Tareas, `~/Downloads/<APP_NAME>/` en Code); las del usuario usan

@@ -1,5 +1,15 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B500 — El navegador integrado pulsa lo que dice que pulsa
+
+- **Clic:** tras el resaltado se vuelve a comprobar documento, elemento, nombre, estado, posición y qué hay debajo, y se pulsa en el punto nuevo. Si algo cambió o no deja de moverse, da error en vez de anunciar un clic. El segundo clic de un doble clic también se comprueba.
+- **Identidad:** un `uid` pertenece a un solo elemento de un solo documento y nunca se reutiliza, ni al reordenar, ni al recargar, ni al navegar.
+- **Estado:** la instantánea muestra siempre `disabled`, `checked`, `pressed`, `selected` y `expanded`. Un control desactivado no se pulsa.
+- **Páginas largas:** con los mismos topes (1.500 nodos y 60 KB) se da prioridad a lo que está en pantalla y se avisa de lo omitido.
+- **Otros errores corregidos:** con la página desplazada, la protección contra capas superpuestas miraba otro punto; `fill` añadía texto en vez de reemplazarlo; tras navegar, `type_text` podía saltarse la comprobación de contraseña; la captura de un elemento mostraba otra zona.
+- 44 pruebas nuevas, 37 de ellas con un Chromium real (`LAZUNOX_TEST_CHROMIUM`; sin esa variable se omiten).
+- Límites: probado con chrome-headless-shell en Mac, no en Electron ni en Windows. Quedan unos milisegundos entre la última comprobación y la pulsación. Un botón cuyo nombre cambia sin parar puede quedar sin pulsar.
+
 ## F8-B499 — La app y los ensayos leen igual qué debe sonar en un video
 
 - «Un video hablado sin música» exigía pista en la app y la prohibía en el evaluador; «debe quedar en silencio» y «silencio total» no se entendían como silencio. Había tres lecturas del pedido; queda una, `src/shared/video-request.ts`, para las instrucciones, el rechazo del render, los avisos y el banco de ensayos.

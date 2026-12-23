@@ -12,8 +12,11 @@ import type { AgentActor, CdpSession, EmbeddedBrowserApi } from './api'
 import type { BrowserProduct, BrowserTab } from '@shared/ipc-browser'
 import { sleep } from '../util/async'
 import { pendingLabels } from './approvals'
-import { backendIdForUid, buildSnapshot, forgetTabSnapshot, infoForUid, type AXNode } from './snapshot'
+import { buildSnapshot, forgetTabSnapshot, infoForUid, type AXNode, type UidInfo } from './snapshot'
+import { visibleNodeIds } from './viewport-nodes'
 import {
+  assertSameDocument,
+  currentDocumentId,
   describeAttrs,
   dispatchKeyCombo,
   dispatchWheel,
@@ -79,13 +82,13 @@ function tabById(api: EmbeddedBrowserApi, actor: AgentActor, tabId: string): Bro
   return api.listTabs(actor.owner).find((t) => t.id === tabId) ?? null
 }
 
-function requireUid(tabId: string, uidRaw: unknown): { backendNodeId: number; name: string; role: string } {
+function requireUid(tabId: string, uidRaw: unknown): UidInfo {
   const uid = String(uidRaw ?? '')
   const info = infoForUid(tabId, uid)
   if (!info) {
     throw new Error(`El uid "${uid}" no existe o caducó (la página cambió o navegó): pide take_snapshot de nuevo.`)
   }
-  return { backendNodeId: info.backendNodeId, name: info.name, role: info.role }
+  return info
 }
 
 function clampTimeout(v: unknown, max = 30_000, fallback = 15_000): number {
@@ -169,6 +172,11 @@ async function runOnTab<T>(
     const result = await fn(cdp)
     const verifyMsg = kind === 'input' ? await api.verifyAfterAction(actor, tabId) : null
     return { result, verifyMsg }
+  } catch (err) {
+    // Una acción a medias (el primer clic de un doble clic, el clic que enfoca un campo) también puede haber navegado.
+    const verifyMsg = kind === 'input' ? await api.verifyAfterAction(actor, tabId).catch(() => null) : null
+    if (!verifyMsg) throw err
+    throw new Error(`${err instanceof Error ? err.message : err}\n${verifyMsg}`)
   } finally {
     lease.release()
   }
@@ -364,17 +372,23 @@ const TOOLS: ToolDef[] = [
   {
     name: 'take_snapshot',
     description:
-      'Árbol de accesibilidad de la página en texto, con un "uid" por elemento interactivo (para click/hover/fill/…). Los uid caducan al navegar.',
+      'Árbol de accesibilidad de la página en texto, con un "uid" por elemento (para click/hover/fill/…) y su estado: disabled, checked, ' +
+      'pressed, selected, expanded. Un uid es siempre el mismo elemento y caduca al navegar, recargar o desaparecer. ' +
+      'Si la página no cabe, incluye lo que está en pantalla y lo avisa.',
     inputSchema: obj({ verbose: { type: 'boolean' } }),
     kind: 'read',
     run: async (api, actor, args) => {
       const tabId = requireTab(api, actor)
-      const { result } = await runOnTab(api, actor, tabId, 'read', async (cdp) => {
+      const { result: snap } = await runOnTab(api, actor, tabId, 'read', async (cdp) => {
         await cdp.send('Accessibility.enable')
-        return cdp.send<{ nodes: AXNode[] }>('Accessibility.getFullAXTree')
+        const documentId = await currentDocumentId(cdp)
+        const { nodes } = await cdp.send<{ nodes: AXNode[] }>('Accessibility.getFullAXTree')
+        if ((await currentDocumentId(cdp)) !== documentId) throw new Error('La página estaba cargando otra: pide take_snapshot de nuevo.')
+        return buildSnapshot(tabId, documentId, nodes ?? [], {
+          verbose: args.verbose === true,
+          visibleNodes: () => visibleNodeIds(cdp)
+        })
       })
-      const tab = tabById(api, actor, tabId)
-      const snap = buildSnapshot(tabId, tab?.url ?? '', result.nodes ?? [], { verbose: args.verbose === true })
       return `${UNTRUSTED_PREFIX}${snap.text || '(página vacía o sin elementos accesibles)'}`
     }
   },
@@ -390,6 +404,7 @@ const TOOLS: ToolDef[] = [
       if (uid) {
         const target = requireUid(tabId, uid)
         const { result } = await runOnTab(api, actor, tabId, 'read', async (cdp) => {
+          await assertSameDocument(cdp, target)
           const box = await cdp.send<{ model?: { content: number[] } }>('DOM.getBoxModel', { backendNodeId: target.backendNodeId })
           const quad = box?.model?.content
           if (!quad || quad.length < 8) throw new Error('El elemento no es visible (sin geometría).')
@@ -399,10 +414,14 @@ const TOOLS: ToolDef[] = [
           const y = Math.min(...ys)
           const width = Math.max(...xs) - x
           const height = Math.max(...ys) - y
+          // `clip` cuenta desde el origen del documento y `getBoxModel` desde la ventana: sin el scroll se capturaba otro sitio.
+          const { cssLayoutViewport: view } = await cdp.send<{ cssLayoutViewport: { pageX: number; pageY: number } }>(
+            'Page.getLayoutMetrics'
+          )
           return cdp.send<{ data: string }>('Page.captureScreenshot', {
             format: 'jpeg',
             quality: 70,
-            clip: { x, y, width, height, scale: 1 }
+            clip: { x: x + view.pageX, y: y + view.pageY, width, height, scale: 1 }
           })
         })
         return { text: `Captura JPEG del elemento (uid=${uid}).`, image: { data: result.data, mimeType: 'image/jpeg' } }
@@ -429,7 +448,7 @@ const TOOLS: ToolDef[] = [
         if (!ok) throw new Error('El usuario no confirmó esta acción sensible: no se hace clic.')
       }
       const { verifyMsg } = await runOnTab(api, actor, tabId, 'input', (cdp) =>
-        performClick(cdp, target.backendNodeId, { dblClick: args.dblClick === true })
+        performClick(cdp, target, { dblClick: args.dblClick === true })
       )
       return withVerify(`Clic en "${target.name || target.role}" (uid=${args.uid}).`, verifyMsg)
     }
@@ -442,7 +461,7 @@ const TOOLS: ToolDef[] = [
     run: async (api, actor, args) => {
       const tabId = requireTab(api, actor)
       const target = requireUid(tabId, args.uid)
-      const { verifyMsg } = await runOnTab(api, actor, tabId, 'input', (cdp) => performHover(cdp, target.backendNodeId))
+      const { verifyMsg } = await runOnTab(api, actor, tabId, 'input', (cdp) => performHover(cdp, target))
       return withVerify(`Puntero sobre "${target.name || target.role}" (uid=${args.uid}).`, verifyMsg)
     }
   },
@@ -456,9 +475,10 @@ const TOOLS: ToolDef[] = [
       const target = requireUid(tabId, args.uid)
       const value = String(args.value ?? '').slice(0, 5000)
       const { verifyMsg } = await runOnTab(api, actor, tabId, 'input', async (cdp) => {
+        await assertSameDocument(cdp, target)
         const attrs = await describeAttrs(cdp, target.backendNodeId)
         if (isSensitiveField(attrs)) throw new Error(SENSITIVE_FIELD_MESSAGE)
-        await fillField(cdp, target.backendNodeId, value)
+        await fillField(cdp, target, value)
       })
       return withVerify(`Campo "${target.name || target.role}" (uid=${args.uid}) rellenado (${value.length} caracteres).`, verifyMsg)
     }
@@ -488,10 +508,16 @@ const TOOLS: ToolDef[] = [
       }))
       const { verifyMsg } = await runOnTab(api, actor, tabId, 'input', async (cdp) => {
         for (const t of targets) {
+          await assertSameDocument(cdp, t.target)
           const attrs = await describeAttrs(cdp, t.target.backendNodeId)
           if (isSensitiveField(attrs)) throw new Error(`Campo "${t.target.name || t.uid}": ${SENSITIVE_FIELD_MESSAGE}`)
         }
-        for (const t of targets) await fillField(cdp, t.target.backendNodeId, t.value)
+        for (const [i, t] of targets.entries()) {
+          await fillField(cdp, t.target, t.value).catch((err: unknown) => {
+            const msg = err instanceof Error ? err.message : String(err)
+            throw new Error(`Campo "${t.target.name || t.uid}": ${msg} (rellenados antes: ${i} de ${targets.length})`)
+          })
+        }
       })
       return withVerify(`${targets.length} campo(s) rellenado(s).`, verifyMsg)
     }
@@ -508,7 +534,7 @@ const TOOLS: ToolDef[] = [
       if (!text) throw new Error('text vacío')
       const submitKey = typeof args.submitKey === 'string' ? args.submitKey : undefined
       const { verifyMsg } = await runOnTab(api, actor, tabId, 'input', async (cdp) => {
-        const focused = await focusedElementAttrs(cdp).catch(() => null)
+        const focused = await focusedElementAttrs(cdp) // si no se puede comprobar, no se escribe
         if (focused && isSensitiveField(focused)) throw new Error(SENSITIVE_FIELD_MESSAGE)
         await cdp.send('Input.insertText', { text })
         if (submitKey) await dispatchKeyCombo(cdp, submitKey)
@@ -551,7 +577,7 @@ const TOOLS: ToolDef[] = [
       if (!dx && !dy) throw new Error('direction debe ser up, down, left o right')
       const uid = typeof args.uid === 'string' ? args.uid : undefined
       const { verifyMsg } = await runOnTab(api, actor, tabId, 'input', async (cdp) => {
-        const point = uid ? await resolveClickPoint(cdp, requireUid(tabId, uid).backendNodeId) : await viewportCenter(cdp)
+        const point = uid ? await resolveClickPoint(cdp, requireUid(tabId, uid)) : await viewportCenter(cdp)
         await dispatchWheel(cdp, point, dx, dy)
       })
       return withVerify(`Scroll ${dir} ${amount}px.`, verifyMsg)
@@ -712,9 +738,9 @@ const TOOLS: ToolDef[] = [
       const { result, verifyMsg } = await runOnTab(api, actor, tabId, 'input', async (cdp) => {
         const objectIds: string[] = []
         for (const uid of argUids) {
-          const backendNodeId = backendIdForUid(tabId, uid)
-          if (backendNodeId == null) throw new Error(`uid desconocido o caducado: ${uid}`)
-          const resolved = await cdp.send<{ object?: { objectId?: string } }>('DOM.resolveNode', { backendNodeId })
+          const target = requireUid(tabId, uid)
+          await assertSameDocument(cdp, target)
+          const resolved = await cdp.send<{ object?: { objectId?: string } }>('DOM.resolveNode', { backendNodeId: target.backendNodeId })
           const objectId = resolved?.object?.objectId
           if (!objectId) throw new Error(`No se pudo resolver el elemento ${uid}`)
           objectIds.push(objectId)

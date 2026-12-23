@@ -6,7 +6,7 @@
  * - Lista blanca estricta: cualquier método fuera de `ALLOWED_CDP` (api.ts) lanza antes de tocar
  *   Electron.
  * - Cada comando tiene un timeout (10 s por defecto, B.6 "Transporte"/D1 paso 4).
- * - `isolatedContext()` crea (una vez por navegación) un mundo aislado del frame principal con
+ * - `isolatedContext()` da el id del mundo aislado del frame principal con
  *   `Page.createIsolatedWorld`, para `Runtime.evaluate`/`callFunctionOn` sin tocar el `window` de
  *   la página (excepto `evaluate_script`, que D2 decide dirigir al mundo principal solo en loopback).
  * - `onInputSent`: cdp.ts avisa a `surface.ts` justo antes de enviar `Input.*`, para que la
@@ -23,7 +23,6 @@ const ALLOWED = new Set<string>(ALLOWED_CDP)
 
 interface Managed {
   attached: boolean
-  isolatedWorldId: number | null
   listeners: Map<string, Set<(params: unknown) => void>>
   messageHandler: (event: Electron.Event, method: string, params: unknown) => void
   detachHandler: (event: Electron.Event, reason: string) => void
@@ -48,7 +47,6 @@ function ensureAttached(wc: WebContents): Managed {
   if (!m) {
     m = {
       attached: false,
-      isolatedWorldId: null,
       listeners: new Map(),
       messageHandler: () => undefined,
       detachHandler: () => undefined
@@ -58,7 +56,6 @@ function ensureAttached(wc: WebContents): Managed {
     managed.detachHandler = (_event, reason) => {
       console.warn(`[embedded-browser] CDP desconectado (${reason}); se readjunta al siguiente comando`)
       managed.attached = false
-      managed.isolatedWorldId = null
     }
     sessions.set(wc, m)
     wc.once('destroyed', () => detachCdp(wc))
@@ -95,6 +92,21 @@ export interface CdpSessionOptions {
   inputScale?: () => number
 }
 
+/**
+ * Id del mundo aislado del frame principal. Sin caché: el id muere al navegar o recargar. Con el mismo `worldName`, Chromium devuelve
+ * el mundo que ya exista en el documento, así que pedirlo cada vez no crea mundos nuevos.
+ */
+export async function isolatedWorldId(cdp: Pick<CdpSession, 'send'>): Promise<number> {
+  await cdp.send('Page.enable')
+  const tree = await cdp.send<{ frameTree: { frame: { id: string } } }>('Page.getFrameTree')
+  const res = await cdp.send<{ executionContextId: number }>('Page.createIsolatedWorld', {
+    frameId: tree.frameTree.frame.id,
+    worldName: 'lazunox-embedded-browser',
+    grantUniveralAccess: false
+  })
+  return res.executionContextId
+}
+
 export function cdpSessionFor(wc: WebContents, opts: CdpSessionOptions = {}): CdpSession {
   const send = async <T = unknown>(method: AllowedCdpMethod, params: object = {}, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<T> => {
     if (!ALLOWED.has(method)) throw new Error(`Método CDP no permitido: ${method}`)
@@ -115,20 +127,7 @@ export function cdpSessionFor(wc: WebContents, opts: CdpSessionOptions = {}): Cd
     set.add(fn)
     return () => set?.delete(fn)
   }
-  const isolatedContext = async (): Promise<number> => {
-    const m = ensureAttached(wc)
-    if (m.isolatedWorldId !== null) return m.isolatedWorldId
-    await send('Page.enable')
-    const tree = await send<{ frameTree: { frame: { id: string } } }>('Page.getFrameTree')
-    const res = await send<{ executionContextId: number }>('Page.createIsolatedWorld', {
-      frameId: tree.frameTree.frame.id,
-      worldName: 'lazunox-embedded-browser',
-      grantUniveralAccess: false
-    })
-    m.isolatedWorldId = res.executionContextId
-    return res.executionContextId
-  }
-  return { send, on, isolatedContext } as CdpSession
+  return { send, on, isolatedContext: () => isolatedWorldId({ send }) } as CdpSession
 }
 
 /** Limpieza en cualquier ruta de error o al cerrar la pestaña (D0 corrección 5: siempre vista+debugger). */

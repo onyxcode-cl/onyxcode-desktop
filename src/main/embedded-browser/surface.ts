@@ -20,6 +20,7 @@ import { computeEmulation, emulationKey, mobileUserAgent, type ViewportEmulation
 import { checkUrl, schemeOf, subframeUrlAllowed } from './sites'
 import { sessionFor, setExternalOpenBlockedListener } from './session'
 import { detachCdp } from './cdp'
+import { forgetTabSnapshot } from './snapshot'
 import { isCancelKey } from './keys'
 
 export const MAX_TABS_PER_OWNER = 6
@@ -400,6 +401,7 @@ export function destroyTab(tab: TabRuntime): void {
   tab.destroyed = true
   tabsById.delete(tab.id)
   lastBlocked.delete(tab.id)
+  forgetTabSnapshot(tab.id)
   try {
     detachCdp(tab.wc)
   } catch (err) {
