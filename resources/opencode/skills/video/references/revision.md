@@ -14,7 +14,7 @@ Revisa siempre: en cada video nuevo y en cada cambio que mueva tiempos o posicio
 
 | Aviso | Qué significa | Arreglo habitual |
 | --- | --- | --- |
-| `el texto "…" se sale de su caja` | El texto desborda su elemento | Acorta la frase, baja un poco el tamaño o da más ancho; nunca `overflow:hidden` para esconderlo |
+| `el texto "…" se sale de su caja` | El texto desborda su elemento o cruza el borde visible de su tarjeta | Da más alto o ancho a la tarjeta, acorta la frase, baja un poco el tamaño o da más ancho; nunca `overflow:hidden` para esconderlo |
 | `el texto "…" se sale del área segura del lienzo` | En vertical: a menos de 90 px de los lados o de 200 px arriba/abajo. En cuadrado y horizontal: a menos de 54 px del borde | Mueve o reduce el bloque; en vertical esa franja la tapan los controles de las redes |
 | `el texto "…" queda recortado por su contenedor` | Un padre con `overflow` lo corta | Agranda el contenedor o cambia el recorte. Si es una máscara a propósito (texto que entra desde un recorte), confirma que al terminar el movimiento queda entero |
 | `el texto "…" queda tapado por otro elemento` | Una forma, foto u otro texto lo cubre | Separa capas, cambia `z-index` o el momento en que se cruzan |

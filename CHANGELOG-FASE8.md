@@ -1,5 +1,12 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B492 — El revisor de video avisa cuando un texto cruza el borde de su tarjeta
+
+- **Causa:** cada texto se medía contra su propio elemento, contra un contenedor que recorta y contra el lienzo. En un video entregado, dos pies y una palabra cruzaban el borde visible de su tarjeta y nada avisó.
+- **Arreglo:** también se mide contra la tarjeta más cercana con borde o fondo a la vista. Quedan fuera los fondos de escena, las franjas de lado a lado, los rótulos con fondo propio, un texto puesto entero fuera y los degradados recortados a las letras.
+- **Tarjeta «vacía» que no lo estaba:** un dibujo hecho con cajas de CSS no contaba como contenido. En un ensayo real la IA gastó cuatro intentos en una tarjeta que mostraba una planta. Ahora cuentan tres o más piezas opacas que se tocan; los adornos sueltos siguen sin contar.
+- Medido en 201 versiones guardadas de composiciones reales con las tipografías de la app: solo añade avisos en desbordes que se ven. Pruebas en `inspect-frame.test.ts`.
+
 ## F8-B491 — Las tres opciones de aprobación dejan de bloquear lo que ya funcionaba
 
 - **Ayudante web de Chat:** vuelve a arrancar en los tres modos. Sus consultas siguen el modo de la conversación madre: en Aprobar por mí se aprueba lo mismo, en Solicitar aprobación la tarjeta sale en la madre y en Acceso completo no pregunta. Vale también en Comparar y en Rutinas.

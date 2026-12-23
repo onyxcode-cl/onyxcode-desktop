@@ -215,6 +215,25 @@ export function inspectFrame({ width, height }) {
     }
     return hidden
   }
+  // La tarjeta de un texto es su primer ancestro con un borde o un fondo que se ve. Un rótulo a caballo del borde trae su propio fondo y se
+  // mide contra él. No cuentan los fondos de escena ni un texto puesto entero fuera, como el pie de un círculo.
+  const cardExcess = (el, rects, em) => {
+    for (let p = el; p && p !== stage; p = parent(p)) {
+      const s = getComputedStyle(p)
+      const b = p.getBoundingClientRect()
+      const border = ['Top', 'Right', 'Bottom', 'Left'].filter((side) =>
+        parseFloat(s[`border${side}Width`]) >= 1 && s[`border${side}Style`] !== 'none' && colorAlpha(s[`border${side}Color`]) >= 0.25).length >= 3
+      // Un degradado recortado a las letras (`background-clip: text`) pinta el texto, no una tarjeta.
+      if (!border && (!opaque(p) || (s.webkitBackgroundClip ?? s.backgroundClip) === 'text' || s.backgroundClip === 'text')) continue
+      if (b.width >= width * 0.9 && b.height >= height * 0.9) return
+      // Una franja o media pantalla de lado a lado divide la escena: un título a caballo de ella es diseño, no un desborde.
+      if ((b.left <= 2 && b.right >= width - 2) || (b.top <= 2 && b.bottom >= height - 2)) return
+      if (!rects.some((r) => Math.min(r.right, b.right) - Math.max(r.left, b.left) > em * 0.5 && Math.min(r.bottom, b.bottom) - Math.max(r.top, b.top) > em * 0.5)) return
+      // La caja de la fuente reserva aire por encima y por debajo de las letras.
+      const ink = rects.map((r) => ({ left: r.left, right: r.right, top: r.top + em * 0.2, bottom: r.bottom - em * 0.25 }))
+      return excessByEdge(ink, b, 3)
+    }
+  }
   for (const { el, rects, text } of texts) {
     if (ornament.test(text)) continue
     currentElement = el
@@ -227,7 +246,8 @@ export function inspectFrame({ width, height }) {
     const overflow = (el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 3) ||
       (el.clientHeight > 0 && lineHeight * lines > el.clientHeight + 3)
     // Range mide la caja de la fuente, que sobresale de line-height ajustados sin recortar ningún glifo.
-    const boxExcess = excessByEdge(rects, box, 3, true)
+    const em = (parseFloat(style.fontSize) || 0) * scaleOf(el)[0]
+    const boxExcess = excessByEdge(rects, box, 3, true) ?? cardExcess(el, rects, em)
     if (overflow || boxExcess) add(`el texto "${text}" se sale de su caja`, boxExcess)
     // Un zoom de cámara recorta el mundo por diseño; no es un error de maquetación del texto.
     let cameraZoom = false
@@ -248,7 +268,6 @@ export function inspectFrame({ width, height }) {
       }
     }
     const others = [...texts.map((t) => t.el), ...shapes]
-    const em = (parseFloat(style.fontSize) || 0) * scaleOf(el)[0]
     for (const other of new Set(others)) {
       if (other === el || other.contains(el)) continue
       const b = other.getBoundingClientRect()
@@ -435,6 +454,28 @@ export function inspectFrame({ width, height }) {
   }
   currentElement = stage
   if (!content.length) add('cuadro casi vacío: no hay contenido visible dentro del lienzo')
+  // Un dibujo hecho con cajas de CSS (una maceta: borde, cuerpo, tallo y hojas) también es contenido: tres o más piezas opacas y sin texto
+  // que se tocan entre sí. Una barra, un filete o una burbuja sueltos siguen siendo adorno.
+  const drawnInside = (card, box) => {
+    const cardArea = box.width * box.height
+    const pieces = shapes
+      .filter((s) => s !== card && card.contains(s) && !s.textContent.trim() && opaque(s))
+      .map((s) => s.getBoundingClientRect())
+      .filter((r) => r.width * r.height < cardArea * 0.6)
+      .slice(0, 80)
+    while (pieces.length >= 3) {
+      const group = [pieces.pop()]
+      for (let i = 0; i < group.length; i++)
+        for (let j = pieces.length - 1; j >= 0; j--) {
+          const a = group[i], b = pieces[j]
+          if (a.left <= b.right + 2 && b.left <= a.right + 2 && a.top <= b.bottom + 2 && b.top <= a.bottom + 2) group.push(...pieces.splice(j, 1))
+        }
+      const w = Math.max(...group.map((r) => r.right)) - Math.min(...group.map((r) => r.left))
+      const h = Math.max(...group.map((r) => r.bottom)) - Math.min(...group.map((r) => r.top))
+      if (group.length >= 3 && w * h >= cardArea * 0.04) return true
+    }
+    return false
+  }
   // Una tarjeta con fondo puede tener mucha variación de color y aun así no mostrar su contenido.
   for (const el of shapes) {
     if (el === stage || /^(IMG|SVG|CANVAS|VIDEO|PATH|RECT|CIRCLE|LINE|POLYGON|ELLIPSE)$/.test(el.tagName.toUpperCase())) continue
@@ -444,7 +485,7 @@ export function inspectFrame({ width, height }) {
     const hasText = texts.some((t) => el === t.el || el.contains(t.el))
     const hasMedia = shown.some((child) => child !== el && el.contains(child) && /^(IMG|SVG|CANVAS|VIDEO)$/.test(child.tagName.toUpperCase()))
     const expectedContent = el.textContent.trim() || el.querySelector('img,svg,canvas,video')
-    if (expectedContent && !hasText && !hasMedia) { currentElement = el; add('tarjeta sin contenido visible durante el cambio de escena') }
+    if (expectedContent && !hasText && !hasMedia && !drawnInside(el, r)) { currentElement = el; add('tarjeta sin contenido visible durante el cambio de escena') }
   }
   if (content.length && coverage < 0.6) add(`el contenido ocupa solo el ${Math.round(coverage * 100)} % del alto útil; revisa el espacio vacío`)
   // Hechos de diseño medidos (no son avisos): explican un cuadro pobre con cifras que el modelo puede corregir.

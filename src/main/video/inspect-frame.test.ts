@@ -675,3 +675,66 @@ it('mide el apoyo visual inferior sin contar una tarjeta con texto como producto
   product.textContent = 'Una tarjeta de texto'
   expect(lower()).toBe(0)
 })
+// En un video entregado, los pies «Lleva tu botella…» cruzaban el borde inferior de su tarjeta y «comprada» el derecho, sin aviso:
+// cada texto cabía en su propio elemento, nada lo recortaba y todo quedaba dentro del lienzo.
+describe('texto que cruza el borde de su tarjeta', () => {
+  const card = 'left:100px;top:400px;width:440px;height:500px;'
+  const border = 'border:3px solid rgba(126, 230, 200, 0.55);'
+  const inside = 'left:130px;top:460px;width:300px;height:80px'
+  const low = 'left:130px;top:850px;width:300px;height:80px'
+  const right = 'left:300px;top:460px;width:300px;height:80px'
+  it.each([
+    ['pie que cruza el borde inferior', card + border, low, true],
+    ['palabra que cruza el borde derecho', card + border, right, true],
+    ['tarjeta de fondo pleno sin borde', card + 'background-color:rgb(20, 90, 80);', low, true],
+    ['texto dentro de su tarjeta', card + border, inside, false],
+    ['texto puesto entero fuera, como el pie de un círculo', card + border, 'left:130px;top:920px;width:300px;height:80px', false],
+    ['caja sin borde ni fondo a la vista', card, low, false],
+    ['borde casi invisible', card + 'border:3px solid rgba(126, 230, 200, 0.1);', low, false],
+    ['una sola línea divisoria', card + 'border-top:3px solid rgb(126, 230, 200);', low, false],
+    ['franja de lado a lado', 'left:0;top:0;width:1080px;height:880px;background-color:rgb(20, 90, 80);', low, false],
+    [
+      'fondo de escena casi completo',
+      'left:20px;top:0;width:1040px;height:1740px;' + border,
+      'left:130px;top:1700px;width:300px;height:80px',
+      false
+    ],
+    [
+      'degradado recortado a las letras',
+      card + 'background-color:rgb(20, 90, 80);background-clip:text;-webkit-background-clip:text;',
+      low,
+      false
+    ]
+  ])('%s', (_name, cardStyle, textStyle, expected) => {
+    const review = scene('clean')
+    const stage = document.querySelector('[data-composition-id]')!
+    stage.innerHTML = `<div style="${cardStyle}"><p style="font-size:30px;color:white;${textStyle}">Lleva tu botella</p></div>`
+    expect(review().issues.some((i) => i.includes('se sale de su caja'))).toBe(expected)
+  })
+  it('un rótulo a caballo del borde se mide contra su propio fondo', () => {
+    const review = scene('clean')
+    document.querySelector('[data-composition-id]')!.innerHTML =
+      `<div style="${card + border}"><p style="font-size:30px;color:white;background-color:rgb(200, 30, 60);${low}">Lleva tu botella</p></div>`
+    expect(review().issues.join(' ')).not.toContain('se sale de su caja')
+  })
+})
+// La planta de una guía estaba dibujada con cajas de CSS dentro de su tarjeta y la revisión pidió cuatro veces rellenar una tarjeta «vacía».
+describe('tarjeta con un dibujo de CSS y su texto todavía oculto', () => {
+  const box = (left: number, top: number, width: number, height: number, extra = 'background-color:rgb(201, 124, 92);'): string =>
+    `<i style="left:${left}px;top:${top}px;width:${width}px;height:${height}px;${extra}"></i>`
+  const pot = [box(400, 1100, 240, 40), box(420, 1140, 200, 140), box(510, 900, 14, 200), box(400, 950, 115, 60)]
+  it.each([
+    ['maceta de cuatro piezas que se tocan', pot.join(''), false],
+    ['sin dibujo', '', true],
+    ['un filete y una burbuja sueltos', box(120, 820, 800, 6) + box(800, 1200, 120, 120), true],
+    ['tres adornos separados', box(120, 820, 60, 60) + box(500, 820, 60, 60) + box(800, 1200, 120, 120), true],
+    ['piezas casi transparentes', pot.join('').replaceAll('rgb(201, 124, 92)', 'rgba(201, 124, 92, 0.1)'), true],
+    ['tres puntos minúsculos juntos', box(500, 1000, 10, 10) + box(510, 1000, 10, 10) + box(520, 1000, 10, 10), true]
+  ])('%s', (_name, drawing, empty) => {
+    const review = scene('clean')
+    document.querySelector('[data-composition-id]')!.innerHTML =
+      `<div style="left:100px;top:800px;width:880px;height:700px;background-color:rgb(250, 250, 245)">${drawing}` +
+      '<p style="left:400px;top:1150px;width:200px;height:60px;font-size:40px;opacity:0">:)</p></div>'
+    expect(review().issues.some((i) => i.includes('tarjeta sin contenido visible'))).toBe(empty)
+  })
+})
