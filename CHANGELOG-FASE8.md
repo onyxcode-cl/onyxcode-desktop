@@ -4,6 +4,7 @@
 
 - El programa de ensayos copia `rg` junto a la app de prueba. Antes lo enlazaba bajo `~/Documents`, y un ensayo de Overdrive quedó detenido 13 minutos con `rg` parado al abrir su propio archivo.
 - Con la app empaquetada, el ensayo sigue desde «Preparando Lazunox» con «Más tarde», sin conceder permisos ni instalar nada.
+- El evaluador ya no exige silencio si el pedido no lo dice: la app pone música en las promociones.
 - Sin cambios en la app. El motor candidato `.51` tampoco espera sin límite a `rg` al cargar una guía.
 
 ## F8-B495 — Cuatro pruebas que dependían de la velocidad del equipo
