@@ -154,6 +154,9 @@ const POLITE = /^[\s¿¡]*(?:puedes|podrias|me puedes|can you|could you|would yo
 /** Un documento escrito en la respuesta anterior: «el título» puede ser el suyo. */
 const DOCUMENT_BLOCK = /```[ \t]*(?:html|slides|xlsx|pptx|docx)\b/i
 const CORRECTION_LIMIT = 600
+/** Pidió ver el cambio antes de exportarlo: terminar sin MP4 es lo correcto. */
+const PREVIEW_ONLY =
+  /\b(?:sin|no|without|don't|dont|do not) (?:lo |la |me |los )?(?:export(?:ar(?:lo|la)?|es|ing)?|render(?:i[zc](?:ar(?:lo|la)?|es)|ing)?)\b|\b(?:solo|solamente|only|just|primero|first)\b[^.!?]{0,30}\b(?:vista previa|previsualizacion|cuadros|preview|frames)\b|\b(?:vista previa|previsualizacion|cuadros|preview|frames)\b[^.!?]{0,20}\b(?:primero|first|antes|before)\b/
 /** Más de una pieza pedida: aunque se haya exportado una sola, no se sabe de cuál habla la corrección. */
 const SEVERAL =
   /\b(?:videos|clips|reels|shorts|anuncios|comerciales|spots|versiones|variantes|opciones|ads|versions|variants|options)\b|\b(?:un[oa]|one)\b[^.!?]{1,80}\b(?:otr[oa]|another|the other)\b/
@@ -161,10 +164,15 @@ const SEVERAL =
 const OTHER_DELIVERY =
   /\b(?:primer[oa]?|segund[oa]|tercer[oa]?|cuart[oa]|penultim[oa]|anterior|previo|otr[oa]|first|second|third|previous|earlier|other) (?:de (?:los|las) )?(?:videos?|clips?|reels?|mp4|version(?:es)?|piezas?|anuncios?|entregas?|one)\b|\b(?:videos?|clip|reel|mp4|version|pieza|anuncio|entrega) (?:anterior|previ[oa]|original|inicial|de antes|(?:numero )?\d+)\b|\b(?:el|al|del|la) (?:primer[oa]|segund[oa]|tercer[oa]|cuart[oa]|anterior|otr[oa])(?=\s*(?:$|[,.;:!?]|(?:y|e|pon|cambia|con|por|para)\b))|\b(?:ambos|ambas|both|los (?:dos|tres|\d+)|cada uno|each)\b/
 
+/** La persona pidió una versión aparte: desde ahí conviven dos entregas (o debían convivir). */
+const ANOTHER_VERSION = /\b(?:otra|nueva|segunda|another|new|second) (?:version|variante|opcion|variant|option)\b/
+
 /**
- * Composición del ÚNICO video entregado en la conversación, o null si hay más de un destino posible. Es la misma entrega si se
- * repite la composición con el mismo formato y nombre (un reintento o una corrección que la vuelve a exportar). Hay duda si lo
- * exportado difiere en algo de eso, si falló la exportación de otra pieza, o si después del MP4 quedó trabajo de video sin exportar.
+ * Composición del ÚNICO video entregado en la conversación, o null si hay más de un destino posible. La identidad la da la salida del
+ * exportador (el archivo publicado y la composición que resolvió), no lo que el modelo escribió: `index.html` puede ser otra pieza en
+ * otro turno. Es la misma entrega si se vuelve a exportar al mismo archivo con el mismo formato y nombre. Hay duda si se pidió o se
+ * exportó otra versión, si falta saber dónde quedó alguna, si falló la exportación de otra pieza, o si después del MP4 quedó trabajo
+ * de video sin exportar.
  */
 function onlyDelivery(messages: readonly ReminderMessage[]): { composition?: string } | null {
   const video = messages
@@ -174,17 +182,27 @@ function onlyDelivery(messages: readonly ReminderMessage[]): { composition?: str
     .filter((p) => p.type === 'tool' && VIDEO_TOOL.test(p.tool ?? ''))
   const last = video.at(-1)
   if (!last || !/video_render$/.test(last.tool ?? '') || last.status !== 'completed') return null
-  const identity = (p: TurnPart): { path: string; format: string; name: string } => {
+  const identity = (p: TurnPart): { path: string; format: string; name: string; file?: string; apart: boolean } => {
     const input = record(p.input)
     const value = (key: string): string => (typeof input?.[key] === 'string' ? (input[key] as string).trim() : '')
-    return { path: value('composicion').replace(/^(?:\.\/)+/, ''), format: value('formato'), name: normalize(value('nombre')) }
+    const reply = p.status === 'completed' ? toolReply(p.output) : {}
+    return {
+      path: reply.composicion ?? value('composicion').replace(/^(?:\.\/)+/, ''),
+      format: value('formato'),
+      name: normalize(value('nombre')),
+      file: reply.ruta,
+      apart: input?.nueva_version === true
+    }
   }
   const target = identity(last)
   if (!target.path) return null
-  for (const p of video) {
-    if (!/video_render$/.test(p.tool ?? '')) continue
-    const other = identity(p)
-    if (p.status === 'completed') {
+  const renders = video.filter((p) => /video_render$/.test(p.tool ?? '')).map((p) => ({ ...identity(p), done: p.status === 'completed' }))
+  const several = renders.filter((p) => p.done).length > 1
+  for (const other of renders) {
+    // Una versión aparte solo es inequívoca si no hay ninguna otra exportación con la que confundirla.
+    if (other.apart && renders.length > 1) return null
+    if (other.done) {
+      if (several && (!other.file || other.file !== target.file)) return null
       if (other.path !== target.path || other.format !== target.format || other.name !== target.name) return null
     } else if (other.path !== target.path && other.name !== target.name) return null
   }
@@ -220,7 +238,8 @@ export function videoCorrection(
   if (videoWorkState(parts).state !== 'exportado') return null
   if (parts.some((p) => p.type === 'text' && DOCUMENT_BLOCK.test(p.text ?? ''))) return null
   // Los encargos de varias piezas de cualquier turno dejan la duda, aunque solo una se haya exportado.
-  if (messages.some((m) => m.info.role === 'user' && !videoReminderOf(m.parts) && SEVERAL.test(normalize(humanText(m))))) return null
+  const asked = messages.filter((m) => m.info.role === 'user' && !videoReminderOf(m.parts)).map((m) => normalize(humanText(m)))
+  if (asked.some((t) => SEVERAL.test(t) || ANOTHER_VERSION.test(t))) return null
   return onlyDelivery(messages)
 }
 
@@ -265,7 +284,14 @@ const VIDEO_TOOL = /video_(?:cuadros|render)$/
 const quotedPath = (v: unknown): string | undefined =>
   typeof v === 'string' && /^[\w./ -]{1,200}$/u.test(v) && !v.includes('..') ? v : undefined
 /** Respuesta JSON de video_cuadros o video_render (la primera parte de texto); si no se puede leer, lo mínimo por patrón. */
-function toolReply(text: string | undefined): { composicion?: string; accion?: string; detener?: boolean; avisos?: boolean } {
+function toolReply(text: string | undefined): {
+  composicion?: string
+  /** Archivo publicado. Solo sirve para comparar entregas: nunca se copia a un texto para el modelo. */
+  ruta?: string
+  accion?: string
+  detener?: boolean
+  avisos?: boolean
+} {
   const raw = text ?? ''
   // El JSON va primero; el motor puede añadir notas después de una línea en blanco.
   for (const candidate of [raw, raw.split(/\n\s*\n/)[0] ?? '']) {
@@ -274,6 +300,7 @@ function toolReply(text: string | undefined): { composicion?: string; accion?: s
       if (value)
         return {
           composicion: quotedPath(value.composicion),
+          ruta: typeof value.ruta === 'string' && /\.mp4$/i.test(value.ruta) ? value.ruta : undefined,
           accion: typeof value.accion === 'string' ? value.accion : undefined,
           detener: record(value.progreso)?.detener === true,
           avisos: Array.isArray(value.avisos)
@@ -350,8 +377,15 @@ const ASK_ONLY = ' Pregunta a la persona solo si falta un dato que no dio (un te
  * recordatorio que dice qué falta (la persona no tiene que reescribir el pedido), o null si no aplica o ya se recordó una
  * vez para este pedido. Puro: la interfaz decide si lo envía y lo muestra.
  */
-export function videoTurnReminder(request: string, parts: readonly TurnPart[], alreadyReminded: boolean): string | null {
-  if (alreadyReminded || !wantsVideo(request)) return null
+export function videoTurnReminder(
+  request: string,
+  parts: readonly TurnPart[],
+  alreadyReminded: boolean,
+  /** Ya se entregó un MP4 antes de este pedido; `correction`: el pedido lo corrige aunque no nombre la palabra «video». */
+  { delivered = false, correction = false }: { delivered?: boolean; correction?: boolean } = {}
+): string | null {
+  if (alreadyReminded || !(correction || wantsVideo(request))) return null
+  const missing = delivered ? 'El MP4 anterior no incluye lo que se pidió ahora y todavía no hay uno nuevo' : 'Todavía no existe ningún MP4'
   const work = videoWorkState(parts)
   const at = (path?: string): string => (path ? ` (composicion "${path}")` : '')
   switch (work.state) {
@@ -360,19 +394,19 @@ export function videoTurnReminder(request: string, parts: readonly TurnPart[], a
       return null
     case 'bloqueado':
       return (
-        `Todavía no existe ningún MP4: video_render rechazó la exportación${at(work.composition)} por los avisos que devolvió. ` +
+        `${missing}: video_render rechazó la exportación${at(work.composition)} por los avisos que devolvió. ` +
         NO_CONFIRM +
         'Corrige esos avisos en esa misma composición, compruébalo con video_cuadros y vuelve a exportar con video_render. Si un aviso no se puede cerrar, dilo a la persona con exactitud al entregar.' +
         ASK_ONLY
       )
     case 'orden':
       return (
-        `Todavía no existe ningún MP4: la app ya ordenó entregar la mejor versión revisada. Llama ahora a video_render${at(work.composition)} sin modificarla; se exporta con sus avisos pendientes. ` +
+        `${missing}: la app ya ordenó entregar la mejor versión revisada. Llama ahora a video_render${at(work.composition)} sin modificarla; se exporta con sus avisos pendientes. ` +
         'No pidas confirmación. Después di a la persona qué avisos quedan.'
       )
     case 'sin-exportar':
       return (
-        `Todavía no existe ningún MP4: revisaste la composición con video_cuadros${at(work.composition)} pero no la exportaste. ` +
+        `${missing}: revisaste la composición con video_cuadros${at(work.composition)} pero no la exportaste. ` +
         NO_CONFIRM +
         (work.action ? `Sigue la última indicación de la app: «${work.action}». ` : '') +
         'Si quedan avisos graves, corrígelos y vuelve a revisar; después exporta con video_render y muestra solo la ruta que devuelva.' +
@@ -380,7 +414,7 @@ export function videoTurnReminder(request: string, parts: readonly TurnPart[], a
       )
     case 'sin-vista':
       return (
-        'Todavía no existe ningún MP4: video_cuadros rechazó los argumentos y no se revisó ninguna composición. ' +
+        `${missing}: video_cuadros rechazó los argumentos y no se revisó ninguna composición. ` +
         NO_CONFIRM +
         'Corrige los argumentos según el error, envía la composición a video_cuadros, revisa los cuadros y exporta con video_render.' +
         ASK_ONLY
@@ -392,7 +426,7 @@ export function videoTurnReminder(request: string, parts: readonly TurnPart[], a
     .join('\n')
   const phantom = PHANTOM_FILE.test(text)
   return (
-    'Todavía no existe ningún MP4: en este turno no se llamó a video_cuadros ni a video_render' +
+    `${missing}: en este turno no se llamó a video_cuadros ni a video_render` +
     (phantom ? ', así que el enlace o archivo que mencionaste no es real' : '') +
     '. Continúa sin pedir confirmación: envía la composición a video_cuadros (html o grafica), revisa los cuadros y exporta con video_render. Muestra solo la ruta que devuelva video_render.'
   )
@@ -576,7 +610,20 @@ export function videoReminderDecision(messages: readonly ReminderMessage[]): Rem
     .filter((p) => p.type === 'text' && p.synthetic !== true && typeof p.text === 'string')
     .map((p) => p.text as string)
     .join('\n')
-  const body = videoTurnReminder(humanText(request), parts.map(turnPart), false)
+  const text = humanText(request)
+  const work = parts.map(turnPart)
+  const delivered = messages
+    .slice(0, human)
+    .some(
+      (m) => m.info.role === 'assistant' && m.parts.some((p) => /video_render$/.test(p.tool ?? '') && turnPart(p).status === 'completed')
+    )
+  // Corrige lo entregado si la app ya lo trató así o si pidió un cambio y el modelo se puso a trabajar en el video. Sin esas señales
+  // podía hablar de otra cosa, y no se insiste.
+  const correction =
+    delivered &&
+    !PREVIEW_ONLY.test(normalize(text)) &&
+    (!!request.info.system?.endsWith(EXCLUSIVE) || (EDIT.test(normalize(text)) && work.some((p) => VIDEO_TOOL.test(p.tool ?? ''))))
+  const body = videoTurnReminder(text, work, false, { delivered, correction })
   if (!body) return no('no-aplica')
   if (!PHANTOM_FILE.test(said) && asksPerson(said)) return no('aclaracion')
   const model = request.info.model

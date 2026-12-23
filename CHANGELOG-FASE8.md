@@ -1,5 +1,11 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B507 — Dos versiones de un video no se confunden, y una corrección sin exportar se recuerda
+
+- **Versiones:** tras pedir «otra versión», «cambia el cierre» se seguía dirigiendo a un único video. Ahora la identidad de una entrega la da el archivo que publicó el exportador, no lo que escribió el modelo. Volver a exportar al mismo archivo es la misma entrega; con dos archivos, una versión aparte o una salida ilegible sigue el camino completo y no se indica cuál corregir.
+- **Recordatorio:** en un ensayo real, la corrección terminó prometiendo un MP4 que no se exportó y la app no lo recordó, porque el pedido no decía «video». Ahora se recuerda una vez, y dice que el MP4 anterior no incluye el cambio. No insiste si la persona pidió solo una vista previa, si el modelo pregunta algo o si se cambió de tema.
+- Límite: falta repetir el ensayo real desde la app; el día del cambio no había cuota gratuita.
+
 ## F8-B505 — Medición optativa de tiempos, solo en este equipo
 
 - Con `LAZUNOX_MEDIR_LATENCIA=/ruta/medicion.jsonl`, la app anota cuándo ocurre cada hito: clic, envío, admisión, vueltas, reintentos, primer texto, primera herramienta, primer contenido pintado, fases del video, MP4 publicado y tarjeta visible. `node scripts/latencia/resumen.mjs` da medianas y p90.
