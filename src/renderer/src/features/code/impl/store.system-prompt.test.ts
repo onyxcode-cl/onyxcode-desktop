@@ -66,7 +66,8 @@ async function openWithSession(): Promise<void> {
 describe('system prompt de Code: memoria aprendida', () => {
   it.each([
     ['build', 'manual', true],
-    ['build', 'plan', false],
+    ['build', 'auto', true],
+    ['plan', 'bypass', false],
     ['plan', 'manual', false]
   ] as const)('activación de video en Code con agente %s y permisos %s', async (agent, permissionMode, enabled) => {
     const { promptAsync } = installClient()

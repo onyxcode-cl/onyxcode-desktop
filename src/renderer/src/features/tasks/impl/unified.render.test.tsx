@@ -1,4 +1,4 @@
-/** Modo unificado en la pantalla de inicio y los chips: sin selector de dos opciones, carpeta opcional, Manual/Automático siempre. */
+/** Modo unificado en la pantalla de inicio y los chips: sin selector de dos opciones, carpeta opcional, un único selector de permisos. */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 
@@ -29,22 +29,22 @@ const noop = async (): Promise<void> => undefined
 const home = (): string => renderToStaticMarkup(<Home onSend={noop} sendError={null} folderBusy={false} />)
 
 describe('inicio con la bandera', () => {
-  it('sin ScopePicker de dos opciones; carpeta opcional, Manual/Automático y enlace «Avanzado»', () => {
+  it('carpeta opcional y un único selector de permisos', () => {
     o.unified = true
     const html = home()
     expect(html).not.toContain('radiogroup')
     expect(html).not.toContain('data-testid="scope-folder"')
     expect(html).not.toContain('El computador completo')
     expect(html).toContain('Chat sin carpeta')
-    expect(html).toContain('Manual')
+    expect(html).toContain('Solicitar aprobación')
     // «Avanzado: sin aislamiento» ya no está en la portada: vive en Ajustes › Overdrive.
     expect(html).not.toContain('unified-advanced')
     expect(html).not.toContain('Avanzado: sin aislamiento')
   })
-  it('sin la bandera: el selector de siempre y nada del modo unificado', () => {
+  it('sin la bandera: mismo selector de permisos y carpeta obligatoria', () => {
     const html = home()
-    expect(html).toContain('radiogroup')
-    expect(html).toContain('El computador completo')
+    expect(html).not.toContain('radiogroup')
+    expect(html.match(/data-testid="auto-mode-chip"/g)).toHaveLength(1)
     expect(html).not.toContain('unified-advanced')
     expect(html).not.toContain('Chat sin carpeta')
   })
@@ -76,20 +76,21 @@ describe('inicio con la bandera', () => {
     o.unified = true
     o.patch = { fullAccess: true }
     expect(home()).not.toContain('unified-advanced')
+    expect(home()).toContain('Acceso completo')
   })
 })
 
 describe('chips', () => {
-  it('Manual/Automático se ve siempre con la bandera, aunque el interruptor maestro esté apagado', () => {
+  it('los permisos se ven siempre con la bandera, aunque el interruptor maestro esté apagado', () => {
     o.unified = true
     o.patch = { autoMode: { settings: { enabled: false, folders: [], tasks: [], viewApps: [] }, log: [], policyDisabled: false } }
     const html = renderToStaticMarkup(<AutoModeChip />)
-    expect(html).toContain('Manual')
+    expect(html).toContain('Solicitar aprobación')
     expect(html).toContain('auto-mode-chip')
   })
-  it('sin la bandera y con el maestro apagado no se pinta nada (como hoy)', () => {
+  it('sin la bandera y con el maestro apagado se puede elegir cómo aprobar', () => {
     o.patch = { autoMode: { settings: { enabled: false, folders: [], tasks: [], viewApps: [] }, log: [], policyDisabled: false } }
-    expect(renderToStaticMarkup(<AutoModeChip />)).toBe('')
+    expect(renderToStaticMarkup(<AutoModeChip />)).toContain('Solicitar aprobación')
   })
   it('el chip de la barra superior dice «Carpeta: <nombre>» o «Chat sin carpeta», sin ofrecer cambiar de modo', () => {
     o.patch = { folder: '/Users/x/Proyecto' }
@@ -108,10 +109,12 @@ describe('chips', () => {
     expect(html).not.toContain('>Carpeta: 20261027-d82fb4')
     useUnified.setState({ chatFolder: null })
   })
-  it('en Control total muestra «Sin aislamiento (avanzado)» con un clic para volver', () => {
-    o.patch = { fullAccess: true, folder: '/Users/x' }
-    const html = renderToStaticMarkup(<UnifiedScopeChip />)
-    expect(html).toContain('Sin aislamiento (avanzado)')
-    expect(html).toContain('<button')
+  it.each([true, false])('en Acceso completo indica la carpeta sin duplicar el selector (plain=%s)', (plain) => {
+    o.patch = { fullAccess: true, folder: '/Users/x/Proyecto', activeTaskId: 'ses_1' }
+    const html = renderToStaticMarkup(<UnifiedScopeChip plain={plain} />)
+    expect(html).toContain('Proyecto')
+    expect(html).not.toContain('Sin aislamiento')
+    expect(html).not.toContain('<button')
+    expect(html).not.toContain('auto-mode-chip')
   })
 })

@@ -90,6 +90,10 @@ interface TasksState {
   error: string | null
   streaming: boolean
   activeTaskId: string | null
+  /** El cambio de permisos está pendiente de la respuesta de main. */
+  changingApproval: boolean
+  /** Al alternar entre los dos servidores se puede reabrir la conversación de origen, solo en su propio entorno. */
+  returnTask: Pick<TasksState, 'folder' | 'fullAccess' | 'activeTaskId' | 'draft' | 'attachments' | 'elements'> | null
   /** Carpeta elegida pendiente de confirmación ("¿Permitir Tareas en…?"). */
   pendingApproval: string | null
   todos: Record<string, Todo[]>
@@ -277,6 +281,8 @@ export const useTasks = create<TasksState>((set) => ({
   error: null,
   streaming: false,
   activeTaskId: null,
+  changingApproval: false,
+  returnTask: null,
   pendingApproval: null,
   todos: {},
   permissions: {},
@@ -880,15 +886,7 @@ export function handleEvent(event: OcEvent, directory: string): void {
       maybeAutoConsider(event.properties)
       break
     case 'permission.replied':
-      useTasks.setState((s) => {
-        const permissions = { ...s.permissions }
-        delete permissions[event.properties.requestID]
-        const autoPending = { ...s.autoPending }
-        delete autoPending[event.properties.requestID]
-        const autoNotes = { ...s.autoNotes }
-        delete autoNotes[event.properties.requestID]
-        return { permissions, autoPending, autoNotes }
-      })
+      clearTaskPermission(event.properties.requestID)
       break
     case 'question.asked':
       useTasks.setState((s) => ({
@@ -1008,6 +1006,10 @@ export async function connectFolder(folder: string, fullAccess = fullAccessFor(f
     awaitingSandbox: false,
     streaming: false,
     activeTaskId: null,
+    returnTask: null,
+    pendingFullAccess: null,
+    autoPending: {},
+    autoNotes: {},
     todos: {},
     permissions: {},
     questions: {},
@@ -1164,6 +1166,10 @@ export function clearFolder(): void {
     folder: null,
     fullAccess: false,
     activeTaskId: null,
+    returnTask: null,
+    pendingFullAccess: null,
+    autoPending: {},
+    autoNotes: {},
     computerStatus: null,
     computerChecking: false,
     lastAction: null,
@@ -1531,14 +1537,24 @@ export async function loadGrants(): Promise<void> {
 
 // ── Lote C: Modo auto (vía rápida desde `permission.asked` + estado para Ajustes/AutoModeChip) ──
 
-/** true si `folder`/la raíz de `sessionID` tienen el Modo auto activo (maestro + carpeta o tarea). */
-function isAutoActiveFor(folder: string, sessionID: string): boolean {
-  const settings = useTasks.getState().autoMode?.settings
-  if (!settings?.enabled) return false
-  const root = rootTaskId(sessionID)
+function clearTaskPermission(id: string): void {
+  useTasks.setState((s) => {
+    const permissions = { ...s.permissions }
+    const autoPending = { ...s.autoPending }
+    const autoNotes = { ...s.autoNotes }
+    delete permissions[id]
+    delete autoPending[id]
+    delete autoNotes[id]
+    return { permissions, autoPending, autoNotes }
+  })
+}
+
+/** Mismo orden que en main: política, interruptor maestro y elección por conversación antes que carpeta. */
+export function taskAutoEnabled(autoMode: AutoModeState | null, folder: string | null, root: string): boolean {
+  const settings = autoMode?.settings
+  if (autoMode?.policyDisabled || !settings?.enabled) return false
   if (settings.taskModes && Object.hasOwn(settings.taskModes, root)) return settings.taskModes[root]!
-  if (settings.folders.includes(folder)) return true
-  return settings.tasks.includes(rootTaskId(sessionID))
+  return (!!folder && settings.folders.includes(folder)) || settings.tasks.includes(root)
 }
 
 /**
@@ -1547,20 +1563,22 @@ function isAutoActiveFor(folder: string, sessionID: string): boolean {
  * aprueba, la tarjeta vuelve a aparecer con normalidad.
  */
 function maybeAutoConsider(perm: PermissionRequest): void {
-  const { folder, conn } = useTasks.getState()
-  if (!folder || !conn) return
-  if (!isAutoActiveFor(folder, perm.sessionID)) return
+  const { folder, conn, autoMode, policy } = useTasks.getState()
+  if (!folder || !conn || policy?.disableAutoMode || !taskAutoEnabled(autoMode, folder, rootTaskId(perm.sessionID))) return
   useTasks.setState((s) => ({ autoPending: { ...s.autoPending, [perm.id]: true } }))
   const clear = (): void =>
     useTasks.setState((s) => {
-      if (!s.autoPending[perm.id]) return s
+      if (s.conn !== conn || !s.autoPending[perm.id]) return s
       const autoPending = { ...s.autoPending }
       delete autoPending[perm.id]
       return { autoPending }
     })
   cw('tasks:auto:consider', { folder, fullAccess: conn.fullAccess, requestId: perm.id })
     .then((r) => {
-      if (r.auto) return
+      const now = useTasks.getState()
+      if (now.conn !== conn || now.permissions[perm.id]?.sessionID !== perm.sessionID) return
+      // La vía rápida o el sondeo de main ya contestaron, aunque no llegue permission.replied por el stream.
+      if (r.auto) return clearTaskPermission(perm.id)
       if (r.note) useTasks.setState((s) => ({ autoNotes: { ...s.autoNotes, [perm.id]: r.note! } }))
       clear()
     })

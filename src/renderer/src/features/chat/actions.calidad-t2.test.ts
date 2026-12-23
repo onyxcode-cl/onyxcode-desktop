@@ -4,7 +4,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { OpencodeClient } from '../../lib/opencode'
-import { assistantMessage, makeSession, textPart, userMessage } from '../../../../test/fixtures/events'
+import { assistantMessage, makeChatSession, textPart, userMessage } from '../../../../test/fixtures/events'
 
 vi.mock('../../lib/notify', () => ({ sendNotification: vi.fn(), setAttentionCount: vi.fn() }))
 
@@ -14,15 +14,15 @@ const FILE = { id: 'prt_f', type: 'file', mime: 'image/png', filename: 'a.png', 
 async function setup(opts: { promptAsync?: () => Promise<unknown> } = {}) {
   const calls: string[] = []
   const session = {
-    create: vi.fn(async () => ({ data: makeSession('c3', CHAT) })),
+    create: vi.fn(async () => ({ data: makeChatSession('c3', CHAT) })),
     delete: vi.fn(async () => ({ data: true })),
     revert: vi.fn(
       async (p: { messageID: string }) => (
         calls.push(`revert:${p.messageID}`),
-        { data: makeSession('c1', CHAT, { revert: { messageID: p.messageID } }) }
+        { data: makeChatSession('c1', CHAT, { revert: { messageID: p.messageID } }) }
       )
     ),
-    unrevert: vi.fn(async () => (calls.push('unrevert'), { data: makeSession('c1', CHAT) })),
+    unrevert: vi.fn(async () => (calls.push('unrevert'), { data: makeChatSession('c1', CHAT) })),
     promptAsync: vi.fn(async (_p: unknown) => (calls.push('prompt'), opts.promptAsync ? opts.promptAsync() : { data: undefined })),
     abort: vi.fn(async () => ({ data: true })),
     status: vi.fn(async () => ({ data: {} })),
@@ -38,7 +38,7 @@ async function setup(opts: { promptAsync?: () => Promise<unknown> } = {}) {
   vi.spyOn(aiGate, 'currentAiGate').mockReturnValue({ effective: { providerID: 'p', modelID: 'm' }, gate: { blocked: false } } as never)
   const { useSessions } = await import('../../stores/sessions')
   const { useChat } = await import('./store')
-  useSessions.getState().upsertSession(makeSession('c1', CHAT))
+  useSessions.getState().upsertSession(makeChatSession('c1', CHAT))
   useSessions.setState({
     loaded: { c1: true },
     messages: {
@@ -78,7 +78,7 @@ describe('retryChat', () => {
   it('mantiene la conversación de origen aunque se abra otra mientras se espera revert', async () => {
     const { session, retryChat, useSessions, useChat } = await setup()
     const { setDraft, getDraft } = await import('../../stores/drafts')
-    const second = makeSession('c2', CHAT)
+    const second = makeChatSession('c2', CHAT)
     useSessions.getState().upsertSession(second)
     setDraft('chat:c2', 'borrador de c2')
     setDraft('chat-att:c2', [FILE])

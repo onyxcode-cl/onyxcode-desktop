@@ -83,6 +83,7 @@ function toInput(r: ScheduledRoutine): RoutineInput {
     name: r.name,
     prompt: r.prompt,
     mode: r.mode,
+    approvalMode: r.approvalMode,
     folder: r.folder ?? null,
     model: r.model,
     schedule: r.schedule,
@@ -425,6 +426,12 @@ export function RoutineDetail({ r, now }: { r: ScheduledRoutine; now: number }):
           <dd className="truncate font-mono text-fg" title={`${r.model.providerID}/${r.model.modelID}`}>
             {r.model.modelID}
           </dd>
+          {r.approvalMode && (
+            <>
+              <dt className="text-subtle">{t('code.mode.title')}</dt>
+              <dd className={r.fullAccess ? 'text-warning' : 'text-fg'}>{t(`code.mode.${r.approvalMode}`)}</dd>
+            </>
+          )}
           {r.folder && (
             <>
               <dt className="text-subtle">{t('routines.detail.folder')}</dt>
@@ -453,7 +460,7 @@ export function RoutineDetail({ r, now }: { r: ScheduledRoutine; now: number }):
                   </dd>
                 </>
               )}
-              {r.fullAccess && (
+              {r.fullAccess && !r.approvalMode && (
                 <>
                   <dt className="text-subtle">{TASKS_TERMS.fullControlShort}</dt>
                   <dd className="text-warning">{t('routines.detail.fullActive')}</dd>

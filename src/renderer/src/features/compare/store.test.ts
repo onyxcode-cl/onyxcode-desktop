@@ -170,6 +170,41 @@ describe('manifiestos y ciclo de vida de una columna', () => {
     expect(perms.perm1).toMatchObject({ index: 1, compareId: m.id })
     expect(perms.perm2).toMatchObject({ index: 0 })
   })
+  it.each(['manual', 'auto'] as const)(
+    'una columna de Chat solo resuelve búsquedas ordinarias en automático (%s)',
+    async (permissionMode) => {
+      const reply = vi.fn(async () => ({ data: true }))
+      useServer.setState({ client: { permission: { reply } } as never, connection: { chatDirectory: '/chat' } as never })
+      const manifest = mkManifest({ mode: 'chat', cwd: null, permissionMode })
+      manifest.columns.forEach((c) => {
+        c.worktree = null
+      })
+      applyManifest(manifest)
+      const event = permAsked({ id: 'web', sessionID: 'ses_0', permission: 'websearch', patterns: ['receta de pan'] }, '/chat').event
+      if (event.type !== 'permission.asked') throw new Error('fixture')
+      event.properties.metadata = { query: 'receta de pan' }
+      handleEvent(event, '/chat')
+      handleEvent(event, '/chat')
+      await flushMicrotasks()
+      handleEvent(event, '/chat')
+      const other = permAsked({ id: 'wrong-dir', sessionID: 'ses_0', permission: 'websearch', patterns: ['receta de pan'] }, '/other').event
+      if (other.type !== 'permission.asked') throw new Error('fixture')
+      other.properties.metadata = { query: 'receta de pan' }
+      handleEvent(other, '/other')
+      expect(useCompare.getState().permissions['wrong-dir']).toBeDefined()
+      expect(reply).toHaveBeenCalledTimes(permissionMode === 'auto' ? 1 : 0)
+      expect(!!useCompare.getState().permissions.web).toBe(permissionMode === 'manual')
+    }
+  )
+  it('conserva la tarjeta cuando el motor rechaza la respuesta', async () => {
+    const reply = vi.fn(async () => ({ data: false }))
+    useServer.setState({ client: { permission: { reply } } as never })
+    applyManifest(mkManifest())
+    handleEvent(permAsked({ id: 'negative', sessionID: 'ses_1' }, WT1).event, WT1)
+    const request = useCompare.getState().permissions.negative!
+    await replyPermission(request, 'once')
+    expect(useCompare.getState().permissions.negative).toBe(request)
+  })
   it('responder un permiso lo quita; «una vez» llama al motor con la carpeta de la copia', async () => {
     const reply = vi.fn(async () => ({ data: true }))
     useServer.setState({ client: { permission: { reply } } as never })

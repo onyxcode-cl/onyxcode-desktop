@@ -1,5 +1,5 @@
 /**
- * Inicio de Tareas en Windows (con `tasksWin` y SIN Control del PC): no hay selector de modo de acceso, ni categoría de
+ * Inicio de Tareas en Windows (con `tasksWin` y SIN Control del PC): no hay categoría de
  * «controlar el equipo», ni consejo de Control total, ni «Vista rápida»; los textos hablan del Explorador. macOS no cambia
  * (lo fijan los snapshots de `home.desk.render.test.tsx`).
  */
@@ -25,9 +25,9 @@ afterEach(() => {
 const noop = (): void => undefined
 
 describe('Tareas en Windows sin Control del PC', () => {
-  it('no hay selector de modo de acceso', () => {
+  it('el selector de aprobación sigue visible aunque no haya Control del PC', () => {
     win()
-    expect(renderToStaticMarkup(<ScopePicker variant="cards" />)).not.toContain('radiogroup')
+    expect(renderToStaticMarkup(<ScopePicker />)).toContain('auto-mode-chip')
   })
   it('el inicio no ofrece la categoría de controlar el equipo ni nombra el Mac', () => {
     win()
@@ -46,7 +46,7 @@ describe('Tareas en Windows sin Control del PC', () => {
 })
 describe('Tareas en macOS (referencia)', () => {
   it('el selector de modo y la categoría siguen estando', () => {
-    expect(renderToStaticMarkup(<ScopePicker variant="cards" />)).toContain('radiogroup')
+    expect(renderToStaticMarkup(<ScopePicker />)).toContain('auto-mode-chip')
     expect(renderToStaticMarkup(<Home onSend={async () => undefined} sendError={null} folderBusy={false} />)).toContain('Control del Mac')
   })
 })

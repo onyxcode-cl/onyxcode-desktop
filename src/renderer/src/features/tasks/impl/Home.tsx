@@ -215,7 +215,7 @@ export function Home({
   const requested = useTasks((s) => s.fullAccess)
   const full = conn ? conn.fullAccess : requested
   // Modo unificado: sin carpeta elegida (o con la carpeta automática del chat) el inicio habla de «un chat nuevo», no de una carpeta.
-  const noRealFolder = unified && (!folder || isChatFolderForDisplay(folder))
+  const noRealFolder = unified && !full && (!folder || isChatFolderForDisplay(folder))
   const [cat, setCat] = useState<string>(full ? 'computer' : 'docs')
   // Sin Control del PC (Windows) no hay categoría de «controlar el equipo»: sus plantillas exigirían un modo que no existe.
   const caps = platformCaps()
@@ -279,7 +279,7 @@ export function Home({
         {!remote && <WaitingCard focus={focus} />}
         {/* El alcance se elige ANTES de escribir: va sobre la caja, no pegado al borde inferior debajo de ella. */}
         <div className="mb-3 flex flex-col items-center justify-center">
-          <ScopePicker variant="cards" disabled={folderBusy} />
+          <ScopePicker disabled={folderBusy} />
         </div>
         <TasksComposer
           hero

@@ -1,10 +1,19 @@
 /** Formulario de creación/edición de una rutina (panel lateral). */
 import { useEffect, useMemo, useState } from 'react'
 import { AlertCircle, CalendarClock, Check, FolderOpen, Info, Loader2, Plus, ShieldAlert, X } from 'lucide-react'
-import type { TasksFolder, RoutineAllowRule, RoutineInput, RoutineSchedule, SchedulePreview } from '@shared/ipc-tasks'
+import type {
+  ManagedPolicy,
+  TasksFullAccessState,
+  TasksFolder,
+  RoutineAllowRule,
+  RoutineInput,
+  RoutineSchedule,
+  SchedulePreview
+} from '@shared/ipc-tasks'
 import { TASKS_TERMS } from '@shared/tasks-glossary'
 import { MODE_LABELS } from '@shared/labels'
 import { Button } from '../../../components/Button'
+import { ApprovalModeChip, type ApprovalMode } from '../../../components/ApprovalModeChip'
 import { confirmDialog } from '../../../components/ConfirmDialog'
 import { ModelPicker } from '../../../components/ModelPicker'
 import { useSettings } from '../../../stores/settings'
@@ -61,12 +70,15 @@ export function RoutineEditor({ initial }: { initial: RoutineInput }): React.JSX
   const t = useT()
   const hint = useRoutines((s) => s.editingHint)
   const recentFolders = useSettings((s) => s.settings.recentFolders)
-  const [form, setForm] = useState<RoutineInput>(initial)
+  const [form, setForm] = useState<RoutineInput>(() =>
+    initial.id || initial.approvalMode || initial.fullAccess ? initial : { ...initial, approvalMode: 'manual' }
+  )
   const [builder, setBuilder] = useState<Builder>(() => builderFor(initial.schedule))
   const [preview, setPreview] = useState<SchedulePreview | null>(null)
   const [folders, setFolders] = useState<TasksFolder[]>([])
-  // Consentimiento de Control total del equipo (una vez por equipo): habilita el interruptor en cualquier carpeta.
-  const [fullConsent, setFullConsent] = useState(false)
+  // El selector ofrece Control total solo si hay consentimiento vigente y una carpeta concreta.
+  const [fullState, setFullState] = useState<TasksFullAccessState | null>(null)
+  const [policy, setPolicy] = useState<ManagedPolicy | null>()
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [touched, setTouched] = useState(false)
@@ -76,15 +88,23 @@ export function RoutineEditor({ initial }: { initial: RoutineInput }): React.JSX
   const patch = (p: Partial<RoutineInput>): void => setForm((f) => ({ ...f, ...p }))
   /** Cambiar de carpeta invalida el consentimiento de Control total (es por carpeta). */
   const setFolder = (folder: string | null): void =>
-    setForm((f) => (f.folder === folder ? f : { ...f, folder, fullAccess: false, fullAccessConsentAt: null }))
+    setForm((f) =>
+      f.folder === folder
+        ? f
+        : {
+            ...f,
+            folder,
+            fullAccess: false,
+            fullAccessConsentAt: null,
+            approvalMode: f.fullAccess ? 'manual' : f.approvalMode
+          }
+    )
   const setSchedule = (schedule: RoutineSchedule): void => patch({ schedule })
 
   useEffect(() => {
     void cw('tasks:listFolders').then(setFolders, () => setFolders([]))
-    void cw('tasks:fullAccess:state').then(
-      (s) => setFullConsent(!!s.consentAt),
-      () => setFullConsent(false)
-    )
+    void cw('tasks:policy').then(setPolicy, () => setPolicy(undefined))
+    void cw('tasks:fullAccess:state').then(setFullState, () => setFullState(null))
   }, [])
 
   useEffect(() => {
@@ -142,8 +162,17 @@ export function RoutineEditor({ initial }: { initial: RoutineInput }): React.JSX
     (m) => m !== 'tasks' || caps.tasks || form.mode === 'tasks'
   )
   const selectedFolder = folders.find((f) => f.path === form.folder)
-  const canFullControl = isTasks && (!!selectedFolder?.fullAccess || fullConsent)
+  const canFullControl =
+    isTasks &&
+    caps.tasks &&
+    !!form.folder &&
+    policy !== undefined &&
+    !policy?.disableFullAccess &&
+    !!fullState &&
+    !fullState.disabled &&
+    (!!selectedFolder?.fullAccess || !!fullState.consentAt)
   const fullControl = isTasks && form.fullAccess === true
+  const approvalMode = fullControl ? 'bypass' : form.approvalMode === 'auto' ? 'auto' : 'manual'
 
   const addHost = (): void => {
     const h = hostDraft.trim().toLowerCase()
@@ -157,11 +186,12 @@ export function RoutineEditor({ initial }: { initial: RoutineInput }): React.JSX
     setHostDraft('')
   }
 
-  const toggleFullControl = async (on: boolean): Promise<void> => {
-    if (!on) {
-      patch({ fullAccess: false, fullAccessConsentAt: null })
+  const chooseApproval = async (mode: ApprovalMode): Promise<void> => {
+    if (mode !== 'bypass') {
+      patch({ approvalMode: mode, fullAccess: false, fullAccessConsentAt: null })
       return
     }
+    if (!canFullControl || fullControl) return
     const ok = await confirmDialog({
       title: t('routines.editor.fullTitle', { fullControl: TASKS_TERMS.fullControl }),
       message: (
@@ -178,7 +208,12 @@ export function RoutineEditor({ initial }: { initial: RoutineInput }): React.JSX
       confirmLabel: t('routines.editor.fullConfirm'),
       danger: true
     })
-    if (ok) patch({ fullAccess: true, fullAccessConsentAt: Date.now(), sessionMode: 'fresh', allowHosts: [] })
+    if (!ok) return
+    const consentAt = Date.now()
+    // La confirmación solo sirve para la rutina y carpeta que se mostraron en el diálogo.
+    setForm((f) =>
+      f === form ? { ...f, approvalMode: mode, fullAccess: true, fullAccessConsentAt: consentAt, sessionMode: 'fresh', allowHosts: [] } : f
+    )
   }
 
   const s = form.schedule
@@ -296,7 +331,6 @@ export function RoutineEditor({ initial }: { initial: RoutineInput }): React.JSX
               placeholder={t('routines.editor.promptPlaceholder')}
               onChange={(e) => patch({ prompt: e.target.value })}
             />
-            <p className="mt-1.5 text-xs text-subtle">{isTasks ? t('routines.editor.unattendedTasks') : t('routines.editor.unattended')}</p>
           </div>
 
           {/* ── Programación ── */}
@@ -526,7 +560,9 @@ export function RoutineEditor({ initial }: { initial: RoutineInput }): React.JSX
                       patch({
                         mode: m,
                         folder: m === 'chat' ? null : m === form.mode ? form.folder : null,
-                        ...(m === form.mode ? {} : { fullAccess: false, fullAccessConsentAt: null })
+                        ...(m === form.mode
+                          ? {}
+                          : { fullAccess: false, fullAccessConsentAt: null, approvalMode: fullControl ? 'manual' : form.approvalMode })
                       })
                     }
                     className={`flex flex-col items-start gap-1.5 rounded-xl border p-3 text-left transition desk:rounded-card ${on ? 'border-accent bg-accent-soft/50 ring-2 ring-accent/15' : 'border-border hover:border-border-strong hover:bg-hover'}`}
@@ -591,6 +627,41 @@ export function RoutineEditor({ initial }: { initial: RoutineInput }): React.JSX
               )}
             </section>
           )}
+
+          <section className="[&_[role=menu]]:static [&_[role=menu]]:mt-2 [&_[role=menu]]:max-w-full">
+            <span className={labelCls}>{t('code.mode.title')}</span>
+            <ApprovalModeChip
+              scope="routines"
+              value={approvalMode}
+              onSelect={(mode) => void chooseApproval(mode)}
+              testId="routine-approval-mode"
+              confirmFull={false}
+              disableAuto={policy === undefined || policy?.disableAutoMode}
+              disableFull={!canFullControl}
+              disabled={saving}
+            />
+            {fullControl ? (
+              <div className="mt-2 flex items-start gap-2 rounded-lg border border-warning/40 bg-warning/10 p-3 text-xs text-muted">
+                <ShieldAlert size={16} className="shrink-0 text-warning" />
+                <div>
+                  <p>{t('routines.editor.fullDesc')}</p>
+                  {form.fullAccessConsentAt ? (
+                    <p className="mt-1 text-warning">
+                      {t('routines.editor.consent', { date: new Date(form.fullAccessConsentAt).toLocaleString(dateLocale()) })}
+                    </p>
+                  ) : null}
+                </div>
+              </div>
+            ) : (
+              <p className="mt-1.5 text-xs text-subtle">
+                {approvalMode === 'auto'
+                  ? t(policy?.disableAutoMode ? 'misc.auto.orgOff' : 'code.mode.routines.auto')
+                  : isTasks
+                    ? t('routines.editor.unattendedTasks')
+                    : t('routines.editor.unattended')}
+              </p>
+            )}
+          </section>
 
           {isTasks && (
             <section className="space-y-5 rounded-xl border border-border bg-bg/50 p-4 desk:rounded-card desk:border-transparent desk:bg-bg">
@@ -762,35 +833,6 @@ export function RoutineEditor({ initial }: { initial: RoutineInput }): React.JSX
                     </Button>
                   </div>
                   <p className="mt-1.5 text-xs text-subtle">{t('routines.editor.sitesHint')}</p>
-                </div>
-              )}
-
-              {(canFullControl || fullControl) && (
-                <div className={`rounded-lg border p-3 ${fullControl ? 'border-warning/40 bg-warning/10' : 'border-border bg-elevated'}`}>
-                  <div className="flex items-start gap-3">
-                    <ShieldAlert size={16} className={`mt-0.5 shrink-0 ${fullControl ? 'text-warning' : 'text-muted'}`} />
-                    <div className="min-w-0 flex-1">
-                      <div className="text-sm font-medium">{TASKS_TERMS.fullControl}</div>
-                      <p className="mt-0.5 text-xs text-muted">{t('routines.editor.fullDesc')}</p>
-                      {fullControl && form.fullAccessConsentAt ? (
-                        <p className="mt-1 text-[11px] desk:text-meta text-warning">
-                          {t('routines.editor.consent', { date: new Date(form.fullAccessConsentAt).toLocaleString(dateLocale()) })}
-                        </p>
-                      ) : null}
-                    </div>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={fullControl}
-                      aria-label={TASKS_TERMS.fullControl}
-                      onClick={() => void toggleFullControl(!fullControl)}
-                      className={`relative mt-0.5 h-5 w-9 shrink-0 rounded-full transition-colors ${fullControl ? 'bg-accent' : 'bg-border-strong'}`}
-                    >
-                      <span
-                        className={`absolute top-0.5 left-0.5 h-4 w-4 rounded-full bg-white shadow transition-transform ${fullControl ? 'translate-x-4' : ''}`}
-                      />
-                    </button>
-                  </div>
                 </div>
               )}
             </section>

@@ -32,7 +32,6 @@ import { adoptFreeModel, useModeModel } from '../../settings/preferences'
 import { handlePaste, pasteRejectedMessages } from '../../../lib/paste-attachments'
 import { attachFiles, pasteFromClipboard, removeAttachment, removeElement, setElementInclude, unlinkFolder } from './actions'
 import { ElementChipRow } from '../../browser/ElementChip'
-import { AccessChip } from './AccessChip'
 import { AutoModeChip } from './AutoModeChip'
 import { currentTasksModel, currentTasksVariant, setTaskModel, setTaskVariant, useTasks } from './store'
 import { extOf } from './util'
@@ -79,6 +78,7 @@ export const TasksComposer = forwardRef<TasksComposerHandle, Props>(function Tas
   const retrying = useSessions((s) => !!activeTaskId && s.status[activeTaskId] === 'retry')
   const saving = useTasks((s) => s.restoreSaving)
   const sending = useTasks((s) => s.sending)
+  const changingApproval = useTasks((s) => s.changingApproval)
   const linked = useTasks((s) => s.folderSet?.linked)
   const entries = useSessions((s) => (activeTaskId ? s.messages[activeTaskId] : undefined)) ?? NO_MESSAGES
   const shells = liveShellCount(entries)
@@ -124,7 +124,14 @@ export const TasksComposer = forwardRef<TasksComposerHandle, Props>(function Tas
 
   const blocked = aiGate.gate.blocked
   const canSend =
-    !locked && !disabled && !blocked && (!busy || retrying || allowInstruction) && !saving && !sending && text.trim().length > 0
+    !locked &&
+    !disabled &&
+    !changingApproval &&
+    !blocked &&
+    (!busy || retrying || allowInstruction) &&
+    !saving &&
+    !sending &&
+    text.trim().length > 0
 
   const submit = (): void => {
     if (!canSend) return
@@ -238,7 +245,7 @@ export const TasksComposer = forwardRef<TasksComposerHandle, Props>(function Tas
           aria-label={compact ? placeholder : undefined}
           value={text}
           rows={hero ? 3 : 1}
-          disabled={disabled || blocked || (sending && !allowInstruction)}
+          disabled={disabled || changingApproval || blocked || (sending && !allowInstruction)}
           readOnly={sending && allowInstruction}
           placeholder={
             blocked
@@ -290,7 +297,7 @@ export const TasksComposer = forwardRef<TasksComposerHandle, Props>(function Tas
                 type="button"
                 onClick={attach}
                 data-composer-attach={compact ? '' : undefined}
-                disabled={!folder || attaching}
+                disabled={!folder || attaching || changingApproval}
                 title={folder ? t('tasks.comp.attach') : t('tasks.comp.pickFolder')}
                 className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-muted transition hover:bg-hover hover:text-fg disabled:opacity-40"
               >
@@ -298,13 +305,8 @@ export const TasksComposer = forwardRef<TasksComposerHandle, Props>(function Tas
               </button>
             )}
             <VoiceDictationButton onText={insertDictated} size={15} className="h-7 w-7 shrink-0 rounded-lg" />
-            {/* En el inicio (hero) carpeta, alcance y Manual/Automático van juntos en el ScopePicker de Home. */}
-            {hero || compact ? null : (
-              <>
-                <AccessChip disabled={sending} />
-                <AutoModeChip />
-              </>
-            )}
+            {/* En el inicio ya está junto al selector de carpeta. */}
+            {!hero && !compact && <AutoModeChip />}
             {extra}
             {!compact && <ModelPicker value={model} onChange={setTaskModel} effort={{ variant, onChange: setTaskVariant }} />}
             {/* Con la fila angosta (panel derecho abierto, ventana pequeña) el esfuerzo queda en su ícono: así el botón de enviar nunca lo pisa. */}

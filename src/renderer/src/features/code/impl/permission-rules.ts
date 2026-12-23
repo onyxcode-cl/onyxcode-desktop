@@ -9,6 +9,7 @@ import {
   wildcardMatch,
   type ConfigRule,
   type LinkedFolderRule,
+  type PermissionModeId,
   type PermissionRuleLike
 } from '@shared/permission-rules'
 import type { ProjectScanResult } from '@shared/ipc-code'
@@ -38,6 +39,7 @@ export interface FolderMcpState {
  * enviar (`refreshGlobalConfigRules`, store). Sin ninguna lectura previa queda vacío (ese caso no se puede cerrar desde aquí; ver SEGURIDAD.md).
  */
 let globalConfigRules: ConfigRule[] = []
+let globalRulesKnown = false
 /**
  * Vuelve a leer (barato, solo disco, sin escanear la carpeta) las reglas globales y de la app antes de calcular las reglas de una sesión: Ajustes puede
  * haberlas cambiado desde el último escaneo, y si el escaneo venció o falló no las trajo. Si no se puede, queda lo último que se supo (un `deny` nuevo
@@ -49,12 +51,13 @@ export function refreshGlobalConfigRules(): Promise<void> | undefined {
   const guard = new Promise<null>((res) => setTimeout(() => res(null), 1500))
   return Promise.race([native.project.scan('/', true).catch(() => null), guard]).then(
     (r) => {
-      if (r) setGlobalConfigRules(r.globalConfigRules)
+      setGlobalConfigRules(r?.globalConfigRules)
     },
     () => undefined
   )
 }
 export function setGlobalConfigRules(rules: readonly ConfigRule[] | undefined): void {
+  globalRulesKnown = !!rules
   if (rules) globalConfigRules = rules.map((r) => ({ ...r }))
 }
 
@@ -101,6 +104,25 @@ export function folderMcpOf(dir: string): FolderMcpState | undefined {
 }
 
 /**
+ * Solo se automatiza la pregunta web predeterminada del bloque de Auto. Si hay otra regla explícita de la sesión,
+ * la carpeta o la configuración global que pide preguntar o denegar, o si falta verificar la configuración, se deja la tarjeta.
+ */
+export function canAutoApproveWeb(
+  dir: string,
+  permission: 'webfetch' | 'websearch',
+  pattern: string,
+  session: PermissionRuleset | undefined,
+  linked: readonly LinkedFolderRule[]
+): boolean {
+  const folder = folderMcpOf(dir)
+  if (!globalRulesKnown || !folder || folder.askAll || isVerifying(dir) || !session) return false
+  const modeRules = rulesetForMode('auto', { linked })
+  if (!endsWithRuleset(session, modeRules)) return false
+  const rules = [...globalConfigRules, ...(folder.config ?? []), ...session.slice(0, -modeRules.length)]
+  return !rules.some((r) => r.action !== 'allow' && wildcardMatch(permission, r.permission) && wildcardMatch(pattern, r.pattern))
+}
+
+/**
  * Reglas `ask` de los conectores de la carpeta, para ir DELANTE del bloque del modo (después de las de `bgshell`/`documentos`: si la carpeta
  * redefine uno de ésos, su `ask` debe ganar). Una regla por conector, con la clave que usa el motor (`mcpServerPermissionKey`); NO `*_*` general,
  * porque casaría también con permisos internos con guion bajo (`external_directory`, `doom_loop`, `plan_exit`…) y con los conectores de confianza.
@@ -138,7 +160,7 @@ export function projectAskOf(dir: string, agent?: string): PermissionRuleLike[] 
 }
 
 /**
- * Traduce un `PermissionMode` al bloque de reglas que se manda a `session.update` / `session.create`. Siempre devuelve el bloque
+ * Traduce un identificador interno del motor (incluidos Planear y los bloques históricos) al bloque de reglas que se manda a `session.update` / `session.create`. Siempre devuelve el bloque
  * completo y autosuficiente (la lógica y el porqué viven en `@shared/permission-rules`); «plan» también lleva reglas, porque tiene que
  * anular lo que dejó el modo anterior en la misma sesión.
  * Delante van (en este orden) las de `bgshell` (F8-B204: `bgshell_start` igual que `bash`, el resto pasa) y las de `documentos` (`documentos_crear` igual
@@ -146,7 +168,7 @@ export function projectAskOf(dir: string, agent?: string): PermissionRuleLike[] 
  * sesión siga TERMINANDO con él (`endsWithRuleset`/`approvalKindOf` reconocen el modo así).
  */
 export function rulesetFor(
-  mode: PermissionMode,
+  mode: PermissionModeId,
   linked?: readonly LinkedFolderRule[],
   projectAsk: readonly PermissionRuleLike[] = []
 ): PermissionRuleset {

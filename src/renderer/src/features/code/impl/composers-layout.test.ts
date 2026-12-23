@@ -11,16 +11,17 @@ const code = read('features/code/impl/Composer.tsx')
 const chat = read('features/chat/ChatComposer.tsx')
 const tasks = read('features/tasks/impl/TasksComposer.tsx')
 const scope = read('features/tasks/impl/ScopePicker.tsx')
-const auto = read('features/tasks/impl/AutoModeChip.tsx')
+const approval = read('components/ApprovalModeChip.tsx')
 const project = read('features/projects/ProjectChip.tsx')
 const picker = read('components/ModelPicker.tsx')
 const meter = read('components/UsageMeter.tsx')
 
 describe('cuadro de escribir de Code (E6)', () => {
   it('el modo de permisos pasa a la etiqueta corta y luego al icono antes de pisar al modelo', () => {
-    expect(controls).toContain('collapseClass="inline desk:@max-[56rem]:sr-only"')
-    expect(controls).toContain('shortClass="hidden desk:@max-[56rem]:inline desk:@max-[48rem]:sr-only"')
-    expect(controls).toContain('chevronClass="block desk:@max-[48rem]:hidden"')
+    expect(controls).toContain('<ApprovalModeChip')
+    expect(approval).toContain('inline desk:@max-[56rem]:sr-only')
+    expect(approval).toContain('hidden desk:@max-[56rem]:inline desk:@max-[48rem]:sr-only')
+    expect(approval).toContain('block desk:@max-[48rem]:hidden')
   })
   it('con esfuerzo se cede primero permisos, luego Hacer/Planear y al final el nivel de esfuerzo', () => {
     expect(controls).toContain('collapseClass="inline desk:@max-[36rem]:sr-only"')
@@ -62,7 +63,7 @@ describe('cuadro de escribir de Overdrive / Tareas (E8)', () => {
     expect(tasks).toContain('flex min-w-0 flex-1 flex-nowrap items-center gap-1.5')
     expect(tasks).not.toContain('flex-1 flex-wrap items-center gap-1.5')
     expect(scope).toContain('collapseClass="inline desk:@max-[40rem]:sr-only"')
-    expect(auto).toContain('desk:@max-[40rem]:sr-only')
+    expect(approval).toContain('desk:@max-[34rem]:sr-only')
   })
   it('el medidor de uso se esconde con poco ancho', () => {
     expect(tasks).toContain('desk:@max-[26rem]:[&_[data-usage-meter]]:hidden')

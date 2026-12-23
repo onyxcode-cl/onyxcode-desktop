@@ -2,6 +2,9 @@
  * Acciones del modo Chat sobre el SDK de OpenCode (v2).
  * Patrón reutilizable para Code/Tareas: cambiar `directory` y `agent`.
  */
+import { PERMISSION_REPLACE_BODY } from '@shared/permission-rules'
+import { chatApprovalMode, chatApprovalRules } from '@shared/chat-approvals'
+import { loadChatApprovals, selectChatApproval, useChatApprovals } from './approvals'
 import { NO_AI_ERROR } from '@shared/ai-errors'
 import { t } from '@shared/i18n'
 import { buildChatSystemPrompt } from '@shared/chat-prompt'
@@ -68,6 +71,7 @@ useSessions.getState().addEvictionGuard(() => {
 onStreamReconnect(() => {
   const active = useChat.getState().activeSessionId
   useSessions.getState().invalidateLoaded((src) => src === MAIN_SOURCE, active ? [active] : [])
+  void loadChatApprovals()
   void loadChatQuestions() // una pregunta pudo llegar (o contestarse desde otro cliente) mientras no había stream
   void loadChatElicitations() // y un formulario de conector, igual
 })
@@ -237,7 +241,16 @@ export async function syncChatRunStatus(): Promise<void> {
   }
 }
 
+function resetDraftAccess(): void {
+  if (useChatApprovals.getState().draft === 'bypass') useChatApprovals.setState({ draft: 'auto' })
+}
+
+useProjects.subscribe((current, previous) => {
+  if (current.pendingId !== previous.pendingId || current.viewId !== previous.viewId) resetDraftAccess()
+})
+
 export async function openChatSession(sessionID: string | null): Promise<void> {
+  resetDraftAccess()
   useChat.getState().setActive(sessionID)
   // Abrir una conversación saca de la pantalla de proyecto y suelta el proyecto elegido para la conversación nueva.
   useProjects.getState().closeProject()
@@ -255,11 +268,13 @@ export async function openChatSession(sessionID: string | null): Promise<void> {
       store.setError(sessionID, errorMessage(err))
     }
   }
+  void loadChatApprovals()
   void loadChatQuestions() // una pregunta pendiente de esta conversación (p. ej. la app estaba cerrada) se muestra al abrirla
   void loadChatElicitations() // y un formulario de conector pendiente
 }
 
 export function newChat(): void {
+  resetDraftAccess()
   useChat.getState().setActive(null)
   useProjects.getState().closeProject()
   useProjects.getState().setPending(null)
@@ -345,7 +360,8 @@ function captureChatSend(sessionID: string | null) {
     throw new Error(wanted.freeOnly ? t('errors.freePrice') : t('chat.modelUnavailable.send', { model: wanted.modelID }))
   if (gate.blocked || !effective) throw NO_AI_ERROR
   const variant = reconcileChatVariant(effective, sessionID)
-  return { ...target, sessionID, pendingId, viewId, model: effective, variant }
+  const approval = useChatApprovals.getState().draft
+  return { ...target, sessionID, pendingId, viewId, model: effective, variant, approval }
 }
 
 function sameChatConnection({ client, connection }: ReturnType<typeof ctx>): boolean {
@@ -369,11 +385,17 @@ async function sendChatTo(target: ReturnType<typeof captureChatSend>, text: stri
 
   if (target.sessionID) return sendChatPrompt(target, target.sessionID, text, files)
 
-  const res = await client.session.create({ directory, agent: CHAT_AGENT, metadata: { mode: 'chat' } })
+  const res = await client.session.create({
+    directory,
+    agent: CHAT_AGENT,
+    ...(isRemoteSurface() ? {} : { permission: chatApprovalRules(target.approval), ...PERMISSION_REPLACE_BODY }),
+    metadata: { mode: 'chat' }
+  })
   if (res.error || !res.data) throw new Error(errorMessage(res.error))
   const sessionID = res.data.id
   ensureConnected()
   sessions.upsertSession(res.data)
+  if (target.approval === 'bypass') resetDraftAccess()
   useSessions.setState((s) => ({
     messages: { ...s.messages, [sessionID]: s.messages[sessionID] ?? [] },
     loaded: { ...s.loaded, [sessionID]: true }
@@ -406,8 +428,19 @@ async function sendChatPrompt(
   const { client, directory, model, variant } = target
   const effort = videoEffort(text, variant, catalogModel(model))
   const sessions = useSessions.getState()
+  if (!sameChatConnection(target)) throw new Error(t('chat.server.notReady'))
+  if (!isRemoteSurface() && target.sessionID && !sessions.sessions[sessionID]?.permission?.length) {
+    await selectChatApproval(sessionID, 'auto')
+  }
+  if (useChatApprovals.getState().saving === sessionID) throw new Error(t('code.mode.chat.failed'))
   const system = await chatSystemPrompt(sessionID, text)
   if (!sameChatConnection(target)) throw new Error(t('chat.server.notReady'))
+  const effectiveApproval = chatApprovalMode(useSessions.getState().sessions[sessionID]?.permission)
+  if (
+    !isRemoteSurface() &&
+    (useChatApprovals.getState().saving === sessionID || !effectiveApproval || (!target.sessionID && effectiveApproval !== target.approval))
+  )
+    throw new Error(t('code.mode.chat.failed'))
   if (faseCompactacion(sessionID)) return false
   sessions.touchSession(sessionID)
   sessions.setError(sessionID, null)

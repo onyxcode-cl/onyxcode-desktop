@@ -1068,6 +1068,7 @@ const TASKS_SCHEMAS: { [C in TasksInvokeChannel]: Validator<TasksRequest<C>> } =
     name: str({ max: 200, min: 1 }),
     prompt: str({ max: 100_000, min: 1 }),
     mode: literal('chat', 'tasks', 'code'),
+    approvalMode: optional(literal('manual', 'auto', 'bypass')),
     folder: optional(nullable(absPath)),
     model: modelChoice,
     schedule,

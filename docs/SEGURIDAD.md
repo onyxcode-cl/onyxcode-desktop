@@ -1984,9 +1984,26 @@ Nuevo ítem de la barra lateral (modo `gallery`, solo escritorio) que junta en t
 - «Ver aquí» cambia a Chat y abre el panel de siempre (con una conversación nueva el panel usa el id `galeria` solo para cerrar la vista nativa).
 - No verificado: Windows real (solo rutas de Windows inyectadas en las pruebas), miles de archivos reales, Overdrive con carpetas autorizadas reales.
 
-## 3 quinquagies quater. Modos de permisos de Code (F8-B179)
+## Aprobación de acciones en el escritorio (F8-B490)
 
-Los modos del chip («Preguntar siempre», «Editar sin preguntar», «Solo explorar», «Automático», «Todo sin preguntar») no los aplica la app: **solo escribe reglas en la sesión del motor** y el motor decide. Qué hace el motor 1.19.0 (verificado con el motor real, `docs/estudio-competencia/permisos-arreglo.md`):
+El selector tiene tres opciones en los cuatro espacios. La columna de cada opción se refiere a lo que puede hacer el agente dentro de su entorno. Se mantienen las políticas de la organización, los permisos del sistema operativo y las reglas de los conectores.
+
+| Espacio | Solicitar aprobación | Aprobar por mí | Acceso completo |
+| --- | --- | --- | --- |
+| Chat | Pregunta antes de consultar la web o buscar imágenes y música. | Puede responder una vez a una búsqueda o lectura web sencilla. | Conserva las herramientas del agente Chat y su aislamiento del disco. |
+| Code | Pregunta por cambios, comandos, web, carpetas externas y subagentes. | Revisa los comandos y las consultas web y deriva las acciones dudosas a la persona. | Permite operar fuera del proyecto y usar la red. Planear mantiene sus restricciones de edición. |
+| Overdrive | Conserva el entorno aislado y sus solicitudes de permiso. | Activa la revisión de bajo riesgo de la conversación. | Cambia al agente de equipo con consentimiento previo y aprobación del plan. |
+| Rutinas | Usa las reglas configuradas. Una solicitud sin autorizar se rechaza o espera de acuerdo con la configuración. | Puede añadir lecturas acotadas de documentos de la carpeta y consultas web sencillas de la sesión raíz. | Disponible solo con Overdrive autorizado. Requiere una sesión nueva y aprobación humana del plan. |
+
+Las sesiones antiguas de Code con `acceptEdits` o `plan` pasan a Solicitar aprobación. Las de planificación conservan el agente Planear. Las rutinas guardadas antes de este cambio mantienen su configuración al ejecutarse.
+
+La revisión de consultas utiliza el texto, el destino declarado y la información de la herramienta. Rechaza para aprobación automática las entradas ambiguas, los secretos reconocibles y las direcciones locales detectables. Este filtro no verifica DNS ni las redirecciones y puede pasar por alto datos privados sin indicadores reconocibles. Para decidir sobre cada consulta se debe usar Solicitar aprobación.
+
+El indicador de Chat se reconstruye desde las reglas de la sesión. Los cambios se comprueban en la respuesta del motor antes del envío. Las comparaciones respetan la opción de lanzamiento y resuelven por columna. La aplicación limita la repetición de permisos por conexión y mantiene disponible la tarjeta si falla la respuesta. El cliente remoto conserva sus restricciones de transporte.
+
+## 3 quinquagies quater. Antecedentes del motor de Code (F8-B179)
+
+La descripción siguiente documenta los identificadores internos y las versiones que anexaban reglas. Para los controles visibles y las decisiones vigentes véase F8-B490.
 
 - `session.update({ permission })` **añade** las reglas al final de las que la sesión ya tenía; no las reemplaza. Gana la **última** que coincide (permiso y patrón con comodines). Cambiar de modo en una sesión dejaba vigentes los `ask` del modo anterior.
 - El motor lee las reglas de la sesión **al empezar** cada respuesta: un cambio de modo no alcanza a la respuesta en curso (el chip avisa «El cambio vale desde el próximo mensaje»).

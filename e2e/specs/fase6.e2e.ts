@@ -463,14 +463,14 @@ describe.skipIf(MODE === 'prod' || IS_WIN)(`fase 6: Tareas y Code en la misma ca
     }
   }
 
-  const accessRadios = (a: ReturnType<typeof app>) => a.page.getByRole('radiogroup', { name: 'Modo de acceso' }).getByRole('radio')
+  const approval = (a: ReturnType<typeof app>) => a.page.getByTestId('auto-mode-chip')
 
   it('5. una sesión de Code ocupada en la misma carpeta NO marca ocupado a Tareas (F6-B1); una de Tareas sí', async () => {
     const a = app()
     const { conn } = await connectTasksFolder(a, folder.path)
     expect(conn.baseUrl).not.toBe(a.fake.conn.baseUrl) // dos sidecars distintos
     // Con la carpeta lista y nada ocupado, el selector de acceso está habilitado.
-    await expect.poll(() => accessRadios(a).first().isDisabled(), { timeout: 15_000 }).toBe(false)
+    await expect.poll(() => approval(a).isDisabled(), { timeout: 15_000 }).toBe(false)
 
     // Code, misma carpeta, ejecución larga en el sidecar principal.
     // El cliente marca busy antes de que el motor empiece. Separa ambos momentos para cubrir esa carrera.
@@ -497,8 +497,8 @@ describe.skipIf(MODE === 'prod' || IS_WIN)(`fase 6: Tareas y Code en la misma ca
     await a.page.locator('nav[aria-label="Modo"]').getByRole('button', { name: MODE_LABELS.tasks }).click()
     expect(Object.keys(await storeState<Record<string, unknown>>(a.page, 'useSessions', 'sessions'))).not.toContain(codeSid)
     await new Promise((r) => setTimeout(r, 500)) // espera acotada (negativa): que el estado de Tareas se repinte
-    expect(await accessRadios(a).first().isDisabled()).toBe(false)
-    expect(await accessRadios(a).last().isDisabled()).toBe(false)
+    expect(await approval(a).isDisabled()).toBe(false)
+    expect(await approval(a).count()).toBe(1)
 
     // Escenario del bug original (F6-B1 sin enrutado): la sesión de Code SÍ está en useSessions con el origen principal
     // (`sessionSource` sin fijar). El filtro por origen de folderBusy debe ignorarla.
@@ -513,7 +513,7 @@ describe.skipIf(MODE === 'prod' || IS_WIN)(`fase 6: Tareas y Code en la misma ca
       st.setState({ sessions: { ...st.getState().sessions, [sess.id]: sess }, status: { ...st.getState().status, [sess.id]: 'busy' } })
     }, busySession)
     await new Promise((r) => setTimeout(r, 500)) // espera acotada (negativa)
-    expect(await accessRadios(a).first().isDisabled()).toBe(false)
+    expect(await approval(a).isDisabled()).toBe(false)
 
     // Control positivo: la misma sesión atribuida al origen de Tareas sí marca ocupada la carpeta.
     await a.page.evaluate(
@@ -523,13 +523,13 @@ describe.skipIf(MODE === 'prod' || IS_WIN)(`fase 6: Tareas y Code en la misma ca
       },
       [busySession.id, conn.baseUrl]
     )
-    await expect.poll(() => accessRadios(a).first().isDisabled(), { timeout: 10_000 }).toBe(true)
+    await expect.poll(() => approval(a).isDisabled(), { timeout: 10_000 }).toBe(true)
     // Y al quedar idle vuelve a habilitarse.
     await a.page.evaluate((id) => {
       const st = (window as any).__lazunoxE2E.useSessions
       st.setState({ status: { ...st.getState().status, [id]: 'idle' } })
     }, busySession.id)
-    await expect.poll(() => accessRadios(a).first().isDisabled(), { timeout: 10_000 }).toBe(false)
+    await expect.poll(() => approval(a).isDisabled(), { timeout: 10_000 }).toBe(false)
 
     // Limpieza: soltar la ejecución larga de Code.
     await fakeApi(a, 'POST', `/session/${codeSid}/abort`, folder.path)

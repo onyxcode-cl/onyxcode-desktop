@@ -1,3 +1,4 @@
+import { chatApprovalRules } from '@shared/chat-approvals'
 /**
  * Fábricas tipadas de eventos de OpenCode para tests. Cada fábrica devuelve un `TraceEvent`
  * (`{ event, directory }`), la misma forma que entrega `/global/event` al renderer.
@@ -38,6 +39,10 @@ export function makeSession(id: string, directory: string, over: Partial<Session
     time: { created: 1000, updated: 1000 },
     ...over
   }
+}
+
+export function makeChatSession(id: string, directory: string, over: Partial<Session> = {}): Session {
+  return makeSession(id, directory, { permission: chatApprovalRules('auto'), ...over })
 }
 
 export function userMessage(id: string, sessionID: string, over: Partial<UserMessage> = {}): UserMessage {

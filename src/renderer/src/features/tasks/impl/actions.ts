@@ -12,12 +12,13 @@ import { type AccessDecision, type TasksConnection, type TasksFolderSet, type Fo
 import { COMPUTER_AGENT_ID, TASKS_AGENT_ID } from '@shared/agents'
 import { buildTasksSystemPrompt } from '@shared/tasks-prompt'
 import { videoEffort, withVideoPrompt } from '@shared/video-intent'
-import { isRemoteSurface } from '../../../lib/platform'
+import { isRemoteSurface, platformCaps } from '../../../lib/platform'
 import { formatForPrompt } from '@shared/memory-format'
 import { sandboxSendBlocked } from '@shared/sandbox-providers'
 import { NO_AI_ERROR } from '@shared/ai-errors'
 import type { ModelRef } from '@shared/types'
 import { sameModel, turnVariant } from '@shared/model-change'
+import type { ApprovalMode } from '@shared/approval-mode'
 import { confirmDialog } from '../../../components/ConfirmDialog'
 import { freeRequestParts, verifyFreeRequest } from '@shared/free-request'
 import { currentAiGate } from '../../../lib/ai-gate'
@@ -32,7 +33,7 @@ import { catalogModel } from '../../../stores/providers'
 import { cw, hasTasksBridge } from '../bridge'
 import { forgetChatSession } from './chatIndex'
 import { ensureFolderReadable } from '../../code/impl/folder-access'
-import { enableAutoOnlyFor, isChatFolderPath, setConversationAuto, useUnified } from './unified'
+import { isChatFolderPath, rememberTaskMode, setConversationAuto, taskApprovalMode, useUnified } from './unified'
 import type { PickedElement } from '@shared/ipc-browser'
 import { addElementAttachment, elementPartsOf, makeElementAttachment, type ElementInclude } from '../../browser/element-context'
 import { stopPicking } from '../../browser/pick-state'
@@ -253,8 +254,7 @@ export function cancelPending(): void {
 }
 
 export async function selectFolder(folder: string): Promise<void> {
-  // Elegir una carpeta propia cancela el «Automático» pedido antes de tener carpeta (solo vale para la carpeta automática del chat).
-  useUnified.setState({ wantAuto: false })
+  // La elección del borrador se conserva, pero no se habilita la aprobación para toda la carpeta.
   const st = useTasks.getState()
   if (st.folder === folder && st.phase === 'ready' && st.fullAccess === fullAccessFor(folder)) return
   await connectFolder(folder)
@@ -262,7 +262,7 @@ export async function selectFolder(folder: string): Promise<void> {
 
 /**
  * Modo unificado: al enviar el primer mensaje sin carpeta, main crea una carpeta propia del chat (ya aprobada) y se conecta en
- * modo aislado. Si el usuario había elegido «Automático» antes de tener carpeta, se aplica ahora a esa carpeta.
+ * modo aislado. Los permisos se guardan al tener un ID de conversación, nunca en esta carpeta.
  */
 export async function openChatFolder(): Promise<string | null> {
   const origin = useTasks.getState()
@@ -274,7 +274,6 @@ export async function openChatFolder(): Promise<string | null> {
   await connectFolder(created.path, false)
   const connected = useTasks.getState()
   if (connected.folder && (connected.folder !== created.path || connected.activeTaskId)) return null
-  await applyWantedAuto(created.path)
   return created.path
 }
 
@@ -296,11 +295,7 @@ async function prepareFolderForSend(): Promise<boolean> {
     await chooseFolder()
     return false
   }
-  if (folder) {
-    // Ya hay carpeta (elegida por la persona): lo que se haya pedido antes de tenerla no se aplica aquí.
-    useUnified.setState({ wantAuto: false })
-    return true
-  }
+  if (folder) return true
   try {
     return (await openChatFolder()) !== null
   } catch (err) {
@@ -308,64 +303,131 @@ async function prepareFolderForSend(): Promise<boolean> {
   }
 }
 
-/**
- * Aplica «Automático» SOLO a la carpeta automática del chat recién creada (nunca a una carpeta elegida ni en Control total).
- * Solo toca esa carpeta: no reactiva en silencio carpetas ni tareas que ya estaban en la lista.
- */
-export async function applyWantedAuto(folder: string): Promise<void> {
-  if (!useUnified.getState().wantAuto) return
-  useUnified.setState({ wantAuto: false })
-  if (useTasks.getState().fullAccess) return
+/** El diálogo de trabajo en curso también permite reemplazar una elección aplazada por el valor actual. */
+export async function selectTaskApproval(mode: ApprovalMode): Promise<void> {
+  const state = useTasks.getState()
+  if (state.sending || state.changingApproval || state.pendingFullAccess || state.phase === 'starting') return
+  if (mode === 'auto' && (state.autoMode?.policyDisabled || state.policy?.disableAutoMode)) return
+  if (mode === 'bypass' && (!platformCaps().computer || state.fullAccessInfo?.disabled || state.policy?.disableFullAccess)) return
+  const current = taskApprovalMode(state, useUnified.getState())
+  if (deferTaskChange(() => selectTaskApproval(mode), mode === current) || mode === current) return
+  if (mode === 'bypass') return setAccessMode(true)
+  const on = mode === 'auto'
+  if (current === 'bypass') return setAccessMode(false, false, on)
+  useTasks.setState({ changingApproval: true })
   try {
-    await enableAutoOnlyFor(folder)
-  } catch {
-    // sin Modo auto (política o sin puente): el chat sigue en Manual
+    await chooseIsolatedAuto(on)
+  } catch (err) {
+    useTasks.setState({ error: errorMessage(err) })
+  } finally {
+    useTasks.setState({ changingApproval: false })
   }
 }
 
-/**
- * Cambia el modo de acceso. Pasar a Control total NO pide carpeta: trabaja en la carpeta actual si ya hay una
- * elegida, o en la de trabajo por defecto (la última usada o la carpeta personal). El consentimiento explícito
- * (diálogo) se pide UNA vez por equipo, salvo que `confirmed` sea true; volver a Sandbox es inmediato.
- */
-export async function setAccessMode(fullAccess: boolean, confirmed = false): Promise<void> {
-  if (deferTaskChange(() => setAccessMode(fullAccess, confirmed))) return
-  useUnified.setState({ wantAuto: false })
-  if (!fullAccess) return leaveFullAccess()
-  const info = (await loadFullAccessInfo()) ?? useTasks.getState().fullAccessInfo
-  if (!info) return
-  const target = useTasks.getState().folder ?? info.workspace
-  if (!info.consentAt && !confirmed) {
-    useTasks.setState({ pendingFullAccess: target })
-    return
+async function chooseIsolatedAuto(on: boolean): Promise<void> {
+  const { activeTaskId, conn, folder } = useTasks.getState()
+  if (conn?.fullAccess) return
+  if (activeTaskId) {
+    await setConversationAuto(activeTaskId, on)
+    const now = useTasks.getState()
+    if (now.conn !== conn || now.folder !== folder || now.activeTaskId !== activeTaskId || now.autoMode?.policyDisabled) return
   }
-  useTasks.setState({ pendingFullAccess: null })
-  try {
-    // El consentimiento lo registra main (tasks:start {fullAccess} lo exige); con política que lo bloquea, main lo rechaza.
-    if (!info.consentAt) await cw('tasks:fullAccess:consent')
-    else if (info.disabled) throw new Error(t('merr.task.orgNoFullControl'))
-    await loadFullAccessInfo()
-  } catch (err) {
-    useTasks.setState({ error: errorMessage(err) })
-    return
-  }
-  rememberFullAccess(target, true)
-  await connectFolder(target, true)
+  rememberTaskMode(on)
 }
 
-/** Vuelve a Sandbox: detiene el servidor sin sandbox; si no hay carpeta autorizada, pide elegir una (Sandbox sí confina). */
-async function leaveFullAccess(): Promise<void> {
-  const { folder, folders } = useTasks.getState()
-  if (!folder) return
-  disconnect() // cierra el stream antes de que main detenga el servidor (sin errores de red en consola)
-  try {
-    await cw('tasks:revokeFullAccess', { folder })
-  } catch (err) {
-    useTasks.setState({ error: errorMessage(err) })
+/** Cambiar de servidor no mueve sesiones ni envía mensajes. Solo se reabre una conversación en su propio servidor. */
+async function switchTaskServer(folder: string, fullAccess: boolean): Promise<boolean> {
+  const { activeTaskId, draft, attachments, elements, returnTask, folders, fullAccess: wasFull } = useTasks.getState()
+  const restore = returnTask?.folder === folder && returnTask.fullAccess === fullAccess ? returnTask : null
+  const previous =
+    activeTaskId || (restore && (draft || attachments.length || elements.length))
+      ? { folder, fullAccess: wasFull, activeTaskId, draft, attachments, elements }
+      : null
+  if (previous || restore) useTasks.setState({ draft: '' })
+  rememberFullAccess(folder, fullAccess)
+  if (!fullAccess && !folders.some((f) => f.path === folder)) {
+    // La carpeta de trabajo de Acceso completo no implica autorización para el entorno aislado.
+    clearFolder()
+    useTasks.setState({ returnTask: previous })
+    return true
   }
-  rememberFullAccess(folder, false)
-  if (folders.some((f) => f.path === folder)) await connectFolder(folder, false)
-  else clearFolder()
+  await connectFolder(folder, fullAccess)
+  const now = useTasks.getState()
+  if (now.folder !== folder || now.activeTaskId || now.sending) return false
+  // Si main rechazó el acceso y connectFolder volvió al entorno de origen, recupera ese mismo hilo.
+  const returned = now.fullAccess !== fullAccess
+  const resume = returned ? previous : restore
+  useTasks.setState({ returnTask: returned ? null : previous })
+  if (now.phase !== 'ready' || !now.conn || now.conn.fullAccess !== now.fullAccess) return false
+  if (resume?.activeTaskId) {
+    const id = resume.activeTaskId
+    const { sessions, sessionSource } = useSessions.getState()
+    const task = sessions[id]
+    if (task && sessionSource[id] === now.conn.baseUrl && task.directory === sdkDir(folder) && !isArchivedSession(task)) {
+      useTasks.setState({ draft: resume.draft, attachments: resume.attachments, elements: resume.elements })
+      await openTask(id)
+      const after = useTasks.getState()
+      return !returned && after.conn === now.conn && after.activeTaskId === id
+    }
+  } else if (resume) {
+    useTasks.setState({ draft: resume.draft, attachments: resume.attachments, elements: resume.elements })
+  }
+  return !returned
+}
+
+/** El consentimiento de Acceso completo sigue siendo por equipo y solo lo registra main. */
+export async function setAccessMode(fullAccess: boolean, confirmed = false, isolatedAuto?: boolean): Promise<void> {
+  if (deferTaskChange(() => setAccessMode(fullAccess, confirmed, isolatedAuto))) return
+  const origin = useTasks.getState()
+  if (origin.changingApproval || origin.sending) return
+  useTasks.setState({ changingApproval: true })
+  try {
+    if (!fullAccess) {
+      const { folder } = origin
+      if (!folder) return
+      disconnect()
+      const failure = await cw('tasks:revokeFullAccess', { folder }).then(
+        () => null,
+        (err: unknown) => errorMessage(err)
+      )
+      const now = useTasks.getState()
+      if (now.folder !== folder || now.conn || now.activeTaskId !== origin.activeTaskId) return
+      const ready = await switchTaskServer(folder, false)
+      if (ready && isolatedAuto !== undefined) await chooseIsolatedAuto(isolatedAuto)
+      if (failure && useTasks.getState().folder === folder) useTasks.setState({ error: failure })
+      return
+    }
+
+    const current = (): boolean => {
+      const now = useTasks.getState()
+      return now.conn === origin.conn && now.folder === origin.folder && now.activeTaskId === origin.activeTaskId
+    }
+    const info = (await loadFullAccessInfo()) ?? origin.fullAccessInfo
+    if (!current()) return
+    if (!info) throw new Error(t('tasks.ws.noFull'))
+    const target = origin.folder ?? info.workspace
+    if (info.disabled || origin.policy?.disableFullAccess) throw new Error(t('merr.task.orgNoFullControl'))
+    if (!info.consentAt && !confirmed) {
+      useTasks.setState({ pendingFullAccess: target })
+      return
+    }
+    if (origin.pendingFullAccess && (target !== origin.pendingFullAccess || useTasks.getState().pendingFullAccess !== target)) {
+      cancelFullAccess()
+      return
+    }
+    useTasks.setState({ pendingFullAccess: null })
+    if (!info.consentAt) {
+      const granted = await cw('tasks:fullAccess:consent')
+      if (!current() || !granted.consentAt || granted.disabled) return
+      useTasks.setState({ fullAccessInfo: granted })
+    }
+    useUnified.setState({ wantAuto: false })
+    await switchTaskServer(target, true)
+  } catch (err) {
+    useTasks.setState({ pendingFullAccess: null, error: errorMessage(err) })
+  } finally {
+    useTasks.setState({ changingApproval: false })
+  }
 }
 
 /** Cambia la carpeta de trabajo de Control total (opcional): cualquier carpeta, sin autorizarla para Sandbox. */
@@ -487,10 +549,11 @@ export async function switchPlanToFolderMode(): Promise<void> {
   // para dejarlo en el compositor y que se pueda reenviar sin reescribirlo.
   const taskId = useTasks.getState().activeTaskId
   const entries = (taskId ? useSessions.getState().messages[taskId] : undefined) ?? []
-  const prompt = firstUserPrompt([...entries].reverse())
+  const draft = useTasks.getState().draft
+  const prompt = draft.trim() ? draft : firstUserPrompt([...entries].reverse())
   await respondAccessRequest([], { cancel: true })
   await setAccessMode(false)
-  if (prompt && !useTasks.getState().draft.trim()) useTasks.setState({ draft: prompt })
+  if (prompt && !useTasks.getState().activeTaskId && !useTasks.getState().draft.trim()) useTasks.setState({ draft: prompt })
 }
 
 /** "Revocar": la siguiente acción del agente en esa tarea vuelve a pedir el plan. */
@@ -954,7 +1017,20 @@ async function sendToTaskNow(
       sessions.upsertSession(res.data)
       const id = sessionID
       useSessions.setState((s) => ({ messages: { ...s.messages, [id]: s.messages[id] ?? [] }, loaded: { ...s.loaded, [id]: true } }))
-      if (useUnified.getState().on) await setConversationAuto(id, useUnified.getState().lastAuto)
+      // Un consentimiento de control no es una petición de Auto. Ni siquiera una carpeta con Auto puede imponerse a la elección.
+      const state = useTasks.getState()
+      const { autoMode, policy } = state
+      const draft = useUnified.getState()
+      if (
+        !isRemoteSurface() &&
+        !autoMode?.policyDisabled &&
+        !policy?.disableAutoMode &&
+        (draft.on || autoMode || draft.wantAuto || hasTasksBridge())
+      ) {
+        const on = taskApprovalMode(state, draft) === 'auto'
+        await setConversationAuto(id, on, draft.wantAuto)
+        if (current()) useUnified.setState({ wantAuto: false })
+      }
       if (!current()) return false
     }
     if (fullAccess) useTasks.setState({ lastAction: null })

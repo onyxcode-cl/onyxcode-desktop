@@ -16,13 +16,13 @@ export function registerTasksAutoHandlers(ctx: TasksIpcContext): TasksSubmodule 
 
   const approver = createAutoApprover({
     file: join(app.getPath('userData'), 'tasks-auto.json'),
-    // MCP del usuario marcados "Disponible en Tareas" y activos (nunca `computer`/`browser`, que no
-    // pasan por `tasksMcpPrefs`).
-    mcpServers: () =>
-      tasksMcpPrefs
-        .list()
-        .filter((m) => m.tasks && m.enabled)
-        .map((m) => m.name),
+    // «Preguntar cada herramienta» prevalece también cuando la pregunta la hace el motor
+    // (conectores locales o sin secretos), no solo en el proxy de main.
+    mcpServers: (permission) => {
+      const matches = tasksMcpPrefs.list().filter((m) => m.tasks && m.enabled && permission.startsWith(`${m.name}_`))
+      // Un prefijo compartido con otro conector no debe ocultar una elección explícita.
+      return matches.some((m) => m.askEachTool) ? [] : matches.map((m) => m.name)
+    },
     servers: () => tasks.liveServers(),
     policyDisabled: () => loadManagedPolicy()?.disableAutoMode === true,
     onApproved: (r) => send('tasks:auto:approved', r),

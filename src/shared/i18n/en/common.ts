@@ -28,7 +28,7 @@ export const common = {
   'labels.ui.guideMode': 'Guide mode',
   'labels.ui.computer': 'Mac control',
   'labels.ui.computer.win': 'PC control',
-  'labels.ui.autoMode': 'Automatic approval',
+  'labels.ui.autoMode': 'Approve for me',
   'common.rejection.permission': 'I did not perform this action because you rejected it. Still pending:',
   'common.rejection.question': 'I did not continue with this request because you rejected the question. Still awaiting an answer:',
   'common.rejection.next': 'You can give me another instruction.',

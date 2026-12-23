@@ -8,6 +8,9 @@ La ventana, la PWA y el proceso principal tienen responsabilidades distintas. Pa
 
 | Cambio | Empezar por | Seguir en | Prueba cercana | Pista |
 | --- | --- | --- | --- | --- |
+| Niveles de aprobación del escritorio | `src/renderer/src/components/ApprovalModeChip.tsx` · `function ApprovalModeChip` | `src/shared/approval-mode.ts` | `src/renderer/src/components/ApprovalModeChip.test.tsx` | Los nombres y el orden son comunes. La capacidad depende del agente y del entorno de ejecución. |
+| Permisos de navegación en Chat | `src/renderer/src/features/chat/approvals.ts` · `function receiveChatApproval` | `src/shared/chat-approvals.ts` | `src/renderer/src/features/chat/approvals.test.ts` | Para las columnas de Comparar, seguir considerChatWeb en features/compare/store.ts. |
+| Permisos de ejecución programada | `src/main/scheduler/auto-approval.ts` · `function isRoutineAutoRequest` | `src/main/scheduler/service.ts` | `src/main/scheduler/service.unattended.test.ts` | Verificar también el consentimiento de equipo y los permisos específicos de la carpeta. |
 | Chat al controlar la pantalla | `src/main/computer/chat-window.ts` · `ControlChatWindow` | `src/main/ipc/tasks-computer-wiring.ts` | `src/main/ipc/tasks-computer-chat.test.ts` | El estado de preguntas viene de `features/tasks/impl/store.ts`. La barra usa `renderer/overlay/pill.ts`. |
 | Nota durante el control | `src/renderer/src/features/tasks/impl/useControlNote.ts` · `useControlNote` | `src/renderer/src/features/tasks/impl/ControlNote.tsx` | `e2e/specs/control-note.e2e.ts` | El canal local `computer:chatLayout` comprueba la sesión activa. |
 | Escribir mientras se controla el equipo | `src/renderer/src/features/tasks/impl/actions.ts` · `sendControlInstruction` | `src/renderer/src/features/tasks/impl/TasksComposer.tsx` | `src/renderer/src/features/tasks/impl/send-control-instruction.test.ts` | La nota y el chat comparten hilo y borrador. |

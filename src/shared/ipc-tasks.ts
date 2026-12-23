@@ -18,6 +18,7 @@ import type { DocKind } from './doc-kind'
 import type { IpcResult } from './ipc'
 import type { PendingLearnedState } from './learned-pending'
 import type { ModelRef } from './types'
+import type { ApprovalMode } from './approval-mode'
 
 export type { PendingLearnedItem, PendingLearnedState } from './learned-pending'
 export type { DocKind } from './doc-kind'
@@ -681,6 +682,8 @@ export interface ScheduledRoutine {
   name: string
   prompt: string
   mode: RoutineMode
+  /** Ausente en rutinas anteriores: solo sus reglas expresas y la política original del agente. */
+  approvalMode?: ApprovalMode
   /** Obligatorio para `tasks` y `code`. */
   folder?: string | null
   model: ModelRef
@@ -724,6 +727,7 @@ export interface RoutineInput {
   name: string
   prompt: string
   mode: RoutineMode
+  approvalMode?: ApprovalMode
   folder?: string | null
   model: ModelRef
   schedule: RoutineSchedule

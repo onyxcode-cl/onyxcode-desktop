@@ -8,6 +8,7 @@ import { arch as osArch, cpus, platform as osPlatform, totalmem } from 'node:os'
 import { existsSync } from 'node:fs'
 import { redactSecrets, friendlyError } from '@shared/ai-errors'
 import { t } from '@shared/i18n'
+import { chatApprovalRules } from '@shared/chat-approvals'
 import { CHAT_AGENT } from '@shared/types'
 import {
   COMPARE_MODELS_MAX,
@@ -383,7 +384,10 @@ export class CompareService {
           title,
           agent: run.m.mode === 'code' ? 'build' : CHAT_AGENT,
           metadata: { mode: run.m.mode, compare: run.m.id },
-          ...(run.m.mode === 'code' ? { permission: rulesetFor(run.m.permissionMode) } : {})
+          permission:
+            run.m.mode === 'code'
+              ? rulesetFor(run.m.permissionMode)
+              : chatApprovalRules(run.m.permissionMode === 'acceptEdits' ? 'manual' : run.m.permissionMode)
         })
         c.sessionID = sessionID
         this.emit(run, true)

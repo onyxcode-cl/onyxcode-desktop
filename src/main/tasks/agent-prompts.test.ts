@@ -116,7 +116,10 @@ describe('prompts de agente', () => {
       expect(t).toContain(DICTIONARIES.es[key])
     const src = (path: string): string => readFileSync(join(__dirname, '../../renderer/src/features/', path), 'utf8')
     expect(src('tasks/impl/TasksWorkspace.tsx')).toContain("label: t('project.card.title'), run: () => setFichaOpen(true)")
-    expect(src('tasks/impl/TasksProjectCard.tsx')).toContain('folderPermission={!scope.full ? <DeleteGrantToggle /> : undefined}')
+    const card = src('tasks/impl/TasksProjectCard.tsx')
+    expect(card).toContain('folderPermission: !full ? <DeleteGrantToggle /> : undefined')
+    expect(card).toContain('const props = useTaskProject(busy, true)')
+    expect(card).toContain('<ProjectDialog {...props} onClose={onClose} />')
     expect(src('project-profile/ProjectDialog.tsx')).toContain('{folderPermission}')
   })
 

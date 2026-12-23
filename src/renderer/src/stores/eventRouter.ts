@@ -2,7 +2,9 @@
  * Enrutado de eventos del sidecar por directorio del sobre (Fase 6.5, D1). `useSessions` solo debe
  * recibir lo de Chat (y lo que Tareas aplica por su cuenta con su origen); Code tiene su propio store.
  */
+import { sameDir } from '../lib/same-directory'
 import type { OcEvent } from '../lib/opencode'
+import { clearChatApproval, receiveChatApproval, fromV2 } from '../features/chat/approvals'
 import { applyChatElicitationEvent, applyChatQuestionEvent } from '../features/chat/store'
 import { useServer } from './server'
 import { MAIN_SOURCE, useSessions } from './sessions'
@@ -13,19 +15,7 @@ export interface RouterCtx {
   knownChat: (sessionID: string) => boolean
 }
 
-/**
- * Compara directorios tras quitar la barra final (sin realpath: no existe en el renderer).
- *
- * LÍMITE CONOCIDO (F7-B20, se deja así a propósito): no resuelve symlinks ni diferencias de mayúsculas/minúsculas
- * (macOS es insensible por defecto) ni `..`/`.`. Si el servidor reporta el directorio de otra forma que
- * `chatDirectory`, `shouldApplyToSessions` cae en su respaldo por sesión conocida (fail-open) y en desarrollo
- * avisa con `console.warn` (ver `routeEventToSessions`). Normalizar de más aquí arriesga unir directorios distintos.
- */
-export function sameDir(a: string | null | undefined, b: string | null | undefined): boolean {
-  if (!a || !b) return false
-  const n = (p: string): string => (p.length > 1 ? p.replace(/[\\/]+$/, '') : p)
-  return n(a) === n(b)
-}
+export { sameDir } from '../lib/same-directory'
 
 /** sessionID del evento, con el mismo criterio que el reductor (`session-reducer`) y `sessions.ts`. */
 export function eventSessionID(ev: OcEvent): string | undefined {
@@ -74,6 +64,9 @@ export function routeEventToSessions(ev: OcEvent, dir: string): void {
       console.warn(`[eventRouter] evento de sesión de Chat con directory=${dir} distinto de chatDirectory=${chatDirectory}`)
     }
   }
+  if (ev.type === 'permission.asked') receiveChatApproval(ev.properties, sameDir(dir, chatDirectory))
+  if (ev.type === 'permission.v2.asked') receiveChatApproval(fromV2(ev.properties), sameDir(dir, chatDirectory))
+  if (ev.type === 'permission.replied' || ev.type === 'permission.v2.replied') clearChatApproval(ev.properties.requestID)
   if (ev.type === 'question.asked') applyChatQuestionEvent(ev, () => true) // ya pasó el filtro de Chat de arriba
   useSessions.getState().applyEvent(ev)
 }

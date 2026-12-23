@@ -1,5 +1,14 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B490 — Tres opciones de aprobación en el escritorio
+
+Chat, Code, Overdrive y Rutinas comparten **Solicitar aprobación**, **Aprobar por mí** y **Acceso completo**. El menú explica el alcance en cada espacio. Planear sigue en el selector de trabajo de Code. Los perfiles de proyecto mantienen sus carpetas, conectores y permisos específicos.
+
+- Al recibir dos veces la misma solicitud se evita una segunda decisión. Una respuesta que el motor rechaza conserva la opción de resolverla a mano.
+- Chat comprueba la elección de la conversación antes de enviar y la aplica también al comparar modelos. Los chats nuevos empiezan con Aprobar por mí. Acceso completo en Chat abarca sus propias herramientas.
+- En Overdrive, elegir el nivel de aprobación de una conversación ya no concede permiso a todas las tareas de su carpeta. Las rutinas existentes conservan sus reglas y el acceso al equipo sigue requiriendo consentimiento y aprobación del plan.
+- Pruebas en `ApprovalModeChip.test.tsx`, `approvals.test.ts`, `store.permisos.test.ts`, `actions.approval.test.ts`, `service.unattended.test.ts`, `modos-aprobacion.e2e.ts` y `chat.e2e.ts`.
+
 ## F8-B483 — Documentos con nombre abreviado de Windows y sondas que no aprueban en falso
 
 - **Nombres abreviados:** Windows puede llamar `INFORM~1.DOC` a un `.docx`. La app decide ahora por la ruta real, así que Code lo muestra y no repite la tarjeta de un mismo archivo. Un `.doc`, `.xls` o `.ppt` de verdad se sigue rechazando.

@@ -2,7 +2,7 @@
 import { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { click, mount, type Mounted } from '../../../../test/dom-render'
-import { assistantMessage, makeSession, textPart, userMessage } from '../../../../test/fixtures/events'
+import { assistantMessage, makeChatSession, textPart, userMessage } from '../../../../test/fixtures/events'
 import type { FilePartInput, Part } from '@opencode-ai/sdk/v2/client'
 import type { OpencodeClient } from '../../lib/opencode'
 import { clearDrafts, clearSessionDrafts, draftAttachmentBytes } from '../../stores/drafts'
@@ -50,7 +50,7 @@ beforeEach(() => {
     gate: { blocked: false }
   } as never)
   useChat.getState().setActive(SID)
-  useSessions.setState({ messages: {}, sessions: { [SID]: makeSession(SID, '/chat') } })
+  useSessions.setState({ messages: {}, sessions: { [SID]: makeChatSession(SID, '/chat') } })
 })
 afterEach(() => {
   view?.unmount()

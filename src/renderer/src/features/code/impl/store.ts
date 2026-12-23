@@ -21,6 +21,7 @@ import type { Command, FilePart, Session, SessionStatus, TextPart } from '@openc
 import { useProjectProfile } from '../../project-profile/store'
 import {
   isVerifying,
+  canAutoApproveWeb,
   projectAskOf,
   refreshGlobalConfigRules,
   rulesetForState,
@@ -45,6 +46,7 @@ import {
   endsWithModeBlock,
   rulesetForMode
 } from '@shared/permission-rules'
+import { isRoutineWebRequest } from '@shared/approval-mode'
 import { isProtectedPermission } from '@shared/protected-path'
 import { classifyAutoCommand } from './auto-command'
 import { approvalSession, autoHelperEdit } from './helper-auto'
@@ -166,6 +168,7 @@ const LS_PANEL = 'code.panel'
 const LS_SESSION = 'code.session.'
 const LS_PERM_MODE = 'code.permissionMode'
 const LS_SESSION_MODES = 'code.sessionPermissionModes'
+const LS_SESSION_AGENTS = 'code.sessionAgents'
 const LS_PINNED = 'code.pinned'
 const LS_TRUSTED = 'code.trustedFolders'
 /** Lo que se vio de cada carpeta de confianza al confiar (`TrustedScan`): huella y conectores/complementos aceptados (W-A2). */
@@ -306,6 +309,8 @@ export interface CodeState {
   permissionMode: PermissionMode
   lastPermissionMode: PermissionMode
   sessionPermissionModes: Record<string, PermissionMode>
+  /** Elección explícita de Planear/Hacer, independiente del permiso de ejecución. */
+  sessionAgents: Record<string, CodeAgent>
   /** Mensajes en cola por sesión (se envían cuando la sesión queda libre, o con "Enviar ahora"). */
   queue: Record<string, QueuedMessage[]>
   /** Sesiones con actividad sin ver (terminó de trabajar o pide algo mientras no estaba activa/enfocada). */
@@ -493,9 +498,6 @@ export function flushPendingDeltas(): void {
 /** Buffers de este store (partes huérfanas, ids de evento vistos). Instancia propia, no compartida con useSessions. */
 const buffers = createBuffers({ seenMax: 2000 })
 
-function initialAgent(): CodeAgent {
-  return lsGet(LS_AGENT) === 'plan' ? 'plan' : 'build'
-}
 /** Paneles que existen en esta superficie: la PWA del celular no tiene terminal (pty) ni vista nativa del navegador. */
 function panelAllowed(p: RightPanel): boolean {
   const caps = platformCaps()
@@ -505,24 +507,57 @@ function initialPanel(): RightPanel | null {
   const p = lsGet(LS_PANEL)
   return (p === 'summary' || p === 'changes' || p === 'terminal' || p === 'files' || p === 'browser') && panelAllowed(p) ? p : null
 }
-function initialPermissionMode(): PermissionMode {
-  const v = lsGet(LS_PERM_MODE)
-  return v === 'manual' || v === 'acceptEdits' || v === 'plan' || v === 'auto' || v === 'bypass' ? v : 'manual'
+function isPermissionMode(value: unknown): value is PermissionMode {
+  return value === 'manual' || value === 'auto' || value === 'bypass'
 }
-function readSessionModes(): Record<string, PermissionMode> {
-  const raw = lsGetJSON<unknown>(LS_SESSION_MODES, {})
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
-  return Object.fromEntries(Object.entries(raw).filter(([, v]) => ['manual', 'acceptEdits', 'plan', 'auto', 'bypass'].includes(v)))
+
+/** «Editar sin preguntar» nunca se convierte en aprobación de comandos. «Solo explorar» conserva Planear por separado. */
+function readPermissionState(): Pick<
+  CodeState,
+  'permissionMode' | 'lastPermissionMode' | 'sessionPermissionModes' | 'agent' | 'sessionAgents'
+> {
+  const saved = lsGet(LS_PERM_MODE)
+  const permissionMode = isPermissionMode(saved) ? saved : 'manual'
+  const agent = saved === 'plan' || lsGet(LS_AGENT) === 'plan' ? 'plan' : 'build'
+  if (saved === 'plan') lsSet(LS_AGENT, agent)
+  if (saved && saved !== permissionMode) lsSet(LS_PERM_MODE, permissionMode)
+
+  const entries = (key: string): [string, unknown][] => {
+    const raw = lsGetJSON<unknown>(key, {})
+    return raw && typeof raw === 'object' && !Array.isArray(raw) ? Object.entries(raw) : []
+  }
+  const sessionAgents: Record<string, CodeAgent> = Object.fromEntries(
+    entries(LS_SESSION_AGENTS).filter((e): e is [string, CodeAgent] => e[1] === 'plan' || e[1] === 'build')
+  )
+  const modes = entries(LS_SESSION_MODES)
+  const sessionPermissionModes = Object.fromEntries(
+    modes.map(([id, mode]): [string, PermissionMode] => {
+      if (mode === 'plan') sessionAgents[id] = 'plan'
+      return [id, isPermissionMode(mode) ? mode : 'manual']
+    })
+  )
+  if (modes.some(([, mode]) => !isPermissionMode(mode))) {
+    lsSetJSON(LS_SESSION_AGENTS, sessionAgents)
+    lsSetJSON(LS_SESSION_MODES, sessionPermissionModes)
+  }
+  return { permissionMode, lastPermissionMode: permissionMode, agent, sessionPermissionModes, sessionAgents }
 }
 
 function sessionMode(s: CodeState, sid: string): PermissionMode {
   const saved = s.sessionPermissionModes[sid]
-  if (saved) return saved
+  if (isPermissionMode(saved)) return saved
   const rules = s.sessions[sid]?.permission
-  for (const mode of ['manual', 'acceptEdits', 'plan', 'auto', 'bypass'] as const) {
+  for (const mode of ['auto', 'bypass'] as const) {
     if (rules && endsWithModeBlock(rules, rulesetForMode(mode))) return mode
   }
-  return s.permissionMode
+  // Una sesión antigua o sin reglas propias nunca hereda el acceso de la conversación anterior.
+  return 'manual'
+}
+
+function sessionAgent(s: CodeState, sid: string): CodeAgent {
+  const saved = s.sessionAgents[sid]
+  if (saved === 'plan' || saved === 'build') return saved
+  return approvalKindOf(s.sessions[sid]?.permission) === 'plan' ? 'plan' : 'build'
 }
 
 /** ¿La ventana tiene el foco Y la pestaña/sesión referida está actualmente visible al usuario? */
@@ -780,7 +815,7 @@ export const useCode = create<CodeState>((set, get) => {
             messages: { ...s.messages, [sessionID]: s.runState[sessionID] === 'idle' ? (interruptRunningParts(merged) ?? merged) : merged }
           }
         })
-        retryPendingPermissions(sessionID)
+        retryPendingPermissions(dir, sessionID)
         scheduleEvict()
         const todo = await client.session.todo({ sessionID, directory: dir }).catch(() => null)
         if (todo?.data && !dropped()) {
@@ -874,12 +909,37 @@ export const useCode = create<CodeState>((set, get) => {
   /** V29: peticiones en revisión por IA (sin tarjeta mientras tanto) y las que ya quedaron para la persona (no se revisan otra vez). */
   const reviewing = new Set<string>()
   const toPerson = new Set<string>()
+  const notifiedPermissions = new Set<string>()
   const reviewTracker = new ReviewTracker()
   const remember = (list: Set<string>, id: string): void => {
     if (list.size >= 1000) list.delete(list.values().next().value!)
     list.add(id)
   }
+  // El stream y las listas comparten identificadores entre proyectos. Si el origen no coincide,
+  // una repetición (o la entrada tardía de la herramienta) no puede volver a habilitar Auto.
+  const permissionProjects = new Map<string, string | null>()
+  const matchesSessionDir = (sid: string, dir: string, fromList = false): boolean => {
+    const s = get()
+    const project = s.sessionProject[sid]
+    const worktree = s.sessions[sid]?.directory
+    return !!dir && !!project && (sameDir(project, dir) || (!fromList && !!worktree && sameDir(worktree, dir)))
+  }
+  const trackPermission = (p: PendingPermission, dir: string, fromList = false): PendingPermission => {
+    const project = get().sessionProject[p.sessionID]
+    const before = permissionProjects.get(p.id)
+    const valid =
+      project && matchesSessionDir(p.sessionID, dir, fromList) && (before === undefined || (!!before && sameDir(before, project)))
+    if (permissionProjects.size >= 1000 && before === undefined) permissionProjects.delete(permissionProjects.keys().next().value!)
+    permissionProjects.set(p.id, valid ? project : null)
+    if (!valid) reviewing.delete(p.id)
+    return p
+  }
+  const inPermissionProject = (p: PendingPermission): boolean => {
+    const project = permissionProjects.get(p.id)
+    return !!project && matchesSessionDir(p.sessionID, project, true)
+  }
   const resolvePermission = (id: string): void => {
+    permissionProjects.delete(id)
     resolvedPermissions.add(id)
     reviewing.delete(id)
     set((s) => {
@@ -891,18 +951,25 @@ export const useCode = create<CodeState>((set, get) => {
       return { permissions, reviewNotes }
     })
   }
-  /** La decisión pasa a la persona: tarjeta (con el motivo del revisor si ya se llegó al tope de bloqueos). */
+  /** La misma petición puede reaparecer al reconectar o al acabar la revisión con datos tardíos. Avisar una sola vez. */
   const showPermissionCard = (p: PendingPermission, note?: string): void => {
-    reviewing.delete(p.id)
-    remember(toPerson, p.id)
     if (resolvedPermissions.has(p.id) || replyingPermissions.has(p.id)) return
-    markUnread(rootSessionID(get().sessions, p.sessionID))
-    notifyCode(p.sessionID, t('code.store.notifyApproval'), t('code.store.notifyApprovalSub'))
+    if (!notifiedPermissions.has(p.id)) {
+      remember(notifiedPermissions, p.id)
+      markUnread(rootSessionID(get().sessions, p.sessionID))
+      notifyCode(p.sessionID, t('code.store.notifyApproval'), t('code.store.notifyApprovalSub'))
+    }
     set((s) => ({ permissions: { ...s.permissions, [p.id]: p }, ...(note ? { reviewNotes: { ...s.reviewNotes, [p.id]: note } } : {}) }))
   }
-  const retryPendingPermissions = (sid?: string): void => {
+  const endReviewWithCard = (p: PendingPermission, note?: string): void => {
+    reviewing.delete(p.id)
+    remember(toPerson, p.id)
+    showPermissionCard(p, note)
+  }
+  const retryPendingPermissions = (dir: string, sid?: string): void => {
     for (const p of Object.values(get().permissions)) {
-      if (!sid || p.sessionID === sid || rootSessionID(get().sessions, p.sessionID) === sid) autoApproveCommand(p)
+      if (!matchesSessionDir(p.sessionID, dir, !sid)) continue
+      if (!sid || p.sessionID === sid || rootSessionID(get().sessions, p.sessionID) === sid) autoApprovePermission(p)
     }
   }
 
@@ -938,8 +1005,9 @@ export const useCode = create<CodeState>((set, get) => {
     // desde otro cliente o mientras la app no escuchaba quedaba pegado. Si la petición falló no se toca nada.
     if (perms?.data) {
       const list: PendingPermission[] = perms.data
-        .filter((p) => known(p.sessionID) && !resolvedPermissions.has(p.id) && !reviewing.has(p.id))
-        .map((p) => ({ ...p, metadata: p.metadata ?? {}, api: 'v1' as const }))
+        .filter((p) => known(p.sessionID) && !resolvedPermissions.has(p.id))
+        .map((p) => trackPermission({ ...p, metadata: p.metadata ?? {}, api: 'v1' }, dir, true))
+        .filter((p) => !reviewing.has(p.id))
       set((s) => ({
         permissions: reconcilePending({
           cur: s.permissions,
@@ -949,7 +1017,7 @@ export const useCode = create<CodeState>((set, get) => {
         })
       }))
     }
-    retryPendingPermissions()
+    retryPendingPermissions(dir)
     if (questions?.data) {
       const list: PendingQuestion[] = questions.data
         .filter((q) => known(q.sessionID))
@@ -997,42 +1065,66 @@ export const useCode = create<CodeState>((set, get) => {
     return { client, dir: get().sessionProject[activeSessionID] ?? directory, sid: activeSessionID }
   }
 
+  /** Una actualización fallida o en vuelo no debe autorizar con un bloque automático que la persona ya desactivó. */
+  const approvalRoot = (s: CodeState, id: string): Session | undefined => {
+    const root = approvalSession(s.sessions, s.sessionProject, id)
+    // Las sesiones programadas y sus ayudantes los resuelve el planificador, aunque compartan carpeta con Code.
+    if (!root || root.title?.startsWith('⏰')) return undefined
+    const mode = s.sessionPermissionModes[root.id]
+    const agent = s.activeSessionID === root.id ? s.agent : s.sessionAgents[root.id]
+    if (approvalKindOf(root.permission) === 'auto' && ((mode && mode !== 'auto') || agent === 'plan')) return undefined
+    return root
+  }
+
   /**
    * El motor conserva `bash * ask`: la app comprueba el comando COMPLETO. V29, «Automático» en tres salidas
    * (`classifyAutoCommand`): `allow` → «una vez»; `hard` → tarjeta; `doubt` → revisión por IA (`decideAuto`): aprueba,
    * rechaza con el motivo para que la IA cambie de camino, o tarjeta si no está disponible o ya hubo demasiados bloqueos.
-   * «Solo explorar» conserva su lista de lectura. Las rutas protegidas siempre quedan a la persona. Devuelve `true` si la
+   * Planear conserva su lista de lectura. Las rutas protegidas siempre quedan a la persona. Devuelve `true` si la
    * petición no debe mostrarse ahora (respondida, en respuesta o en revisión).
    */
-  const autoApproveCommand = (p: PendingPermission): boolean => {
+  const autoApprovePermission = (p: PendingPermission): boolean => {
     if (resolvedPermissions.has(p.id) || replyingPermissions.has(p.id) || reviewing.has(p.id)) return true
-    if (toPerson.has(p.id)) return false
+    if (toPerson.has(p.id) || !inPermissionProject(p)) return false
     const background = p.permission === 'bgshell_start'
     // Motor viejo: la salida del proyecto del MISMO comando llega como `external_directory` con el comando en metadata.
     const exteriorAsk = p.permission === 'external_directory'
     if (isProtectedPermission(p.metadata)) return false
     const state = get()
-    const root = approvalSession(state.sessions, state.sessionProject, p.sessionID)
+    const root = approvalRoot(state, p.sessionID)
     const child = state.sessions[p.sessionID]
     if (root && child && autoHelperEdit(p, root, child, state.sessionProject[p.sessionID] ?? '')) {
       void get().replyPermission(p, 'once', false, { auto: true })
       return true
     }
-    if (p.permission !== 'bash' && !background && !exteriorAsk) return false
+    const web = p.permission === 'webfetch' || p.permission === 'websearch' ? p.permission : undefined
+    if (p.permission !== 'bash' && !background && !exteriorAsk && !web) return false
     const kind = approvalKindOf(root?.permission)
-    if (!kind || ((background || exteriorAsk) && kind !== 'auto')) return false
+    if (!kind || ((background || exteriorAsk || web) && kind !== 'auto')) return false
     const md = p.metadata as Record<string, unknown> | undefined
     const commandMetadata = typeof md?.command === 'string' ? md.command : undefined
     if (exteriorAsk && !commandMetadata) return false
-    // El motor manda `command` en metadata pero el cwd vive en la entrada de la herramienta.
     const tool = p.tool
       ? get()
           .messages[p.sessionID]?.find((m) => m.info.id === p.tool!.messageID)
           ?.parts.find((part) => part.type === 'tool' && part.callID === p.tool!.callID)
       : undefined
     const input = tool?.type === 'tool' ? tool.state.input : undefined
-    const command = background ? (typeof input?.command === 'string' ? input.command : undefined) : commandMetadata
     if (kind === 'auto' && p.tool && !input) return false
+    const project = state.sessionProject[p.sessionID]
+    if (web) {
+      // Solo la herramienta web de la raíz en escritorio. No se amplían las reglas de ayudantes ni del celular.
+      if (isRemoteSurface() || !project || root?.id !== p.sessionID || !isRoutineWebRequest(web, p.patterns)) return false
+      const field = web === 'webfetch' ? 'url' : 'query'
+      const pattern = p.patterns[0]!
+      if (md?.command !== undefined || (md?.[field] !== undefined && md[field] !== pattern)) return false
+      if (p.tool && (tool?.type !== 'tool' || tool.tool !== web || input?.[field] !== pattern)) return false
+      if (!canAutoApproveWeb(project, web, pattern, root.permission, linkedOf(project))) return false
+      void get().replyPermission(p, 'once', false, { auto: true })
+      return true
+    }
+    // El motor manda `command` en metadata pero el cwd vive en la entrada de la herramienta.
+    const command = background ? (typeof input?.command === 'string' ? input.command : undefined) : commandMetadata
     // Motor viejo: la salida exterior solo se resuelve sola si está ligada a la llamada de terminal y a su comando.
     if (exteriorAsk && (!input || input.command !== command)) return false
     // `todowrite` ejecuta su verificación con el mismo callID; el comando real
@@ -1046,7 +1138,6 @@ export const useCode = create<CodeState>((set, get) => {
       return true
     }
     const workdir = (background ? input?.cwd : input?.workdir) ?? md?.workdir
-    const project = get().sessionProject[p.sessionID]
     const exterior = externalApprovals.get(callKey(p) ?? '')
     // Motor viejo: la respuesta exterior puede terminar antes de que llegue la entrada por SSE.
     // Se liga al primer input coincidente, nunca a otro comando, proyecto o callID.
@@ -1089,22 +1180,11 @@ export const useCode = create<CodeState>((set, get) => {
     void decideAuto(verdict, () => requestReview(conn, target), reviewTracker, key).then((decision) => {
       if (resolvedPermissions.has(p.id) || !reviewing.has(p.id)) return
       // I4: la revisión tarda hasta 25 s; si la conversación dejó de estar en «Automático», la decide la persona.
-      if (
-        decision.action !== 'card' &&
-        approvalKindOf(approvalSession(get().sessions, get().sessionProject, p.sessionID)?.permission) !== 'auto'
-      )
-        return showPermissionCard(p)
-      if (decision.action === 'card') return showPermissionCard(p, decision.note)
+      if (decision.action === 'card') return endReviewWithCard(p, decision.note)
+      if (!inPermissionProject(p) || approvalKindOf(approvalRoot(get(), p.sessionID)?.permission) !== 'auto') return endReviewWithCard(p)
       reviewing.delete(p.id)
-      // M2: tras aprobar o rechazar, si la respuesta al motor falla (`replyPermission` repone la tarjeta sin resolver la
-      // petición), se marca para la persona para no revisarla otra vez ni volver a contar el bloqueo.
-      const reply =
-        decision.action === 'once'
-          ? get().replyPermission(p, 'once', false, { auto: true })
-          : get().replyPermission(p, 'reject', true, { auto: true, message: decision.message })
-      void reply.finally(() => {
-        if (!resolvedPermissions.has(p.id)) remember(toPerson, p.id)
-      })
+      if (decision.action === 'once') void get().replyPermission(p, 'once', false, { auto: true })
+      else void get().replyPermission(p, 'reject', true, { auto: true, message: decision.message })
     })
     return true
   }
@@ -1219,7 +1299,7 @@ export const useCode = create<CodeState>((set, get) => {
                   projectName: dir.split(/[\\/]/).filter(Boolean).pop() ?? null
                 }),
                 trimmed,
-                agent === 'build' && sessionMode(get(), sid) !== 'plan' ? 'code' : undefined
+                agent === 'build' ? 'code' : undefined
               ),
           // H1: un adjunto sin texto es un mensaje válido (solo partes `file`); no se manda un bloque de texto vacío.
           parts: freeRequestParts(
@@ -1275,7 +1355,9 @@ export const useCode = create<CodeState>((set, get) => {
     if (!dir || !client) return Promise.resolve()
     const [next, ...rest] = q
     set((st) => ({ queue: { ...st.queue, [sessionID]: rest } }))
-    const { agent, model, variant } = selection ?? s
+    const { model, variant } = selection ?? s
+    // Si la cola se vacía en segundo plano, no adoptar Hacer de otra conversación.
+    const agent = sessionID === s.activeSessionID ? (selection ?? s).agent : sessionAgent(s, sessionID)
     const restore = (): void => {
       if (!known(sessionID)) return
       set((st) => ({ queue: { ...st.queue, [sessionID]: [next, ...(st.queue[sessionID] ?? [])] } }))
@@ -1367,7 +1449,6 @@ export const useCode = create<CodeState>((set, get) => {
     rewindNotices: {},
     rewoundFiles: {},
     todos: {},
-    agent: initialAgent(),
     model: null,
     sessionModels: {},
     modelChanges: {},
@@ -1379,9 +1460,7 @@ export const useCode = create<CodeState>((set, get) => {
     loadingSessionsByDir: {},
     loadingMessages: {},
     globalError: null,
-    permissionMode: initialPermissionMode(),
-    lastPermissionMode: initialPermissionMode(),
-    sessionPermissionModes: readSessionModes(),
+    ...readPermissionState(),
     queue: {},
     unread: {},
     moreSessionsByDir: {},
@@ -1395,7 +1474,7 @@ export const useCode = create<CodeState>((set, get) => {
     openProject: async (directory, opts) => {
       // Al volver de Ajustes se verifica y recarga la misma carpeta. El borrador (null) también conserva el agente.
       const before = get()
-      const previousSession = before.directory && sameDir(before.directory, directory) ? before.activeSessionID : undefined
+      const previousSession = !before.directory || sameDir(before.directory, directory) ? before.activeSessionID : undefined
       // Celular: un solo proyecto a la vez, reemplaza (como siempre). Escritorio: agrega y da el foco.
       if (isRemoteSurface()) {
         touchFocus(directory)
@@ -1568,7 +1647,7 @@ export const useCode = create<CodeState>((set, get) => {
       const mode = get().lastPermissionMode
       const draftModel =
         !get().activeSessionID && get().model ? { model: get().model!, variant: get().variant, requested: false } : undefined
-      const agent = get().activeSessionID ? (mode === 'plan' ? 'plan' : 'build') : get().agent
+      const agent = get().activeSessionID ? 'build' : get().agent
       try {
         const client = requireClient()
         {
@@ -1625,7 +1704,7 @@ export const useCode = create<CodeState>((set, get) => {
         sessionModels,
         model: selection?.model ?? null,
         variant: selection?.variant ?? null,
-        agent: opts?.keepAgent ? before.agent : mode === 'plan' ? 'plan' : 'build'
+        agent: opts?.keepAgent ? before.agent : sessionID ? sessionAgent(before, sessionID) : 'build'
       })
       const dir = get().directory
       if (dir) lsSet(LS_SESSION + dir, sessionID)
@@ -1681,8 +1760,9 @@ export const useCode = create<CodeState>((set, get) => {
       if (!sid) sid = await get().newSession()
       if (!sid || faseCompactacion(sid)) return
       const { client, dir } = activeDir()
-      const { agent, variant } = get()
-      const { effective: model, error, keepVariant } = codeSendModel(get(), sid)
+      const { variant } = get()
+      const agent = config?.agent === 'plan' ? 'plan' : get().agent
+      const { effective: model, error, keepVariant } = codeSendModel(get(), sid, agent)
       if (!model) {
         setError(sid, error)
         return
@@ -2059,7 +2139,8 @@ export const useCode = create<CodeState>((set, get) => {
         if (p.api === 'v2') {
           sdkData(await client.v2.session.permission.reply({ sessionID: p.sessionID, requestID: p.id, reply, ...body } as never))
         } else {
-          sdkData(await client.permission.reply({ requestID: p.id, reply, directory: dir, ...body } as never))
+          const accepted = sdkData(await client.permission.reply({ requestID: p.id, reply, directory: dir, ...body } as never))
+          if (accepted === false) throw new Error(t('ovl.req.respondFailed', { error: t('common.error.unknown') }))
         }
         // Una aprobación de la persona corta la racha de bloqueos seguidos del revisor automático.
         if (!extra.auto && reply !== 'reject') reviewTracker.personApproved(root)
@@ -2067,11 +2148,15 @@ export const useCode = create<CodeState>((set, get) => {
           if (externalApprovals.size >= 100) externalApprovals.delete(externalApprovals.keys().next().value!)
           externalApprovals.set(key, exterior)
         }
+        permissionProjects.delete(p.id)
         resolvedPermissions.add(p.id)
-        if (p.permission === 'external_directory') {
-          // Motor viejo: con la salida aprobada, el comando de la misma llamada se vuelve a clasificar.
-          for (const q of Object.values(get().permissions)) if (q.sessionID === p.sessionID) toPerson.delete(q.id)
-          retryPendingPermissions(p.sessionID)
+        if (key && exterior) {
+          // Motor viejo: solo reclasificar el comando de la llamada autorizada, nunca otros permisos ni un rechazo.
+          for (const q of Object.values(get().permissions)) {
+            if (callKey(q) !== key || q.permission !== 'bash' || q.metadata.command !== exterior.command) continue
+            toPerson.delete(q.id)
+            autoApprovePermission(q)
+          }
         }
         set((s) => {
           const permissions = { ...s.permissions }
@@ -2094,7 +2179,11 @@ export const useCode = create<CodeState>((set, get) => {
           })
         }
       } catch (err) {
-        if (!resolvedPermissions.has(p.id)) set((s) => ({ permissions: { ...s.permissions, [p.id]: p }, globalError: errorMessage(err) }))
+        if (!resolvedPermissions.has(p.id)) {
+          // Después de un fallo, dejar la decisión a la persona incluso si se repite el evento.
+          remember(toPerson, p.id)
+          set((s) => ({ permissions: { ...s.permissions, [p.id]: p }, globalError: errorMessage(err) }))
+        }
       } finally {
         replyingPermissions.delete(p.id)
       }
@@ -2182,10 +2271,11 @@ export const useCode = create<CodeState>((set, get) => {
     setAgent: (agent) => {
       if (deferCodeChange(() => get().setAgent(agent), agent === get().agent)) return
       lsSet(LS_AGENT, agent)
-      set({ agent })
-      // «Hacer» con el modo «Solo explorar» rige como «Preguntar siempre» (`effectiveModeFor`): el chip de permisos pasa a decirlo,
-      // para que lo que se ve sea lo que de verdad aplica el motor (y no «Solo explorar» mientras se pide permiso para editar).
-      if (agent === 'build' && get().permissionMode === 'plan') void get().setPermissionMode('manual')
+      const { activeSessionID, sessionAgents } = get()
+      if (!activeSessionID) return set({ agent })
+      const next = { ...sessionAgents, [activeSessionID]: agent }
+      lsSetJSON(LS_SESSION_AGENTS, next)
+      set({ agent, sessionAgents: next })
     },
 
     setModel: (model, remember = true) => {
@@ -2258,26 +2348,22 @@ export const useCode = create<CodeState>((set, get) => {
 
     // -- Modo de permisos --
     setPermissionMode: async (mode) => {
-      if (deferCodeChange(() => get().setPermissionMode(mode), mode === get().permissionMode)) return
+      if (!isPermissionMode(mode) || deferCodeChange(() => get().setPermissionMode(mode), mode === get().permissionMode)) return
       lsSet(LS_PERM_MODE, mode)
-      const selected = get().activeSessionID
-      const sessionPermissionModes = selected ? { ...get().sessionPermissionModes, [selected]: mode } : get().sessionPermissionModes
+      const { activeSessionID: sid, agent } = get()
+      const sessionPermissionModes = sid ? { ...get().sessionPermissionModes, [sid]: mode } : get().sessionPermissionModes
       lsSetJSON(LS_SESSION_MODES, sessionPermissionModes)
       set({ permissionMode: mode, lastPermissionMode: mode, sessionPermissionModes })
-      // El agente se iguala AUNQUE todavía no haya conversación (borrador): `effectiveModeFor('plan', 'build')` es «manual», así que sin esto una
-      // conversación creada tras elegir «Solo explorar» en el borrador nacía con las reglas de «Preguntar siempre» (H3, 1.8.13).
-      if (mode === 'plan') get().setAgent('plan')
-      else if (get().agent === 'plan') get().setAgent('build')
-      const sid = get().activeSessionID
       if (!sid) return
-      // El bloque del modo se manda ya (también «Solo explorar»: tiene que anular lo que dejó el modo anterior en esta sesión).
+      // El permiso elegido nunca saca a la persona de Planear. Sus reglas siguen mandando hasta que elija Hacer.
       // No se reenvía si la sesión ya termina con él. Durante una respuesta se espera al fin del trabajo o a Detener.
       const { client, dir } = activeDir()
       {
         const rf = refreshGlobalConfigRules()
         if (rf) await rf
       }
-      const permission = rulesetForState(mode, get().agent, linkedOf(dir), projectAskOf(dir, get().agent))
+      if (get().activeSessionID !== sid || get().agent !== agent || get().permissionMode !== mode) return
+      const permission = rulesetForState(mode, agent, linkedOf(dir), projectAskOf(dir, agent))
       if (sessionRulesUpToDate(sid, get().sessions[sid]?.permission, permission)) return
       try {
         const updated = sdkData(await client.session.update({ sessionID: sid, directory: dir, permission, ...PERMISSION_REPLACE_BODY }))
@@ -2701,7 +2787,7 @@ export const useCode = create<CodeState>((set, get) => {
           )
           if (slice.messages !== cur.messages) {
             set({ messages: slice.messages })
-            retryPendingPermissions(messageEventSessionID(event) ?? undefined)
+            retryPendingPermissions(eventDir, messageEventSessionID(event) ?? undefined)
             // Clave nueva en `messages` (sesión que empieza a tener contenido): puede pasarse del tope.
             const sid = messageEventSessionID(event)
             if (sid && !(sid in cur.messages)) scheduleEvict()
@@ -2727,10 +2813,8 @@ export const useCode = create<CodeState>((set, get) => {
             tool: p.tool,
             api: 'v1'
           }
-          if (autoApproveCommand(pending)) break
-          markUnread(rootSessionID(get().sessions, p.sessionID))
-          notifyCode(p.sessionID, t('code.store.notifyApproval'), t('code.store.notifyApprovalSub'))
-          set((s) => ({ permissions: { ...s.permissions, [p.id]: pending } }))
+          trackPermission(pending, eventDir)
+          if (!autoApprovePermission(pending)) showPermissionCard(pending)
           break
         }
         case 'permission.v2.asked': {
@@ -2746,10 +2830,8 @@ export const useCode = create<CodeState>((set, get) => {
             tool: p.source ? { messageID: p.source.messageID, callID: p.source.callID } : undefined,
             api: 'v2'
           }
-          if (autoApproveCommand(pending)) break
-          markUnread(rootSessionID(get().sessions, p.sessionID))
-          notifyCode(p.sessionID, t('code.store.notifyApproval'), t('code.store.notifyApprovalSub'))
-          set((s) => ({ permissions: { ...s.permissions, [p.id]: pending } }))
+          trackPermission(pending, eventDir)
+          if (!autoApprovePermission(pending)) showPermissionCard(pending)
           break
         }
         case 'permission.replied':

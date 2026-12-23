@@ -9,6 +9,9 @@ import { rootOf } from '../../lib/session-root'
 import { ErrorNotice } from '../../components/conversation/ErrorNotice'
 import { LogoMark } from '../../components/Logo'
 import { ChatMessageList } from './ChatMessageList'
+import { chatApprovalMode } from '@shared/chat-approvals'
+import { ChatApprovalChip, ChatApprovalRequest } from './ChatApproval'
+import { useChatApprovals } from './approvals'
 import { ModelPicker } from '../../components/ModelPicker'
 import { EffortPicker } from '../../components/EffortPicker'
 import { NoAiBanner } from '../../components/NoAiBanner'
@@ -101,6 +104,7 @@ function useNarrowRoot(): [(el: HTMLDivElement | null) => void, boolean] {
 export function ChatView(): React.JSX.Element {
   const t = useT()
   const ready = useServer((s) => s.status.state === 'ready' && !!s.client)
+  const savingApproval = useChatApprovals((s) => s.saving)
   const activeId = useChat((s) => s.activeSessionId)
   const session = useSessions((s) => (activeId ? s.sessions[activeId] : undefined))
   const allQuestions = useChat((s) => s.questions)
@@ -150,6 +154,7 @@ export function ChatView(): React.JSX.Element {
   const compareId = useShownCompare('chat', null)
   const home = useChatHome()
   const projectViewId = useProjects((s) => s.viewId)
+  const pendingProject = useProjects((s) => s.pendingId)
 
   // Si la conversación abierta se eliminó (aquí o desde otro cliente), volver a "nueva".
   const listLoading = useChat((s) => s.listLoading)
@@ -173,7 +178,13 @@ export function ChatView(): React.JSX.Element {
     setSendError(null)
     // Con una comparación armada el envío lo hace la comparación (con su diálogo previo); si se cancela, el borrador vuelve.
     if (!compacting && useCompare.getState().armed['chat:']) {
-      const started = await requestCompare({ mode: 'chat', directory: null, text, attachments: files })
+      const started = await requestCompare({
+        mode: 'chat',
+        directory: null,
+        text,
+        attachments: files,
+        permissionMode: activeId ? (chatApprovalMode(session?.permission) ?? 'manual') : useChatApprovals.getState().draft
+      })
       if (!started) setInsert({ text, key: Date.now(), attachments: files })
       return started
     }
@@ -208,6 +219,9 @@ export function ChatView(): React.JSX.Element {
   const picker = (
     <div className="flex w-full items-center">
       <ProjectChip />
+      {!isRemoteSurface() && (
+        <ChatApprovalChip key={JSON.stringify([activeId, projectViewId, pendingProject])} id={activeId} disabled={busy || compacting} />
+      )}
       <CompareControls mode="chat" directory={null} current={effective ?? model} />
       <ModelPicker value={effective ?? model} unavailable={unavailable} onChange={setChatModel} />
       <EffortPicker model={effective ?? model} variant={variant} onChange={setChatVariant} />
@@ -219,12 +233,13 @@ export function ChatView(): React.JSX.Element {
     <>
       <CompareConfirmDialog mode="chat" directory={null} />
       {!hero && <ChatBackgroundJobs sessionId={activeId} />}
+      {activeId && <ChatApprovalRequest id={activeId} />}
       <TranslateJobs />
       <ChatComposer
         onSend={send}
         onAbort={() => activeId && void abortChat(activeId)}
         busy={busy}
-        disabled={!ready || gate.blocked}
+        disabled={!ready || gate.blocked || !!savingApproval}
         placeholder={
           !ready
             ? t('chat.placeholder.connecting')

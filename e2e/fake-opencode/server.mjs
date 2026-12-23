@@ -1549,6 +1549,8 @@ export function createFakeServer(options = {}) {
   // --- permisos / preguntas ---
   const pending = (map, dir) => [...map.values()].map((e) => e.req).filter((r) => state.sessions.get(r.sessionID)?.info.directory === dir)
   route('GET', '/permission', (c) => json(c.res, pending(state.permissions, c.directory)))
+  // El simulador emite permisos clásicos. Las solicitudes v2 se listan en su propia ruta.
+  route('GET', '/api/permission/request', (c) => json(c.res, { data: [] }))
   // El falso conserva los permisos de la sesión en memoria. Como el motor sin persistencia, no tiene reglas en disco.
   route('GET', '/permission/siempre', (c) => json(c.res, { activo: false, reglas: [] }))
   route('POST', '/permission/{requestID}/reply', (c) => {

@@ -7,7 +7,7 @@ import { effectiveLevel, useProjectProfile } from './store'
 export function ProjectSeal({
   folder,
   full,
-  onPickFull,
+  approvalMode,
   busy,
   folders,
   folderPermission,
@@ -24,12 +24,17 @@ export function ProjectSeal({
   }, [folder])
   return (
     <>
-      <AccessSeal level={effectiveLevel(profile, full)} short iconOnly={iconOnly} onClick={() => setOpen(true)} />
+      <AccessSeal
+        level={!full && !onAccessSaved ? 'aislado' : effectiveLevel(profile, full)}
+        short
+        iconOnly={iconOnly}
+        onClick={() => setOpen(true)}
+      />
       {open && (
         <ProjectDialog
           folder={folder}
           full={full}
-          onPickFull={onPickFull}
+          approvalMode={approvalMode}
           busy={busy}
           folders={folders}
           folderPermission={folderPermission}

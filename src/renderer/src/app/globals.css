@@ -32,6 +32,7 @@
   --gold-soft: #fbf1d9;
   --success: #126f36;
   --warning: #954308;
+  --approval-warning: #b44300;
   --danger: #b52f26;
   --danger-fg: #ffffff;
   --user-bubble: #e8ecf8;
@@ -67,6 +68,7 @@
   --gold-soft: #2e2615;
   --success: #4ade80;
   --warning: #fbbf24;
+  --approval-warning: #ff914a;
   --danger: #ff7a6e;
   --danger-fg: #2a0805;
   --user-bubble: #1e2331;

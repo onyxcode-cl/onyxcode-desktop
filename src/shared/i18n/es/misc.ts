@@ -106,7 +106,7 @@ export const misc = {
   'misc.auto.desc':
     'Aprueba en automático solo lo de bajo riesgo: comandos de terminal de solo lectura, herramientas de conectores de solo consulta, y «Solo ver» de un puñado de apps conocidas. Todo lo demás sigue preguntando siempre. Lo que sale del espacio protegido de una tarea (comandos en tu computador y conectores marcados «preguntar cada herramienta») lo decides siempre tú: la aprobación automática no lo aprueba, y en una rutina sin nadie mirando se rechaza.',
   'misc.auto.orgOff': 'Tu organización desactivó la aprobación automática: aunque la actives aquí, seguirá preguntando siempre.',
-  'misc.auto.master': 'Aprobación automática (solo lo de bajo riesgo)',
+  'misc.auto.master': 'Aprobar por mí en Overdrive',
   'misc.auto.masterDesc': 'Interruptor maestro: apagado por defecto. Con él apagado, todo vuelve a preguntar como siempre.',
   'misc.auto.neverTitle': 'Lo que la aprobación automática NUNCA aprueba sola',
   'misc.auto.never1': 'Carpetas fuera de la tarea, bucles repetidos, y las herramientas del navegador o de control del Mac.',
@@ -123,7 +123,7 @@ export const misc = {
   'misc.auto.foldersTitle': 'Carpetas con el modo activo',
   'misc.auto.noFolders': 'Sin carpetas de trabajo todavía',
   'misc.auto.noFoldersDesc': 'Autoriza una carpeta desde Overdrive para poder activarlo aquí.',
-  'misc.auto.folderAria': 'Aprobación automática en {name}',
+  'misc.auto.folderAria': 'Aprobar por mí en {name}',
   'misc.auto.tasksTitle': 'Tareas concretas con el modo activo',
   'misc.auto.taskFallback': 'Tarea',
   'misc.auto.appsTitle': 'Apps que puede ver sin preguntar',

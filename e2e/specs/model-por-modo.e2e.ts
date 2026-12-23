@@ -12,7 +12,7 @@ import type { ModelRef, ModelFallback } from '../../src/shared/types'
 import { expectAttr, expectVisible } from '../lib/wait'
 
 const DEF = { providerID: 'opencode-go', modelID: 'fake-go-model' }
-const DEFAULT_LABEL = 'Predeterminado: Fake Go Model · OpenCode Go'
+const DEFAULT_LABEL = 'Predeterminado: Fake Go Model · Go'
 const REASONER = { providerID: 'fake', modelID: 'fake-reasoner' }
 const FAKE = { providerID: 'fake', modelID: 'fake-model' }
 const GONE = { providerID: 'opencode-go', modelID: 'gpt-5.6-luna' }
@@ -240,9 +240,9 @@ describe('cada modo recuerda su modelo sin tocar el predeterminado', () => {
     await shot(page, 'solo-gratis')
     await onlyFree.uncheck()
     await expect.poll(() => diskMode(userData, 'chat')).toEqual(chosen)
-    expect(await group.textContent()).toContain('Si falla Principal · OpenCode:')
+    expect(await group.textContent()).toContain('Si falla Principal · Zen:')
     // Orden del motor: preferencia de la app y luego catálogo; «Con cargo» (de pago) nunca aparece.
-    expect(await block.locator('li').allTextContents()).toEqual(['Asistente de texto · OpenCode', 'Asistente visual · OpenCode'])
+    expect(await block.locator('li').allTextContents()).toEqual(['Asistente de texto · Zen', 'Asistente visual · Zen'])
     expect(await block.textContent()).not.toContain('Con cargo')
     // Mostrarlo no guarda nada: sin lista propia, el motor arma la suya con su catálogo.
     expect(readJson(userData, 'settings.json').modelFallback?.models ?? []).toEqual([])

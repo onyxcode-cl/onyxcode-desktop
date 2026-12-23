@@ -4,7 +4,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { OpencodeClient } from '../../lib/opencode'
-import { makeSession } from '../../../../test/fixtures/events'
+import { makeChatSession } from '../../../../test/fixtures/events'
 
 vi.mock('../../lib/notify', () => ({ sendNotification: vi.fn(), setAttentionCount: vi.fn() }))
 
@@ -24,7 +24,7 @@ async function setup(promptAsync: (a: { parts: unknown[] }) => Promise<unknown>)
   vi.spyOn(aiGate, 'currentAiGate').mockReturnValue({ effective: { providerID: 'p', modelID: 'm' }, gate: { blocked: false } } as never)
   const { useSessions } = await import('../../stores/sessions')
   const { useChat } = await import('./store')
-  useSessions.getState().upsertSession(makeSession('c1', CHAT))
+  useSessions.getState().upsertSession(makeChatSession('c1', CHAT))
   useChat.getState().setActive('c1')
   const { sendChatMessage } = await import('./actions')
   return { useSessions, sendChatMessage }

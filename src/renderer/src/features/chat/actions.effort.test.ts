@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Provider } from '@opencode-ai/sdk/v2/client'
 import type { OpencodeClient } from '../../lib/opencode'
-import { makeSession, textPart, userMessage } from '../../../../test/fixtures/events'
+import { makeChatSession, textPart, userMessage } from '../../../../test/fixtures/events'
 
 vi.mock('../../lib/notify', () => ({ sendNotification: vi.fn(), setAttentionCount: vi.fn() }))
 const MODEL = { providerID: 'p', modelID: 'm' }
@@ -10,8 +10,8 @@ const CHAT = '/data/chat-workspace'
 async function setup() {
   const session = {
     promptAsync: vi.fn(async (_body: unknown) => ({ data: undefined })),
-    create: vi.fn(async () => ({ data: makeSession('new', CHAT) })),
-    revert: vi.fn(async () => ({ data: makeSession('c1', CHAT) })),
+    create: vi.fn(async () => ({ data: makeChatSession('new', CHAT) })),
+    revert: vi.fn(async () => ({ data: makeChatSession('c1', CHAT) })),
     abort: vi.fn(async () => ({ data: true })),
     status: vi.fn(async () => ({ data: {} }))
   }
@@ -30,7 +30,7 @@ async function setup() {
     ] as unknown as Provider[]
   })
   const { useSessions } = await import('../../stores/sessions')
-  useSessions.getState().upsertSession(makeSession('c1', CHAT))
+  useSessions.getState().upsertSession(makeChatSession('c1', CHAT))
   useSessions.setState({
     loaded: { c1: true },
     messages: { c1: [{ info: userMessage('m1', 'c1'), parts: [textPart('p1', 'm1', 'c1', 'hola')] }] }

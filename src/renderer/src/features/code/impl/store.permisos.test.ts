@@ -41,7 +41,7 @@ beforeEach(async () => {
   ;({ useServer } = await import('../../../stores/server'))
   useCode.setState({ directory: D })
   // Carpeta ya escaneada y sin conectores: sin esto las reglas de sesión caen en el respaldo «preguntar por cualquier conector» (W-A2).
-  ;(await import('./permission-rules')).setFolderMcp(D, { items: [], complete: true })
+  ;(await import('./permission-rules')).setFolderMcp(D, { items: [], complete: true, globalConfigRules: [] })
 })
 
 let restoreFetch: (() => void) | null = null
@@ -173,7 +173,8 @@ describe('modo de permisos → sesión del motor', () => {
     await st().setPermissionMode('bypass')
     await st().newSessionAt(D)
     expect(create.mock.calls[0]![0].permission).toEqual(rulesetFor('bypass'))
-    await st().setPermissionMode('plan')
+    await st().selectSession(null)
+    st().setAgent('plan')
     await st().newSessionAt(D)
     expect(create.mock.calls[1]![0].permission).toEqual(rulesetFor('plan'))
   })
@@ -252,11 +253,12 @@ describe('modo de permisos → sesión del motor', () => {
     expect(update).toHaveBeenCalledTimes(2)
   })
 
-  it('el agente Plan manda sobre el modo: con Plan se envía el bloque de plan aunque el modo sea Editar sin preguntar', async () => {
+  it('Planear prevalece sobre Acceso completo al enviar', async () => {
     const { update } = install()
-    await st().setPermissionMode('acceptEdits')
-    apply(sessionCreated(makeSession('s1', D, { permission: rulesetFor('acceptEdits') })))
-    useCode.setState({ activeSessionID: 's1', agent: 'plan' })
+    apply(sessionCreated(makeSession('s1', D, { permission: rulesetFor('bypass') })))
+    await st().selectSession('s1')
+    st().setAgent('plan')
+    expect(st().permissionMode).toBe('bypass')
     await st().send('planea', [])
     expect(update.mock.calls[0]![0].permission).toEqual(rulesetFor('plan'))
   })
@@ -276,6 +278,29 @@ describe('modo de permisos → sesión del motor', () => {
       apply(sessionCreated(makeSession('s1', D, { permission: rules as never })))
       return { reply }
     }
+
+    it('un evento repetido conserva la tarjeta pero avisa una sola vez por petición', async () => {
+      const { sendNotification } = await import('../../../lib/notify')
+      vi.mocked(sendNotification).mockClear()
+      const { reply } = setup(rulesetFor('auto'))
+      asked('p1', 'rm archivo')
+      asked('p1', 'rm archivo')
+      asked('p2', 'rm archivo')
+      expect(reply).not.toHaveBeenCalled()
+      expect(Object.keys(st().permissions)).toEqual(['p1', 'p2'])
+      expect(sendNotification).toHaveBeenCalledTimes(2)
+    })
+
+    it('un cambio de permisos fallido no deja activo el modo automático anterior', async () => {
+      const { reply } = setup(rulesetFor('auto'))
+      const client = useServer.getState().client!
+      Object.assign(client, { session: { update: vi.fn().mockRejectedValue(new Error('fallo')) } })
+      useCode.setState({ activeSessionID: 's1', permissionMode: 'auto' })
+      await st().setPermissionMode('manual')
+      asked('p1', 'ls')
+      expect(reply).not.toHaveBeenCalled()
+      expect(st().permissions.p1).toBeDefined()
+    })
 
     it('en Automático un comando simple de lectura se responde «una vez» sin tarjeta', () => {
       const { reply } = setup(rulesetFor('auto'))
@@ -632,6 +657,161 @@ describe('modo de permisos → sesión del motor', () => {
   })
 })
 
+describe('consultas web con Aprobar por mí', () => {
+  const query = 'receta pan amasado'
+  const page = 'https://example.org/docs'
+  const setup = (permission = rulesetFor('auto')) => {
+    const reply = vi.fn(() => Promise.resolve({ data: true }))
+    useServer.setState({ client: { permission: { reply }, v2: { session: { permission: { reply } } } } as never })
+    apply(sessionCreated(makeSession('s1', D, { permission })))
+    return reply
+  }
+  const ask = (id: string, permission: string, pattern: string, metadata = {}, sessionID = 's1', api = 'v1', eventDir = D): void => {
+    const properties = { id, sessionID, metadata }
+    st().applyEvent(
+      api === 'v1'
+        ? ({ type: 'permission.asked', properties: { ...properties, permission, patterns: [pattern], always: [] } } as never)
+        : ({ type: 'permission.v2.asked', properties: { ...properties, action: permission, resources: [pattern], save: [] } } as never),
+      eventDir
+    )
+  }
+
+  it.each(['v1', 'v2'])('%s no admite permisos de otro proyecto aunque el ID sea conocido y se repita', (api) => {
+    const reply = setup()
+    useCode.setState({ openDirectories: [D, '/otro'] })
+    ask('ajena', 'websearch', query, {}, 's1', api, '/otro')
+    expect(st().permissions.ajena).toBeDefined()
+    apply(msgUpdated(userMessage('m1', 's1'), D))
+    ask('ajena', 'websearch', query, {}, 's1', api)
+    expect(reply).not.toHaveBeenCalled()
+    expect(st().permissions.ajena).toBeDefined()
+    ask('propia', 'websearch', query, {}, 's1', api, D + '/')
+    expect(reply).toHaveBeenCalledOnce()
+  })
+
+  it('el sobre puede nombrar el worktree de la sesión, pero no otra carpeta', () => {
+    const reply = setup()
+    apply(sessionCreated(makeSession('s1', '/work/arbol', { permission: rulesetFor('auto') })))
+    ask('propia', 'webfetch', page, {}, 's1', 'v1', '/work/arbol/')
+    expect(reply).toHaveBeenCalledWith({ requestID: 'propia', reply: 'once', directory: D })
+  })
+
+  it('una lista de otra carpeta no dispara Auto, ni tras recibir nuevos mensajes en la raíz', async () => {
+    install()
+    const reply = vi.fn(() => Promise.resolve({ data: true }))
+    const client = useServer.getState().client!
+    apply(sessionCreated(makeSession('s1', D, { permission: rulesetFor('auto') })))
+    useCode.setState({ openDirectories: [D, '/otro'] })
+    const p = { id: 'ajena', sessionID: 's1', permission: 'webfetch', patterns: [page], metadata: {}, always: [] }
+    Object.assign(client.permission, { list: () => Promise.resolve({ data: [p] }), reply })
+    await st().loadSessions('/otro')
+    expect(st().permissions.ajena).toBeDefined()
+    apply(msgUpdated(userMessage('m1', 's1'), D))
+    expect(reply).not.toHaveBeenCalled()
+    expect(st().permissions.ajena).toBeDefined()
+  })
+
+  it('si el motor responde false, conserva la tarjeta hasta que la persona decida', async () => {
+    const reply = setup()
+    reply.mockResolvedValueOnce({ data: false })
+    ask('pagina', 'webfetch', page)
+    await Promise.resolve()
+    expect(st().permissions.pagina).toBeDefined()
+    expect(st().globalError).toBeTruthy()
+    ask('pagina', 'webfetch', page)
+    expect(reply).toHaveBeenCalledOnce()
+    await st().replyPermission(st().permissions.pagina!, 'once')
+    expect(reply).toHaveBeenCalledTimes(2)
+    expect(st().permissions.pagina).toBeUndefined()
+  })
+
+  it.each(['v1', 'v2'])('%s solo aprueba una vez la lectura pública y la consulta rutinaria', (api) => {
+    const reply = setup()
+    ask('consulta', 'websearch', query, {}, 's1', api)
+    ask('pagina', 'webfetch', page, {}, 's1', api)
+    ask('secreto', 'websearch', 'token=secreto', {}, 's1', api)
+    ask('local', 'webfetch', 'http://localhost/', {}, 's1', api)
+    ask('protegido', 'webfetch', page, { lazunoxProtegido: true }, 's1', api)
+    ask('otra', 'websearch', query, { query: 'token=secreto' }, 's1', api)
+    expect(reply).toHaveBeenCalledTimes(2)
+    for (const requestID of ['consulta', 'pagina'])
+      expect(reply).toHaveBeenCalledWith(expect.objectContaining({ requestID, reply: 'once' }))
+    expect(Object.keys(st().permissions)).toEqual(['secreto', 'local', 'protegido', 'otra'])
+  })
+
+  it('si hay una herramienta ligada comprueba que el destino sea el real', () => {
+    const reply = setup()
+    apply(msgUpdated(userMessage('m1', 's1'), D))
+    for (const [id, url] of [
+      ['igual', page],
+      ['otra', 'http://localhost/']
+    ] as const) {
+      apply(partUpdated(toolPart(id, 'm1', 's1', 'webfetch', { status: 'running', input: { url }, time: { start: 1 } }, id), D))
+      const properties = {
+        id,
+        sessionID: 's1',
+        permission: 'webfetch',
+        patterns: [page],
+        metadata: {},
+        always: [],
+        tool: { messageID: 'm1', callID: id }
+      }
+      st().applyEvent({ type: 'permission.asked', properties } as never, D)
+    }
+    expect(reply).toHaveBeenCalledOnce()
+    expect(reply).toHaveBeenCalledWith({ requestID: 'igual', reply: 'once', directory: D })
+    expect(st().permissions.otra).toBeDefined()
+  })
+
+  it.each(['manual', 'plan', 'acceptEdits'] as const)('el bloque %s sigue pidiendo aprobación', (mode) => {
+    const reply = setup(rulesetFor(mode))
+    ask('consulta', 'websearch', query)
+    ask('pagina', 'webfetch', page)
+    expect(reply).not.toHaveBeenCalled()
+    expect(Object.keys(st().permissions)).toHaveLength(2)
+  })
+
+  it('respeta las restricciones de sesión, del proyecto y globales, aun con comodines', async () => {
+    const explicit = { permission: 'web*', pattern: 'https://example.org/*', action: 'ask' as const }
+    const reply = setup([explicit, ...rulesetFor('auto')])
+    ask('sesion', 'webfetch', page)
+    apply(sessionCreated(makeSession('s1', D, { permission: rulesetFor('auto') })))
+    const pr = await import('./permission-rules')
+    pr.setFolderMcp(D, { items: [], complete: true, configRules: [explicit], globalConfigRules: [] })
+    ask('proyecto', 'webfetch', page)
+    pr.setFolderMcp(D, { items: [], complete: true, globalConfigRules: [{ permission: '*', pattern: '*', action: 'deny' }] })
+    ask('global', 'websearch', query)
+    pr.setFolderMcp(D, { items: [], complete: false, globalConfigRules: [] })
+    ask('incompleto', 'websearch', query)
+    pr.setFolderMcp(D, { items: [], complete: true })
+    ask('sin-global', 'websearch', query)
+    expect(reply).not.toHaveBeenCalled()
+    expect(Object.keys(st().permissions)).toHaveLength(5)
+  })
+
+  it('deja las rutinas y sus ayudantes al planificador incluso si sus reglas coinciden con Auto', () => {
+    const reply = setup()
+    apply(sessionCreated(makeSession('rutina', D, { title: '⏰ Resumen', permission: rulesetFor('auto') })))
+    apply(sessionCreated(makeSession('hija', D, { parentID: 'rutina' })))
+    ask('web', 'webfetch', page, {}, 'rutina')
+    ask('terminal', 'bash', 'ls', { command: 'ls' }, 'rutina')
+    ask('hija', 'edit', 'archivo.txt', {}, 'hija')
+    expect(reply).not.toHaveBeenCalled()
+    expect(Object.keys(st().permissions)).toHaveLength(3)
+  })
+
+  it('no amplía los permisos del ayudante ni los de un plan', () => {
+    const reply = setup()
+    apply(sessionCreated(makeSession('hija', D, { parentID: 's1' })))
+    ask('hija', 'webfetch', page, {}, 'hija')
+    useCode.setState({ activeSessionID: 's1' })
+    st().setAgent('plan')
+    ask('plan', 'webfetch', page)
+    expect(reply).not.toHaveBeenCalled()
+    expect(Object.keys(st().permissions)).toHaveLength(2)
+  })
+})
+
 describe('comandos `/…` y reglas de proyecto', () => {
   const crm = { id: 'm', kind: 'mcp' as const, name: 'crm', trustName: 'crm', mcpKey: 'crm_*', where: 'opencode.json', risky: true }
 
@@ -655,6 +835,15 @@ describe('comandos `/…` y reglas de proyecto', () => {
     expect(update.mock.invocationCallOrder[0]).toBeLessThan(command.mock.invocationCallOrder[0]!)
   })
 
+  it.each(['sesión', 'comando'])('Planear desde la %s mantiene el bloqueo de edición incluso con Acceso completo', async (source) => {
+    const { update, command } = await setup()
+    await st().setPermissionMode('bypass')
+    if (source === 'sesión') st().setAgent('plan')
+    await st().runCommand('lista', '', source === 'comando' ? { agent: 'plan' } : undefined)
+    expect(command).toHaveBeenCalledWith(expect.objectContaining({ agent: 'plan' }))
+    expect(update.mock.calls.at(-1)?.[0].permission).toContainEqual({ permission: 'edit', pattern: '*', action: 'deny' })
+  })
+
   it('si no se pueden igualar las reglas, el comando NO se ejecuta (falla cerrado)', async () => {
     const { command } = await setup({ updateFails: true })
     await st().runCommand('x', '')
@@ -666,10 +855,77 @@ describe('doSend y reglas de proyecto: falla cerrado en todos los modos', () => 
   it('en Automático, si no se pueden fijar las reglas, NO se envía', async () => {
     const { promptAsync } = install({ updateFails: true })
     apply(sessionCreated(makeSession('s1', D)))
-    useCode.setState({ activeSessionID: 's1', permissionMode: 'auto' })
+    useCode.setState({ activeSessionID: 's1', permissionMode: 'auto', sessionPermissionModes: { s1: 'auto' } })
     const ok = await st().send('hola', [])
     expect(ok).toBe(false)
     expect(promptAsync).not.toHaveBeenCalled()
+  })
+})
+
+describe('migración de permisos', () => {
+  it.each(['plan', 'acceptEdits', 'desconocido'])('convierte el valor global %s sin habilitar acciones', async (previous) => {
+    localStorage.setItem('code.permissionMode', previous)
+    vi.resetModules()
+    const fresh = (await import('./store')).useCode.getState()
+    expect(fresh.permissionMode).toBe('manual')
+    expect(fresh.lastPermissionMode).toBe('manual')
+    expect(fresh.agent).toBe(previous === 'plan' ? 'plan' : 'build')
+    expect(localStorage.getItem('code.permissionMode')).toBe('manual')
+  })
+
+  it('migra las sesiones guardadas, conserva Planear al reiniciar y solo lo deja con Hacer', async () => {
+    localStorage.setItem('code.permissionMode', 'bypass')
+    localStorage.setItem('code.sessionPermissionModes', JSON.stringify({ a: 'plan', b: 'acceptEdits', c: 'auto', d: 'bypass' }))
+    vi.resetModules()
+    const migrated = (await import('./store')).useCode.getState()
+    expect(migrated.sessionPermissionModes).toEqual({ a: 'manual', b: 'manual', c: 'auto', d: 'bypass' })
+    expect(JSON.parse(localStorage.getItem('code.sessionPermissionModes')!)).toEqual(migrated.sessionPermissionModes)
+    vi.resetModules()
+    ;({ useCode } = await import('./store'))
+    ;({ useServer } = await import('../../../stores/server'))
+    const { update } = install()
+    useCode.setState({ directory: D })
+    ;(await import('./permission-rules')).setFolderMcp(D, { items: [], complete: true, globalConfigRules: [] })
+    apply(sessionCreated(makeSession('a', D)))
+    apply(sessionCreated(makeSession('b', D, { permission: rulesetFor('acceptEdits') })))
+    await st().selectSession('a')
+    expect(st()).toMatchObject({ permissionMode: 'manual', agent: 'plan' })
+    await st().send('solo el plan')
+    expect(update.mock.calls.at(-1)?.[0].permission).toEqual(rulesetFor('plan'))
+    apply(statusIdle('a', D))
+    st().setAgent('build')
+    await st().selectSession('b')
+    expect(st()).toMatchObject({ permissionMode: 'manual', agent: 'build' })
+    await st().send('revisar')
+    expect(update.mock.calls.at(-1)?.[0].permission).toEqual(rulesetFor('manual'))
+    await st().selectSession('a')
+    expect(st()).toMatchObject({ permissionMode: 'manual', agent: 'build' })
+  })
+
+  it('reconoce Planear y los bloques antiguos del motor sin heredar Acceso completo de otra sesión', async () => {
+    install()
+    await st().setPermissionMode('bypass')
+    apply(sessionCreated(makeSession('a', D, { permission: rulesetFor('plan') })))
+    apply(sessionCreated(makeSession('b', D, { permission: rulesetFor('acceptEdits') })))
+    apply(sessionCreated(makeSession('c', D)))
+    for (const id of ['a', 'b', 'c']) {
+      await st().selectSession(id)
+      expect(st()).toMatchObject({ permissionMode: 'manual', agent: id === 'a' ? 'plan' : 'build' })
+      await st().selectSession(null)
+      expect(st().permissionMode).toBe('bypass')
+    }
+  })
+
+  it('la cola de Planear no pasa a Hacer al activar otra sesión', async () => {
+    const { promptAsync, update } = install()
+    apply(sessionCreated(makeSession('a', D, { permission: rulesetFor('plan') })))
+    apply(sessionCreated(makeSession('b', D, { permission: rulesetFor('bypass') })))
+    await st().selectSession('a')
+    st().enqueue('a', 'esbozo')
+    await st().selectSession('b')
+    apply(statusIdle('a', D))
+    await vi.waitFor(() => expect(promptAsync).toHaveBeenCalledWith(expect.objectContaining({ sessionID: 'a', agent: 'plan' })))
+    expect(update.mock.calls.at(-1)?.[0].permission).toEqual(rulesetFor('plan'))
   })
 })
 
@@ -689,7 +945,7 @@ describe('V28: modos por conversación y permisos fuera de orden', () => {
     apply(sessionCreated(makeSession('todo', D, { permission: rulesetFor('bypass') })))
     apply(sessionCreated(makeSession('editar', D, { permission: rulesetFor('acceptEdits') })))
     await st().selectSession('editar')
-    expect(st().permissionMode).toBe('acceptEdits')
+    expect(st().permissionMode).toBe('manual')
     await st().setPermissionMode('auto')
     await st().selectSession('todo')
     expect(st().permissionMode).toBe('bypass')
@@ -815,7 +1071,8 @@ describe('V28: modos por conversación y permisos fuera de orden', () => {
 
   it('una autoaprobación fallida devuelve la tarjeta para reintentar', async () => {
     install()
-    Object.assign(useServer.getState().client!.permission, { reply: () => Promise.reject(new Error('sin conexión')) })
+    const reply = vi.fn(() => Promise.reject(new Error('sin conexión')))
+    Object.assign(useServer.getState().client!.permission, { reply })
     apply(sessionCreated(makeSession('s1', D, { permission: rulesetFor('auto') })))
     st().applyEvent(
       {
@@ -833,6 +1090,8 @@ describe('V28: modos por conversación y permisos fuera de orden', () => {
     )
     await Promise.resolve()
     expect(st().permissions.failed).toBeDefined()
+    apply(msgUpdated(userMessage('m1', 's1'), D))
+    expect(reply).toHaveBeenCalledOnce()
   })
 })
 
@@ -1546,6 +1805,26 @@ describe('V29: Automático en tres salidas con el revisor por IA', () => {
     )
     await Promise.resolve()
     expect(reviewed).toEqual([id])
+  })
+
+  it.each(['once', 'reject'] as const)('la respuesta %s a otra carpeta no repite la revisión anterior', async (answer) => {
+    setup()
+    const reviewed = fakeReviewer(() => 'unavailable')
+    const id = run('git push')
+    await vi.waitFor(() => expect(st().permissions[id]).toBeDefined())
+    const properties = {
+      id: 'ext',
+      sessionID: 's1',
+      permission: 'external_directory',
+      patterns: ['/otra/*'],
+      metadata: { command: 'cp prueba /otra', directories: ['/otra'] },
+      always: [],
+      tool: { messageID: 'm1', callID: 'otra' }
+    }
+    st().applyEvent({ type: 'permission.asked', properties } as never, D)
+    await st().replyPermission(st().permissions.ext, answer)
+    expect(reviewed).toEqual([id])
+    expect(st().permissions[id]).toBeDefined()
   })
 
   it('una revisión por petición: las actualizaciones de la herramienta no la repiten', async () => {

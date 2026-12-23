@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -29,6 +29,10 @@ function harness(
     noCwd?: boolean
     todo?: boolean
     shell?: string
+    onInput?: () => void
+    pendingFirst?: boolean
+    reply?: () => Promise<Response>
+    policyDisabled?: () => boolean
     /** V29: respuesta del revisor del motor (`POST /permission/{id}/review`); sin ella la ruta no existe (404). */
     review?: { decision: string; reason: string } | 'error'
   } = {}
@@ -36,6 +40,7 @@ function harness(
   const server: AutoServer = { folder: root, directory: root, fullAccess: false, baseUrl: 'http://127.0.0.1:1', authorization: 'Basic x' }
   const replies: unknown[] = []
   const reviews: string[] = []
+  let pendingFirst = opts.pendingFirst
   const pending: RawPerm = {
     id: 'request',
     sessionID: 'session',
@@ -48,7 +53,12 @@ function harness(
     const u = new URL(input)
     if (u.pathname === '/session/session') return new Response(JSON.stringify({ id: 'session' }))
     if (u.pathname === '/permission') return new Response(JSON.stringify([pending]))
-    if (u.pathname === '/session/session/message/message')
+    if (u.pathname === '/session/session/message/message') {
+      opts.onInput?.()
+      if (pendingFirst) {
+        pendingFirst = false
+        return Response.json({ parts: [{ type: 'tool', tool: permission, callID: 'call', state: { status: 'pending', input: {} } }] })
+      }
       return new Response(
         JSON.stringify({
           parts: opts.missing
@@ -70,6 +80,7 @@ function harness(
               ]
         })
       )
+    }
     if (u.pathname === '/permission/request/review' && init?.method === 'POST') {
       reviews.push(u.search)
       if (!opts.review) return new Response('{}', { status: 404 })
@@ -78,7 +89,7 @@ function harness(
     }
     if (u.pathname === '/permission/request/reply' && init?.method === 'POST') {
       replies.push(JSON.parse(String(init.body)))
-      return new Response('true')
+      return opts.reply?.() ?? new Response('true')
     }
     return new Response('{}', { status: 404 })
   }) as typeof fetch
@@ -86,7 +97,7 @@ function harness(
     file: join(dir, 'auto.json'),
     fetch: fetchFn,
     mcpServers: () => [],
-    policyDisabled: () => false,
+    policyDisabled: opts.policyDisabled ?? (() => false),
     onApproved: () => {},
     servers: () => [server],
     grantAutoView: () => {},
@@ -97,6 +108,53 @@ function harness(
 }
 
 describe('Overdrive Automático: permiso real del motor y respuesta', () => {
+  it('si la entrada va detrás del permiso, relee la misma llamada antes de mostrar la tarjeta', async () => {
+    const h = harness('/work/project', 'cat notas.txt', 'bash', { pendingFirst: true })
+    expect(await h.approver.considerOne(h.server.folder, false, 'request')).toEqual({ auto: true })
+    expect(h.replies).toEqual([{ reply: 'once' }])
+  })
+
+  it.each([200, 500])('una sola respuesta del sondeo y la vía rápida, durante y después del POST (%i)', async (status) => {
+    let release!: () => void
+    let started!: () => void
+    const replying = new Promise<void>((resolve) => {
+      started = resolve
+    })
+    const h = harness('/work/project', 'ls -la', 'bash', {
+      reply: () =>
+        new Promise((resolve) => {
+          release = () => resolve(new Response('true', { status }))
+          started()
+        })
+    })
+    const poll = h.approver.considerPermissions(h.server, [h.pending])
+    await replying
+    const consider = () => h.approver.considerOne(h.server.folder, false, 'request')
+    const during = consider()
+    release()
+    const handled = await poll
+    const auto = status === 200
+    expect(handled.has('request')).toBe(auto)
+    expect(await during).toEqual({ auto })
+    expect(await consider()).toEqual({ auto })
+    await h.approver.considerPermissions(h.server, [h.pending])
+    expect(h.replies).toEqual([{ reply: 'once' }])
+    expect(h.approver.state().log).toHaveLength(auto ? 1 : 0)
+  })
+
+  it.each(['manual', 'policy'])('no concede si cambia %s mientras se comprueba la entrada', async (change) => {
+    let disabled = false
+    const h = harness('/work/project', 'ls', 'bash', {
+      policyDisabled: () => disabled,
+      onInput: () => {
+        if (change === 'manual') h.approver.set({ task: { sessionId: 'session', on: false } })
+        else disabled = true
+      }
+    })
+    expect(await h.approver.considerOne(h.server.folder, false, 'request')).toEqual({ auto: false })
+    expect(h.replies).toEqual([])
+  })
+
   it.each([
     ['/work/project', 'find . -type f -exec ls -lh {} \\;', 'bash'],
     ['/work/project', 'find . -type f | xargs ls -lh', 'bash'],
@@ -139,6 +197,33 @@ describe('Overdrive Automático: permiso real del motor y respuesta', () => {
 })
 
 describe('V28: el modo de Overdrive pertenece a la conversación', () => {
+  it('activar una conversación con el maestro apagado no reactiva otras tareas ni carpetas', () => {
+    const { approver } = harness('/work/previous', 'ls')
+    approver.set({ enabled: false, task: { sessionId: 'previous', on: true } })
+    const { settings } = approver.set({ enabled: true, task: { sessionId: 'current', on: true } })
+    expect(settings).toMatchObject({ enabled: true, folders: [], tasks: ['current'], taskModes: { previous: false, current: true } })
+    expect(approver.set({ enabled: true, task: { sessionId: 'next', on: true } }).settings.tasks).toEqual(['current', 'next'])
+  })
+
+  it('un fallo al guardar no activa un permiso en memoria', () => {
+    const { approver } = harness('/work/project', 'ls')
+    approver.set({ enabled: false, task: { sessionId: 'old', on: true } })
+    const before = approver.state()
+    mkdirSync(join(dir, 'auto.json.tmp'))
+    expect(() => approver.set({ enabled: true, task: { sessionId: 'new', on: true } })).toThrow()
+    expect(approver.state()).toEqual(before)
+  })
+
+  it('no guarda activaciones con la política apagada ni repone una lista de apps vacía al reiniciar', () => {
+    let blocked = false
+    const h = harness('/work/project', 'ls', 'bash', { policyDisabled: () => blocked })
+    h.approver.set({ enabled: false, viewApps: [] })
+    blocked = true
+    expect(h.approver.set({ enabled: true, task: { sessionId: 'session', on: true } }).settings.enabled).toBe(false)
+    const restarted = new AutoApprover(h.approver['deps'])
+    expect(restarted.state().settings).toMatchObject({ enabled: false, viewApps: [], tasks: [] })
+  })
+
   it.each(['/work/project', 'C:\\work\\project'])('Manual prevalece sobre la carpeta automática y persiste: %s', async (root) => {
     const h = harness(root, 'python -m unittest')
     h.approver.set({ task: { sessionId: 'session', on: false } })

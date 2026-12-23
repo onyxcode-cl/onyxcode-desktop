@@ -29,8 +29,16 @@ beforeEach(() => {
     if (channel === 'tasks:folders:list') return []
     return undefined
   })
-  useTasks.setState({ folder: null, phase: 'idle', error: null } as never)
-  useUnified.setState({ on: true, loaded: true, wantAuto: false, chatFolder: null })
+  useTasks.setState({
+    folder: null,
+    phase: 'idle',
+    error: null,
+    fullAccess: false,
+    activeTaskId: null,
+    pendingFullAccess: null,
+    autoMode: null
+  })
+  useUnified.setState({ on: true, loaded: true, wantAuto: false, lastAuto: false, chatFolder: null })
 })
 
 describe('modo unificado: enviar sin carpeta', () => {
@@ -48,11 +56,11 @@ describe('modo unificado: enviar sin carpeta', () => {
     expect(h.connectFolder).not.toHaveBeenCalled()
   })
 
-  it('con «Automático» elegido antes de tener carpeta, se aplica a la carpeta creada (una sola vez)', async () => {
+  it('preparar la carpeta del chat no concede permisos antes de que exista una conversación', async () => {
     useUnified.setState({ wantAuto: true })
     await openChatFolder()
-    expect(h.setAutoModeSettings).toHaveBeenCalledWith({ enabled: true, folder: { path: '/Users/x/Lazunox/Chats/abc', on: true } })
-    expect(useUnified.getState().wantAuto).toBe(false)
+    expect(h.setAutoModeSettings).not.toHaveBeenCalled()
+    expect(useUnified.getState().wantAuto).toBe(true)
   })
 
   it('con carpeta elegida no se crea ninguna: flujo de siempre', async () => {
@@ -97,13 +105,13 @@ describe('modo unificado: enviar sin carpeta', () => {
 })
 
 describe('modo unificado: «Automático» elegido sin carpeta', () => {
-  it('elegir una carpeta y enviar NO activa Automático', async () => {
+  it('elegir una carpeta conserva la elección del borrador sin dar permisos a la carpeta', async () => {
     useUnified.setState({ wantAuto: true })
     await selectFolder('/Users/x/Proyecto')
     useTasks.setState({ folder: '/Users/x/Proyecto' } as never)
     await expect(ensureFolderForSend()).resolves.toBe(true)
     expect(h.setAutoModeSettings).not.toHaveBeenCalled()
-    expect(useUnified.getState().wantAuto).toBe(false)
+    expect(useUnified.getState().wantAuto).toBe(true)
   })
 
   it('«Avanzado» (Control total) y enviar NO activa Automático', async () => {
@@ -122,31 +130,6 @@ describe('modo unificado: «Automático» elegido sin carpeta', () => {
     await openChatFolder()
     expect(h.setAutoModeSettings).not.toHaveBeenCalled()
     useTasks.setState({ fullAccess: false } as never)
-  })
-
-  it('con la carpeta automática del chat sí se activa, y solo esa carpeta', async () => {
-    useUnified.setState({ wantAuto: true })
-    await ensureFolderForSend()
-    expect(h.setAutoModeSettings).toHaveBeenCalledTimes(1)
-    expect(h.setAutoModeSettings).toHaveBeenCalledWith({ enabled: true, folder: { path: '/Users/x/Lazunox/Chats/abc', on: true } })
-  })
-
-  it('con el interruptor general apagado, las carpetas y tareas que ya estaban en la lista se quitan antes de encenderlo', async () => {
-    useUnified.setState({ wantAuto: true })
-    useTasks.setState({
-      autoMode: {
-        settings: { enabled: false, folders: ['/Users/x/Vieja'], tasks: ['ses_1'], viewApps: [] },
-        log: [],
-        policyDisabled: false
-      }
-    } as never)
-    await openChatFolder()
-    expect(h.setAutoModeSettings.mock.calls).toEqual([
-      [{ folder: { path: '/Users/x/Vieja', on: false } }],
-      [{ task: { sessionId: 'ses_1', on: false } }],
-      [{ enabled: true, folder: { path: '/Users/x/Lazunox/Chats/abc', on: true } }]
-    ])
-    useTasks.setState({ autoMode: null } as never)
   })
 })
 

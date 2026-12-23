@@ -75,10 +75,9 @@ export interface MonitorDeps {
   onActivity?: (snap: TasksActivitySnapshot) => void
   /**
    * Lote C, Modo auto: recibe la lista CRUDA de `GET /permission` de cada servidor en cada sondeo
-   * (antes de resolver raíces ni de nada propio del monitor). Quien la implementa decide qué
-   * aprobar; el monitor solo la reenvía.
+   * (antes de resolver raíces). Devuelve las peticiones resueltas sin intervención de la persona.
    */
-  onPermissions?: (server: AutoServer, perms: RawPerm[]) => void
+  onPermissions?: (server: AutoServer, perms: RawPerm[]) => void | Promise<ReadonlySet<string>>
 
   /** true si hay alguna sesión en curso o pendiente en algún servidor (cambia → mantener despierto). */
   onBusyChange?: (anyBusy: boolean) => void
@@ -215,7 +214,7 @@ export class TasksMonitor {
     this.timer.unref?.()
   }
 
-  /** Espera a las tareas de fondo pendientes (archivado). Útil en pruebas y al apagar. */
+  /** Espera a las tareas de fondo pendientes (archivado y avisos). Útil en pruebas y al apagar. */
   async settle(): Promise<void> {
     while (this.background.size > 0) await Promise.allSettled([...this.background])
   }
@@ -505,7 +504,8 @@ export class TasksMonitor {
         id: p.id,
         sessionID: p.sessionID,
         permission: p.permission,
-        tool: p.tool && typeof p.tool.messageID === 'string' && typeof p.tool.callID === 'string' ? p.tool : undefined,
+        // Igual que la vía rápida: el aprobador valida el enlace; uno incompleto no es un bash sin enlace.
+        tool: p.tool,
         patterns: Array.isArray(p.patterns) ? p.patterns.filter((x): x is string => typeof x === 'string') : undefined,
         metadata:
           p.metadata && typeof p.metadata === 'object' && !Array.isArray(p.metadata) ? (p.metadata as Record<string, unknown>) : undefined
@@ -514,13 +514,19 @@ export class TasksMonitor {
       (q): q is { id: string; sessionID: string } => typeof q?.id === 'string' && typeof q?.sessionID === 'string'
     )
 
-    // Lote C, Modo auto: se avisa con la lista cruda de este sondeo (aparte del resto del monitor).
-    if (this.deps.onPermissions) {
+    // La revisión va en paralelo al sondeo. En Windows también las respuestas necesitan la ruta de la distro.
+    let auto: Promise<ReadonlySet<string>> | undefined
+    if (this.deps.onPermissions && permList.length) {
       try {
-        this.deps.onPermissions(
-          { folder: st.folder, fullAccess: st.fullAccess, baseUrl: st.baseUrl, authorization: st.authorization },
+        const result = this.deps.onPermissions(
+          { folder: st.folder, directory: st.directory, fullAccess: st.fullAccess, baseUrl: st.baseUrl, authorization: st.authorization },
           permList
         )
+        if (result)
+          auto = result.catch((err) => {
+            this.deps.log?.('[monitor] onPermissions:', err)
+            return new Set<string>()
+          })
       } catch (err) {
         this.deps.log?.('[monitor] onPermissions:', err)
       }
@@ -574,16 +580,27 @@ export class TasksMonitor {
     // Permisos y preguntas nuevas: una notificación por tarea y tipo.
     const notify = (kind: MonitorNotifyKind, rootId: string, title: string): void =>
       this.emitNotify(st, { kind, sessionId: rootId, folder: st.folder, fullAccess: st.fullAccess, title })
-    const newPermRoots = new Set<string>()
-    for (const [id, root] of permRoots) if (!st.notifiedPerms.has(id)) newPermRoots.add(root)
+    const newPerms = [...permRoots].filter(([id]) => !st.notifiedPerms.has(id))
     const newQuestionRoots = new Set<string>()
     for (const [id, root] of questionRoots) if (!st.notifiedQuestions.has(id)) newQuestionRoots.add(root)
     st.notifiedPerms = new Set(permRoots.keys())
     st.notifiedQuestions = new Set(questionRoots.keys())
-    for (const rootId of newPermRoots) {
-      const c = current.get(rootId)
-      if (c && !c.routine) notify('approval', rootId, c.title)
+    // No pedir a la persona que vuelva para algo que ya resolvió Automático. Si falla o no aplica,
+    // avisar solo si aún queda pendiente en ese mismo servidor. Las preguntas no esperan al revisor.
+    const notifyApprovals = (handled?: ReadonlySet<string>): void => {
+      if (this.states.get(st.key) !== st) return
+      const roots = new Set<string>()
+      for (const [id, root] of newPerms) if (!handled?.has(id) && st.notifiedPerms.has(id)) roots.add(root)
+      for (const rootId of roots) {
+        const c = current.get(rootId)
+        if (c && !c.routine) notify('approval', rootId, c.title)
+      }
     }
+    if (auto && newPerms.length) {
+      const pending = auto.then(notifyApprovals)
+      this.background.add(pending)
+      void pending.finally(() => this.background.delete(pending))
+    } else notifyApprovals()
     for (const rootId of newQuestionRoots) {
       const c = current.get(rootId)
       if (c && !c.routine) notify('question', rootId, c.title)

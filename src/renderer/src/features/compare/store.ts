@@ -5,6 +5,8 @@
  * lo guarda el manifiesto de main (las columnas recuperadas llegan con `interrupted`).
  */
 import { create } from 'zustand'
+import { approvalTracker, canApproveChatWeb } from '../../lib/approval-requests'
+import { sameDir } from '../../lib/same-directory'
 import { t } from '@shared/i18n'
 import type {
   CompareAdoptResult,
@@ -255,13 +257,36 @@ function columnOf(sessionID: string | undefined, directory: string): { m: Compar
   return null
 }
 
+// En una comparación de Chat cada columna tiene su propia sesión. Valida la llamada de esa columna
+// sin consultar el proyecto de Code ni el borrador de Chat que esté abierto en ese momento.
+const tracker = approvalTracker()
+function considerChatWeb(id: string, m: CompareManifest, column: CompareColumnManifest, directory: string): void {
+  const p = get().permissions[id]
+  if (
+    !p ||
+    m.mode !== 'chat' ||
+    m.permissionMode !== 'auto' ||
+    p.sessionID !== column.sessionID ||
+    isRemoteSurface() ||
+    !sameDir(directory, columnDirectory(m, column))
+  )
+    return
+  if (
+    canApproveChatWeb(p, () => {
+      queue.flush()
+      return get().slice.messages[p.sessionID]
+    })
+  )
+    void replyPermission(p, 'once')
+}
+
 /** Entrada del stream global de eventos del motor. */
 export function handleEvent(ev: OcEvent, directory: string): void {
   switch (ev.type) {
     case 'permission.asked': {
       const p = ev.properties
       const hit = columnOf(p.sessionID, directory)
-      if (!hit) return
+      if (!hit || get().permissions[p.id] || tracker.resolved(useServer.getState().client, p.id)) return
       set((s) => ({
         permissions: {
           ...s.permissions,
@@ -279,12 +304,13 @@ export function handleEvent(ev: OcEvent, directory: string): void {
           }
         }
       }))
+      considerChatWeb(p.id, hit.m, hit.c, directory)
       return
     }
     case 'permission.v2.asked': {
       const p = ev.properties
       const hit = columnOf(p.sessionID, directory)
-      if (!hit) return
+      if (!hit || get().permissions[p.id] || tracker.resolved(useServer.getState().client, p.id)) return
       set((s) => ({
         permissions: {
           ...s.permissions,
@@ -302,12 +328,14 @@ export function handleEvent(ev: OcEvent, directory: string): void {
           }
         }
       }))
+      considerChatWeb(p.id, hit.m, hit.c, directory)
       return
     }
     case 'permission.replied':
     case 'permission.v2.replied': {
       const { requestID } = ev.properties
       if (!(requestID in get().permissions)) return
+      tracker.finish(useServer.getState().client, requestID)
       set((s) => {
         const permissions = { ...s.permissions }
         delete permissions[requestID]
@@ -326,19 +354,27 @@ export function handleEvent(ev: OcEvent, directory: string): void {
 
 export async function replyPermission(p: PendingPermission, reply: 'once' | 'reject'): Promise<void> {
   const client = useServer.getState().client
-  if (!client) return
+  if (!client || get().permissions[p.id] !== p || !tracker.begin(client, p.id)) return
   const hit = columnOf(p.sessionID, '')
   const dir = hit ? columnDirectory(hit.m, hit.c) : null
   try {
-    if (p.api === 'v2') await client.v2.session.permission.reply({ sessionID: p.sessionID, requestID: p.id, reply })
-    else await client.permission.reply({ requestID: p.id, reply, ...(dir ? { directory: dir } : {}) })
+    const result =
+      p.api === 'v2'
+        ? await client.v2.session.permission.reply({ sessionID: p.sessionID, requestID: p.id, reply })
+        : await client.permission.reply({ requestID: p.id, reply, ...(dir ? { directory: dir } : {}) })
+    if (client !== useServer.getState().client) return
+    if (result.error || (p.api !== 'v2' && result.data !== true)) throw new Error(t('code.mode.chat.failed'))
+    tracker.finish(client, p.id)
     set((s) => {
       const permissions = { ...s.permissions }
       delete permissions[p.id]
       return { permissions }
     })
   } catch (err) {
-    if (hit) set((s) => ({ errors: { ...s.errors, [hit.m.id]: errText(err) } }))
+    if (hit && client === useServer.getState().client && get().permissions[p.id] === p)
+      set((s) => ({ errors: { ...s.errors, [hit.m.id]: errText(err) } }))
+  } finally {
+    tracker.release(client, p.id)
   }
 }
 

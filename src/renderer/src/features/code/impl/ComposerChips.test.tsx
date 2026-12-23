@@ -7,11 +7,13 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { Provider } from '@opencode-ai/sdk/v2/client'
 import { DEFAULT_SETTINGS } from '@shared/types'
+import { translate } from '@shared/i18n'
 import { useLang } from '../../../lib/i18n'
 import { useProviders } from '../../../stores/providers'
 import { useSettings } from '../../../stores/settings'
 import { useExtrasPrefs } from '../../settings/preferences'
 import { AgentChip, ModelControls, PermissionChip, useCodeAiGate } from './ComposerControls'
+import { ConfirmDialogHost } from '../../../components/ConfirmDialog'
 import { NoAiBanner } from '../../../components/NoAiBanner'
 import { useCode } from './store'
 
@@ -43,11 +45,11 @@ const items = (): HTMLButtonElement[] => Array.from(host.querySelectorAll<HTMLBu
 describe('PermissionChip (Code)', () => {
   it('muestra el modo de permisos con texto y su nombre accesible; solo se oculta por clase de contenedor', () => {
     render(createElement(PermissionChip))
-    expect(trigger().textContent).toContain('Preguntar siempre')
-    expect(trigger().getAttribute('aria-label')).toBe('Modo de permisos: Preguntar siempre')
-    const label = Array.from(trigger().querySelectorAll('span')).find((s) => s.textContent === 'Preguntar siempre')!
+    expect(trigger().textContent).toContain('Solicitar aprobación')
+    expect(trigger().getAttribute('aria-label')).toBe('Modo de permisos: Solicitar aprobación')
+    const label = Array.from(trigger().querySelectorAll('span')).find((s) => s.textContent === 'Solicitar aprobación')!
     expect(label.className).toContain('desk:@max-[56rem]:sr-only')
-    expect(trigger().title).toBe('Modo de permisos: Preguntar siempre')
+    expect(trigger().title).toBe('Modo de permisos: Solicitar aprobación')
   })
 
   it('al no caber la etiqueta completa queda una etiqueta corta («Preguntar») en el mismo punto de corte, sin cambiar el nombre accesible', () => {
@@ -58,35 +60,60 @@ describe('PermissionChip (Code)', () => {
     expect(trigger().querySelector('svg:last-child')?.classList.contains('desk:@max-[48rem]:hidden')).toBe(true)
     expect(short.className).toContain('hidden')
     expect(short.getAttribute('aria-hidden')).toBe('true')
-    expect(trigger().getAttribute('aria-label')).toBe('Modo de permisos: Preguntar siempre')
+    expect(trigger().getAttribute('aria-label')).toBe('Modo de permisos: Solicitar aprobación')
   })
 
   it('el menú explica cada modo con una frase, marca el actual y mantiene el orden y los valores', () => {
     render(createElement(PermissionChip))
     act(() => trigger().click())
-    expect(items().map((i) => i.dataset.option)).toEqual(['manual', 'acceptEdits', 'plan', 'auto', 'bypass'])
-    expect(items().map((i) => i.getAttribute('aria-checked'))).toEqual(['true', 'false', 'false', 'false', 'false'])
-    expect(items()[0]!.textContent).toContain('Te pregunta antes de editar archivos, ejecutar comandos')
-    expect(items()[2]!.textContent).toContain('Solo lee y propone un plan')
-    expect(items()[4]!.className).toContain('text-danger')
+    expect(items().map((i) => i.dataset.option)).toEqual(['manual', 'auto', 'bypass'])
+    expect(items().map((i) => i.getAttribute('aria-checked'))).toEqual(['true', 'false', 'false'])
+    expect(items()[0]!.textContent).toContain('Solicitar aprobación')
+    expect(items()[1]!.textContent).toContain('Aprobar por mí')
+    expect(items()[2]!.textContent).toContain('Acceso completo')
+    expect(items()[0]!.textContent).toContain(translate('es', 'code.mode.manual.hint'))
+    expect(items()[1]!.textContent).toContain(translate('es', 'code.mode.auto.hint'))
+    expect(items()[2]!.textContent).toContain(translate('es', 'code.mode.bypass.hint'))
   })
 
-  it('elegir «Automático» cambia el permiso (store) y el número 2 es atajo de «Editar sin preguntar»', () => {
+  it('«Aprobar por mí» se elige con clic o con la tecla 2', () => {
     render(createElement(PermissionChip))
     act(() => trigger().click())
-    act(() => items()[3]!.click())
+    act(() => items()[1]!.click())
     expect(setPermissionMode).toHaveBeenCalledWith('auto')
     act(() => trigger().click())
     act(() => {
       items()[0]!.dispatchEvent(new KeyboardEvent('keydown', { key: '2', bubbles: true, cancelable: true }))
     })
-    expect(setPermissionMode).toHaveBeenLastCalledWith('acceptEdits')
+    expect(setPermissionMode).toHaveBeenCalledTimes(2)
+    expect(setPermissionMode).toHaveBeenLastCalledWith('auto')
   })
 
-  it('«Todo sin preguntar» se pinta de peligro en el chip', () => {
+  it.each(['cancelar', 'cambiar de sesión', 'confirmar'])('la tecla 3 requiere confirmar en la misma conversación (%s)', async (action) => {
+    useCode.setState({ activeSessionID: 'a' })
+    render(
+      <>
+        <PermissionChip />
+        <ConfirmDialogHost />
+      </>
+    )
+    act(() => trigger().click())
+    act(() => {
+      items()[0]!.dispatchEvent(new KeyboardEvent('keydown', { key: '3', bubbles: true, cancelable: true }))
+    })
+    const dialog = host.querySelector('[role="alertdialog"]')!
+    expect(dialog.textContent).toContain('¿Activar acceso completo?')
+    expect(setPermissionMode).not.toHaveBeenCalled()
+    if (action === 'cambiar de sesión') act(() => useCode.setState({ activeSessionID: 'b' }))
+    await act(async () => dialog.querySelectorAll('button')[action === 'cancelar' ? 0 : 1]!.click())
+    if (action === 'confirmar') expect(setPermissionMode).toHaveBeenCalledWith('bypass')
+    else expect(setPermissionMode).not.toHaveBeenCalled()
+  })
+
+  it('«Acceso completo» se destaca con el color de aviso', () => {
     useCode.setState({ permissionMode: 'bypass' } as never)
     render(createElement(PermissionChip))
-    expect(trigger().className).toContain('text-danger')
+    expect(trigger().className).toContain('text-warning')
   })
 })
 

@@ -4,12 +4,11 @@
  * "Controlando tu Mac", miniaturas de capturas de pantalla, tarjeta de concesión por app
  * (`request_access`) y lista de permisos por app para Ajustes.
  */
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   Ban,
   Camera,
   Check,
-  ChevronDown,
   Eye,
   Keyboard,
   Lock,
@@ -71,34 +70,19 @@ import { ComputerConsentWin } from './ComputerConsentWin'
 import { describeAction } from './computer-tools'
 import { ControlNoteHeader } from './ControlNote'
 import { sdkDir } from './conn-paths'
-import { UnifiedScopeChip, useScope } from './ScopePicker'
+import { UnifiedScopeChip } from './ScopePicker'
 import { loadGrants, setTaskModel, useTasks } from './store'
 import { useUnifiedApps } from './unified'
 import { isTasksSource } from './util'
 
 export const VISION_MODEL: ModelRef = { providerID: 'opencode-go', modelID: 'kimi-k3' }
 
-// ───────────────────────────── Selector de modo ─────────────────────────────
-
-/** Chip del header con el modo de acceso de la carpeta (Sandbox / Control total). */
-export function AccessModeSwitch({ disabled, plain = false }: { disabled?: boolean; plain?: boolean }): React.JSX.Element | null {
+/** La cabecera indica el entorno. El único selector de permisos está en el compositor. */
+export function AccessStatus(): React.JSX.Element {
   const t = useT()
   const conn = useTasks((s) => s.conn)
-  const phase = useTasks((s) => s.phase)
   const requested = useTasks((s) => s.fullAccess)
   const unified = useUnifiedApps()
-  const [open, setOpen] = useState(false)
-  const rootRef = useRef<HTMLDivElement>(null)
-
-  useEffect(() => {
-    if (!open) return
-    const onDown = (e: MouseEvent): void => {
-      if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false)
-    }
-    document.addEventListener('mousedown', onDown)
-    return () => document.removeEventListener('mousedown', onDown)
-  }, [open])
-
   const full = conn ? conn.fullAccess : requested
   // «Usando tu Mac» solo cuando el agente acaba de tocar de verdad el ratón, el teclado o la pantalla (< 15 s); el resto del tiempo
   // el chip dice lo que PUEDE hacer, en palabras llanas.
@@ -144,78 +128,18 @@ export function AccessModeSwitch({ disabled, plain = false }: { disabled?: boole
       ? 'border-danger/40 text-danger'
       : 'border-border text-fg'
 
-  const scope = useScope()
-  const pick = (fullAccess: boolean): void => {
-    setOpen(false)
-    scope.pick(fullAccess)
-  }
-  // Modo unificado: el chip solo dice dónde trabaja («Carpeta: <nombre>» / «Sin carpeta elegida»); ya no se cambia de «modo» aquí.
-  if (unified) return <UnifiedScopeChip className="px-2" plain={plain} />
-
+  if (unified) return <UnifiedScopeChip className="px-2" plain />
   return (
-    <div ref={rootRef} className="relative">
-      <button
-        type="button"
-        disabled={disabled || phase === 'starting'}
-        onClick={() => setOpen((o) => !o)}
-        title={
-          disabled
-            ? t('tasksComputer.access.waitTask')
-            : full
-              ? `${usingMac ? `${t('tasksComputer.chip.using')}. ` : ''}${t('tasksComputer.mode.fullTitle')}`
-              : t('tasksComputer.mode.sandboxTitle')
-        }
-        className={`flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 whitespace-nowrap transition hover:opacity-80 disabled:cursor-not-allowed disabled:opacity-60 ${tone}`}
-      >
-        {chip}
-        <ChevronDown size={11} />
-      </button>
-      {open && (
-        <div className="absolute top-full right-0 z-30 mt-1 w-80 rounded-xl border border-border bg-elevated p-1 text-sm text-fg shadow-lg">
-          <ModeOption
-            active={!full}
-            icon={<Shield size={16} className="text-accent" />}
-            title={t('tasksComputer.scope.folder')}
-            desc={t('tasksComputer.scope.folder.desc')}
-            onClick={() => pick(false)}
-          />
-          {scope.canFull && (
-            <ModeOption
-              active={full}
-              icon={<MonitorCog size={16} className="text-amber-500" />}
-              title={t('tasksComputer.scope.computer')}
-              desc={t('tasksComputer.scope.computer.desc')}
-              onClick={() => pick(true)}
-            />
-          )}
-        </div>
-      )}
-    </div>
-  )
-}
-
-function ModeOption({
-  active,
-  icon,
-  title,
-  desc,
-  onClick
-}: {
-  active: boolean
-  icon: React.ReactNode
-  title: string
-  desc: string
-  onClick: () => void
-}): React.JSX.Element {
-  return (
-    <button type="button" onClick={onClick} className="flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left hover:bg-hover">
-      <span className="mt-0.5 shrink-0">{icon}</span>
-      <span className="min-w-0 flex-1">
-        <span className="block font-medium">{title}</span>
-        <span className="block text-xs text-muted">{desc}</span>
-      </span>
-      {active && <Check size={15} className="mt-0.5 shrink-0 text-accent" />}
-    </button>
+    <span
+      title={
+        full
+          ? `${usingMac ? `${t('tasksComputer.chip.using')}. ` : ''}${t('tasksComputer.mode.fullTitle')}`
+          : t('tasksComputer.mode.sandboxTitle')
+      }
+      className={`flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 whitespace-nowrap ${tone}`}
+    >
+      {chip}
+    </span>
   )
 }
 

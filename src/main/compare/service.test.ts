@@ -1,3 +1,4 @@
+import { chatApprovalRules } from '@shared/chat-approvals'
 /**
  * Servicio de comparaciones con git REAL en carpetas temporales y un motor falso (sin Electron, sin modelos).
  */
@@ -531,7 +532,7 @@ describe('Chat', () => {
           c.agent === 'chat' &&
           c.metadata.mode === 'chat' &&
           c.metadata.compare === id &&
-          c.permission === undefined
+          JSON.stringify(c.permission) === JSON.stringify(chatApprovalRules('manual'))
       )
     ).toBe(true)
     expect(await svc.adopt(id, 1)).toEqual({ ok: true, files: [] })

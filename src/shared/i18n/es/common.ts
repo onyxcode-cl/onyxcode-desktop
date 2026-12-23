@@ -25,7 +25,7 @@ export const common = {
   'labels.ui.guideMode': 'Modo guía',
   'labels.ui.computer': 'Control del Mac',
   'labels.ui.computer.win': 'Control del PC',
-  'labels.ui.autoMode': 'Aprobación automática',
+  'labels.ui.autoMode': 'Aprobar por mí',
   'common.rejection.permission': 'No hice esta acción porque la rechazaste. Quedó pendiente:',
   'common.rejection.question': 'No continué con esta solicitud porque rechazaste la pregunta. Quedó pendiente responder:',
   'common.rejection.next': 'Puedes darme otra instrucción.',

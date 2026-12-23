@@ -83,19 +83,22 @@ describe('permissionMode: "replace" (motor lazunox.16)', () => {
     const { update } = installEngine(true)
     apply(sessionCreated(makeSession('s1', D, { permission: [MARK, ...rulesetFor('manual')] as never })))
     useCode.setState({ activeSessionID: 's1' })
-    await st().setPermissionMode('plan')
+    await st().setPermissionMode('auto')
     expect(update).toHaveBeenCalledTimes(1)
     expect(update.mock.calls[0]![0].$body_permissionMode).toBe('replace')
-    expect(update.mock.calls[0]![0].permission).toEqual(rulesetFor('plan'))
+    expect(update.mock.calls[0]![0].permission).toEqual(rulesetFor('auto'))
   })
 
-  it('«Solo explorar» → «Automático»: la lista queda sin el bloque de plan (los ayudantes ya pueden editar) y no crece', async () => {
+  it('Planear → Hacer con «Aprobar por mí»: la lista queda sin el bloque de plan (los ayudantes ya pueden editar) y no crece', async () => {
     const { rules } = installEngine(true)
     const sid = await st().newSessionAt(D)
     expect(sid).toBeTruthy()
     useCode.setState({ activeSessionID: sid! })
-    await st().setPermissionMode('plan')
-    expect(hasStalePlanBlock(st().sessions[sid!]?.permission)).toBe(false) // está en «Solo explorar»
+    st().setAgent('plan')
+    await st().setPermissionMode('auto')
+    expect(rules.get(sid!)).toEqual([MARK, ...rulesetFor('plan')])
+    expect(hasStalePlanBlock(st().sessions[sid!]?.permission)).toBe(false)
+    st().setAgent('build')
     await st().setPermissionMode('auto')
     const list = rules.get(sid!)!
     expect(list).toEqual([MARK, ...rulesetFor('auto')])
@@ -104,39 +107,34 @@ describe('permissionMode: "replace" (motor lazunox.16)', () => {
     expect(list.some((r) => r.permission === 'task' && r.pattern === 'general' && r.action === 'deny')).toBe(false)
     expect(hasStalePlanBlock(st().sessions[sid!]?.permission)).toBe(false)
     // Y muchos cambios de modo no hacen crecer la lista.
-    for (const m of ['manual', 'plan', 'auto', 'manual', 'plan', 'auto'] as const) await st().setPermissionMode(m)
+    for (const m of ['manual', 'bypass', 'auto', 'manual', 'bypass', 'auto'] as const) await st().setPermissionMode(m)
     expect(rules.get(sid!)!.length).toBe(1 + rulesetFor('auto').length) // la marca + un solo bloque, sin importar cuántos cambios hubo
     expect(rules.get(sid!)!.filter((r) => r.permission === MARK.permission)).toHaveLength(1)
   })
 
-  it('«Hacer» con «Solo explorar»: el modo de permisos pasa a «Preguntar siempre» (el chip dice lo que rige) y se manda al motor', async () => {
+  it.each(['manual', 'auto', 'bypass'] as const)('cambiar a %s durante Planear no habilita edición hasta elegir Hacer', async (mode) => {
     const { rules } = installEngine(true)
     const sid = await st().newSessionAt(D)
-    useCode.setState({ activeSessionID: sid! })
-    await st().setPermissionMode('plan')
-    expect(st().permissionMode).toBe('plan')
-    st().setAgent('build')
-    expect(st().permissionMode).toBe('manual')
-    await new Promise((r) => setTimeout(r, 0))
-    expect(rules.get(sid!)).toEqual([MARK, ...rulesetFor('manual')])
-    // Planear no cambia el modo elegido distinto de «Solo explorar».
-    await st().setPermissionMode('auto')
     st().setAgent('plan')
-    expect(st().permissionMode).toBe('auto')
+    await st().setPermissionMode(mode)
+    expect(st().agent).toBe('plan')
+    expect(st().permissionMode).toBe(mode)
+    expect(rules.get(sid!)).toEqual([MARK, ...rulesetFor('plan')])
+    st().setAgent('build')
+    expect(st().permissionMode).toBe(mode)
+    expect(await st().send('hazlo')).toBe(true)
+    expect(rules.get(sid!)).toEqual([MARK, ...rulesetFor(mode)])
   })
 
-  it('H3 (1.8.14): «Solo explorar» elegido en el borrador (sin conversación activa) crea la sesión con las reglas de «Solo explorar»', async () => {
+  it('Planear en el borrador mantiene sus reglas aunque se cambie el nivel de permisos', async () => {
     const { create, rules } = installEngine(true)
-    useCode.setState({ activeSessionID: null, agent: 'build', permissionMode: 'manual' })
-    await st().setPermissionMode('plan')
-    expect(st().agent).toBe('plan')
+    st().setAgent('plan')
+    await st().setPermissionMode('auto')
     const sid = await st().newSession()
     expect(create).toHaveBeenCalledTimes(1)
+    expect(st().agent).toBe('plan')
+    expect(st().permissionMode).toBe('auto')
     expect(rules.get(sid!)).toEqual([MARK, ...rulesetFor('plan')])
-    // Y volver a otro modo en el borrador suelta el agente `plan`.
-    useCode.setState({ activeSessionID: null })
-    await st().setPermissionMode('auto')
-    expect(st().agent).toBe('build')
   })
 
   it('una sesión de la 1.8.12 que arrastra «Solo explorar» y termina con el bloque nuevo se REPARA al enviar (replace una vez)', async () => {

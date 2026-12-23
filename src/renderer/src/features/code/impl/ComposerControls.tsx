@@ -5,21 +5,8 @@
  */
 import { useDismiss } from '../../../lib/use-dismiss'
 import { useEffect, useState } from 'react'
-import {
-  AtSign,
-  CircleSlash,
-  FolderOpen,
-  FolderPlus,
-  FolderSearch,
-  Hammer,
-  ListChecks,
-  MoreHorizontal,
-  Paperclip,
-  PencilLine,
-  Shield,
-  Wand2
-} from 'lucide-react'
-import type { MsgKey } from '@shared/i18n'
+import { AtSign, FolderOpen, FolderPlus, FolderSearch, Hammer, ListChecks, MoreHorizontal, Paperclip } from 'lucide-react'
+import { ApprovalModeChip } from '../../../components/ApprovalModeChip'
 import type { ModelRef } from '@shared/types'
 import { useT } from '../../../lib/i18n'
 import { hintText, useEffectiveBindings } from '../../../keybindings/bindings'
@@ -40,27 +27,6 @@ import { nativeCode } from './client'
 import { sameDir } from './open-projects'
 import { pickAndOpenFolder } from './new-code-session'
 import { useVisibleFsVersion } from './useVisibleFsVersion'
-import type { PermissionMode } from './types'
-
-const PERMISSION_MODES: { id: PermissionMode; label: MsgKey; hint: MsgKey; short: MsgKey; icon: React.JSX.Element }[] = [
-  { id: 'manual', label: 'code.mode.manual', hint: 'code.mode.manual.hint', short: 'code.mode.manual.short', icon: <Shield size={14} /> },
-  {
-    id: 'acceptEdits',
-    label: 'code.mode.acceptEdits',
-    hint: 'code.mode.acceptEdits.hint',
-    short: 'code.mode.acceptEdits.short',
-    icon: <PencilLine size={14} />
-  },
-  { id: 'plan', label: 'code.mode.plan', hint: 'code.mode.plan.hint', short: 'code.mode.plan.short', icon: <ListChecks size={14} /> },
-  { id: 'auto', label: 'code.mode.auto', hint: 'code.mode.auto.hint', short: 'code.mode.auto.short', icon: <Wand2 size={14} /> },
-  {
-    id: 'bypass',
-    label: 'code.mode.bypass',
-    hint: 'code.mode.bypass.hint',
-    short: 'code.mode.bypass.short',
-    icon: <CircleSlash size={14} />
-  }
-]
 
 /** Modelo pedido (el elegido en Code o el predeterminado) resuelto contra las IA conectadas. */
 export function useCodeAiGate(): AiGate & { wanted: ModelRef; roleModel?: ModelRef } {
@@ -76,36 +42,17 @@ export function useCodeAiGate(): AiGate & { wanted: ModelRef; roleModel?: ModelR
   return { ...gate, wanted, roleModel }
 }
 
-/** Permisos cede el texto antes que Hacer/Planear y esfuerzo; `aria-label`/`title` conservan siempre «ajuste: valor». */
 export function PermissionChip(): React.JSX.Element {
-  const t = useT()
   const mode = useCode((s) => s.permissionMode)
-  const current = PERMISSION_MODES.find((m) => m.id === mode) ?? PERMISSION_MODES[0]
-  const pick = (id: string): void => {
-    void useCode.getState().setPermissionMode(id as PermissionMode)
-  }
+  const directory = useCode((s) => s.directory)
+  const sessionID = useCode((s) => s.activeSessionID)
   return (
-    <ChipMenu
-      name={t('code.mode.title')}
-      valueLabel={t(current.label)}
-      icon={current.icon}
+    <ApprovalModeChip
+      key={JSON.stringify([directory, sessionID])}
       value={mode}
-      tone={mode === 'bypass' ? 'danger' : undefined}
-      collapseClass="inline desk:@max-[56rem]:sr-only"
-      shortClass="hidden desk:@max-[56rem]:inline desk:@max-[48rem]:sr-only"
-      chevronClass="block desk:@max-[48rem]:hidden"
+      onSelect={(next) => void useCode.getState().setPermissionMode(next)}
       testId="permission-chip"
-      allowReselect
-      note={t('code.mode.note')}
-      options={PERMISSION_MODES.map((m) => ({
-        id: m.id,
-        label: t(m.label),
-        hint: t(m.hint),
-        shortLabel: t(m.short),
-        icon: m.icon,
-        tone: m.id === 'bypass' ? 'danger' : undefined
-      }))}
-      onSelect={pick}
+      scope="code"
     />
   )
 }

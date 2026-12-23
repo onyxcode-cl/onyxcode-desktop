@@ -78,7 +78,7 @@ import {
   addPickedElement,
   stopComputerControl
 } from './actions'
-import { AccessModeSwitch, ComputerPermissionsCard, ControlBanner, FullAccessDialog, VisionModelHint } from './ComputerAccess'
+import { AccessStatus, ComputerPermissionsCard, ControlBanner, FullAccessDialog, VisionModelHint } from './ComputerAccess'
 import { PlanAccessCard } from './AppAccessCard'
 import { TasksFichaDialog, TasksProjectSeal } from './TasksProjectCard'
 import { hasTasksBridge, onTasks } from '../bridge'
@@ -816,7 +816,7 @@ function TasksWorkspaceContent(): React.JSX.Element {
           >
             {(phase === 'ready' || phase === 'error') && (
               <>
-                <AccessModeSwitch disabled={folderBusy && !busy} plain />
+                <AccessStatus />
                 <span className="text-subtle" aria-hidden>
                   /
                 </span>

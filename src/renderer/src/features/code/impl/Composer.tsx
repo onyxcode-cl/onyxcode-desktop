@@ -493,7 +493,8 @@ export function Composer({ busy: working, disabled }: { busy: boolean; disabled?
         mode: 'code',
         directory: directory ?? null,
         attachments,
-        permissionMode: useCode.getState().permissionMode,
+        // Comparar no tiene agente Planear. No hereda los permisos de ejecución durante un plan.
+        permissionMode: agent === 'plan' ? 'manual' : useCode.getState().permissionMode,
         onStarted: clear
       })
     ) {
