@@ -54,12 +54,17 @@ export function inspectFrame({ width, height }) {
     }
   }
   visit(stage)
+  // Lo que se ve de una capa es su opacidad por la de cada función opacity() de su filtro.
+  const ownOpacity = (s) => [...(s.filter ?? '').matchAll(/(?:^|\s)opacity\(\s*([\d.]+)(%?)\s*\)/g)]
+    .reduce((total, [, value, unit]) => total * Math.min(1, Number(value) / (unit ? 100 : 1)), Number(s.opacity || '1'))
   const visible = (el) => {
+    // La visibilidad se hereda y un hijo puede recuperarla: solo cuenta la ya calculada del propio elemento.
+    if (['hidden', 'collapse'].includes(getComputedStyle(el).visibility)) return false
     let opacity = 1
     for (let p = el; p; p = parent(p)) {
       const s = getComputedStyle(p)
-      if (s.display === 'none' || ['hidden', 'collapse'].includes(s.visibility)) return false
-      opacity *= Number(s.opacity || '1')
+      if (s.display === 'none') return false
+      opacity *= ownOpacity(s)
       const inset = s.clipPath?.match(/^inset\(([^)]+)\)/)
       if (inset) {
         const values = inset[1].split(/\s+round\s+/)[0].trim().split(/\s+/)
@@ -148,7 +153,7 @@ export function inspectFrame({ width, height }) {
   const opaque = (el) => {
     if (/^(IMG|IMAGE|CANVAS|VIDEO|SVG)$/.test(el.tagName.toUpperCase())) return false
     let opacity = 1
-    for (let p = el; p; p = parent(p)) opacity *= Number(getComputedStyle(p).opacity || '1')
+    for (let p = el; p; p = parent(p)) opacity *= ownOpacity(getComputedStyle(p))
     const s = getComputedStyle(el)
     if (/^(PATH|RECT|CIRCLE|POLYGON|ELLIPSE)$/.test(el.tagName.toUpperCase()))
       return s.fill !== 'none' && opacity * colorAlpha(s.fill) * Number(s.fillOpacity || '1') >= 0.6
@@ -156,8 +161,40 @@ export function inspectFrame({ width, height }) {
     const stops = /gradient/.test(image) && !/url\(/.test(image) ? image.match(/rgba?\([^)]*\)|transparent/g) ?? [] : []
     return opacity * Math.max(colorAlpha(s.backgroundColor), stops.length ? Math.min(...stops.map(colorAlpha)) : 0) >= 0.6
   }
-  const hidesLetters = (el, rects, other, b) => {
-    const em = parseFloat(getComputedStyle(el).fontSize) || 0
+  // Escala horizontal y vertical con la que se ve un elemento. font-size y los bordes se calculan sin ella, pero las cajas ya la traen.
+  const scaleOf = (el) => {
+    let axes = [[1, 0], [0, 1]]
+    const apply = (a, b, c, d) => { axes = axes.map(([x, y]) => [a * x + c * y, b * x + d * y]) }
+    for (let p = el; p; p = parent(p)) {
+      // En un SVG la matriz de pantalla ya reúne viewBox y todas las transformaciones de sus ancestros.
+      const m = p.getScreenCTM?.()
+      if (m) { apply(m.a, m.b, m.c, m.d); break }
+      const s = getComputedStyle(p)
+      const matrix = /^matrix(3d)?\(([^)]+)\)/.exec(s.transform ?? '')
+      if (matrix) {
+        const v = matrix[2].split(',').map(Number)
+        if (matrix[1]) apply(v[0], v[1], v[4], v[5])
+        else apply(v[0], v[1], v[2], v[3])
+      }
+      const [x, y = x] = /^[\d.-]/.test(s.scale ?? '') ? s.scale.split(/\s+/).map(Number) : [1]
+      apply(x, 0, 0, y)
+    }
+    const zoom = el.currentCSSZoom ?? 1
+    return axes.map(([x, y]) => Math.hypot(x, y) * zoom)
+  }
+  // ¿Se pinta `other` encima de `el` en ese punto? Cada shadow root solo ve lo suyo y lo de fuera: una capa de otro se busca por su host.
+  const isOver = (other, el, x, y) => {
+    const at = (e) => {
+      const root = e.getRootNode()
+      return (root.elementsFromPoint ? root : document).elementsFromPoint(x, y)
+    }
+    const stack = at(el), below = stack.indexOf(el)
+    if (below < 0 || !(stack.includes(other) || at(other).includes(other))) return false
+    let layer = other
+    while (layer && !stack.includes(layer)) layer = layer.getRootNode()?.host
+    return !!layer && stack.indexOf(layer) < below
+  }
+  const hidesLetters = (el, em, rects, other, b) => {
     const near = rects.filter((r) => Math.min(r.right, b.right) - Math.max(r.left, b.left) >= em * 0.9 && b.top < r.top + r.height * 0.4 && b.bottom > r.top + r.height * 0.6)
     if (!em || !near.length || !opaque(other)) return false
     const saved = [el, other].map((e) => [e, e.style.getPropertyValue('pointer-events'), e.style.getPropertyPriority('pointer-events')])
@@ -166,11 +203,7 @@ export function inspectFrame({ width, height }) {
     const hidden = near.some((r) => {
       let run = 0
       for (let x = Math.max(r.left, b.left, 0) + 1; x < Math.min(r.right, b.right, width); x += step) {
-        const over = [0.4, 0.5, 0.6].every((fy) => {
-          const stack = document.elementsFromPoint(x, r.top + r.height * fy)
-          const above = stack.indexOf(other), below = stack.indexOf(el)
-          return above >= 0 && below >= 0 && above < below
-        })
+        const over = [0.4, 0.5, 0.6].every((fy) => isOver(other, el, x, r.top + r.height * fy))
         run = over ? run + step : 0
         if (run >= em * 0.9) return true
       }
@@ -215,6 +248,7 @@ export function inspectFrame({ width, height }) {
       }
     }
     const others = [...texts.map((t) => t.el), ...shapes]
+    const em = (parseFloat(style.fontSize) || 0) * scaleOf(el)[0]
     for (const other of new Set(others)) {
       if (other === el || other.contains(el)) continue
       const b = other.getBoundingClientRect()
@@ -227,11 +261,12 @@ export function inspectFrame({ width, height }) {
       const veil = colors.length >= 2 && colors.every((c) => colorAlpha(c) < 0.9) && !other.textContent.trim()
       const clearBackground = colorAlpha(style.backgroundColor) === 0 && (!image || image === 'none' || veil)
       let covered = false
+      const [scaleX, scaleY] = clearBackground ? scaleOf(other) : [1, 1]
       const paintedAt = (x, y) => {
         if (clearBackground && !/^(IMG|IMAGE|CANVAS|VIDEO|PATH|RECT|CIRCLE|LINE|POLYGON|ELLIPSE)$/.test(other.tagName.toUpperCase()) &&
           !texts.some((t) => t.el === other)) {
-          return x - b.left <= parseFloat(style.borderLeftWidth) || b.right - x <= parseFloat(style.borderRightWidth) ||
-            y - b.top <= parseFloat(style.borderTopWidth) || b.bottom - y <= parseFloat(style.borderBottomWidth)
+          return x - b.left <= parseFloat(style.borderLeftWidth) * scaleX || b.right - x <= parseFloat(style.borderRightWidth) * scaleX ||
+            y - b.top <= parseFloat(style.borderTopWidth) * scaleY || b.bottom - y <= parseFloat(style.borderBottomWidth) * scaleY
         }
         return true
       }
@@ -245,9 +280,7 @@ export function inspectFrame({ width, height }) {
           if (x < 0 || y < 0 || x >= width || y >= height) continue
           inside++
           if (x < b.left || x > b.right || y < b.top || y > b.bottom || !paintedAt(x, y)) continue
-          const stack = document.elementsFromPoint(x, y)
-          const above = stack.indexOf(other), below = stack.indexOf(el)
-          if (above >= 0 && below >= 0 && above < below) blocked++
+          if (isOver(other, el, x, y)) blocked++
         }
         for (const [e, value, priority] of saved) {
           if (value) e.style.setProperty('pointer-events', value, priority)
@@ -256,7 +289,7 @@ export function inspectFrame({ width, height }) {
         if (inside && blocked / inside > 0.5) { covered = true; break }
       }
       if (covered) { add(`el texto "${text}" queda tapado por otro elemento (${selector(other)})`); break }
-      if (hidesLetters(el, rects, other, b)) { add(`el texto "${text}" queda tapado en parte por otro elemento (${selector(other)})`); break }
+      if (hidesLetters(el, em, rects, other, b)) { add(`el texto "${text}" queda tapado en parte por otro elemento (${selector(other)})`); break }
     }
   }
   // Un <svg> recorta por defecto lo que sale de su marco: una figura que se mueve dentro de un svg pequeño se corta en el aire.

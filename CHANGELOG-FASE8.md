@@ -1,5 +1,11 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B482 — El revisor de video mira lo que se ve y avisa si no pudo leer el pedido
+
+- **Textos tapados:** la revisión cuenta la opacidad de los filtros, la escala con la que se ve cada elemento y las capas dentro de componentes aislados. Una etiqueta invisible ya no genera avisos, y un recuadro que esconde letras a media escala sí.
+- **Pedido ilegible:** si el motor no entrega el texto del pedido al empezar, la app vuelve a consultarlo al terminar. Si tampoco puede, lo dice como revisión parcial y no da el video por limpio. El MP4 se entrega igual, con la nota.
+- **Adjuntos pesados:** un archivo grande enviado antes ya no desplaza el precio que la persona acaba de escribir. Lo escrito tiene reservada la mitad del espacio y lo más reciente va primero.
+
 ## F8-B481 — Tres cantidades seguidas no son una lista de pasos
 
 - El revisor de video daba por índices «1 kWh», «2 kWh» y «3 kWh» repartidos en tres escenas, y dejaba pasar esos datos inventados. Ahora, además de la secuencia, exige que detrás de cada número haya un título: con mayúscula y distinto en cada paso, o repetido solo si la persona pidió consejos o pasos. Vale igual cuando el número abre el texto. Los consejos numerados siguen sin avisos falsos.

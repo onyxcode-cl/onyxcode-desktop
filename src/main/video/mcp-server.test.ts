@@ -1432,6 +1432,84 @@ it('una consulta perdida al motor no tira un render; una respuesta distinta o el
   expect(await run([], ['msg_correccion'])).toContain('El pedido cambió')
 })
 
+describe('si el pedido no se pudo leer al empezar', () => {
+  const pedido = 'Haz un video de mi tienda, sin inventar precios y sin música'
+  let calls: number
+  const call = async (name: 'cuadros' | 'render', misses: number, avisos = ['@video-text:"Precio $99" (0–3 s) [#price]']) => {
+    calls = 0
+    binding.session = async () => 'ses_sinlectura'
+    binding.request = async () => (++calls <= misses ? null : pedido)
+    deps.render = vi.fn(async (job) => ({ ...(await result(job)), textos: ['Precio $99'], avisos }))
+    const video = { composicion: args.composicion, formato: 'vertical' }
+    const response = await server.invoke(
+      binding,
+      name,
+      name === 'cuadros' ? { ...video, segundos: [1] } : { ...video, duracion: 15, fps: 30, nombre: 'Tienda' }
+    )
+    return { response, reply: JSON.parse(text(response)) }
+  }
+
+  it('lo vuelve a leer al terminar y detecta el precio inventado', async () => {
+    for (const misses of [0, 2, 3]) {
+      const { reply } = await call('cuadros', misses)
+      expect(reply.avisos, String(misses)).toEqual([expect.stringContaining('Dato que la persona no dio: "Precio $99"')])
+      expect(reply).not.toHaveProperty('revisionParcial')
+    }
+    expect((await call('render', 3)).response.isError).toBe(true)
+  })
+
+  it('si sigue sin leerse lo dice, no da la pieza por limpia ni espera más', async () => {
+    const { reply } = await call('cuadros', Infinity)
+    // Tres consultas al empezar y una sola al terminar.
+    expect(calls).toBe(4)
+    expect(reply.avisos).toEqual([])
+    expect(reply.accion).toMatch(/^Revisión parcial: la app no pudo leer el pedido\./)
+    expect(reply.revisionParcial).toContain('No se pudo leer el texto del pedido')
+    expect(JSON.stringify(reply)).not.toMatch(/sin bloqueos/i)
+
+    for (const avisos of [undefined, ['Revisión oficial: estructura']]) {
+      const { response, reply: mp4 } = await call('render', Infinity, avisos)
+      expect(response.isError).toBeUndefined()
+      expect(mp4.accion).toContain('dile que la app no pudo comparar sus datos con el pedido')
+      expect(mp4.revisionParcial).toContain('Díselo a la persona al entregar.')
+      expect(JSON.stringify(mp4)).not.toMatch(/(?:sin|no tiene) bloqueos/i)
+    }
+  })
+
+  it('un error al volver a preguntar también queda como revisión parcial', async () => {
+    binding.session = async () => 'ses_sinlectura'
+    binding.request = async () => {
+      throw new Error('motor caído')
+    }
+    const response = await server.invoke(binding, 'cuadros', { ...args, segundos: [1] })
+    expect(JSON.parse(text(response)).revisionParcial).toContain('No se pudo leer el texto del pedido')
+  })
+
+  it('un identificador sin contenido legible tampoco cuenta como versión limpia', async () => {
+    binding.session = async () => 'ses_sinlectura'
+    binding.request = async () => 'msg_sincontenido'
+    for (let n = 1; n <= 3; n++) {
+      await writeFile(join(root, 'promo/index.html'), `<html>${n}</html>`)
+      const reply = JSON.parse(text(await server.invoke(binding, 'cuadros', { ...args, segundos: [1] })))
+      expect(reply.accion).toMatch(/^Revisión parcial/)
+      expect(reply.revisionParcial).toContain('No se pudo leer el texto del pedido')
+      expect(JSON.stringify(reply)).not.toMatch(/sin bloqueos/i)
+    }
+  })
+
+  it('el render aplica los mismos retoques que la vista previa que recuperó el pedido', async () => {
+    await call('cuadros', 3, [])
+    const seen = vi.mocked(deps.render).mock.calls[0]![0].refinement
+    await call('render', 0, [])
+    expect(vi.mocked(deps.render).mock.calls[0]![0].refinement).toEqual(seen)
+  })
+
+  it('sin una conversación a la que preguntar no hay consultas ni nota', async () => {
+    const response = await server.invoke({ folder: root }, 'cuadros', { ...args, segundos: [1] })
+    expect(JSON.parse(text(response))).not.toHaveProperty('revisionParcial')
+  })
+})
+
 it('dice qué dato del pedido falta en pantalla y no impide exportar', async () => {
   let textos = ['2 kilos de tomate a $1.990']
   deps.render = vi.fn(async (job) => ({ ...(await result(job)), avisos: [], textos }))
@@ -1483,7 +1561,7 @@ it('compara los intentos del mismo pedido, manda volver a la mejor versión y no
   binding = {
     folder: '<sidecar>',
     chat: { directory: join(dir, 'ciclo'), activeSession: async () => 'ses_ciclo' },
-    request: async () => 'msg_ciclo'
+    request: async () => 'Un video para presentar mi taller'
   }
   const preview = async (html: string) =>
     JSON.parse(text(await server.invoke(binding, 'cuadros', { formato: 'vertical', segundos: [1], html })))

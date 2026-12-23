@@ -216,3 +216,32 @@ it('una foto adjunta al principio sigue disponible después de cientos de pasos'
   }
   expect(await videoAttachment(connection, '/p', 'ses_1', 'local.png', 'photo', paged(longSession(pedido)))).toEqual(foto)
 })
+
+it('un adjunto pesado no deja fuera de la evidencia lo que la persona escribió, y el tope se mantiene', async () => {
+  const MB = 1024 * 1024
+  const file = (char: string, size = MB) => ({
+    type: 'file',
+    url: 'data:text/plain;base64,' + Buffer.from(char.repeat(size)).toString('base64')
+  })
+  const typed = (text: string) => ({ type: 'text', text })
+  const read = async (...messages: object[][]) => {
+    const list = messages.map((parts, i) => ({ ...info(`msg_${i}`, i + 1), parts }))
+    const id = (await videoRequest(connection, '/p', 'ses_1', paged(list)))!
+    const [text, instructions] = [videoEvidence('ses_1', id)!, videoInstructions('ses_1', id)!]
+    expect(text.length).toBeLessThanOrEqual(MB)
+    expect(instructions.length).toBeLessThanOrEqual(MB)
+    return { text, instructions }
+  }
+  // El adjunto anterior cede sitio y el orden de los mensajes no cambia.
+  const old = await read([file('a')], [typed('Precio $99')])
+  expect(old.text).toMatch(/^a+\nPrecio \$99$/)
+  expect(old.text.length).toBeGreaterThan(MB - 100)
+  // Tampoco un adjunto posterior o del mismo mensaje tapa lo escrito antes.
+  const mixed = await read([typed('Precio $99')], [file('a')], [file('b'), typed('Ahora en azul')])
+  expect(mixed.text).toMatch(/^Precio \$99\nb+\nAhora en azul$/)
+  // Un historial escrito enorme deja sitio al último mensaje, también en las instrucciones.
+  const long = await read([typed('x'.repeat(MB))], [typed('Precio $99'), file('b', 1000)])
+  expect(long.text).toMatch(/^x+\nPrecio \$99\nb{1000}$/)
+  expect(long.instructions).toMatch(/^x+\nPrecio \$99$/)
+  expect(long.instructions.length).toBeGreaterThan(MB - 100)
+})

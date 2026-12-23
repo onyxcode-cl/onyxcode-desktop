@@ -44,6 +44,43 @@ function partesHumanas(parts?: VideoPart[]): VideoPart[] {
   )
 }
 
+/** Tope de texto humano que se guarda por sesión, para la evidencia y para las instrucciones. */
+const MAX_EVIDENCE = 1024 * 1024
+
+/** Texto de una parte: lo escrito o el contenido de un adjunto de texto. */
+function partText(part: VideoPart): string {
+  if (part.type === 'text') return part.text ?? ''
+  const data = /^data:(?:text\/[a-z.+-]+|application\/(?:json|csv));base64,([A-Za-z0-9+/]*={0,2})$/.exec(part.url ?? '')
+  return data ? Buffer.from(data[1]!, 'base64').toString('utf8') : ''
+}
+
+/**
+ * Une las partes en el orden en que se enviaron. Si no caben todas, manda lo más reciente y lo escrito tiene reservada la mitad del tope:
+ * un adjunto pesado, de antes o de ahora, no puede dejar fuera el precio que la persona acaba de dar.
+ */
+function boundedText(parts: readonly VideoPart[]): string {
+  const kept = new Map<number, string>()
+  let room = MAX_EVIDENCE
+  const take = (typed: boolean, limit: number): void => {
+    let quota = Math.min(limit, room)
+    // Cada parte nueva gasta además su separador. Los adjuntos se leen de uno en uno y solo mientras quede sitio.
+    for (let i = parts.length - 1; i >= 0 && quota > 1; i--) {
+      if ((parts[i]!.type === 'text') !== typed) continue
+      const before = kept.get(i)
+      const added = partText(parts[i]!).slice(before?.length ?? 0, (before?.length ?? -1) + quota)
+      if (!added) continue
+      kept.set(i, (before ?? '') + added)
+      const used = added.length + (before === undefined ? 1 : 0)
+      quota -= used
+      room -= used
+    }
+  }
+  take(true, MAX_EVIDENCE / 2)
+  take(false, MAX_EVIDENCE)
+  take(true, MAX_EVIDENCE)
+  return parts.flatMap((_, i) => kept.get(i) ?? []).join('\n')
+}
+
 type Connection = { baseUrl: string; authorization: string }
 type EngineMessage = {
   info?: { id?: string; role?: string; sessionID?: string; time?: { created?: number } }
@@ -147,22 +184,8 @@ export async function videoRequest(
     const request = users.at(-1)?.id
     if (request) {
       const parts = users.flatMap((m) => m.parts)
-      const instructions = parts
-        .filter((p) => p.type === 'text')
-        .map((p) => p.text)
-        .join('\n')
-        .slice(0, 1024 * 1024)
-      const text = parts
-        .flatMap((p) => {
-          if (p.type === 'text' && typeof p.text === 'string') return [p.text]
-          if (p?.type === 'file' && typeof p.url === 'string') {
-            const data = /^data:(?:text\/[a-z.+-]+|application\/(?:json|csv));base64,([A-Za-z0-9+/]*={0,2})$/.exec(p.url)
-            if (data) return [Buffer.from(data[1], 'base64').toString('utf8')]
-          }
-          return []
-        })
-        .join('\n')
-        .slice(0, 1024 * 1024)
+      const instructions = boundedText(parts.filter((p) => p.type === 'text'))
+      const text = boundedText(parts)
       if (evidence.size >= 256) evidence.delete(evidence.keys().next().value!)
       const latest = users
         .at(-1)!

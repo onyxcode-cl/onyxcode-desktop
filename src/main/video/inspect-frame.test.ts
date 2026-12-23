@@ -215,6 +215,62 @@ describe('revisión automática de composiciones', () => {
     else expect(text).not.toContain('tapado')
     expect(label.style.pointerEvents).toBe('none')
   })
+  // Las cajas ya traen la escala aplicada y font-size no: el ancho de una eme se mide con lo que se ve.
+  const label = (width: number, css = '') =>
+    `<div id="o2" style="position:absolute;left:80px;top:60px;width:${width}px;height:90px;background-color:rgb(255, 255, 255);${css}"></div>`
+  const line = '<p style="position:absolute;left:100px;top:70px;width:400px;height:60px;font-size:48px">Alimento (glucosa)</p>'
+  const wrap = (css: string, html: string) => `<div style="${css}">${html}</div>`
+  it.each([
+    ['filtro que la hace invisible', line + label(90, 'filter:opacity(0)'), false],
+    ['filtro en porcentaje junto a otra función', line + label(90, 'filter:blur(1px) opacity(20%)'), false],
+    ['filtro invisible en un ancestro', line + wrap('filter:opacity(0)', label(90)), false],
+    ['opacidad y filtro que juntos la dejan en un velo', line + wrap('opacity:0.7', label(90, 'filter:opacity(0.7)')), false],
+    ['filtro que no la vuelve transparente', line + label(90, 'filter:brightness(0.9) opacity(1)'), true],
+    ['tarjeta entera invisible por filtro', line + label(700, 'filter:opacity(0)'), false],
+    ['a media escala, dos letras', wrap('transform:matrix(0.5, 0, 0, 0.5, 0, 0)', line + label(55)), true],
+    ['media escala repartida en dos ancestros', wrap('transform:matrix(0.7, 0, 0, 0.7, 0, 0)', wrap('scale:0.7', line + label(55))), true],
+    ['sin escala, menos de una eme', line + label(55), false],
+    ['al doble de escala, menos de una eme', wrap('transform:matrix(2, 0, 0, 2, 0, 0)', line + label(90)), false]
+  ])('letras escondidas según lo que se ve: %s', (_, html, hidden) => {
+    const review = scene('clean')
+    document.querySelector('[data-composition-id]')!.innerHTML = html
+    const text = review().issues.join(' ')
+    if (hidden) expect(text).toContain('"Alimento (glucosa)" queda tapado en parte por otro elemento (#o2)')
+    else expect(text).not.toContain('tapado')
+  })
+  it('en una escena montada en un shadow root cuentan el filtro y la escala de fuera', () => {
+    const review = scene('clean')
+    const stage = document.querySelector('[data-composition-id]')!
+    const mount = (css: string, html: string) => {
+      stage.innerHTML = wrap(css, '<section></section>')
+      const root = stage.querySelector('section')!.attachShadow({ mode: 'open' })
+      root.innerHTML = html
+      const inside = [...root.querySelectorAll('*')].reverse()
+      Object.assign(root, {
+        elementsFromPoint: (x: number, y: number) =>
+          inside.filter((e) => {
+            const r = e.getBoundingClientRect()
+            return r.left <= x && r.right >= x && r.top <= y && r.bottom >= y
+          })
+      })
+      return review().issues.join(' ')
+    }
+    expect(mount('transform:matrix(0.5, 0, 0, 0.5, 0, 0)', line + label(55))).toContain('tapado en parte por otro elemento (#o2)')
+    expect(mount('', line + label(55))).not.toContain('tapado')
+    expect(mount('', line + label(90))).toContain('tapado en parte')
+    expect(mount('filter:opacity(0)', line + label(90))).not.toContain('tapado')
+  })
+  it('el borde de un marco reducido tapa lo que mide en pantalla', () => {
+    const review = scene('clean')
+    const frame =
+      '<div style="position:absolute;left:90px;top:60px;width:420px;height:80px;border:36px solid red;background-color:rgba(0, 0, 0, 0)"></div>'
+    const show = (css: string) => {
+      document.querySelector('[data-composition-id]')!.innerHTML = wrap(css, line + frame)
+      return review().issues.join(' ')
+    }
+    expect(show('')).toContain('tapado')
+    expect(show('transform:matrix(0.25, 0, 0, 0.25, 0, 0)')).not.toContain('tapado')
+  })
   it('detecta contenido en una franja angosta', () => {
     const review = scene('narrow')()
     expect(review.coverage).toBeLessThan(0.1)
