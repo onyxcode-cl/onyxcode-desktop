@@ -223,6 +223,11 @@ async function trabajador(o) {
         dialog.showMessageBox = async () => ({ response: 0, checkboxChecked: false })
       }, rutas)
     const modoBtn = page.locator('nav[aria-label="Modo"]').getByRole('button', { name: ETIQUETA_MODO[o.modo], exact: true })
+    // La app empaquetada muestra «Preparando Lazunox» en su primer arranque. Se sigue sin conceder permisos ni instalar nada.
+    if (app.empaquetada) {
+      const seguir = page.getByRole('button', { name: /^(Más tarde|Continuar mientras termina|Continuar)$/ }).first()
+      await seguir.waitFor({ timeout: 15_000 }).then(() => seguir.click(), () => undefined)
+    }
     let directorio
     let qSesion = q
     let compositor

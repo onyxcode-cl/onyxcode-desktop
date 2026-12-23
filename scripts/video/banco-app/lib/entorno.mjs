@@ -4,7 +4,7 @@
  */
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmodSync, cpSync, createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, cpSync, createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -89,7 +89,7 @@ export async function conCerrojo(fn, { esperaMaxMs = 30 * 60_000 } = {}) {
 
 /**
  * Instantánea de la app compilada: `out/` y `package.json` clonados (APFS) en la carpeta del ensayo, bajo el cerrojo, para que una
- * compilación de otro agente durante el ensayo no cambie la app a mitad. `resources/` y `node_modules/` se enlazan (solo lectura).
+ * compilación de otro agente durante el ensayo no cambie la app a mitad. `resources/` (salvo `rg`) y `node_modules/` se enlazan (solo lectura).
  * Devuelve la huella agregada de `out/` (qué revisión de la app corrió).
  */
 export async function instantaneaApp(trabajo) {
@@ -100,7 +100,15 @@ export async function instantaneaApp(trabajo) {
     const r = spawnSync('/bin/cp', ['-c', '-R', join(REPO, 'out'), join(app, 'out')])
     if (r.status !== 0) throw Error('No se pudo copiar out/: ' + r.stderr)
     cpSync(join(REPO, 'package.json'), join(app, 'package.json'))
-    for (const d of ['resources', 'node_modules']) spawnSync('/bin/ln', ['-s', join(REPO, d), join(app, d)])
+    symlinkSync(join(REPO, 'node_modules'), join(app, 'node_modules'))
+    // `rg` lo ejecuta el motor: enlazado bajo `~/Documents`, macOS puede detenerlo al abrirlo y la tarea queda esperando. Va clonado.
+    mkdirSync(join(app, 'resources'))
+    for (const n of readdirSync(join(REPO, 'resources'))) {
+      if (n === 'ripgrep-bin') {
+        const c = spawnSync('/bin/cp', ['-c', '-R', join(REPO, 'resources', n), join(app, 'resources', n)])
+        if (c.status !== 0) throw Error('No se pudo copiar ripgrep-bin: ' + c.stderr)
+      } else symlinkSync(join(REPO, 'resources', n), join(app, 'resources', n))
+    }
     const index = join(REPO, 'out/main/index.js')
     return { dir: app, outSha256: await huellaCarpeta(join(app, 'out')), indexSha256: await sha256Archivo(join(app, 'out/main/index.js')), compiladoEn: statSync(index).mtime.toISOString() }
   })

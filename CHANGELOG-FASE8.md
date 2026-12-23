@@ -1,5 +1,11 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B496 — Los ensayos de video no se quedan esperando a macOS
+
+- El programa de ensayos copia `rg` junto a la app de prueba. Antes lo enlazaba bajo `~/Documents`, y un ensayo de Overdrive quedó detenido 13 minutos con `rg` parado al abrir su propio archivo.
+- Con la app empaquetada, el ensayo sigue desde «Preparando Lazunox» con «Más tarde», sin conceder permisos ni instalar nada.
+- Sin cambios en la app. El motor candidato `.51` tampoco espera sin límite a `rg` al cargar una guía.
+
 ## F8-B495 — Cuatro pruebas que dependían de la velocidad del equipo
 
 - `mcp-bridge-effect.test.ts`: el acceso se retiraba a los 450 ms de reloj; con carga eso ocurría antes de escribir. Ahora se retira cuando empieza la segunda lectura.
