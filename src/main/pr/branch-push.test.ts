@@ -11,6 +11,9 @@ import { posixOnly } from '../../test/platform'
 import { branchChanges, createBranch, listRemotes, push, pushPlan, repoStatus, workingDiff } from './git'
 import * as safeGit from '../git/safe-git'
 
+// git de verdad: decenas de procesos por caso.
+vi.setConfig({ testTimeout: 30_000 })
+
 const ghToken = (): string => 'ghp' + '_' + 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8'
 
 let base: string

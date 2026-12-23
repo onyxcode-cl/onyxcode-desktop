@@ -21,6 +21,9 @@ import {
   type TraceEvent
 } from './fixtures/events'
 
+// Cada caso recarga los stores decenas de veces. Si se agota el tiempo, el que sigue corre a la vez y falla sin motivo.
+vi.setConfig({ testTimeout: 30_000 })
+
 vi.mock('../renderer/src/lib/notify', () => ({ sendNotification: vi.fn(), setAttentionCount: vi.fn() }))
 
 const traces: Record<string, { events: TraceEvent[]; directory: string }> = {

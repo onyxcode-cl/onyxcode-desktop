@@ -806,9 +806,10 @@
       "funcion": "«Lo que has creado» (galería)",
       "estado": "NO VERIFICADO",
       "evidencia": [
-        "src/main/files/gallery.ts:17"
+        "src/main/files/gallery.ts:17",
+        "src/main/files/gallery-index-spelling.ts:21"
       ],
-      "nota": "Sin medir (C12).",
+      "nota": "Sin medir (C12). La migración de rutas de perfiles anteriores (nombre corto 8.3) pasó sus pruebas en NTFS real el 23-12-2026.",
       "comprobacion": null
     },
     {
