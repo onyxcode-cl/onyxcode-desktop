@@ -1,5 +1,11 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B483 — Documentos con nombre abreviado de Windows y sondas que no aprueban en falso
+
+- **Nombres abreviados:** Windows puede llamar `INFORM~1.DOC` a un `.docx`. La app decide ahora por la ruta real, así que Code lo muestra y no repite la tarjeta de un mismo archivo. Un `.doc`, `.xls` o `.ppt` de verdad se sigue rechazando.
+- **Galería:** dos formas de escribir la misma ruta se juntan sin perder el título ni la conversación. Lo que se quitó de la lista sigue fuera.
+- **Sondas del motor:** un error HTTP ya no cuenta como arranque, los mensajes duplicados hacen fallar el veredicto y una selección vacía da error. Cada línea lleva su número fijo para contar pruebas distintas. La sonda de reinicio vuelve a terminar con Node.
+
 ## F8-B482 — El revisor de video mira lo que se ve y avisa si no pudo leer el pedido
 
 - **Textos tapados:** la revisión cuenta la opacidad de los filtros, la escala con la que se ve cada elemento y las capas dentro de componentes aislados. Una etiqueta invisible ya no genera avisos, y un recuadro que esconde letras a media escala sí.

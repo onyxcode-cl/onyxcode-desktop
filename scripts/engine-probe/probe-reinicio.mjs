@@ -6,6 +6,8 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { build } from 'esbuild'
 import { cerrarArbol, vigilarMotor } from './procesos.mjs'
 
 const bin = process.argv[2]
@@ -19,6 +21,15 @@ const freePort = () =>
     })
   })
 const root = mkdtempSync(join(tmpdir(), 'w-fix-reinicio-'))
+/** Un módulo real de la app para correrlo con Node: resuelve `@shared` y deja `electron` vacío, que solo se usa dentro de la app. */
+async function modulo(ruta) {
+  const repo = join(import.meta.dirname, '../..')
+  const vacio = join(root, 'electron.mjs')
+  writeFileSync(vacio, 'export const app = {}\n')
+  const outfile = join(root, 'modulo.mjs')
+  await build({ entryPoints: [join(repo, ruta)], outfile, bundle: true, platform: 'node', format: 'esm', logLevel: 'error', alias: { '@shared': join(repo, 'src/shared'), electron: vacio } })
+  return pathToFileURL(outfile).href
+}
 const home = join(root, 'home')
 mkdirSync(home, { recursive: true })
 const dir = join(root, 'reciente')
@@ -56,9 +67,9 @@ async function boot() {
   const vigia = child.stdout && vigilarMotor(child, url)
   for (let i = 0; i < 100 && !vigia?.salio(); i++) {
     try {
-      await fetch(url + '/path', { signal: AbortSignal.timeout(5_000) })
-      // Responder no basta: tiene que ser ESTE proceso el que anunció el puerto.
-      if (vigia?.escucha() !== false)
+      const r = await fetch(url + '/path', { signal: AbortSignal.timeout(5_000) })
+      // Responder no basta: un error HTTP no es un arranque, y tiene que ser ESTE proceso el que anunció el puerto.
+      if (r.ok && vigia?.escucha() !== false)
         return {
           url,
           stop: async () => {
@@ -109,12 +120,11 @@ try {
   await probe('GET /session/status (sin directory)', '/session/status')
   await probe('GET /session/status?directory=<reciente>', `/session/status?directory=${encodeURIComponent(dir)}`)
   // El código real de la app sobre un motor RECIÉN arrancado (la carpeta reciente aún NO está cargada): fetchSessionsIdle con la carpeta no dada
-  // no debe cargarla; el control (misma carpeta pedida con directory=) sí la carga en ese mismo motor. Se importa con vite-node:
-  // `npx vite-node --config vitest.config.ts scripts/engine-probe/probe-reinicio.mjs <motor>`.
+  // no debe cargarla; el control (misma carpeta pedida con directory=) sí la carga en ese mismo motor.
   await parar()
   await sleep(1000)
   const c = await arrancar()
-  const { fetchSessionsIdle } = await import('../../src/main/opencode/engine-flags-restart.ts')
+  const { fetchSessionsIdle } = await import(await modulo('src/main/opencode/engine-flags-restart.ts'))
   rmSync(marker, { force: true })
   const idle1 = await fetchSessionsIdle(c.url, '', [home], () => Date.now() + 10 * 60_000) // «ahora» = 10 min después: la sesión de la fase A ya no es reciente
   await sleep(3000)

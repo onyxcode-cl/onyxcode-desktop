@@ -238,3 +238,42 @@ describe('lo que no se puede comprobar se conserva', () => {
     expect(existsSync(real)).toBe(true)
   })
 })
+
+describe('dos grafías que solo difieren en mayúsculas, con claves de Windows', () => {
+  /** La otra caja: en un disco que la distingue se simula con un enlace duro y la tabla de la resolución nativa. */
+  function otherCase(): { file: string; old: string } {
+    const file = put(join(chat, 'acta.docx'))
+    const oldDir = join(dir, 'CHAT CON DOCUMENTOS')
+    const old = join(oldDir, 'acta.docx')
+    if (!existsSync(old)) {
+      mkdirSync(oldDir)
+      linkSync(file, old)
+    }
+    h.long.set(oldDir, chat)
+    h.long.set(old, file)
+    return { file, old }
+  }
+
+  it.each(['una', 'primera', 'última'])('conserva título y sesión con la ficha titulada %s', (order) => {
+    const { file, old } = otherCase()
+    const titled = doc(old, { title: 'Acta del día', session: 'original' })
+    const found = doc(file, { createdAt: 900 })
+    seed(order === 'una' ? [titled] : order === 'primera' ? [titled, found] : [found, titled])
+    const expected = [{ ...titled, path: file }]
+    expect(index(true).entries()).toEqual(expected)
+    expect(saved().items).toEqual(expected)
+    utimesSync(indexFile, new Date(0), new Date(0))
+    expect(index(true).entries()).toEqual(expected)
+    expect(statSync(indexFile).mtimeMs).toBe(0)
+  })
+  it('lo que la persona quitó sigue fuera, y un descarte no hace reescribir el índice en cada carga', () => {
+    const { file, old } = otherCase()
+    seed([doc(old, { title: 'Acta del día' }), doc(file)], [galleryKey(file, true)])
+    const first = index(true)
+    expect(first.entries()).toEqual([])
+    expect(first.isDismissed(file)).toBe(true)
+    utimesSync(indexFile, new Date(0), new Date(0))
+    expect(index(true).entries()).toEqual([])
+    expect(statSync(indexFile).mtimeMs).toBe(0)
+  })
+})

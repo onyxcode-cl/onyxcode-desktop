@@ -112,7 +112,7 @@ export class GalleryIndex {
   private map: Map<string, GalleryEntry> | null = null
   /** Rutas que la persona quitó de la lista: el recorrido de carpetas no las vuelve a agregar. */
   private dismissedKeys: string[] = []
-  /** Claves ya comprobadas en el disco: no se vuelven a mirar. */
+  /** Rutas ya comprobadas en el disco, tal como quedaron escritas: no se vuelven a mirar. */
   private readonly settled = new Set<string>()
   /** Quedó algo sin comprobar (archivo borrado o disco sin montar). */
   private unsettled = false
@@ -138,7 +138,11 @@ export class GalleryIndex {
           if (Array.isArray(data.items)) {
             for (const raw of data.items.slice(0, MAX_GALLERY_ITEMS * 2)) {
               const e = cleanEntry(raw)
-              if (e) map.set(galleryKey(e.path, this.win), e)
+              if (!e) continue
+              // En Windows dos grafías pueden dar la misma clave: se juntan para que ninguna borre el título o la sesión de la otra.
+              const key = galleryKey(e.path, this.win)
+              const twin = map.get(key)
+              map.set(key, twin ? mergeEntries(twin, e) : e)
             }
           }
         }
@@ -162,18 +166,18 @@ export class GalleryIndex {
     const spell = diskSpeller()
     let changed = false
     this.unsettled = false
-    const current = (path: string): string => {
-      const key = galleryKey(path, this.win)
-      if (this.settled.has(key) || !isFullPath(path)) return path
+    // Una entrada se reescribe también si solo cambia la caja; un descarte es una clave y solo cambia si cambia la clave.
+    const current = (path: string, isKey = false): string => {
+      if (this.settled.has(path) || !isFullPath(path)) return path
       const disk = spell(path)
-      const diskKey = galleryKey(disk.path, this.win)
       if (disk.state === 'missing') this.unsettled = true
-      else this.settled.add(disk.state === 'found' ? diskKey : key)
-      if (diskKey === key) return path
+      else this.settled.add(disk.state === 'found' ? disk.path : path)
+      const same = isKey ? galleryKey(disk.path, this.win) === galleryKey(path, this.win) : disk.path === path
+      if (same) return path
       changed = true
       return disk.path
     }
-    const dismissed = new Set(this.dismissedKeys.map((k) => galleryKey(current(k), this.win)))
+    const dismissed = new Set(this.dismissedKeys.map((k) => galleryKey(current(k, true), this.win)))
     const map = new Map<string, GalleryEntry>()
     for (const e of this.map?.values() ?? []) {
       const path = current(e.path)

@@ -129,3 +129,20 @@ test('probe-reinicio: si el motor no llega a arrancar, no lo deja vivo', soloUni
     assert.deepEqual(vivos(), [])
   })
 })
+
+test('probe-reinicio: un motor que contesta HTTP 503 no cuenta como arrancado', soloUnix, async () => {
+  const codigo = `
+const port = Number(process.argv[process.argv.indexOf('--port') + 1])
+require('node:http').createServer((q, r) => r.writeHead(503).end('{}'))
+  .listen(port, '127.0.0.1', () => console.log('opencode server listening on http://127.0.0.1:' + port))
+`
+  await conMotorFalso(codigo, async ({ bin, lanzados, vivos }) => {
+    const sonda = fileURLToPath(new URL('./engine-probe/probe-reinicio.mjs', import.meta.url))
+    const r = spawnSync(process.execPath, [sonda, bin], { encoding: 'utf8', timeout: 90_000 })
+    assert.notEqual(r.status, 0)
+    assert.match(r.stderr, /el motor no arrancó/)
+    assert.equal(lanzados().length, 1)
+    await esperar(() => !vivos().length)
+    assert.deepEqual(vivos(), [])
+  })
+})

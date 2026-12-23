@@ -421,8 +421,6 @@ const asegurarObjetivoActivo = async (motivo) => {
   return { antes, despues }
 }
 
-let enviados = 0
-const intentoDeTurnos = []
 /** Envía un mensaje y espera a que la sesión quede libre. `matar`: SIGKILL del motor tras N ms ocupado. */
 const enviar = async (texto, tipo, { matar = false } = {}) => {
   ctx.turno = `${resumen.turnos.length + 1} ${tipo}`
@@ -555,7 +553,6 @@ const enviar = async (texto, tipo, { matar = false } = {}) => {
   appendFileSync(registro, JSON.stringify({ ...fila, respuesta: texto_final.slice(0, 1500) }) + '\n')
   guardar()
   console.log(`[${fila.minuto} min] ${tipo} #${fila.n}: ${status} ${ms} ms, prov ${fila.peticionesProveedor} (no200 ${fila.peticionesNo200}), compact. ${compactaciones}, coste ${coste}, rss ${Math.round(fila.rssKiB / 1024)} MiB${errores.length ? ' ERRORES ' + errores.join(' | ') : ''}`)
-  enviados++
   return { fila, texto_final, compactaciones, nuevos, status }
 }
 
@@ -671,9 +668,11 @@ try {
     await sleep(8000)
     const msgs2 = await mensajes()
     reg.mensajesNuevosSinPedirlos = msgs2.length - nAntes
+    reg.idsDuplicados = Math.max(reg.idsDuplicados, msgs2.length - instantanea(msgs2).size)
     reg.estadoTrasEspera = (await (await q('/session/status')).json())[sid]?.type ?? 'idle'
     const go = await objetivoGet()
     reg.objetivoTrasReinicio = resumenObjetivo(go)
+    if (reg.idsDuplicados) resumen.fallosMotor.push(`${tipo}: ${reg.idsDuplicados} identificadores de mensaje duplicados tras reiniciar`)
     if (reg.perdidos.length) resumen.fallosMotor.push(`${tipo}: se perdieron o cambiaron ${reg.perdidos.length} mensajes ya confirmados`)
     if (reg.mensajesNuevosSinPedirlos > 0) resumen.fallosMotor.push(`${tipo}: aparecieron ${reg.mensajesNuevosSinPedirlos} mensajes sin que nadie los pidiera tras reiniciar`)
     if (reg.estadoTrasEspera !== 'idle') resumen.fallosMotor.push(`${tipo}: la sesión no quedó libre tras reiniciar (${reg.estadoTrasEspera})`)
@@ -817,6 +816,8 @@ try {
   const sobrantes = [...enviadosPorTexto].filter(([t, n]) => (porTexto.get(t) ?? 0) !== n).map(([t, n]) => ({ texto: t.slice(0, 60), enviados: n, enSesion: porTexto.get(t) ?? 0 }))
   const conVariasFinales = [...finalesPorUsuario].filter(([, n]) => n > 1).length
   resumen.integridad = { mensajesTotales: finalMsgs.length, idsUnicos: new Set(finalMsgs.map((m) => m.info.id)).size, pedidosConRecuentoDistinto: sobrantes, mensajesConVariasRespuestasFinales: conVariasFinales }
+  const idsRepetidos = resumen.integridad.mensajesTotales - resumen.integridad.idsUnicos
+  if (idsRepetidos) resumen.fallosMotor.push(`${idsRepetidos} identificadores de mensaje duplicados al terminar la sesión`)
   if (sobrantes.length) resumen.fallosMotor.push(`mensajes de la persona duplicados o perdidos: ${JSON.stringify(sobrantes)}`)
   if (conVariasFinales) resumen.fallosMotor.push(`${conVariasFinales} mensajes de la persona recibieron más de una respuesta final`)
   const goFin = await objetivoGet()
