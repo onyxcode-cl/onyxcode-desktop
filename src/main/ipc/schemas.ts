@@ -15,7 +15,7 @@ import { MODEL_FALLBACK_MAX, MODEL_FALLBACK_REF_MAX, MODEL_FALLBACK_REF_RE } fro
 import { HELPER_LIMITS, HELPER_NAME_RE } from '@shared/helper-agents'
 import { HOOKS_MAX_FILE_BYTES } from '@shared/user-hooks'
 import { DIAG_SOURCES } from '@shared/diagnostics'
-import { HITOS_VENTANA, MODOS_LATENCIA } from '@shared/latencia'
+import { ESPERAS, HITOS_VENTANA, MODOS_LATENCIA, MOTIVOS_RECHAZO } from '@shared/latencia'
 import { RATING_ID_RE, RATING_LABEL_RE, RATING_VALUES } from '@shared/ratings'
 import { MAX_ATTACHMENTS } from '@shared/attach-classify'
 import { OFFICE_MAX_BYTES } from '@shared/attach-office'
@@ -742,10 +742,13 @@ const APP_SCHEMAS: { [C in IpcInvokeChannel]: Validator<IpcRequest<C>> } = {
     hito: literal(...HITOS_VENTANA),
     t: num({ min: 0 }),
     modo: literal(...MODOS_LATENCIA),
-    sesion: str({ min: 1, max: 200 }),
-    turno: num({ int: true, min: 0 }),
+    sesion: optional(str({ min: 1, max: 200 })),
+    turno: optional(num({ int: true, min: 0 })),
     n: optional(num({ int: true, min: 0 })),
     aceptado: optional(bool),
+    motivo: optional(literal(...MOTIVOS_RECHAZO)),
+    espero: optional(literal(...ESPERAS)),
+    distinto: optional(bool),
     proveedor: optional(str({ max: 200 })),
     modelo: optional(str({ max: 200 })),
     variante: optional(str({ max: 60 }))

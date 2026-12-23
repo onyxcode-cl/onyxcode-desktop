@@ -7,22 +7,22 @@
  * - No usa la red, no borra ni rota: al llegar al tope escribe `tope` y deja de anotar. Nunca lanza.
  */
 import { randomBytes } from 'node:crypto'
-import { appendFileSync, closeSync, lstatSync, openSync, readSync } from 'node:fs'
-import { isAbsolute } from 'node:path'
-import { HITOS_VENTANA, HITOS_VIDEO, LATENCIA_ARG, MODOS_LATENCIA, type MarcaLatencia, type ModoLatencia } from '@shared/latencia'
+import { appendFileSync, closeSync, lstatSync, openSync, readFileSync, readSync, statSync } from 'node:fs'
+import { isAbsolute, join } from 'node:path'
+import {
+  ESPERAS,
+  HITOS_VENTANA,
+  HITOS_VIDEO,
+  LATENCIA_ARG,
+  MODOS_LATENCIA,
+  MOTIVOS_RECHAZO,
+  type MarcaLatencia,
+  type ModoLatencia
+} from '@shared/latencia'
 import { SANDBOX_PROVIDER_IDS } from '@shared/sandbox-providers'
+import { mainOpencodeCacheDir } from '../tasks/models-cache'
 
 const HITOS: ReadonlySet<unknown> = new Set([...HITOS_VENTANA, ...HITOS_VIDEO])
-/** Proveedores del catálogo público más los que no usan clave propia. Uno puesto por la persona sale como `otro`. */
-const PROVEEDORES: ReadonlySet<unknown> = new Set([
-  ...SANDBOX_PROVIDER_IDS,
-  'amazon-bedrock',
-  'azure',
-  'cloudflare-workers-ai',
-  'github-copilot',
-  'google-vertex',
-  'google-vertex-anthropic'
-])
 const VARIANTES: ReadonlySet<unknown> = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'thinking'])
 const DIA = 86_400_000
 /** Prefijo de toda línea: también sirve para no añadir a un archivo que no es una medición. */
@@ -44,8 +44,44 @@ export function modeloPublico(v: unknown): string {
   return privado ? 'otro' : v
 }
 
+/**
+ * Pares proveedor/modelo del catálogo público: el `models.json` que el motor descarga de models.dev (con otra fuente usa otro archivo).
+ * No sirve lo que devuelve el motor, que ya lleva mezclada la configuración de la persona. Solo entran proveedores con un destino fijo
+ * conocido: en Azure, Vertex, Bedrock y demás nubes por recurso, el «modelo» puede ser un despliegue con el nombre que le puso alguien.
+ */
+class CatalogoPublico {
+  private pares: ReadonlySet<string> = new Set()
+  private leido = 0
+
+  constructor(private readonly archivo: string) {
+    this.leer()
+  }
+
+  tiene(proveedor: unknown, modelo: unknown): boolean {
+    if (typeof proveedor !== 'string' || typeof modelo !== 'string') return false
+    const par = `${proveedor}/${modelo}`
+    return this.pares.has(par) || (this.leer() && this.pares.has(par))
+  }
+
+  /** `true` si el archivo cambió desde la última lectura. */
+  private leer(): boolean {
+    try {
+      const { mtimeMs } = statSync(this.archivo)
+      if (mtimeMs === this.leido) return false
+      this.leido = mtimeMs
+      const datos = JSON.parse(readFileSync(this.archivo, 'utf8')) as Record<string, { models?: object } | undefined>
+      this.pares = new Set(SANDBOX_PROVIDER_IDS.flatMap((p) => Object.keys(datos[p]?.models ?? {}).map((m) => `${p}/${m}`)))
+      return true
+    } catch {
+      return false
+    }
+  }
+}
+
 export interface MedidorOptions {
   archivo: string
+  /** Ruta del catálogo público. */
+  catalogo: string
   now?: () => number
   maxBytes?: number
 }
@@ -56,12 +92,14 @@ export class MedidorLatencia {
   private readonly proceso = randomBytes(3).toString('hex')
   private readonly sesiones = new Map<string, { n: number; modo?: ModoLatencia; turno?: number }>()
   private readonly turnos = new Map<string, number>()
+  private readonly catalogo: CatalogoPublico
   private bytes: number
   private lleno = false
 
   constructor(private readonly o: MedidorOptions) {
     this.now = o.now ?? Date.now
     this.maxBytes = o.maxBytes ?? 5 * 1024 * 1024
+    this.catalogo = new CatalogoPublico(o.catalogo)
     this.bytes = lstatSync(o.archivo, { throwIfNoEntry: false })?.size ?? 0
   }
 
@@ -114,11 +152,16 @@ export class MedidorLatencia {
     const ms = entero(m.ms, DIA)
     if (ms !== undefined) out.ms = ms
     if (typeof m.aceptado === 'boolean') out.aceptado = m.aceptado
+    const motivo = MOTIVOS_RECHAZO.find((x) => x === m.motivo)
+    if (motivo) out.motivo = motivo
+    const espero = ESPERAS.find((x) => x === m.espero)
+    if (espero) out.espero = espero
+    if (m.distinto === true) out.distinto = true
     if (m.operacion === 'cuadros' || m.operacion === 'render') out.operacion = m.operacion
     if (m.proveedor !== undefined) {
-      const conocido = PROVEEDORES.has(m.proveedor)
-      out.proveedor = conocido ? (m.proveedor as string) : 'otro'
-      if (m.modelo !== undefined) out.modelo = conocido ? modeloPublico(m.modelo) : 'otro'
+      const publico = this.catalogo.tiene(m.proveedor, m.modelo)
+      out.proveedor = publico ? (m.proveedor as string) : 'otro'
+      out.modelo = publico ? modeloPublico(m.modelo) : 'otro'
     }
     if (m.variante !== undefined) out.variante = VARIANTES.has(m.variante) ? (m.variante as string) : 'otra'
     return out
@@ -145,11 +188,14 @@ function archivoValido(archivo: string): boolean {
 let medidor: MedidorLatencia | null = null
 
 /** Se llama una vez al arrancar. Sin la variable (o con una ruta que no sirve) la medición queda apagada. */
-export function initLatencia(archivo = process.env.LAZUNOX_MEDIR_LATENCIA): boolean {
+export function initLatencia(
+  archivo = process.env.LAZUNOX_MEDIR_LATENCIA,
+  catalogo = join(mainOpencodeCacheDir(), 'models.json')
+): boolean {
   medidor = null
   if (!archivo) return false
   try {
-    if (archivoValido(archivo)) medidor = new MedidorLatencia({ archivo })
+    if (archivoValido(archivo)) medidor = new MedidorLatencia({ archivo, catalogo })
   } catch {
     /* apagada */
   }

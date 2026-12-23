@@ -18,20 +18,25 @@ export const HITOS_VENTANA = [
   'clic',
   /** Justo antes de `prompt_async`. Modelo y variante PEDIDOS. */
   'envio',
-  /** Respuesta HTTP de `prompt_async`. Es un acuse: no cuenta como respuesta del modelo. */
+  /** El motor aceptó `prompt_async`. Es un acuse: no cuenta como respuesta del modelo. */
   'admision',
+  /** El envío no se aceptó; `motivo` dice dónde se quedó. Con `previo` puede no haber sesión ni turno. */
+  'rechazo',
   /** El motor abrió un mensaje del asistente. Modelo y variante que el motor DECLARA; `n` = número de vuelta. */
   'vuelta',
+  /** El motor cambió el modelo de la vuelta `n` (respaldo por cuota o fallo). Lo anuncia al final: vale para toda esa vuelta. */
+  'cambio_modelo',
   /** El motor avisa de un reintento; `n` = intento. */
   'reintento',
+  /** Los tres primeros llevan en `n` la vuelta que los produjo. */
   'primer_razonamiento',
   'primer_texto',
   'primera_herramienta',
-  /** Primer texto de la respuesta tras el commit de React, en el siguiente `requestAnimationFrame`. */
+  /** Primer cuadro con texto de la respuesta dentro de la zona que se ve, con la ventana a la vista. `espero` si no fue enseguida. */
   'primer_visible',
   /** La sesión volvió a reposo. */
   'fin',
-  /** Tarjeta del MP4 de este turno, tras el commit y el siguiente `requestAnimationFrame`. */
+  /** Lo mismo para la tarjeta del MP4 de este turno (al menos media tarjeta). */
   'tarjeta_visible'
 ] as const
 
@@ -54,20 +59,30 @@ export const HITOS_VIDEO = [
   'video_sin_entrega'
 ] as const
 
+/** `http`: el motor respondió con error. `red`: no hubo respuesta. `previo`: no salió de la app (validación, cancelación). */
+export const MOTIVOS_RECHAZO = ['http', 'red', 'previo'] as const
+/** Por qué el contenido ya disponible no se vio enseguida: ventana oculta, o fuera de la zona visible (desplazamiento, plegado, otra vista). */
+export const ESPERAS = ['oculta', 'fuera'] as const
+
 export type HitoVentana = (typeof HITOS_VENTANA)[number]
 export type HitoVideo = (typeof HITOS_VIDEO)[number]
 
-/** Lo que manda la ventana. `sesion` llega con su id real y main lo cambia por un contador antes de escribir. */
+/** Lo que manda la ventana. Los nombres de modelo ya llegan como `otro` si su destino no es el oficial. `sesion` llega con su id real y main lo cambia por un contador antes de escribir. */
 export interface MarcaVentana {
   hito: HitoVentana
   /** Epoch en ms (`Date.now()`: el mismo reloj en la ventana y en main). */
   t: number
   modo: ModoLatencia
-  sesion: string
+  /** Falta solo en un `rechazo` previo a tener turno. */
+  sesion?: string
   /** Clave del turno dentro de la ventana; main la cambia por un contador. */
-  turno: number
+  turno?: number
   n?: number
   aceptado?: boolean
+  motivo?: (typeof MOTIVOS_RECHAZO)[number]
+  espero?: (typeof ESPERAS)[number]
+  /** Esta vuelta la responde un modelo distinto del pedido (se sabe aunque ambos nombres salgan como `otro`). */
+  distinto?: boolean
   proveedor?: string
   modelo?: string
   variante?: string

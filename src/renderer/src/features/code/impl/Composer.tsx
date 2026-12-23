@@ -522,10 +522,10 @@ export function Composer({ busy: working, disabled }: { busy: boolean; disabled?
       if (!ok) restore(draft)
     }
     if (force) {
-      void conClic(() => sendNow(outgoing, used, atts))().then(settle, () => settle(false))
+      void conClic(() => sendNow(outgoing, used, atts), 'code')().then(settle, () => settle(false))
       return
     }
-    void conClic(() => send(outgoing, used, atts))().then(settle, () => settle(false))
+    void conClic(() => send(outgoing, used, atts), 'code')().then(settle, () => settle(false))
   }
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>): void => {

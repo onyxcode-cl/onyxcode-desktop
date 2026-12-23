@@ -137,7 +137,7 @@ export const TasksComposer = forwardRef<TasksComposerHandle, Props>(function Tas
   const submit = (): void => {
     if (!canSend) return
     if (allowInstruction) ref.current?.focus({ preventScroll: true })
-    void conClic(() => onSend(text.trim()))()
+    void conClic(() => onSend(text.trim()), 'tasks')()
   }
 
   const attach = (): void => {

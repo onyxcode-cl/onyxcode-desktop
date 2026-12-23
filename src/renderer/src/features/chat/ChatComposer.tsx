@@ -231,7 +231,7 @@ export function ChatComposer({
       }
     }
     setOffer(null)
-    const enviar = conClic(() => onSend(value, files))
+    const enviar = conClic(() => onSend(value, files), 'chat')
     if (paused) {
       // Mantener a la vista lo que se enviará. Los setters pertenecen a la sesión que originó el envío.
       void Promise.resolve()

@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -9,9 +9,17 @@ import { initLatencia, latenciaArgs, MedidorLatencia, medirLatencia, medirVideo,
 
 let dir: string
 let archivo: string
+let catalogo: string
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'lzx-latencia-'))
   archivo = join(dir, 'medicion.jsonl')
+  // El catálogo público descargado (models.dev), no lo que devuelve el motor ya mezclado con la configuración de la persona.
+  catalogo = join(dir, 'models.json')
+  const de = (...ids: string[]): object => ({ models: Object.fromEntries(ids.map((id) => [id, { id }])) })
+  writeFileSync(
+    catalogo,
+    JSON.stringify({ openai: de('gpt-5.5'), opencode: de('iceman-free'), azure: de('gpt-5.5'), 'google-vertex': de('gemini-3-pro') })
+  )
 })
 afterEach(() => {
   initLatencia('')
@@ -43,7 +51,7 @@ describe('medición de latencia (main)', () => {
   })
 
   it('escribe una línea por hito con contadores en lugar de identificadores', () => {
-    expect(initLatencia(archivo)).toBe(true)
+    expect(initLatencia(archivo, catalogo)).toBe(true)
     expect(latenciaArgs()).toEqual(['--lazunox-latencia'])
     const t = Date.now()
     medirLatencia(marca({ t, proveedor: 'openai', modelo: 'gpt-5.5', variante: 'high' }))
@@ -68,7 +76,7 @@ describe('medición de latencia (main)', () => {
   })
 
   it('descarta campos no permitidos, texto libre, rutas y claves', () => {
-    initLatencia(archivo)
+    initLatencia(archivo, catalogo)
     const ruta = '/Users/ana/Proyecto secreto/modelo.gguf'
     const clave = 'sk-ant-abcdefghijklmnop'
     medirLatencia({ ...marca(), prompt: 'texto privado', titulo: 'Mi viaje', url: 'https://x.test', n: ruta } as never)
@@ -83,8 +91,56 @@ describe('medición de latencia (main)', () => {
     expect(filas).toHaveLength(4)
     expect(Object.keys(filas[0]!).sort()).toEqual(['hito', 'modo', 'proceso', 'sesion', 't', 'turno', 'v'])
     expect(filas[1]).toMatchObject({ proveedor: 'otro', modelo: 'otro', variante: 'otra' })
-    expect(filas[2]).toMatchObject({ proveedor: 'openai', modelo: 'otro' })
+    expect(filas[2]).toMatchObject({ proveedor: 'otro', modelo: 'otro' })
     expect(readFileSync(archivo, 'utf8')).not.toMatch(/ana|privado|viaje|secret|x\.test|sk-/i)
+  })
+
+  it('conserva el nombre solo si el PAR está en el catálogo público y el proveedor tiene un destino fijo', () => {
+    initLatencia(archivo, catalogo)
+    const pares: [string, string, boolean][] = [
+      ['opencode', 'iceman-free', true],
+      ['openai', 'gpt-5.5', true],
+      ['azure', 'proyecto-interno-ejemplo', false],
+      ['azure', 'gpt-5.5', false],
+      ['google-vertex', 'gemini-3-pro', false],
+      ['amazon-bedrock', 'gpt-5.5', false],
+      ['openai', 'proyecto-interno-ejemplo', false],
+      ['opencode', 'gpt-5.5', false],
+      ['openai', 'constructor', false]
+    ]
+    for (const [proveedor, modelo] of pares) medirLatencia({ ...marca({ proveedor, modelo }), release_date: '2026-01-01' } as never)
+    expect(lineas().map((l) => [l.proveedor, l.modelo])).toEqual(
+      pares.map(([proveedor, modelo, publico]) => (publico ? [proveedor, modelo] : ['otro', 'otro']))
+    )
+    expect(readFileSync(archivo, 'utf8')).not.toMatch(/interno|2026-01-01/)
+  })
+
+  it('sin catálogo todo sale como «otro», y lo usa en cuanto aparece', () => {
+    const tarde = join(dir, 'tarde.json')
+    initLatencia(archivo, tarde)
+    medirLatencia(marca({ proveedor: 'openai', modelo: 'gpt-5.5' }))
+    writeFileSync(tarde, 'no es json')
+    medirLatencia(marca({ proveedor: 'openai', modelo: 'gpt-5.5' }))
+    writeFileSync(tarde, readFileSync(catalogo))
+    utimesSync(tarde, 1, 1)
+    medirLatencia(marca({ proveedor: 'openai', modelo: 'gpt-5.5' }))
+    expect(lineas().map((l) => l.modelo)).toEqual(['otro', 'otro', 'gpt-5.5'])
+  })
+
+  it('anota rechazos, esperas y cambios de modelo con valores de lista cerrada', () => {
+    initLatencia(archivo, catalogo)
+    const { sesion: _s, turno: _t, ...suelta } = marca({ hito: 'rechazo', motivo: 'previo' })
+    medirLatencia(suelta)
+    medirLatencia(marca({ hito: 'rechazo', motivo: 'texto privado' as never }))
+    medirLatencia(marca({ hito: 'primer_visible', espero: 'oculta', distinto: true }))
+    medirLatencia(marca({ hito: 'primer_visible', espero: 'texto privado' as never, distinto: 'texto privado' as never }))
+    const filas = lineas()
+    expect(filas[0]).toEqual({ v: 1, proceso: expect.any(String), t: expect.any(Number), hito: 'rechazo', modo: 'chat', motivo: 'previo' })
+    expect(filas[2]).toMatchObject({ espero: 'oculta', distinto: true })
+    expect(readFileSync(archivo, 'utf8')).not.toContain('privado')
+    const esquema = IPC_SCHEMAS['diag:latency']
+    expect(() => esquema(suelta)).not.toThrow()
+    expect(() => esquema({ ...suelta, motivo: 'otra cosa' } as never)).toThrow()
   })
 
   it('conserva los modelos públicos y oculta los que pueden identificar a alguien', () => {
@@ -105,7 +161,7 @@ describe('medición de latencia (main)', () => {
       'C:/modelos/x',
       'https://host/modelo',
       'ana@empresa.com',
-      'AKIAABCDEFGHIJKLMNOP',
+      'AKIA' + 'ABCDEFGHIJKLMNOP',
       'modelo con espacios',
       'x'.repeat(200),
       undefined
@@ -114,7 +170,7 @@ describe('medición de latencia (main)', () => {
   })
 
   it('al llegar al tope lo dice una vez y deja de crecer', () => {
-    const m = new MedidorLatencia({ archivo, maxBytes: 600 })
+    const m = new MedidorLatencia({ archivo, catalogo, maxBytes: 600 })
     for (let i = 0; i < 50; i++) m.registrar(marca())
     const filas = lineas()
     expect(filas.at(-1)).toMatchObject({ hito: 'tope' })
@@ -125,7 +181,7 @@ describe('medición de latencia (main)', () => {
   it('no añade a un archivo ajeno ni usa rutas que no sirven', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     writeFileSync(archivo, '{"nota":"mía"}\n')
-    expect(initLatencia(archivo)).toBe(false)
+    expect(initLatencia(archivo, catalogo)).toBe(false)
     expect(readFileSync(archivo, 'utf8')).toBe('{"nota":"mía"}\n')
     expect(initLatencia('relativa.jsonl')).toBe(false)
     expect(initLatencia(join(dir, 'notas.txt'))).toBe(false)
@@ -137,23 +193,23 @@ describe('medición de latencia (main)', () => {
     const real = join(dir, 'real.jsonl')
     writeFileSync(real, '')
     symlinkSync(real, archivo)
-    expect(initLatencia(archivo)).toBe(false)
+    expect(initLatencia(archivo, catalogo)).toBe(false)
     expect(initLatencia(real)).toBe(true)
     chmodSync(real, 0o400)
     expect(() => medirLatencia(marca())).not.toThrow()
   })
 
   it('continúa una medición anterior y separa los arranques', () => {
-    initLatencia(archivo)
+    initLatencia(archivo, catalogo)
     medirLatencia(marca())
-    expect(initLatencia(archivo)).toBe(true)
+    expect(initLatencia(archivo, catalogo)).toBe(true)
     medirLatencia(marca())
     const [a, b] = lineas()
     expect(a!.proceso).not.toBe(b!.proceso)
   })
 
   it('video: tramos encadenados y el turno que anunció la ventana', () => {
-    initLatencia(archivo)
+    initLatencia(archivo, catalogo)
     medirLatencia(marca())
     const m = medirVideo('render')!
     m.lanzar('chat', 'ses_secreta')
@@ -175,7 +231,7 @@ describe('medición de latencia (main)', () => {
   })
 
   it('video: cuadros no dice codificación; una llamada rechazada no cuenta como MP4; sin sesión no se inventa', () => {
-    initLatencia(archivo)
+    initLatencia(archivo, catalogo)
     const c = medirVideo('cuadros')!
     c.lanzar('code', null)
     const t = Date.now()

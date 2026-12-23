@@ -1,5 +1,13 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B509 — La medición de tiempos anota lo que se ve y quién respondió
+
+- **Visible** exige que el texto o la tarjeta estén a la vista con la ventana visible. Si aparece oculto o fuera de vista, espera y lo marca.
+- **Rechazos** aparte, con motivo (servidor, red o antes de enviar), fuera de las medianas.
+- **Modelo:** si el pedido no tiene cuota y responde otro, los tiempos se atribuyen al que respondió.
+- **Privacidad:** el nombre del modelo solo se escribe si el par proveedor y modelo está en el catálogo público, no fue configurado a mano y va al destino oficial. Lo demás sale como `otro`; una fecha configurada no lo acredita.
+- Límite: probado con pruebas y en una página mínima de Electron; falta un envío real desde la app.
+
 ## F8-B508 — La revisión de un MP4 pertenece a ese archivo, y lo pendiente no sale en verde
 
 - **Fallo 1:** con dos miniaturas en curso, el tercer MP4 de Overdrive volvía sin datos y se mostraba como listo aunque tuviera avisos. Los avisos ya no dependen de la miniatura.

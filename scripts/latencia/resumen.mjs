@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Resume el JSONL de `LAZUNOX_MEDIR_LATENCIA`: mediana y p90 por tramo, separados por modo y modelo.
+// Resume el JSONL de `LAZUNOX_MEDIR_LATENCIA`: mediana y p90 por tramo, separados por modo y por el modelo que respondió.
+// Aparte, sin entrar en esas medianas: envíos rechazados, contenido que esperó a que la persona lo viera y turnos con cambio de modelo.
 // Uso: node scripts/latencia/resumen.mjs medicion.jsonl [--json]
 import { readFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
@@ -21,6 +22,8 @@ export const TRAMOS = [
 
 export const NO_MEDIDO =
   'No medido desde el escritorio: salida real de la petición al proveedor, transporte y clase de servicio (solo los conoce el motor).'
+
+const ESPERAS = { oculta: 'ventana oculta', fuera: 'fuera de la vista' }
 
 export function percentil(valores, p) {
   const v = [...valores].sort((a, b) => a - b)
@@ -64,29 +67,72 @@ export function resumir(marcas) {
   }
   let fueraDeOrden = 0
   let sinRespuesta = 0
+  let aceptados = 0
+  let conCambioDeModelo = 0
+  let nuncaVisible = 0
+  const rechazados = {}
+  const rechazar = (motivo = 'sin detalle') => (rechazados[motivo] = (rechazados[motivo] ?? 0) + 1)
+  // Un rechazo previo puede no tener turno.
+  for (const m of marcas) if (m.hito === 'rechazo' && m.turno === undefined) rechazar(m.motivo)
   for (const lista of turnos.values()) {
+    // Los hitos con modelo se escriben más tarde que ocurren: manda la hora.
+    lista.sort((a, b) => a.t - b.t)
     const primero = (hito) => lista.find((m) => m.hito === hito)
     const envio = primero('envio')
     if (!envio) continue
-    // Modelo declarado por el motor; si no llegó a abrir ninguna vuelta, el pedido, dicho como tal.
-    const vuelta = primero('vuelta')
-    const de = vuelta ?? envio
-    const grupo = `${envio.modo} · ${de.proveedor}/${de.modelo}${de.variante ? ` (${de.variante})` : ''}${vuelta ? '' : ' [pedido, sin vuelta]'}`
+    const vueltas = lista.filter((m) => m.hito === 'vuelta').sort((a, b) => a.n - b.n)
+    // Sin acuse pero con respuesta (se cortó la conexión después de entregar): el motor lo aceptó.
+    const rechazo = lista.find((m) => m.hito === 'rechazo' || (m.hito === 'admision' && m.aceptado === false))
+    if (rechazo && !vueltas.length) {
+      rechazar(rechazo.motivo)
+      continue
+    }
+    aceptados++
+
+    // El motor anuncia el respaldo al terminar la vuelta, pero toda su respuesta es de ese modelo.
+    const cambios = lista.filter((m) => m.hito === 'cambio_modelo')
+    const responde = vueltas.map((v) => cambios.findLast((c) => c.n === v.n) ?? v)
+    const nombre = (m) => `${m.proveedor}/${m.modelo}`
+    const cambio = cambios.length > 0 || responde.some((m) => m.distinto || nombre(m) !== nombre(envio))
+    if (cambio) conCambioDeModelo++
+    const grupoDe = (m) =>
+      `${envio.modo} · ${nombre(m)}${m.variante ? ` (${m.variante})` : ''}` +
+      (!vueltas.length ? ' [pedido, sin vuelta]' : cambio ? ` [turno con cambio de modelo; pedido ${nombre(envio)}]` : '')
+    /** Modelo de la vuelta que produjo un hito: su `n` o, sin él, la última abierta hasta entonces. */
+    const autor = (m) => {
+      const i = m.n !== undefined ? vueltas.findIndex((v) => v.n === m.n) : vueltas.findLastIndex((v) => v.t <= m.t)
+      return responde[Math.max(i, 0)] ?? envio
+    }
+    const texto = primero('primer_texto')
+    const ultimo = texto ? autor(texto) : (responde.at(-1) ?? envio)
+    const conAutor = ['vuelta', 'primer_razonamiento', 'primer_texto', 'primera_herramienta']
+
     if (!['primer_razonamiento', 'primer_texto', 'primera_herramienta'].some(primero)) sinRespuesta++
-    for (const [nombre, desde, hasta] of TRAMOS) {
+    if (texto && !primero('primer_visible')) nuncaVisible++
+    for (const [nombreTramo, desde, hasta] of TRAMOS) {
       const b = primero(hasta)
       const a = desde === 'video_mp4' ? lista.findLast((m) => m.hito === desde && (!b || m.t <= b.t)) : primero(desde)
       if (!a || !b) continue
       if (b.t < a.t) fueraDeOrden++
-      else anotar(grupo, nombre, b.t - a.t)
+      else
+        anotar(
+          grupoDe(conAutor.includes(hasta) ? autor(b) : ultimo),
+          b.espero ? `${nombreTramo} [esperó: ${ESPERAS[b.espero] ?? b.espero}]` : nombreTramo,
+          b.t - a.t
+        )
     }
-    if (vuelta) anotar(grupo, 'vueltas (n)', lista.filter((m) => m.hito === 'vuelta').length)
+    const porGrupo = new Map()
+    for (const m of responde) porGrupo.set(grupoDe(m), (porGrupo.get(grupoDe(m)) ?? 0) + 1)
+    for (const [grupo, n] of porGrupo) anotar(grupo, 'vueltas (n)', n)
     const reintentos = lista.filter((m) => m.hito === 'reintento').length
-    if (reintentos) anotar(grupo, 'reintentos (n)', reintentos)
+    if (reintentos) anotar(grupoDe(ultimo), 'reintentos (n)', reintentos)
   }
   return {
-    turnos: turnos.size,
+    turnos: aceptados,
     sinRespuesta,
+    rechazados,
+    conCambioDeModelo,
+    nuncaVisible,
     fueraDeOrden,
     tope: marcas.some((m) => m.hito === 'tope'),
     grupos: [...grupos].map(([grupo, tramos]) => ({
@@ -97,7 +143,12 @@ export function resumir(marcas) {
 }
 
 function imprimir(r, ilegibles) {
-  console.log(`${r.turnos} turnos, ${r.sinRespuesta} sin respuesta del modelo. Tiempos en ms.`)
+  console.log(`${r.turnos} turnos aceptados, ${r.sinRespuesta} sin respuesta del modelo. Tiempos en ms.`)
+  const motivos = Object.entries(r.rechazados).map(([motivo, n]) => `${motivo}: ${n}`)
+  if (motivos.length) console.log(`Envíos rechazados, fuera de las medianas: ${motivos.join(', ')}.`)
+  if (r.conCambioDeModelo)
+    console.log(`${r.conCambioDeModelo} turnos cambiaron de modelo: van en grupos propios, con el modelo que respondió.`)
+  if (r.nuncaVisible) console.log(`${r.nuncaVisible} turnos con texto que no llegó a verse antes de otro envío o del cierre.`)
   for (const { grupo, tramos } of r.grupos) {
     console.log(`\n${grupo}`)
     console.table(Object.fromEntries(tramos.map(({ tramo, ...n }) => [tramo, n])))

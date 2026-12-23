@@ -1279,48 +1279,45 @@ export const useCode = create<CodeState>((set, get) => {
     const effort = videoEffort(trimmed, chosenVariant, catalogModel(sendModel))
     try {
       useRejectionNotices.getState().clearConversation({ mode: 'code', directory: dir, sessionID: sid })
-      latenciaEnvio('code', sid, sendModel, effort)
-      sdkData(
-        await client.session.promptAsync({
-          sessionID: sid,
-          directory: dir,
-          agent,
-          model: { providerID: sendModel.providerID, modelID: sendModel.modelID },
-          // El esfuerzo es del modelo elegido, nunca de un sustituto por disponibilidad o por rol.
-          variant: effort,
-          // Memoria aprendida (decisión del dueño, 2026-10-07): nunca desde el celular. `PROMPT_KEYS` en
-          // `remote/policy.ts` no incluye `system`, así que un `system` armado en el celular (con memoria
-          // que ese mismo celular pudo manipular en su copia local de los ajustes) sería una forma de colar
-          // instrucciones con el peso de "sistema" sin pasar por la aprobación del dueño en el Mac/PC.
-          system: remote
-            ? undefined
-            : withVideoPrompt(
-                buildCodeSystemPrompt({
-                  learningEnabled: useSettings.getState().settings.learningEnabled,
-                  instructions: useSettings.getState().settings.userInstructions,
-                  learnedUser: useCodeLearnedMemory.getState().learnedUser,
-                  learnedProject: useCodeLearnedMemory.getState().learnedProject,
-                  projectName: dir.split(/[\\/]/).filter(Boolean).pop() ?? null
-                }),
-                trimmed,
-                agent === 'build' ? 'code' : undefined
-              ),
-          // H1: un adjunto sin texto es un mensaje válido (solo partes `file`); no se manda un bloque de texto vacío.
-          parts: freeRequestParts(
-            sendModel,
-            [...(trimmed ? [{ type: 'text' as const, text: trimmed }] : []), ...fileParts, ...elementParts, ...attachParts],
-            !!effort && !chosenVariant && !remote
-          )
-        })
-      )
-      latenciaAdmision(sid, true)
+      latenciaEnvio('code', sid, sendModel, effort, { client, directory: dir })
+      const envio = client.session.promptAsync({
+        sessionID: sid,
+        directory: dir,
+        agent,
+        model: { providerID: sendModel.providerID, modelID: sendModel.modelID },
+        // El esfuerzo es del modelo elegido, nunca de un sustituto por disponibilidad o por rol.
+        variant: effort,
+        // Memoria aprendida (decisión del dueño, 2026-10-07): nunca desde el celular. `PROMPT_KEYS` en
+        // `remote/policy.ts` no incluye `system`, así que un `system` armado en el celular (con memoria
+        // que ese mismo celular pudo manipular en su copia local de los ajustes) sería una forma de colar
+        // instrucciones con el peso de "sistema" sin pasar por la aprobación del dueño en el Mac/PC.
+        system: remote
+          ? undefined
+          : withVideoPrompt(
+              buildCodeSystemPrompt({
+                learningEnabled: useSettings.getState().settings.learningEnabled,
+                instructions: useSettings.getState().settings.userInstructions,
+                learnedUser: useCodeLearnedMemory.getState().learnedUser,
+                learnedProject: useCodeLearnedMemory.getState().learnedProject,
+                projectName: dir.split(/[\\/]/).filter(Boolean).pop() ?? null
+              }),
+              trimmed,
+              agent === 'build' ? 'code' : undefined
+            ),
+        // H1: un adjunto sin texto es un mensaje válido (solo partes `file`); no se manda un bloque de texto vacío.
+        parts: freeRequestParts(
+          sendModel,
+          [...(trimmed ? [{ type: 'text' as const, text: trimmed }] : []), ...fileParts, ...elementParts, ...attachParts],
+          !!effort && !chosenVariant && !remote
+        )
+      })
+      sdkData(await latenciaAdmision(sid, envio))
       if (trimmed) {
         markFirstStepDone('message')
         markFirstStepDone('model')
       }
       return true
     } catch (err) {
-      latenciaAdmision(sid, false)
       setError(sid, errorMessage(err))
       set((s) => ({ runState: { ...s.runState, [sid]: 'idle' } }))
       return false
