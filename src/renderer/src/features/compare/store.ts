@@ -5,7 +5,15 @@
  * lo guarda el manifiesto de main (las columnas recuperadas llegan con `interrupted`).
  */
 import { create } from 'zustand'
-import { approvalTracker, canApproveChatWeb } from '../../lib/approval-requests'
+import { approvalLineage, approvalOwner, isAskingCompareColumn, isLiveCompareColumn } from '@shared/chat-approvals'
+import {
+  approvals,
+  canApproveChatWeb,
+  fromV2,
+  listOpenRequests,
+  loadApprovalLineage,
+  type ApprovalRequest
+} from '../../lib/approval-requests'
 import { sameDir } from '../../lib/same-directory'
 import { t } from '@shared/i18n'
 import type {
@@ -30,13 +38,14 @@ import {
   mergeSnapshot,
   messageEventSessionID,
   markSeen,
+  reconcilePending,
   reduceEvent,
   type Buffers,
   type ConvSlice
 } from '../../lib/session-reducer'
 import { onOpencodeEvent, onStreamReconnect, useServer } from '../../stores/server'
 import { flushPendingDeltas, useSessions } from '../../stores/sessions'
-import { setLiveColumnCheck } from '../../lib/live-column'
+import { approvalOwnerOf, setApprovalOwner } from '../../lib/live-column'
 import type { PendingPermission } from '../code/impl/types'
 import { compareApi } from './api'
 import { isActiveManifest, validateSelection } from './model'
@@ -76,6 +85,8 @@ export interface Notice {
   text: string
 }
 
+type CompareCard = PendingPermission & { index: number; compareId: string }
+
 export interface CompareState {
   manifests: Record<string, CompareManifest>
   loaded: boolean
@@ -88,7 +99,7 @@ export interface CompareState {
   armed: Record<string, CompareModelRef[]>
   confirm: ConfirmRequest | null
   slice: ConvSlice
-  permissions: Record<string, PendingPermission & { index: number; compareId: string }>
+  permissions: Record<string, CompareCard>
   /** Acciones en curso por columna (`id:index`). */
   busy: Record<string, string | undefined>
   /** Último error de acción por comparación. */
@@ -160,8 +171,17 @@ function rebuildWatched(): void {
 
 export function applyManifest(m: CompareManifest): void {
   if (closedIds.has(m.id)) return
-  set((s) => ({ manifests: { ...s.manifests, [m.id]: m } }))
+  set((s) => ({
+    manifests: { ...s.manifests, [m.id]: m },
+    // Las tarjetas de una columna elegida o descartada ya no son de Comparar: la elegida las muestra en su conversación.
+    permissions: Object.fromEntries(
+      Object.entries(s.permissions).filter(
+        ([, p]) => p.compareId !== m.id || m.columns.some((c) => c.index === p.index && isLiveCompareColumn(c))
+      )
+    )
+  }))
   rebuildWatched()
+  placeEarly()
   void hydrate(m)
 }
 
@@ -190,16 +210,22 @@ function dropManifest(id: string): void {
 export async function loadCompare(): Promise<void> {
   const api = compareApi()
   if (!api) return
+  const before = get().manifests
   try {
     const list = await api.list()
     set((s) => ({
-      // Lo que ya llegó por `compare:changed` es más reciente que la lista.
-      manifests: { ...Object.fromEntries(list.map((m) => [m.id, m])), ...s.manifests },
+      // Lo que llegó por `compare:changed` durante la carga es más reciente que la lista; lo de antes (la vista estuvo cerrada), no.
+      manifests: Object.fromEntries([
+        ...list.map((m) => [m.id, m] as const),
+        ...Object.entries(s.manifests).filter(([id, m]) => before[id] !== m)
+      ]),
       loaded: true,
       loadError: null
     }))
     rebuildWatched()
+    placeEarly()
     for (const m of list) void hydrate(m)
+    void recoverPermissions()
   } catch (err) {
     set({ loaded: true, loadError: errText(err) })
   }
@@ -247,35 +273,134 @@ export async function hydrate(m: CompareManifest, force = false): Promise<void> 
 
 function rehydrateAll(): void {
   for (const m of Object.values(get().manifests)) void hydrate(m, true)
+  void recoverPermissions()
 }
 
 function columnOf(sessionID: string | undefined, directory: string): { m: CompareManifest; c: CompareColumnManifest } | null {
   for (const m of Object.values(get().manifests)) {
     for (const c of m.columns) {
-      if (c.discarded) continue
+      if (!isLiveCompareColumn(c)) continue
       if ((sessionID && c.sessionID === sessionID) || (c.worktree && c.worktree.path === directory)) return { m, c }
     }
   }
   return null
 }
 
-/** El ayudante web de una columna de Chat pregunta en su propia sesión: decide la columna de su madre directa, en la misma carpeta. */
+const lineageOf = (id: string): ReturnType<typeof approvalLineage> => approvalLineage(id, useSessions.getState().sessions, sameDir)
+
+/** El ayudante de una columna de Chat pregunta en su propia sesión: decide la columna de la que cuelga, en la misma carpeta. */
 function requestColumn(sessionID: string, directory: string): ReturnType<typeof columnOf> {
   const own = columnOf(sessionID, directory)
   if (own) return own
-  const { sessions } = useSessions.getState()
-  const child = sessions[sessionID]
-  const hit = child?.parentID ? columnOf(child.parentID, '') : null
-  return hit?.m.mode === 'chat' && sameDir(child?.directory, columnDirectory(hit.m, hit.c)) ? hit : null
+  // El manifiesto ya nombra las sesiones de sus columnas: sirve aunque la de la madre no se conozca todavía.
+  const { root, missing } = lineageOf(sessionID)
+  const mother = root ?? missing
+  const hit = mother && mother !== sessionID ? columnOf(mother, '') : null
+  return hit?.m.mode === 'chat' && sameDir(useSessions.getState().sessions[sessionID]?.directory, columnDirectory(hit.m, hit.c))
+    ? hit
+    : null
+}
+
+const toCard = (p: ApprovalRequest, { m, c }: NonNullable<ReturnType<typeof columnOf>>): CompareCard => ({
+  id: p.id,
+  sessionID: p.sessionID,
+  permission: p.permission,
+  patterns: p.patterns,
+  metadata: p.metadata ?? {},
+  always: p.always,
+  tool: p.tool,
+  api: p.api ?? 'v1',
+  index: c.index,
+  compareId: m.id
+})
+
+/** Columna viva a la que pertenece una tarjeta, o `null` si ya no la contesta Comparar. */
+function cardColumn(p: CompareCard): ReturnType<typeof columnOf> {
+  const m = get().manifests[p.compareId]
+  const c = m?.columns.find((x) => x.index === p.index)
+  return m && c && isLiveCompareColumn(c) ? { m, c } : null
+}
+
+/**
+ * Solicitudes de la carpeta de Chat que se adelantaron a su manifiesto o a la sesión de su madre. Al saberse de qué columna son aparece su
+ * tarjeta; no se aprueban a posteriori.
+ */
+const early = new Map<string, ApprovalRequest>()
+function holdEarly(p: ApprovalRequest, directory: string): void {
+  const { root, missing } = lineageOf(p.sessionID)
+  if (!sameDir(directory, useServer.getState().connection?.chatDirectory)) return
+  if (!missing && !(root && approvalOwnerOf(useSessions.getState().sessions[root]) === 'unknown')) return
+  if (early.size >= 100) early.delete(early.keys().next().value!)
+  early.set(p.id, p)
+}
+
+function placeEarly(): void {
+  const { client, connection } = useServer.getState()
+  for (const p of [...early.values()]) {
+    early.delete(p.id)
+    if (approvals.resolved(client, p.id) || get().permissions[p.id]) continue
+    const hit = requestColumn(p.sessionID, connection?.chatDirectory ?? '')
+    if (hit) set((s) => ({ permissions: { ...s.permissions, [p.id]: toCard(p, hit) } }))
+    else holdEarly(p, connection?.chatDirectory ?? '')
+  }
+}
+
+let recovery = 0
+/**
+ * Reconstruye las tarjetas desde el motor (reconexión, motor nuevo o vista reabierta): muestra las abiertas, retira las que ya no existen,
+ * también entre las adelantadas, y no aprueba ninguna. Cada API solo se compara con su propia lista, si respondió.
+ */
+async function recoverPermissions(): Promise<void> {
+  const { client, connection } = useServer.getState()
+  if (!client) return
+  const turn = ++recovery
+  const before = get().permissions
+  const earlyBefore = new Map(early)
+  const directories = new Set(
+    Object.values(get().manifests).flatMap((m) => m.columns.filter(isLiveCompareColumn).map((c) => c.sessionID && columnDirectory(m, c)))
+  )
+  if (early.size && connection) directories.add(connection.chatDirectory)
+  await Promise.all(
+    [...directories].map(async (directory) => {
+      if (!directory) return
+      const { classic, modern } = await listOpenRequests(client, directory)
+      const open = [...(classic ?? []), ...(modern ?? [])]
+      const chat = sameDir(directory, connection?.chatDirectory)
+      if (chat) await Promise.all(open.map((p) => loadApprovalLineage(p.sessionID, directory)))
+      // Con otra recuperación en marcha esta lista ya es vieja: podría devolver algo resuelto entre las dos.
+      if (turn !== recovery || client !== useServer.getState().client) return
+      const cur = get().permissions
+      const known = { ...before }
+      if (chat)
+        for (const [id, p] of earlyBefore) {
+          // Pudo pasar a tarjeta mientras se consultaba: se compara con la lista igual que las demás.
+          if (cur[id]) known[id] = cur[id]
+          const list = p.api === 'v2' ? modern : classic
+          if (list && early.get(id) === p && !list.some((x) => x.id === id)) early.delete(id)
+        }
+      const server = open.flatMap((p) => {
+        if (approvals.resolved(client, p.id)) return []
+        const hit = requestColumn(p.sessionID, directory)
+        if (!hit && !early.has(p.id)) holdEarly(p, directory)
+        return hit ? [cur[p.id] ?? toCard(p, hit)] : []
+      })
+      const inScope = (p: CompareCard): boolean => {
+        const hit = cardColumn(p)
+        return !!hit && sameDir(columnDirectory(hit.m, hit.c), directory) && !!(p.api === 'v2' ? modern : classic)
+      }
+      set({ permissions: reconcilePending({ cur, before: known, server, inScope }) })
+    })
+  )
 }
 
 // En una comparación de Chat cada columna tiene su propia sesión. Valida la llamada de esa columna
 // sin consultar el proyecto de Code ni el borrador de Chat que esté abierto en ese momento.
-const tracker = approvalTracker()
 function considerChatWeb(id: string, m: CompareManifest, column: CompareColumnManifest, directory: string): void {
   const p = get().permissions[id]
   if (!p || m.mode !== 'chat' || isRemoteSurface() || !sameDir(directory, columnDirectory(m, column))) return
+  if (!isAskingCompareColumn(column)) return
   const helper = p.sessionID !== column.sessionID
+  if (helper && lineageOf(p.sessionID).depth > 1) return // El ayudante de un ayudante se muestra, pero no hereda el modo.
   if (helper && p.permission !== 'webfetch' && p.permission !== 'websearch') return
   if (m.permissionMode === 'bypass' ? !helper : m.permissionMode !== 'auto') return
   if (
@@ -292,62 +417,28 @@ function considerChatWeb(id: string, m: CompareManifest, column: CompareColumnMa
     void replyPermission(p, 'once')
 }
 
+function receivePermission(p: ApprovalRequest, directory: string): void {
+  if (get().permissions[p.id] || approvals.resolved(useServer.getState().client, p.id)) return
+  const hit = requestColumn(p.sessionID, directory)
+  if (!hit) return holdEarly(p, directory)
+  set((s) => ({ permissions: { ...s.permissions, [p.id]: toCard(p, hit) } }))
+  considerChatWeb(p.id, hit.m, hit.c, directory)
+}
+
 /** Entrada del stream global de eventos del motor. */
 export function handleEvent(ev: OcEvent, directory: string): void {
   switch (ev.type) {
-    case 'permission.asked': {
-      const p = ev.properties
-      const hit = requestColumn(p.sessionID, directory)
-      if (!hit || get().permissions[p.id] || tracker.resolved(useServer.getState().client, p.id)) return
-      set((s) => ({
-        permissions: {
-          ...s.permissions,
-          [p.id]: {
-            id: p.id,
-            sessionID: p.sessionID,
-            permission: p.permission,
-            patterns: p.patterns,
-            metadata: p.metadata ?? {},
-            always: p.always,
-            tool: p.tool,
-            api: 'v1',
-            index: hit.c.index,
-            compareId: hit.m.id
-          }
-        }
-      }))
-      considerChatWeb(p.id, hit.m, hit.c, directory)
-      return
-    }
-    case 'permission.v2.asked': {
-      const p = ev.properties
-      const hit = requestColumn(p.sessionID, directory)
-      if (!hit || get().permissions[p.id] || tracker.resolved(useServer.getState().client, p.id)) return
-      set((s) => ({
-        permissions: {
-          ...s.permissions,
-          [p.id]: {
-            id: p.id,
-            sessionID: p.sessionID,
-            permission: p.action,
-            patterns: p.resources,
-            metadata: p.metadata ?? {},
-            always: p.save ?? [],
-            tool: p.source ? { messageID: p.source.messageID, callID: p.source.callID } : undefined,
-            api: 'v2',
-            index: hit.c.index,
-            compareId: hit.m.id
-          }
-        }
-      }))
-      considerChatWeb(p.id, hit.m, hit.c, directory)
-      return
-    }
+    case 'permission.asked':
+      return receivePermission(ev.properties, directory)
+    case 'permission.v2.asked':
+      return receivePermission(fromV2(ev.properties), directory)
     case 'permission.replied':
     case 'permission.v2.replied': {
       const { requestID } = ev.properties
+      // También si aquí no hay tarjeta: una lista pedida antes de la respuesta aún la traería como abierta.
+      approvals.finish(useServer.getState().client, requestID)
+      early.delete(requestID)
       if (!(requestID in get().permissions)) return
-      tracker.finish(useServer.getState().client, requestID)
       set((s) => {
         const permissions = { ...s.permissions }
         delete permissions[requestID]
@@ -366,9 +457,11 @@ export function handleEvent(ev: OcEvent, directory: string): void {
 
 export async function replyPermission(p: PendingPermission, reply: 'once' | 'reject'): Promise<void> {
   const client = useServer.getState().client
-  if (!client || get().permissions[p.id] !== p || !tracker.begin(client, p.id)) return
-  const hit = requestColumn(p.sessionID, '')
-  const dir = hit ? columnDirectory(hit.m, hit.c) : null
+  const card = get().permissions[p.id]
+  // La columna sale de la tarjeta: la sesión de un ayudante de Code no se conoce aquí y la respuesta iría sin su carpeta.
+  const hit = card && card === p ? cardColumn(card) : null
+  if (!client || !hit || !isAskingCompareColumn(hit.c) || !approvals.begin(client, p.id)) return
+  const dir = columnDirectory(hit.m, hit.c)
   try {
     const result =
       p.api === 'v2'
@@ -376,17 +469,17 @@ export async function replyPermission(p: PendingPermission, reply: 'once' | 'rej
         : await client.permission.reply({ requestID: p.id, reply, ...(dir ? { directory: dir } : {}) })
     if (client !== useServer.getState().client) return
     if (result.error || (p.api !== 'v2' && result.data !== true)) throw new Error(t('code.mode.chat.failed'))
-    tracker.finish(client, p.id)
+    approvals.finish(client, p.id)
     set((s) => {
       const permissions = { ...s.permissions }
       delete permissions[p.id]
       return { permissions }
     })
   } catch (err) {
-    if (hit && client === useServer.getState().client && get().permissions[p.id] === p)
+    if (client === useServer.getState().client && get().permissions[p.id] === p)
       set((s) => ({ errors: { ...s.errors, [hit.m.id]: errText(err) } }))
   } finally {
-    tracker.release(client, p.id)
+    approvals.release(client, p.id)
   }
 }
 
@@ -405,12 +498,16 @@ function startSync(): (() => void) | null {
   const offServer = useServer.subscribe((s, prev) => {
     if (s.client && s.client !== prev.client) rehydrateAll()
   })
+  const offSessions = useSessions.subscribe((s, prev) => {
+    if (early.size && s.sessions !== prev.sessions) placeEarly()
+  })
   void loadCompare()
   return () => {
     offChanged()
     offEvents()
     offReconnect()
     offServer()
+    offSessions()
   }
 }
 
@@ -802,7 +899,7 @@ export function isHiddenCompareSession(
 }
 
 // Chat pregunta por aquí si una conversación es suya o todavía de una columna.
-setLiveColumnCheck((session) => isHiddenCompareSession(session, get()))
+setApprovalOwner((session) => approvalOwner(session, get()))
 
 /** Para pruebas: vuelve al estado inicial y suelta los buffers. */
 export function resetCompareForTests(): void {
@@ -812,6 +909,7 @@ export function resetCompareForTests(): void {
   watched.clear()
   hydrated.clear()
   closedIds.clear()
+  early.clear()
   buffers.orphanParts.clear()
   buffers.orphanDeltas.clear()
   buffers.loading.clear()

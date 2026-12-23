@@ -1,8 +1,27 @@
-import type { PermissionRequest } from '@opencode-ai/sdk/v2/client'
+import type { PermissionRequest, PermissionV2Request } from '@opencode-ai/sdk/v2/client'
 import { isRoutineWebRequest } from '@shared/approval-mode'
+import { approvalLineage } from '@shared/chat-approvals'
 import { isProtectedPermission } from '@shared/protected-path'
+import { useServer } from '../stores/server'
+import { useSessions } from '../stores/sessions'
 import type { OpencodeClient } from './opencode'
+import { isRemoteSurface } from './platform'
 import type { MessageEntry } from './session-reducer'
+
+export type ApprovalRequest = PermissionRequest & { api?: 'v2' }
+
+export function fromV2(p: PermissionV2Request): ApprovalRequest {
+  return {
+    api: 'v2',
+    id: p.id,
+    sessionID: p.sessionID,
+    permission: p.action,
+    patterns: p.resources,
+    always: p.save ?? [],
+    metadata: p.metadata ?? {},
+    tool: p.source && { messageID: p.source.messageID, callID: p.source.callID }
+  }
+}
 
 /** El stream, los reintentos y el listado pueden traer el mismo permiso después de contestarlo. */
 export function approvalTracker() {
@@ -27,6 +46,49 @@ export function approvalTracker() {
     return true
   }
   return { resolved, finish, begin, release: (client: OpencodeClient, id: string) => sending.get(client)?.delete(id) }
+}
+
+/** Uno solo para Chat y Comparar: aunque los dos llegaran a contestar la misma solicitud (también a mano), sale una respuesta. */
+export const approvals = approvalTracker()
+
+/** Solicitudes abiertas de una carpeta en las dos API. Falta la lista de la API que no respondió: de esa no se puede retirar nada. */
+export async function listOpenRequests(
+  client: OpencodeClient,
+  directory: string
+): Promise<{ classic?: ApprovalRequest[]; modern?: ApprovalRequest[] }> {
+  const [v1, v2] = await Promise.all([
+    Promise.resolve()
+      .then(() => client.permission.list({ directory }))
+      .catch(() => null),
+    // El escritorio recupera ambas API incluso al reabrir sin eventos. La política remota excluye las rutas /api/*.
+    isRemoteSurface()
+      ? null
+      : Promise.resolve()
+          .then(() => client.v2.permission.request.list({ location: { directory } }))
+          .catch(() => null)
+  ])
+  return {
+    classic: Array.isArray(v1?.data) ? v1.data : undefined,
+    modern: Array.isArray(v2?.data?.data) ? v2.data.data.map(fromV2) : undefined
+  }
+}
+
+/** Pide al motor los eslabones que falten hasta la conversación raíz: la lista de conversaciones no trae ayudantes. */
+export async function loadApprovalLineage(sessionID: string, directory: string): Promise<void> {
+  const { client } = useServer.getState()
+  let asked: string | undefined
+  for (;;) {
+    // Aquí solo se busca el eslabón que falta; si la cadena es de fiar lo decide quien pregunta por la raíz.
+    const { missing } = approvalLineage(sessionID, useSessions.getState().sessions, () => true)
+    if (!missing || missing === asked) return
+    asked = missing
+    const result = await Promise.resolve()
+      .then(() => client?.session.get({ sessionID: missing, directory }))
+      .catch(() => undefined)
+    if (client !== useServer.getState().client || result?.data?.id !== missing) return
+    // Pudo llegar por el stream mientras se pedía: lo del stream es más reciente.
+    if (!useSessions.getState().sessions[missing]) useSessions.getState().upsertSession(result.data)
+  }
 }
 
 /** Verifica que el recurso de la petición y el de la llamada del modelo sean el mismo. */

@@ -4,7 +4,8 @@
  */
 import { sameDir } from '../lib/same-directory'
 import type { OcEvent } from '../lib/opencode'
-import { clearChatApproval, receiveChatApproval, fromV2 } from '../features/chat/approvals'
+import { fromV2 } from '../lib/approval-requests'
+import { clearChatApproval, receiveChatApproval } from '../features/chat/approvals'
 import { applyChatElicitationEvent, applyChatQuestionEvent } from '../features/chat/store'
 import { useServer } from './server'
 import { MAIN_SOURCE, useSessions } from './sessions'

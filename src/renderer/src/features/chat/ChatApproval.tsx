@@ -2,7 +2,7 @@ import { ApprovalModeChip } from '../../components/ApprovalModeChip'
 import { useT } from '../../lib/i18n'
 import { useSessions } from '../../stores/sessions'
 import { shownChatApproval } from '@shared/chat-approvals'
-import { answerChatApproval, chatApprovalRoot, selectChatApproval, useChatApprovals } from './approvals'
+import { answerChatApproval, selectChatApproval, useChatApprovals, waitingRoot } from './approvals'
 
 export function ChatApprovalChip({ id, disabled }: { id: string | null; disabled: boolean }): React.JSX.Element {
   const t = useT()
@@ -26,7 +26,7 @@ export function ChatApprovalChip({ id, disabled }: { id: string | null; disabled
 
 export function ChatApprovalRequest({ id }: { id: string }): React.JSX.Element | null {
   const t = useT()
-  const p = useChatApprovals((s) => Object.values(s.pending).find((r) => chatApprovalRoot(r.sessionID) === id))
+  const p = useChatApprovals((s) => Object.values(s.pending).find((r) => waitingRoot(r) === id))
   const tool = useSessions((s) =>
     p?.tool
       ? s.messages[p.sessionID]

@@ -7,6 +7,7 @@ import { AlertCircle, ArrowDownLeft, ArrowUpRight, Check, Clock, Coins, Loader2,
 import type { Part } from '@opencode-ai/sdk/v2/client'
 import type { CompareColumnManifest, CompareManifest, CompareMode } from '@shared/ipc-code'
 import type { MsgKey } from '@shared/i18n'
+import { isAskingCompareColumn } from '@shared/chat-approvals'
 import { Button } from '../../components/Button'
 import { Markdown } from '../../components/Markdown'
 import { useT } from '../../lib/i18n'
@@ -193,8 +194,8 @@ export function CompareColumn(props: Props): React.JSX.Element {
   ].join(' · ')
   const canKeep = c.state === 'done' && !c.adopted && !c.discarded
   const streaming = c.state === 'running' || c.state === 'starting'
-  // Una columna que ya terminó, se canceló o se descartó no espera permiso: ocultar la tarjeta.
-  const columnAlive = !c.discarded && !c.adopted && c.state !== 'cancelled' && !c.interrupted && c.state !== 'error' && c.state !== 'done'
+  // El mismo criterio con el que el store decide si puede aprobar sola.
+  const columnAlive = isAskingCompareColumn(c)
 
   return (
     <section

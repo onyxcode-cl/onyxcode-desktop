@@ -199,20 +199,21 @@ describe('ayudante web del Chat', () => {
   })
   it.each([
     ['otra carpeta', () => child({ directory: '/otro' })],
-    ['madre desconocida', () => child({ parentID: 'nadie' })],
-    [
-      'nieta',
-      () => {
-        useSessions.getState().upsertSession(makeSession('intermedia', dir, { parentID: 'chat' }))
-        child({ parentID: 'intermedia' })
-      }
-    ]
+    ['madre desconocida', () => child({ parentID: 'nadie' })]
   ])('no responde por una sesión con %s', (_name, prepare) => {
     open('bypass')
     prepare()
     expect(chatApprovalRoot('ayudante')).toBeUndefined()
     ask()
     expect(reply).not.toHaveBeenCalled()
+  })
+  it('una nieta se muestra en su raíz y espera a la persona: no hereda el modo', () => {
+    open('bypass')
+    useSessions.getState().upsertSession(makeSession('intermedia', dir, { parentID: 'chat' }))
+    child({ parentID: 'intermedia' })
+    ask()
+    expect(reply).not.toHaveBeenCalled()
+    expect(waiting()).toEqual(['chat'])
   })
   it('solo hereda la web: música, fotos o comandos de una hija no pasan', () => {
     open('bypass')

@@ -1,5 +1,13 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B498 — Un solo responsable de los permisos entre Comparar y Chat
+
+- Si al elegir una columna fallaba el cierre, Comparar conservaba su permiso y podía contestar aunque en Chat estuviera «Solicitar aprobación»; en Automático salían dos respuestas. Ahora `approvalOwner` decide quién contesta y hay un único registro de respuestas.
+- Una columna detenida (cancelada, con error, terminada o interrumpida) no aprueba lo que llegue tarde ni pasa a Chat.
+- Al reconectar vuelven las solicitudes pendientes de las dos API, sin aprobarlas. También se revisan las que llegaron antes que su conversación, para no dejar tarjetas de algo ya resuelto.
+- El ayudante de un ayudante se muestra en su conversación, pero nunca se aprueba solo.
+- Límite: probado con el motor simulado. La solicitud tardía de una columna detenida queda sin tarjeta visible, como antes.
+
 ## F8-B497 — El revisor de video entiende mejor el audio pedido y las listas numeradas
 
 - **Audio:** la app y los ensayos leen el pedido con la misma regla (`expectedAudio`). «Sin voz ni música» es silencio; «narración, sin música» exige pista; «con música sobre el silencio» ya no se toma como un pedido de silencio.
