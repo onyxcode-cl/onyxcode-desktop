@@ -1,5 +1,12 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B514 — La guía de Excel no manda citar un valor que nadie comprobó
+
+- **Contradicción:** la guía pedía usar en el resumen «el valor del archivo» si no coincidía con el declarado. Desde F8-B513 la revisión puede decir que ninguno de los dos está comprobado.
+- **Ahora** solo cuenta como comprobado el valor que la revisión recalcula. Si queda sin comprobar, se pide verificarlo por separado antes de citarlo o decir que no está comprobado.
+- Cambia una sola frase, igual en `chat.md`, `config.ts` y la skill `xlsx`. Sus huellas aprobadas no se actualizaron: la prueba revierte esa frase en memoria y exige que salga la huella anterior.
+- Límite: es una instrucción, no una garantía. Su efecto con modelos reales no está medido.
+
 ## F8-B513 — El Excel guarda el resultado de sus fórmulas, y donde no hay resultado no pone una cifra
 
 - **Fallo 1:** sin GridCraft, solo las sumas llevaban su resultado real. `B5/$B$7` guardaba el redondeo del modelo (0,063273) y no 0,06327423051505224; una proporción mal hecha quedaba tal cual.
