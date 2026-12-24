@@ -224,7 +224,7 @@ describe('ModelControls (Code)', () => {
       expect(effort.textContent).toBe('Estándar')
       expect(effort.querySelector('span')?.classList.contains('desk:@max-[24rem]:sr-only')).toBe(true)
       expect(effort.querySelector('.lucide-chevron-down')).toBeNull()
-      expect(effort.className).toContain('text-[color:var(--effort)]')
+      expect(effort.className).toContain('text-muted')
       expect(effort.getAttribute('aria-label')).toBe('Esfuerzo del modelo: Estándar')
       expect(effort.title).toBe('Esfuerzo del modelo: Estándar (⌘E)')
     }

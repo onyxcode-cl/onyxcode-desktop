@@ -1,5 +1,17 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B516 — El compositor vuelve a los colores de Lazunox
+
+- **Motivo:** F8-B515 cambió la distribución y también los colores. Solo se pedía la distribución.
+- **Ahora** la caja usa el material de antes de F8-B515: fondo del tema, borde y sombra originales, degradado leve del acento solo con vidrio, y borde y halo del acento al enfocar cualquier control. Sin gris fijo, violeta fijo ni desenfoque.
+- **Botones:** enviar sigue el acento elegido y detener usa el color del texto, también con un borrador en cola. Cada modo recupera su aspecto inactivo, al pasar el ratón y enviando.
+- **Textos:** el esfuerzo vuelve a ser atenuado; el modelo destaca en Chat y es atenuado en Code y Overdrive.
+- **No cambian** tamaño, radio, fila única, menús, teclado, permisos ni avisos. El celular, la nota flotante y Rutinas conservan sus estilos.
+- Se quitan las seis variables de color propias de F8-B515 (se conserva `--composer-width`) y la regla de transparencia reducida, que ya no hace falta: la caja es opaca.
+- **Comprobado** en Electron sobre macOS contra la versión anterior a F8-B515: 180 estados (tres modos, dos temas, dos acentos, tres niveles de vidrio) sin diferencias de color, y 36 más con el ratón encima y alto contraste. `compositor-simple.e2e.ts` compara la caja con los tokens del tema.
+- **Windows:** la auditoría probó los componentes en Edge real (12 de 12: paleta, escritura, teclado y menús).
+- Límites: no se abrió el ejecutable de Windows; el alto contraste es simulado.
+
 ## F8-B515 — Un compositor simple e igual en Chat, Code y Overdrive
 
 - **Antes** cada modo tenía su propia caja, con hasta diez botones y cápsulas en la fila.

@@ -338,7 +338,7 @@ export function ChatComposer({
     <div data-effort-scope="" className={width}>
       {notice}
       <div
-        data-composer-box={mobile ? undefined : ''}
+        data-composer-box={mobile ? undefined : 'chat'}
         className={
           !mobile
             ? ''
@@ -527,7 +527,7 @@ export function ChatComposer({
           className={
             mobile
               ? 'block w-full resize-none bg-transparent px-4 text-[15px] leading-relaxed outline-none placeholder:text-subtle disabled:opacity-60 pt-3 pb-1'
-              : `${COMPOSER_TEXT} max-h-[280px]`
+              : `${COMPOSER_TEXT} max-h-[280px] placeholder:text-muted`
           }
         />
         {mobile ? (

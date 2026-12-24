@@ -4,9 +4,9 @@ import { ArrowUp, Loader2, Square } from 'lucide-react'
 
 /** Columna del compositor: caja de 736 px como máximo y 24 px de margen a cada lado. */
 export const COMPOSER_WIDTH = 'mx-auto w-full max-w-3xl px-6 desk:max-w-[calc(var(--composer-width)+48px)]'
-/** El campo de texto: una línea, crece con lo escrito hasta el tope de cada modo y luego se desplaza. */
+/** El campo de texto: una línea, crece con lo escrito hasta el tope de cada modo y luego se desplaza. Cada modo pone su tono de ayuda. */
 export const COMPOSER_TEXT =
-  'block w-full resize-none bg-transparent px-4 pt-4 pb-2.5 text-[15px] leading-6 outline-none placeholder:text-muted placeholder:truncate disabled:opacity-60'
+  'block w-full resize-none bg-transparent px-4 pt-4 pb-2.5 text-[15px] leading-6 outline-none placeholder:truncate disabled:opacity-60'
 
 /** Estado que NO es el de siempre (proyecto elegido, comparación armada, otra carpeta): a la vista, sobre el texto. Vacía no ocupa. */
 export function ComposerContext({ children }: { children: ReactNode }): React.JSX.Element {
@@ -31,7 +31,8 @@ export function ComposerSend({
   /** El envío ya salió y se está preparando: el botón espera. */
   sending?: string
 }): React.JSX.Element {
-  const base = 'no-drag relative z-10 flex size-[30px] shrink-0 items-center justify-center rounded-full ml-1 desk:@max-[24rem]:ml-0'
+  const base =
+    'no-drag relative z-10 flex size-[30px] shrink-0 items-center justify-center rounded-full ml-1 transition desk:@max-[24rem]:ml-0'
   if (sending)
     return (
       <button
@@ -41,7 +42,7 @@ export function ComposerSend({
         data-testid="composer-sending"
         title={sending}
         aria-label={sending}
-        className={base}
+        className={`${base} bg-accent text-accent-fg opacity-70`}
       >
         <Loader2 size={16} className="animate-spin motion-reduce:animate-none" aria-hidden />
       </button>
@@ -56,7 +57,7 @@ export function ComposerSend({
           onClick={stop.onClick}
           title={stop.title ?? stop.label}
           aria-label={stop.label}
-          className={base}
+          className={`${base} bg-fg text-bg hover:opacity-85`}
         >
           <Square size={11} fill="currentColor" aria-hidden />
         </button>
@@ -70,7 +71,7 @@ export function ComposerSend({
           disabled={send.disabled}
           title={send.title ?? send.label}
           aria-label={send.label}
-          className={base}
+          className={`${base} bg-accent text-accent-fg hover:opacity-90 desk:disabled:bg-hover desk:disabled:text-muted desk:disabled:opacity-100`}
         >
           <ArrowUp size={17} strokeWidth={2.25} aria-hidden />
         </button>

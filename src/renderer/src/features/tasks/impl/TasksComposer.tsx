@@ -309,7 +309,7 @@ export const TasksComposer = forwardRef<TasksComposerHandle, Props>(function Tas
           }}
           className={
             simple
-              ? COMPOSER_TEXT
+              ? `${COMPOSER_TEXT} placeholder:text-muted`
               : 'block w-full resize-none bg-transparent px-4 pt-3.5 pb-1 outline-none placeholder:text-subtle disabled:opacity-60 desk:leading-6 desk:placeholder:text-muted text-[15px]'
           }
         />

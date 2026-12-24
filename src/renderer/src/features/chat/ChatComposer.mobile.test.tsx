@@ -50,7 +50,7 @@ describe('ChatComposer', () => {
   it('escritorio: compositor simple (F8-B515), sin nada del celular', () => {
     surface('darwin')
     const h = html()
-    expect(h).toContain('data-composer-box=""')
+    expect(h).toContain('data-composer-box="chat"')
     expect(h).toContain('max-h-[280px]')
     expect(h).toContain('size-[30px]')
     expect(h).not.toContain('data-testid="pie"')

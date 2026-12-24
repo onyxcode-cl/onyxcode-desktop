@@ -192,9 +192,9 @@
   margin-bottom: -32px;
 }
 
-/* Nota flotante y avisos de compactación. El cuadro de escritura conserva los menús y las zonas clicables. El material se pinta
+/* El cuadro de escritura conserva los menús y las zonas clicables. El material se pinta
    una vez por superficie, sin desenfocar la transcripción que va cambiando detrás. */
-:root[data-shell='desktop'] [data-effort-scope] div:not([data-composer-box]):has(> textarea[data-kb-composer]) {
+:root[data-shell='desktop'] [data-effort-scope] div:has(> textarea[data-kb-composer]) {
   --composer-edge: color-mix(in srgb, var(--fg) 10%, transparent);
   --composer-shadow: inset 0 1px var(--glass-edge, var(--composer-edge)), var(--shadow-md);
   border-radius: var(--radius-xl);
@@ -205,64 +205,57 @@
   transition-duration: var(--dur-base);
   transition-timing-function: var(--ease-out);
 }
-:root[data-shell='desktop'][data-glass] [data-effort-scope] div:not([data-composer-box]):has(> textarea[data-kb-composer]) {
+:root[data-shell='desktop'][data-glass] [data-effort-scope] div:has(> textarea[data-kb-composer]) {
   background-image: linear-gradient(135deg, color-mix(in srgb, var(--accent) 3%, transparent), transparent 40%);
 }
-:root[data-shell='desktop'] [data-effort-scope] div:not([data-composer-box]):has(> textarea[data-kb-composer]):focus-within {
+:root[data-shell='desktop'] [data-effort-scope] div:has(> textarea[data-kb-composer]):focus-within {
   border-color: color-mix(in srgb, var(--accent) 54%, transparent);
   box-shadow:
     var(--composer-shadow),
     0 0 0 3px color-mix(in srgb, var(--accent) 13%, transparent);
 }
 
-/* Compositor simple de Chat, Code y Overdrive: 736 × 98 px con una línea de texto. Vidrio neutro sin desenfoque (detrás pasa la
-   conversación); el foco solo marca un poco más el borde: el cursor ya dice dónde se escribe. */
-:root[data-shell='desktop'] [data-composer-box] {
-  border: 1px solid var(--composer-edge);
+/* Compositor de Chat, Code y Overdrive: 736 × 98 px con una línea de texto. Aquí solo su forma; el material es el de arriba. */
+:root[data-shell='desktop'] [data-effort-scope] [data-composer-box]:has(> textarea[data-kb-composer]) {
+  border-width: 1px;
   border-radius: 20px;
-  background-color: var(--composer-bg);
-  box-shadow: var(--shadow-sm);
-  transition: border-color var(--dur-base) var(--ease-out);
 }
-:root[data-shell='desktop'] [data-composer-box]:has(> textarea:focus) {
-  border-color: var(--composer-edge-focus);
-}
-:root[data-shell='desktop'] [data-composer-row] > [data-composer-round] {
-  color: var(--composer-send-fg);
-  background-color: var(--composer-send);
-  transition: opacity var(--dur-fast) var(--ease-out);
-}
-:root[data-shell='desktop'] [data-composer-row] > [data-composer-round]:enabled:hover {
-  opacity: 0.86;
-}
-:root[data-shell='desktop'] [data-composer-row] > [data-composer-round]:disabled {
-  color: var(--fg-muted);
-  background-color: color-mix(in srgb, var(--fg) 14%, transparent);
-}
-/* Con algo escrito mientras trabaja: detener queda en segundo plano y la flecha (poner en cola) manda. */
-:root[data-shell='desktop'] [data-composer-row] > [data-composer-stop]:has(+ [data-composer-send]) {
+/* Chat destaca el modelo y da relieve a su botón de enviar; Code y Overdrive usan los tonos de la propia fila. */
+:root[data-shell='desktop'] [data-composer-box='chat'] [data-model-picker] {
   color: var(--fg);
-  background-color: color-mix(in srgb, var(--fg) 14%, transparent);
 }
-@media (prefers-reduced-transparency: reduce) {
-  :root[data-shell='desktop'] [data-composer-box] {
-    background-color: var(--bg-elevated);
+:root[data-shell='desktop'] [data-composer-box='chat'] [data-composer-send]:disabled {
+  color: color-mix(in srgb, var(--accent-fg) 85%, transparent);
+  background-color: color-mix(in srgb, var(--accent) 66%, var(--bg-elevated));
+}
+:root[data-shell='desktop'] [data-composer-box='chat'] [data-composer-send]:enabled {
+  box-shadow:
+    inset 0 1px color-mix(in srgb, white 35%, transparent),
+    var(--shadow-sm);
+}
+:root[data-shell='desktop'] [data-composer-box='chat'] [data-composer-send]:enabled:hover {
+  background-color: var(--accent-hover);
+  opacity: 1;
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-shell='desktop'] [data-composer-box='chat'] [data-composer-send] > svg {
+    transition: translate var(--dur-fast) var(--ease-out);
+  }
+  :root[data-shell='desktop'] [data-composer-box='chat'] [data-composer-send]:enabled:is(:hover, :focus-visible) > svg {
+    translate: 0 -2px;
+  }
+  :root[data-shell='desktop'] [data-composer-box='chat'] [data-composer-send]:enabled:active > svg {
+    translate: 0 0;
   }
 }
 @media (forced-colors: active) {
-  :root[data-shell='desktop'] [data-composer-box] {
-    border-color: CanvasText;
-  }
-  :root[data-shell='desktop'] [data-composer-box]:has(> textarea:focus) {
-    outline: 2px solid Highlight;
-  }
   :root[data-shell='desktop'] [data-composer-row] > [data-composer-round] {
     border: 1px solid ButtonText;
   }
-  :root[data-shell='desktop'] [data-effort-scope] div:not([data-composer-box]):has(> textarea[data-kb-composer]) {
+  :root[data-shell='desktop'] [data-effort-scope] div:has(> textarea[data-kb-composer]) {
     border-color: CanvasText;
   }
-  :root[data-shell='desktop'] [data-effort-scope] div:not([data-composer-box]):has(> textarea[data-kb-composer]):focus-within {
+  :root[data-shell='desktop'] [data-effort-scope] div:has(> textarea[data-kb-composer]):focus-within {
     outline: 2px solid Highlight;
   }
 }

@@ -85,6 +85,7 @@ describe('botones de acento deshabilitados (escritorio)', () => {
   const src = (p: string): string => readFileSync(join(__dirname, '..', p), 'utf8')
   for (const file of [
     'components/Button.tsx',
+    'components/composer/ComposerBar.tsx',
     'features/code/impl/panels/ChangesPanel.tsx',
     'features/tasks/impl/TasksComposer.tsx',
     'features/tasks/impl/SideChat.tsx'
@@ -96,46 +97,32 @@ describe('botones de acento deshabilitados (escritorio)', () => {
 })
 
 /**
- * Compositor simple de escritorio (F8-B515): el vidrio deja ver el fondo, así que se mide compuesto sobre el más claro y el más
- * oscuro que puede haber detrás.
+ * Compositor de escritorio (F8-B516): usa los colores de Lazunox, que siguen el tema y el acento de la persona. El contraste de
+ * esos tokens se mide arriba; aquí, que la caja los use y que nadie le ponga una paleta propia.
  */
-describe('compositor simple de escritorio', () => {
-  const desk = readFileSync(join(__dirname, 'desktop/tokens.css'), 'utf8')
-  const vars = (dark: boolean): Record<string, string> => {
-    const block = (sel: string): string => desk.slice(desk.indexOf(sel), desk.indexOf('\n}', desk.indexOf(sel)))
-    const css = block(":root[data-shell='desktop'] {") + (dark ? block(":root[data-shell='desktop'][data-theme='dark'] {") : '')
-    return Object.fromEntries([...css.matchAll(/--((?:composer|effort)[\w-]*):\s*([^;]+);/g)].map((m) => [m[1], m[2]]))
-  }
-  const hex = (rgb: number[]): string => '#' + rgb.map((c) => Math.round(c).toString(16).padStart(2, '0')).join('')
-  const rgbOf = (h: string): number[] => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16))
-  const mix = (top: number[], alpha: number, under: string): string => hex(rgbOf(under).map((c, i) => top[i] * alpha + c * (1 - alpha)))
-  for (const theme of ['light', 'dark'] as const) {
-    const t = THEMES[theme]
-    const v = vars(theme === 'dark')
-    const [cr, cg, cb, alpha] = v['composer-bg'].match(/[\d.]+/g)!.map(Number)
-    const boxes = ['bg', 'bg-sidebar', 'bg-elevated'].map((under) => mix([cr, cg, cb], alpha, t[under]))
-    it(`${theme}: el vidrio es neutro y el texto, el permiso, el esfuerzo y los avisos llegan a 4,5 sobre la caja`, () => {
-      expect(cr === cg && cg === cb).toBe(true)
-      for (const box of boxes) {
-        for (const ink of [t['fg'], t['fg-muted'], t['warning'], t['danger'], v['effort']]) {
-          expect(contrast(ink, box), `${ink} sobre ${box}`).toBeGreaterThanOrEqual(4.5)
-        }
-      }
-    })
-    it(`${theme}: el botón de enviar se distingue de la caja y su flecha se lee, también deshabilitado`, () => {
-      const send = v['composer-send'] === 'var(--fg)' ? t['fg'] : v['composer-send']
-      expect(contrast(v['composer-send-fg'], send)).toBeGreaterThanOrEqual(4.5)
-      for (const box of boxes) {
-        expect(contrast(send, box)).toBeGreaterThanOrEqual(3)
-        expect(contrast(t['fg-muted'], mix(rgbOf(t['fg']), 0.14, box))).toBeGreaterThanOrEqual(3)
-      }
-    })
-  }
-  it('oscuro: gris neutro de referencia, ≈ #353535', () => {
-    const [cr, cg, cb, alpha] = vars(true)
-      ['composer-bg'].match(/[\d.]+/g)!
-      .map(Number)
-    for (const c of rgbOf(mix([cr, cg, cb], alpha, THEMES.dark['bg']))) expect(Math.abs(c - 0x35)).toBeLessThanOrEqual(3)
+describe('compositor de escritorio: colores del tema', () => {
+  const read = (p: string): string => readFileSync(join(__dirname, p), 'utf8')
+  const desk = read('desktop/conversation.css')
+  const bar = read('../components/composer/ComposerBar.tsx')
+  const block = desk.slice(desk.indexOf('/* El cuadro de escritura'), desk.indexOf('@media (forced-colors: active)'))
+  it('fondo, borde, sombra, degradado y foco salen de los tokens', () => {
+    expect(block).toContain('background-color: var(--bg-elevated);')
+    expect(block).toContain('--composer-edge: color-mix(in srgb, var(--fg) 10%, transparent);')
+    expect(block).toContain('inset 0 1px var(--glass-edge, var(--composer-edge)), var(--shadow-md)')
+    expect(block).toContain('linear-gradient(135deg, color-mix(in srgb, var(--accent) 3%, transparent), transparent 40%)')
+    expect(block).toContain('border-color: color-mix(in srgb, var(--accent) 54%, transparent);')
+    expect(block).toContain('0 0 0 3px color-mix(in srgb, var(--accent) 13%, transparent)')
+  })
+  it('no hay colores fijos ni desenfoque en la caja, el esfuerzo o los botones', () => {
+    expect(block).not.toMatch(/#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(|backdrop-filter/i)
+    expect(read('desktop/tokens.css')).not.toMatch(/--(composer-(bg|edge|send)|effort)\b/)
+    expect(read('../components/EffortPicker.tsx')).not.toContain('--effort')
+  })
+  it('enviar usa el acento; detener, el texto sobre el fondo, y se lee en los dos temas', () => {
+    expect(bar).toContain('bg-accent text-accent-fg hover:opacity-90')
+    expect(bar).toContain('bg-accent text-accent-fg opacity-70')
+    expect(bar).toContain('bg-fg text-bg hover:opacity-85')
+    for (const t of Object.values(THEMES)) expect(contrast(t['fg'], t['bg'])).toBeGreaterThanOrEqual(4.5)
   })
 })
 

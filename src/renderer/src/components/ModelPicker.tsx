@@ -446,7 +446,7 @@ export function ModelPicker({ value, onChange, placement = 'top', unavailable = 
         aria-expanded={open}
         className={
           plain
-            ? `no-drag flex h-7 max-w-full min-w-0 items-center rounded-lg px-1.5 text-[13px] text-fg transition-colors hover:bg-hover ${open ? 'bg-hover' : ''}`
+            ? `no-drag flex h-7 max-w-full min-w-0 items-center rounded-lg px-1.5 text-[13px] transition-colors ${open ? 'bg-hover text-fg' : 'text-muted hover:bg-hover hover:text-fg'}`
             : `no-drag flex max-w-[280px] items-center desk:max-w-[min(280px,100%)] desk:min-w-0 gap-1.5 rounded-full px-2.5 text-[13px] transition-colors ${sheet ? 'min-h-11 min-w-0 px-3' : 'py-1'} ${open ? 'bg-hover text-fg' : 'text-muted hover:bg-hover hover:text-fg'}`
         }
         title={plain ? `${modelText} · ${value.providerID}/${value.modelID}` : `${value.providerID}/${value.modelID}`}

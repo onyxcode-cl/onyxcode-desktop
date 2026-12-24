@@ -158,6 +158,45 @@ async function checkPanel(page: Page): Promise<void> {
   expect(await focused(page)).toBe('+')
 }
 
+/** Los colores salen del tema y del acento en uso: se comparan con los tokens resueltos por la propia página, no con valores fijos. */
+async function expectPalette(page: Page): Promise<void> {
+  await composer(page).fill('Hola')
+  await composer(page).focus()
+  const read = () =>
+    composer(page).evaluate((ta) => {
+      const box = ta.closest<HTMLElement>('[data-composer-box]')!
+      const probe = box.appendChild(document.createElement('i'))
+      const token = (value: string): string => {
+        probe.style.color = value
+        return getComputedStyle(probe).color
+      }
+      const send = getComputedStyle(box.querySelector('[data-composer-send]')!)
+      const now = {
+        caja: getComputedStyle(box).backgroundColor,
+        borde: getComputedStyle(box).borderTopColor,
+        enviar: send.backgroundColor,
+        flecha: send.color,
+        esfuerzo: getComputedStyle(box.querySelector('[data-testid="effort-picker"]')!).color
+      }
+      const theme = {
+        caja: token('var(--bg-elevated)'),
+        borde: token('color-mix(in srgb, var(--accent) 54%, transparent)'),
+        enviar: token('var(--accent)'),
+        flecha: token('var(--accent-fg)'),
+        esfuerzo: token('var(--fg-muted)')
+      }
+      probe.remove()
+      return { now, theme }
+    })
+  await expect
+    .poll(async () => {
+      const { now, theme } = await read()
+      return Object.entries(theme).filter(([k, v]) => now[k as keyof typeof now] !== v)
+    })
+    .toEqual([])
+  await composer(page).fill('')
+}
+
 function expectReference(m: Measure): void {
   expect(m.problems).toEqual([])
   expect(m.box.right - m.box.left).toBeCloseTo(736, 0)
@@ -195,6 +234,7 @@ describe.skipIf(MODE !== 'dev')('compositor simple de escritorio', () => {
       const m = await measure(page)
       await keep(page, `${name}-${tone === 'dark' ? 'oscuro' : 'claro'}`, m)
       expectReference(m)
+      await expectPalette(page)
     }
     await theme(page, 'dark')
     await composer(page).fill('una línea más\n'.repeat(4) + 'fin')

@@ -27,7 +27,7 @@ interface Props {
   /** Solo los compositores que lo necesiten ocultan texto/flecha por ancho de su contenedor. */
   collapseClass?: string
   chevronClass?: string
-  /** Compositor simple: solo el nivel, en su acento, pegado al nombre del modelo. */
+  /** Compositor simple: solo el nivel, pegado al nombre del modelo. */
   plain?: boolean
 }
 
@@ -195,7 +195,7 @@ export function EffortPicker({
             setOpen(true)
           }
         }}
-        className={`no-drag flex items-center transition-colors text-[13px] ${plain ? `h-7 rounded-lg px-1.5 text-[color:var(--effort)] hover:bg-hover ${open ? 'bg-hover' : ''}` : `gap-1.5 rounded-full px-2.5 py-1 ${open ? 'bg-hover text-fg' : 'text-muted hover:bg-hover hover:text-fg'}`}`}
+        className={`no-drag flex items-center transition-colors text-[13px] ${plain ? 'h-7 rounded-lg px-1.5' : 'gap-1.5 rounded-full px-2.5 py-1'} ${open ? 'bg-hover text-fg' : 'text-muted hover:bg-hover hover:text-fg'}`}
       >
         <Brain size={14} className={`shrink-0 ${plain ? 'hidden desk:@max-[24rem]:block' : ''}`} aria-hidden />
         <span className={`whitespace-nowrap font-medium ${collapseClass}`}>{value.label}</span>

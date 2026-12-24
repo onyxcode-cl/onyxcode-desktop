@@ -853,7 +853,7 @@ export function Composer({ busy: working, disabled }: { busy: boolean; disabled?
               className={
                 mobile
                   ? 'block max-h-64 w-full resize-none bg-transparent px-4 pt-3.5 pb-1 text-[15px] leading-relaxed outline-none placeholder:text-subtle'
-                  : `${COMPOSER_TEXT} max-h-64`
+                  : `${COMPOSER_TEXT} max-h-64 placeholder:text-subtle`
               }
             />
             {mobile ? (
