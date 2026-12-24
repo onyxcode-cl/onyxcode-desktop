@@ -1,6 +1,6 @@
 import { providerLabel } from '../../lib/provider-label'
 /**
- * Botón «Comparar» del compositor (Code y Chat), su lanzador (2–4 modelos) y el chip «Comparar ×N» con el que se arma la
+ * «Comparar modelos…» del «+» del compositor (Code y Chat), su lanzador (2–4 modelos) y el chip «Comparar ×N» con el que se arma la
  * comparación. En el celular no existe (devuelve `null`).
  */
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -10,6 +10,7 @@ import { COMPARE_MODELS_MAX } from '@shared/ipc-code'
 import type { CompareMode, CompareModelRef } from '@shared/ipc-code'
 import type { ModelRef } from '@shared/types'
 import { Button } from '../../components/Button'
+import type { ComposerAction } from '../../components/composer/ComposerPlus'
 import { useT } from '../../lib/i18n'
 import { portalContentHeight, portalPosition } from '../../lib/portal-position'
 import { sortProviders, useProviders } from '../../stores/providers'
@@ -24,57 +25,56 @@ interface Row {
   provider: string
 }
 
+/** Fila «Comparar modelos…» del «+» del compositor; `null` donde no existe (celular). */
+export function useCompareAction(run: () => void): ComposerAction | null {
+  const t = useT()
+  const busy = useCompare((s) => Object.values(s.manifests).some(isActiveManifest))
+  if (!compareAvailable()) return null
+  return {
+    id: 'compare',
+    label: t('compare.action.title'),
+    icon: <Columns3 size={15} aria-hidden />,
+    disabled: busy,
+    title: busy ? t('compare.launcher.busy') : undefined,
+    popup: 'dialog',
+    run
+  }
+}
+
+/** Lo que se ve de «Comparar» fuera del menú: el chip de la comparación armada y, abierto, su lanzador junto al «+». */
 export function CompareControls({
   mode,
   directory,
   current,
   variant,
-  disabled,
   align = 'left',
-  iconOnly = false
+  open,
+  onClose,
+  anchor
 }: {
   mode: CompareMode
   directory: string | null
   current: ModelRef
   variant?: string | null
-  disabled?: boolean
-  /** Hacia qué lado se abre el lanzador respecto al botón (en la derecha del compositor, `right`). */
+  /** Hacia qué lado se abre el lanzador respecto al ancla. */
   align?: 'left' | 'right'
-  /** Solo el ícono (la palabra queda para lectores de pantalla): barra del compositor de escritorio. */
-  iconOnly?: boolean
+  open: boolean
+  onClose: () => void
+  anchor: React.RefObject<HTMLButtonElement | null>
 }): React.JSX.Element | null {
-  const t = useT()
-  const key = ctxKey(mode, directory)
-  const armed = useCompare((s) => s.armed[key])
-  const busy = useCompare((s) => Object.values(s.manifests).some(isActiveManifest))
-  const [open, setOpen] = useState(false)
-  const triggerRef = useRef<HTMLButtonElement>(null)
+  const armed = useCompare((s) => s.armed[ctxKey(mode, directory)])
   if (!compareAvailable()) return null
   const close = (focus = true): void => {
-    setOpen(false)
-    if (focus) requestAnimationFrame(() => triggerRef.current?.focus())
+    onClose()
+    if (focus) requestAnimationFrame(() => anchor.current?.focus())
   }
   return (
-    <div className="relative flex items-center gap-1 desk:@max-[25rem]:hidden" data-testid="compare-controls">
-      <button
-        ref={triggerRef}
-        type="button"
-        onClick={() => setOpen((o) => !o)}
-        disabled={disabled || busy}
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        title={busy ? t('compare.launcher.busy') : t('compare.action.title')}
-        aria-label={t('compare.action.title')}
-        className={`no-drag flex h-7 items-center gap-1.5 rounded-md px-2 text-[12.5px] font-medium transition-colors disabled:opacity-50 ${open || armed ? 'bg-hover text-fg' : 'text-muted hover:bg-hover hover:text-fg'}`}
-      >
-        <Columns3 size={14} aria-hidden />
-        <span className={iconOnly ? 'sr-only' : 'shrink-0 desk:@max-[34rem]:sr-only'}>{t('compare.action')}</span>
-      </button>
+    <>
       {armed && <ArmedChip count={armed.length} onRemove={() => disarm(mode, directory)} />}
       {open && (
-        <Launcher mode={mode} directory={directory} current={current} variant={variant} align={align} anchor={triggerRef} onClose={close} />
+        <Launcher mode={mode} directory={directory} current={current} variant={variant} align={align} anchor={anchor} onClose={close} />
       )}
-    </div>
+    </>
   )
 }
 

@@ -27,6 +27,8 @@ interface Props {
   /** Solo los compositores que lo necesiten ocultan texto/flecha por ancho de su contenedor. */
   collapseClass?: string
   chevronClass?: string
+  /** Compositor simple: solo el nivel, en su acento, pegado al nombre del modelo. */
+  plain?: boolean
 }
 
 /** Control de escritorio; la hoja del celular conserva el esfuerzo dentro de ModelPicker. */
@@ -36,7 +38,8 @@ export function EffortPicker({
   onChange,
   placement = 'top',
   collapseClass = '',
-  chevronClass = ''
+  chevronClass = '',
+  plain = false
 }: Props): React.JSX.Element | null {
   const t = useT()
   const variants = useProviders((s) => s.providers.find((p) => p.id === model.providerID)?.models[model.modelID]?.variants)
@@ -192,15 +195,17 @@ export function EffortPicker({
             setOpen(true)
           }
         }}
-        className={`no-drag flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[13px] transition-colors ${open ? 'bg-hover text-fg' : 'text-muted hover:bg-hover hover:text-fg'}`}
+        className={`no-drag flex items-center transition-colors text-[13px] ${plain ? `h-7 rounded-lg px-1.5 text-[color:var(--effort)] hover:bg-hover ${open ? 'bg-hover' : ''}` : `gap-1.5 rounded-full px-2.5 py-1 ${open ? 'bg-hover text-fg' : 'text-muted hover:bg-hover hover:text-fg'}`}`}
       >
-        <Brain size={14} className="shrink-0" aria-hidden />
+        <Brain size={14} className={`shrink-0 ${plain ? 'hidden desk:@max-[24rem]:block' : ''}`} aria-hidden />
         <span className={`whitespace-nowrap font-medium ${collapseClass}`}>{value.label}</span>
-        <ChevronDown
-          size={13}
-          aria-hidden
-          className={`shrink-0 transition-transform duration-200 ${open ? 'rotate-180' : ''} ${chevronClass}`}
-        />
+        {!plain && (
+          <ChevronDown
+            size={13}
+            aria-hidden
+            className={`shrink-0 transition-transform duration-200 ${open ? 'rotate-180' : ''} ${chevronClass}`}
+          />
+        )}
       </button>
       {open &&
         createPortal(

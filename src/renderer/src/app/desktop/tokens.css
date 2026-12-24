@@ -50,6 +50,14 @@
   --gutter-panel: 16px;
   --gutter-page: 24px;
   --measure-prose: 720px;
+  /* Compositor simple: vidrio neutro (sin tinte del acento), borde muy tenue y botón de enviar en el color del texto. */
+  --composer-width: 736px;
+  --composer-bg: rgb(255 255 255 / 0.82);
+  --composer-edge: rgb(0 0 0 / 0.1);
+  --composer-edge-focus: rgb(0 0 0 / 0.24);
+  --composer-send: var(--fg);
+  --composer-send-fg: #ffffff;
+  --effort: #6d3fd8;
 
   --radius-2xs: 4px;
   --radius-ctl-sm: 6px;
@@ -87,6 +95,12 @@
 }
 
 :root[data-shell='desktop'][data-theme='dark'] {
+  --composer-bg: rgb(59 59 59 / 0.86);
+  --composer-edge: rgb(255 255 255 / 0.08);
+  --composer-edge-focus: rgb(255 255 255 / 0.16);
+  --composer-send: #ffffff;
+  --composer-send-fg: #11131a;
+  --effort: #b095ff;
   --elev-edge: inset 0 1px 0 0 color-mix(in srgb, var(--fg) 6%, transparent);
   --shadow-raised: var(--elev-edge), 0 1px 2px hsl(var(--shadow-color) / 0.5);
   --shadow-pop:

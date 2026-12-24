@@ -8,6 +8,7 @@ La ventana, la PWA y el proceso principal tienen responsabilidades distintas. Pa
 
 | Cambio | Empezar por | Seguir en | Prueba cercana | Pista |
 | --- | --- | --- | --- | --- |
+| Caja de mensajes del escritorio y su «+» | `src/renderer/src/components/composer/ComposerBar.tsx` · `function ComposerBar` | `src/renderer/src/components/composer/ComposerPlus.tsx` | `src/renderer/src/components/composer/composer-simple.test.tsx` | La comparten Chat, Code y Overdrive. Una acción nueva va en el «+»; la nota flotante y el celular conservan su propia fila. Medidas reales en `e2e/specs/compositor-simple.e2e.ts`. |
 | Niveles de aprobación del escritorio | `src/renderer/src/components/ApprovalModeChip.tsx` · `function ApprovalModeChip` | `src/shared/approval-mode.ts` | `src/renderer/src/components/ApprovalModeChip.test.tsx` | Los nombres y el orden son comunes. La capacidad depende del agente y del entorno de ejecución. |
 | Permisos de navegación en Chat | `src/renderer/src/features/chat/approvals.ts` · `function receiveChatApproval` | `src/shared/chat-approvals.ts` | `src/renderer/src/features/chat/approvals.test.ts` | Quién contesta (Chat o Comparar) lo decide `approvalOwner`. Para las columnas de Comparar, seguir considerChatWeb en features/compare/store.ts. |
 | Permisos de ejecución programada | `src/main/scheduler/auto-approval.ts` · `function isRoutineAutoRequest` | `src/main/scheduler/service.ts` | `src/main/scheduler/service.unattended.test.ts` | Verificar también el consentimiento de equipo y los permisos específicos de la carpeta. |

@@ -53,7 +53,7 @@ describe.skipIf(!DEV)('Overdrive: el botón de enviar no se monta sobre otros co
     const a = app()
     const { page, electronApp } = a
     await connectTasks(a, folder.path)
-    // Un pedido largo: el motor falso cuenta tokens por caracteres y así aparece el medidor de uso junto al botón de enviar (como en uso real).
+    // Un pedido largo: el motor falso cuenta tokens por caracteres y así hay uso que medir (como en uso real).
     await newTaskVia(page, `Revisa mis apuntes ${'x'.repeat(10_000)}`, 'Respuesta simulada')
     // Un modelo con niveles de esfuerzo: es el que hace aparecer el selector «Estándar» (el modelo falso básico no lo tiene).
     await storeSet(page, 'useTasks', { taskModel: { providerID: 'fake', modelID: 'fake-reasoner' }, taskVariant: null })
@@ -74,6 +74,22 @@ describe.skipIf(!DEV)('Overdrive: el botón de enviar no se monta sobre otros co
             : p
         )
       st.setState({ providers })
+    })
+    // El medidor sale en la fila cuando el espacio empieza a faltar (> 70 %): es el caso con más controles a la vez.
+    await page.evaluate(() => {
+      const w = (window as any).__lazunoxE2E
+      const all = w.useSessions.getState().messages[w.useTasks.getState().activeTaskId] as { info: any }[]
+      const { tokens } = all.map((m) => m.info).findLast((i) => i.role === 'assistant')
+      const used = tokens.input + tokens.output + tokens.reasoning + tokens.cache.read + tokens.cache.write
+      const st = w.useProviders
+      st.setState({
+        providers: st.getState().providers.map((p: any) => ({
+          ...p,
+          models: Object.fromEntries(
+            Object.entries(p.models).map(([id, m]: [string, any]) => [id, { ...m, limit: { ...m.limit, context: Math.round(used / 0.8) } }])
+          )
+        }))
+      })
     })
     await expectVisible(page.locator('[data-usage-meter]').first(), 15_000)
     const results: string[] = []

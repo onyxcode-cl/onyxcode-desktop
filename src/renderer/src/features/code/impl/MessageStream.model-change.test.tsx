@@ -80,8 +80,8 @@ describe('selector y línea del cambio de modelo', () => {
     expect(note.className).toContain('text-xs text-muted')
     expect(note.children).toHaveLength(0)
     expect(mounted.host.querySelector('script')).toBeNull()
-    expect(mounted.host.querySelector('button[title="p/new"]')?.textContent).toContain('Modelo visible')
-    expect(mounted.host.querySelector('button[title="p/old"]')).toBeNull()
+    expect(mounted.host.querySelector('button[title$="p/new"]')?.textContent).toContain('Modelo visible')
+    expect(mounted.host.querySelector('button[title$="p/old"]')).toBeNull()
     expect(mounted.host.textContent).toContain('Modelo visible')
   })
   it('la línea de otra conversación no aparece aquí ni cambia el selector', () => {

@@ -5,7 +5,8 @@ import type { CompareColumnManifest, CompareManifest } from '@shared/ipc-code'
 import { assistantMessage, textPart, toolPart } from '../../../../test/fixtures/events'
 import { CompareColumn } from './CompareColumn'
 import { ConfirmDialogBody, CompareConfirmDialog } from './CompareConfirmDialog'
-import { ArmedChip, CompareControls } from './CompareControls'
+import { ComposerPlus, type ComposerAction } from '../../components/composer/ComposerPlus'
+import { ArmedChip, CompareControls, useCompareAction } from './CompareControls'
 import { CompareViewContent } from './CompareView'
 import { DiffDrawer } from './DiffDrawer'
 import { RecoveryBanner } from './RecoveryBanner'
@@ -450,6 +451,17 @@ describe('diálogo previo', () => {
   })
 })
 
+const controls = { current: { providerID: 'fake', modelID: 'a' }, open: false, onClose: noop, anchor: { current: null } }
+function actionOf(): ComposerAction | null {
+  let action: ComposerAction | null = null
+  const Probe = (): null => {
+    action = useCompareAction(noop)
+    return null
+  }
+  renderToStaticMarkup(<Probe />)
+  return action
+}
+
 describe('chip y botón del compositor', () => {
   it('chip «Comparar ×3» con su ✕ accesible', () => {
     const html = renderToStaticMarkup(<ArmedChip count={3} onRemove={noop} />)
@@ -457,25 +469,27 @@ describe('chip y botón del compositor', () => {
     expect(html).toContain('aria-label="Quitar la comparación"')
     expect(html).toContain('bg-accent-soft')
   })
-  it('en escritorio hay botón «Comparar modelos…» con aria-haspopup y sin lanzador abierto', () => {
-    const html = renderToStaticMarkup(<CompareControls mode="code" directory="/repo" current={{ providerID: 'fake', modelID: 'a' }} />)
-    expect(html).toContain('aria-haspopup="dialog"')
+  it('en escritorio el «+» ofrece «Comparar modelos…» (abre un diálogo) y no hay lanzador abierto', () => {
+    // El recorrido con el menú abierto está en CompareControls.position.test.tsx.
+    expect(actionOf()).toMatchObject({ id: 'compare', label: 'Comparar modelos…', popup: 'dialog', disabled: false })
+    const html = renderToStaticMarkup(<ComposerPlus actions={[actionOf()!]} />)
+    expect(html).toContain('aria-haspopup="menu"')
     expect(html).toContain('aria-expanded="false"')
-    expect(html).toContain('aria-label="Comparar modelos…"')
-    expect(html).not.toContain('compare-launcher')
+    expect(renderToStaticMarkup(<CompareControls {...controls} mode="code" directory="/repo" />)).not.toContain('compare-launcher')
   })
 })
 
 describe('el celular no ve la función', () => {
   it('CompareControls, la franja y el diálogo no pintan nada en la superficie remota', () => {
     installApi(fakeCompare().api, 'remote')
-    expect(renderToStaticMarkup(<CompareControls mode="code" directory="/repo" current={{ providerID: 'fake', modelID: 'a' }} />)).toBe('')
-    expect(renderToStaticMarkup(<CompareControls mode="chat" directory={null} current={{ providerID: 'fake', modelID: 'a' }} />)).toBe('')
+    expect(renderToStaticMarkup(<CompareControls {...controls} open mode="code" directory="/repo" />)).toBe('')
+    expect(renderToStaticMarkup(<CompareControls {...controls} open mode="chat" directory={null} />)).toBe('')
+    expect(actionOf()).toBeNull()
     expect(renderToStaticMarkup(<RecoveryBanner mode="code" directory="/repo" />)).toBe('')
     expect(renderToStaticMarkup(<CompareConfirmDialog mode="chat" directory={null} />)).toBe('')
   })
   it('tampoco sin la API nativa (p. ej. navegador)', () => {
     installApi(null)
-    expect(renderToStaticMarkup(<CompareControls mode="chat" directory={null} current={{ providerID: 'fake', modelID: 'a' }} />)).toBe('')
+    expect(renderToStaticMarkup(<CompareControls {...controls} open mode="chat" directory={null} />)).toBe('')
   })
 })

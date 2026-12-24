@@ -12,6 +12,7 @@ export function ChatApprovalChip({ id, disabled }: { id: string | null; disabled
   return (
     <ApprovalModeChip
       scope="chat"
+      plain
       value={id ? shownChatApproval(rules) : draft}
       disabled={disabled || !!saving}
       testId="chat-permission-chip"

@@ -16,6 +16,8 @@ interface Props {
   /** Rutinas: qué significa «Acceso completo» depende de dónde trabaja. */
   fullHint?: string
   notice?: string
+  /** Compositor simple: texto discreto. «Acceso completo» conserva su icono y su color de aviso. */
+  plain?: boolean
   disabled?: boolean
   disableAuto?: boolean
   disableFull?: boolean
@@ -29,6 +31,7 @@ export function ApprovalModeChip({
   confirmFull = true,
   fullHint,
   notice,
+  plain = false,
   disabled,
   disableAuto,
   disableFull
@@ -79,12 +82,14 @@ export function ApprovalModeChip({
       onSelect={(id) => void select(id)}
       allowReselect
       options={options}
-      icon={<Icon size={14} aria-hidden />}
+      icon={<Icon size={14} aria-hidden className={plain && value !== 'bypass' ? 'hidden desk:@max-[20rem]:block' : undefined} />}
+      plain={plain}
       tone={value === 'bypass' ? 'warning' : undefined}
       disabled={disabled}
-      collapseClass={scope === 'code' ? 'inline desk:@max-[56rem]:sr-only' : scope === 'routines' ? '' : 'inline desk:@max-[34rem]:sr-only'}
-      shortClass={scope === 'code' ? 'hidden desk:@max-[56rem]:inline desk:@max-[48rem]:sr-only' : ''}
-      chevronClass={scope === 'code' ? 'block desk:@max-[48rem]:hidden' : scope === 'routines' ? '' : 'block desk:@max-[34rem]:hidden'}
+      // En el compositor cede primero a la etiqueta corta y solo en una caja muy angosta queda el escudo.
+      collapseClass={plain ? 'inline desk:@max-[30rem]:sr-only' : scope === 'routines' ? '' : 'inline desk:@max-[34rem]:sr-only'}
+      shortClass={plain ? 'hidden desk:@max-[30rem]:inline desk:@max-[20rem]:sr-only' : ''}
+      chevronClass={scope === 'routines' ? '' : 'block desk:@max-[34rem]:hidden'}
       notice={notice}
       testId={testId}
     />

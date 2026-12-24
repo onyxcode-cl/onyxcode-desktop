@@ -1,5 +1,5 @@
 import { PptxFileActions } from '../../components/artifacts/PptxFileActions'
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { fitTextarea, isSubmitKey, useAutosizeTextarea } from '../../lib/textarea'
 import { ArrowUp, FileText, Languages, Paperclip, Presentation, Sheet, Square, X } from 'lucide-react'
 import { useT } from '../../lib/i18n'
@@ -23,6 +23,8 @@ import {
 } from '../../lib/attachments'
 import { handlePaste } from '../../lib/paste-attachments'
 import { conClic } from '../../lib/latencia'
+import { ComposerBar, ComposerContext, ComposerSend, COMPOSER_TEXT, COMPOSER_WIDTH } from '../../components/composer/ComposerBar'
+import { ComposerPlus, type ComposerAction } from '../../components/composer/ComposerPlus'
 import { VoiceDictationButton } from '../../components/VoiceDictationButton'
 import { useComposerCompaction } from '../../components/conversation/CompactionComposer'
 import { markFirstStepDone } from '../../stores/first-steps'
@@ -35,6 +37,21 @@ function OfficeIcon({ family }: { family: OfficeAttachmentInfo['family'] }): Rea
   return <Icon size={18} className="shrink-0 text-accent" aria-hidden="true" />
 }
 
+/** Lo que la conversación pone en la caja de escritorio (el celular usa `footer`). */
+export interface ChatComposerTools {
+  /** Permiso vigente. */
+  access?: ReactNode
+  /** Modelo y esfuerzo. */
+  model?: ReactNode
+  /** Estado que no es el de siempre (proyecto elegido, comparación armada), sobre el texto. */
+  context?: ReactNode
+  /** Acciones secundarias que siguen a «Adjuntar» en el «+». */
+  actions?: ComposerAction[]
+  plusRef?: RefObject<HTMLButtonElement | null>
+  /** Se abre el «+»: cerrar lo que esté anclado a él. */
+  onPlusOpen?: () => void
+}
+
 interface Props {
   /** Devolver `false` (o rechazar) indica que no se envió: el borrador se restaura. */
   onSend: (text: string, files: ChatAttachment[]) => void | boolean | Promise<void | boolean>
@@ -42,8 +59,9 @@ interface Props {
   busy: boolean
   disabled?: boolean
   placeholder?: string
-  /** Controles extra a la izquierda del pie (p.ej. ModelPicker). */
+  /** Celular: controles del pie (modelo, esfuerzo y uso). */
   footer?: ReactNode
+  tools?: ChatComposerTools
   autoFocusKey?: string | null
   /**
    * Botón de adjuntar (imágenes, PDF y texto como partes `file` con URL `data:`). Sin `showAttach` no se muestra.
@@ -53,9 +71,9 @@ interface Props {
   onAttach?: () => void
   /** Inserta texto (y, si se indica, adjuntos) en el borrador (chips de sugerencias, restauración tras un fallo). Cambiar `key` para re-aplicar. */
   insert?: { text: string; key: number; attachments?: ChatAttachment[] } | null
-  /** Texto de ayuda bajo el compositor; `false` lo oculta. */
+  /** Recordatorio de teclas al pie del «+»; `false` lo oculta. */
   hint?: ReactNode | false
-  /** Compositor flotante del inicio. Escritorio: radio 20, alto mínimo 128. Celular: radio 20 y sombra md, con el modelo en la misma fila; anclado, radio 16. */
+  /** Compositor flotante del inicio. Escritorio: igual que en la conversación. Celular: radio 20 y sombra md, con el modelo en la misma fila; anclado, radio 16. */
   hero?: boolean
 }
 
@@ -87,6 +105,7 @@ export function ChatComposer({
   disabled,
   placeholder,
   footer,
+  tools,
   autoFocusKey,
   showAttach,
   onAttach,
@@ -162,6 +181,28 @@ export function ChatComposer({
     ro.observe(el)
     return () => ro.disconnect()
   }, [max, locked])
+
+  const pickFiles = onAttach ?? ((): void => fileInputRef.current?.click())
+  const plusActions: ComposerAction[] = mobile
+    ? []
+    : [
+        ...(showAttach
+          ? [{ id: 'attach', label: t('chat.composer.attach'), icon: <Paperclip size={15} aria-hidden />, disabled, run: pickFiles }]
+          : []),
+        ...(showAttach && platformCaps().translatePdf
+          ? [
+              {
+                id: 'translate',
+                label: t('translate.pdf.open'),
+                icon: <Languages size={15} aria-hidden />,
+                testId: 'translate-pdf-button',
+                disabled,
+                run: () => openTranslatePdf()
+              }
+            ]
+          : []),
+        ...(tools?.actions ?? [])
+      ]
 
   // Celular: tocar enviar/detener no debe quitar el foco (si no, el teclado se cierra y el pie reaparece moviendo el botón).
   const keepFocus = mobile ? (e: React.MouseEvent): void => e.preventDefault() : undefined
@@ -290,21 +331,20 @@ export function ChatComposer({
     }
   }
 
-  const width = mobile
-    ? 'relative mx-auto w-full max-w-3xl px-3 pb-2'
-    : 'mx-auto w-full max-w-3xl px-6 pb-4 desk:max-w-[calc(var(--measure-prose)+48px)]'
+  const width = mobile ? 'relative mx-auto w-full max-w-3xl px-3 pb-2' : `${COMPOSER_WIDTH} ${hero ? '' : 'pb-4'}`
   if (locked) return <div className={width}>{notice}</div>
 
   return (
-    <div data-effort-scope="" data-chat-box={mobile ? undefined : hero ? 'home' : 'thread'} className={width}>
+    <div data-effort-scope="" className={width}>
       {notice}
       <div
+        data-composer-box={mobile ? undefined : ''}
         className={
-          mobile
-            ? hero
+          !mobile
+            ? ''
+            : hero
               ? 'rounded-[20px] border border-border bg-elevated shadow-md transition-[border-color] duration-200 focus-within:border-border-strong'
               : 'min-h-[52px] rounded-2xl border border-border bg-elevated shadow-sm transition-[border-color] duration-200 focus-within:border-border-strong'
-            : `rounded-[20px] border bg-elevated shadow-md transition-[border-color,box-shadow] duration-200 desk:border-transparent desk:shadow-[var(--elev-edge),var(--shadow-md)] ${hero ? '' : 'shadow-md desk:rounded-2xl'} ${disabled ? 'border-border' : 'border-border focus-within:border-accent/40 focus-within:shadow-[0_0_0_3px_color-mix(in_srgb,var(--accent)_14%,transparent),var(--shadow-md)]'}`
         }
         onDragOver={(e) => {
           if (!showAttach || disabled || !e.dataTransfer.types.includes('Files')) return
@@ -328,6 +368,7 @@ export function ChatComposer({
           }
         }}
       >
+        {!mobile && tools?.context && <ComposerContext>{tools.context}</ComposerContext>}
         {officeFiles && officeReady && !offer && (
           <div data-testid="office-overdrive-offer" className="mx-2 mt-2 rounded-ctl border border-border bg-hover/60 p-3">
             <p className="text-ui text-muted">{t('chat.overdrive.note')}</p>
@@ -483,80 +524,107 @@ export function ChatComposer({
             }
           }}
           {...(mobile ? { style: { maxHeight: max } } : {})}
-          className={`block w-full resize-none bg-transparent px-4 text-[15px] leading-relaxed outline-none placeholder:text-subtle disabled:opacity-60 desk:leading-6 desk:placeholder:text-muted ${mobile ? 'pt-3 pb-1' : `max-h-[280px] pt-3.5 pb-1.5 desk:max-h-72 ${hero ? 'min-h-0 desk:min-h-[66px] desk:px-5 desk:pt-[18px]' : ''}`}`}
-        />
-        <div
-          data-chat-actions={mobile ? undefined : ''}
           className={
-            mobile ? 'flex items-center gap-1 px-1.5 pb-1.5' : 'flex items-center gap-1.5 px-2 pb-2 desk:@container desk:flex-wrap'
+            mobile
+              ? 'block w-full resize-none bg-transparent px-4 text-[15px] leading-relaxed outline-none placeholder:text-subtle disabled:opacity-60 pt-3 pb-1'
+              : `${COMPOSER_TEXT} max-h-[280px]`
           }
-          {...(mobile ? m('composer-row') : {})}
-        >
-          {showAttach && (
-            <button
-              type="button"
-              onMouseDown={keepFocus}
-              onClick={onAttach ?? (() => fileInputRef.current?.click())}
-              disabled={disabled}
-              title={t('chat.composer.attach')}
-              aria-label={t('chat.composer.attach')}
-              className={`no-drag inline-flex shrink-0 items-center justify-center rounded-full text-muted transition-colors hover:bg-hover hover:text-fg active:bg-hover disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent desk:rounded-lg ${mobile ? (hero ? 'h-9 w-9' : 'h-10 w-10') : 'h-8 w-8'}`}
-            >
-              <Paperclip size={mobile ? 20 : 16} />
-            </button>
-          )}
-          {showAttach && !mobile && platformCaps().translatePdf && (
-            <button
-              type="button"
-              onMouseDown={keepFocus}
-              onClick={() => openTranslatePdf()}
-              disabled={disabled}
-              title={t('translate.pdf.open')}
-              aria-label={t('translate.pdf.open')}
-              data-testid="translate-pdf-button"
-              className="no-drag inline-flex size-8 shrink-0 items-center justify-center rounded-full text-muted transition-colors hover:bg-hover hover:text-fg active:bg-hover disabled:cursor-not-allowed disabled:opacity-40 desk:@max-[24rem]:hidden"
-            >
-              <Languages size={16} />
-            </button>
-          )}
-          <VoiceDictationButton onText={insertDictated} />
-          {mobile ? (
-            hero && footer ? (
+        />
+        {mobile ? (
+          <div className="flex items-center gap-1 px-1.5 pb-1.5" {...m('composer-row')}>
+            {showAttach && (
+              <button
+                type="button"
+                onMouseDown={keepFocus}
+                onClick={pickFiles}
+                disabled={disabled}
+                title={t('chat.composer.attach')}
+                aria-label={t('chat.composer.attach')}
+                className={`no-drag inline-flex shrink-0 items-center justify-center rounded-full text-muted transition-colors hover:bg-hover hover:text-fg active:bg-hover disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent ${hero ? 'h-9 w-9' : 'h-10 w-10'}`}
+              >
+                <Paperclip size={20} />
+              </button>
+            )}
+            <VoiceDictationButton onText={insertDictated} />
+            {hero && footer ? (
               <div {...m('composer-model')} className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
                 {footer}
               </div>
             ) : (
               <span className="flex-1" />
-            )
-          ) : (
-            <div className="flex min-w-0 flex-[1_1_6rem] items-center gap-1 desk:@max-[26rem]:[&_[data-usage-meter]]:hidden">{footer}</div>
-          )}
-          {busy ? (
-            <button
-              type="button"
-              onMouseDown={keepFocus}
-              onClick={onAbort}
-              title={t('chat.composer.stop')}
-              aria-label={t('chat.composer.stop')}
-              className={`flex shrink-0 animate-pop-in items-center justify-center rounded-full bg-fg text-bg transition hover:opacity-85 active:scale-95 ${mobile ? 'h-10 w-10' : 'h-8 w-8'}`}
-            >
-              <Square size={12} fill="currentColor" />
-            </button>
-          ) : (
-            <button
-              type="button"
-              onMouseDown={keepFocus}
-              onClick={() => submit()}
-              disabled={!canSend}
-              title={t('chat.composer.sendTitle')}
-              data-chat-send={mobile ? undefined : ''}
-              aria-label={t('chat.composer.send')}
-              className={`flex ${mobile ? 'h-10 w-10' : 'h-8 w-8'} shrink-0 items-center justify-center rounded-full transition-[background-color,color,transform,box-shadow] duration-200 active:scale-95 ${canSend ? 'bg-accent text-accent-fg shadow-sm hover:bg-accent-hover' : 'bg-hover text-subtle'}`}
-            >
-              <ArrowUp size={17} strokeWidth={2.25} />
-            </button>
-          )}
-        </div>
+            )}
+            {busy ? (
+              <button
+                type="button"
+                onMouseDown={keepFocus}
+                onClick={onAbort}
+                title={t('chat.composer.stop')}
+                aria-label={t('chat.composer.stop')}
+                className="flex shrink-0 animate-pop-in items-center justify-center rounded-full bg-fg text-bg transition hover:opacity-85 active:scale-95 h-10 w-10"
+              >
+                <Square size={12} fill="currentColor" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                onMouseDown={keepFocus}
+                onClick={() => submit()}
+                disabled={!canSend}
+                title={t('chat.composer.sendTitle')}
+                aria-label={t('chat.composer.send')}
+                className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-[background-color,color,transform,box-shadow] duration-200 active:scale-95 ${canSend ? 'bg-accent text-accent-fg shadow-sm hover:bg-accent-hover' : 'bg-hover text-subtle'}`}
+              >
+                <ArrowUp size={17} strokeWidth={2.25} />
+              </button>
+            )}
+          </div>
+        ) : (
+          <ComposerBar
+            start={
+              <>
+                <ComposerPlus
+                  anchor={tools?.plusRef}
+                  onOpen={tools?.onPlusOpen}
+                  actions={plusActions}
+                  hints={
+                    hint === false
+                      ? undefined
+                      : (hint ?? (
+                          <>
+                            <span>
+                              <kbd className="kbd">Enter</kbd> {t('chat.composer.hintSend')}
+                            </span>
+                            <span>
+                              <kbd className="kbd">⇧ Enter</kbd> {t('chat.composer.hintNewline')}
+                            </span>
+                          </>
+                        ))
+                  }
+                />
+                {tools?.access}
+              </>
+            }
+            model={tools?.model}
+            end={
+              <>
+                <VoiceDictationButton onText={insertDictated} size={16} className="size-7 shrink-0 justify-center" />
+                <ComposerSend
+                  stop={busy ? { label: t('chat.composer.stop'), onClick: () => onAbort?.() } : undefined}
+                  send={
+                    busy
+                      ? undefined
+                      : {
+                          label: t('chat.composer.send'),
+                          title: t('chat.composer.sendTitle'),
+                          disabled: !canSend,
+                          onClick: () => submit()
+                        }
+                  }
+                />
+              </>
+            }
+          />
+        )}
         {mobile && !hero && !focused && footer && (
           <div className="flex items-center gap-1 overflow-x-auto border-t border-border px-1.5 py-1">{footer}</div>
         )}
@@ -574,21 +642,6 @@ export function ChatComposer({
       {dragging && (
         <p className="mt-2 text-center text-[12px] text-accent" role="status">
           {t('chat.attach.drop')}
-        </p>
-      )}
-      {hint !== false && (
-        <p
-          data-mobile="hide"
-          className={`mt-2 text-center text-[11px] text-subtle desk:text-meta desk:transition-opacity desk:duration-150 ${focused ? '' : ' desk:opacity-0'}`}
-        >
-          {hint ?? (
-            <>
-              <kbd className="kbd">Enter</kbd>
-              {` ${t('chat.composer.hintSend')} · `}
-              <kbd className="kbd">⇧ Enter</kbd>
-              {` ${t('chat.composer.hintNewline')}`}
-            </>
-          )}
         </p>
       )}
     </div>

@@ -2,7 +2,6 @@
 import { FolderOpen, Shield } from 'lucide-react'
 import { ChipMenu } from '../../../components/ChipMenu'
 import { useT } from '../../../lib/i18n'
-import { AutoModeChip } from './AutoModeChip'
 import { FolderMenu } from './FolderMenu'
 import { continueInOtherFolder } from './actions'
 import { useTasks } from './store'
@@ -66,13 +65,12 @@ export function UnifiedScopeChip({ className = '', plain = false }: { className?
   )
 }
 
-/** Inicio de Overdrive, tanto en la vista unificada como en la clásica. */
+/** Carpeta del inicio de Overdrive, en la vista unificada y en la clásica. Los permisos están en la caja de escribir. */
 export function ScopePicker({ disabled }: { disabled?: boolean }): React.JSX.Element {
   const off = useTasks((s) => s.phase === 'starting' || s.sending || s.changingApproval)
   return (
     <div data-testid="scope-picker" className="mx-auto flex w-full max-w-3xl flex-wrap items-center justify-center gap-2 px-6">
       <FolderMenu variant="chip" placement="bottom" disabled={disabled || off} />
-      <AutoModeChip disabled={disabled} />
     </div>
   )
 }

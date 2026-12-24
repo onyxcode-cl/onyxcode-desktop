@@ -1,5 +1,19 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B515 — Un compositor simple e igual en Chat, Code y Overdrive
+
+- **Antes** cada modo tenía su propia caja, con hasta diez botones y cápsulas en la fila.
+- **Ahora**, en el escritorio, hay una sola caja de vidrio neutro de 736 × 98 px y radio 20 con una línea de texto. Arriba el texto, que crece hasta un tope y luego se desplaza. Abajo una fila: «+», permiso vigente, modelo y esfuerzo reales, voz y el botón redondo de enviar o detener. Sin modelo o sin niveles de esfuerzo no se muestra nada en su lugar.
+- **El «+»** reúne adjuntar, traducir un documento, mencionar archivos, Hacer/Planear, proyecto o carpeta, comparar modelos, espacio de la conversación y la ayuda de teclas. Los atajos no cambian.
+- **Siguen a la vista:** las peticiones de permiso, los avisos, la cola, la compactación, Planear cuando está puesto, la carpeta si es distinta de la abierta, el proyecto activo y el uso cuando pasa del 70 %. El error al adjuntar en Code, que en el escritorio no se veía, ahora sí.
+- **El permiso** se cambia desde la propia fila, también en el inicio de Overdrive. No cambian los permisos ni sus valores por defecto.
+- **Teclado:** el foco entra en el menú y en sus paneles, aunque todas las filas estén no disponibles, y vuelve al «+». El Esc que cierra el menú no detiene la tarea; sin menú abierto la detiene como siempre.
+- **Caja angosta (304 px):** se acorta primero el nombre del modelo, que sigue completo en la ayuda. Con Planear, trabajo en curso, borrador en cola y poco espacio a la vez, nada se pisa.
+- **Menos consultas:** Code pedía la rama de Git dos veces por cada cambio de archivos, también desde el celular, donde no se usa. Ahora la pide una vez y desde el celular ninguna.
+- Rutinas no se tocó. La nota flotante y el celular conservan su fila: `composer-celular-nota.test.tsx` la compara con la anterior, de la que solo faltan restos ocultos o vacíos.
+- **Comprobado** en Electron sobre macOS con motor falso y perfil temporal (`compositor-simple.e2e.ts`), que mide los rectángulos reales.
+- Límites: no se abrió la app en un Windows real y la captura de referencia no estaba disponible; se siguieron sus medidas escritas.
+
 ## F8-B514 — La guía de Excel no manda citar un valor que nadie comprobó
 
 - **Contradicción:** la guía pedía usar en el resumen «el valor del archivo» si no coincidía con el declarado. Desde F8-B513 la revisión puede decir que ninguno de los dos está comprobado.

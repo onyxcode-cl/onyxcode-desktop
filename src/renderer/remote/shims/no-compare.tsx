@@ -18,6 +18,7 @@ export const useCompare: UseCompare = Object.assign(<T,>(selector: (s: State) =>
 export function CompareControls(_p: Parameters<typeof Real.CompareControls>[0]): null {
   return null
 }
+export const useCompareAction = (_run: () => void): null => null
 export function CompareConfirmDialog(_p: Parameters<typeof Real.CompareConfirmDialog>[0]): null {
   return null
 }

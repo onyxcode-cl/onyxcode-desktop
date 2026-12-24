@@ -118,12 +118,25 @@ describe('tarjeta «¿traducir este PDF sin cambiar el diseño?»', () => {
   it('sin translatePdf (equipo sin Python incluido): no hay botón de traducir ni tarjeta, y el mensaje se envía normal', async () => {
     caps.translatePdf = false
     const { onSend } = setup('traduce esto al inglés', [pdf])
-    expect(m!.q('[data-testid="translate-pdf-button"]')).toBeNull()
+    m!.unmount()
+    m = mount(createElement(ChatComposer, { onSend, busy: false, showAttach: true, autoFocusKey: `t${n}` }))
+    click(m.q('[data-composer-plus]'))
+    expect(document.querySelector('[data-action="attach"]')).not.toBeNull()
+    expect(document.querySelector('[data-testid="translate-pdf-button"]')).toBeNull()
+    click(m.q('[data-composer-plus]'))
     send()
     await flush()
     expect(m!.q('[data-testid="translate-offer"]')).toBeNull()
     expect(openTranslatePdf).not.toHaveBeenCalled()
     expect(onSend).toHaveBeenCalledWith('traduce esto al inglés', [pdf])
+  })
+
+  it('con translatePdf, traducir está en el «+» y abre la ventana', () => {
+    m = mount(createElement(ChatComposer, { onSend: vi.fn(), busy: false, showAttach: true, autoFocusKey: `t${n}` }))
+    click(m.q('[data-composer-plus]'))
+    click(document.querySelector('[data-testid="translate-pdf-button"]'))
+    expect(openTranslatePdf).toHaveBeenCalledTimes(1)
+    expect(document.querySelector('[data-testid="composer-menu"]')).toBeNull()
   })
 
   it('si la persona edita el mensaje, la tarjeta desaparece', () => {

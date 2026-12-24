@@ -22,12 +22,14 @@ interface Props {
   unavailable?: boolean
   /** Esfuerzo dentro de la hoja del celular; en escritorio lo muestra EffortPicker. */
   effort?: { variant: string | null | undefined; onChange: (variant: string | null) => void }
+  /** Compositor simple de escritorio: solo el nombre, sin cápsula, punto ni flecha. */
+  plain?: boolean
 }
 
 const cap = (v: string): string => v.charAt(0).toUpperCase() + v.slice(1)
 
 /** Selector de modelo con los proveedores/modelos del servidor (`config.providers`). */
-export function ModelPicker({ value, onChange, placement = 'top', unavailable = false, effort }: Props): React.JSX.Element {
+export function ModelPicker({ value, onChange, placement = 'top', unavailable = false, effort, plain = false }: Props): React.JSX.Element {
   const t = useT()
   // En el celular el selector es una hoja a pantalla completa (no un popover): filas de 48 px y el teclado no lo tapa.
   const sheet = isRemoteSurface()
@@ -424,7 +426,12 @@ export function ModelPicker({ value, onChange, placement = 'top', unavailable = 
   )
 
   return (
-    <div ref={rootRef} className="relative desk:max-w-full desk:min-w-[4rem]">
+    <div
+      ref={rootRef}
+      className={
+        plain ? 'relative desk:max-w-full desk:min-w-[4rem] desk:@max-[24rem]:min-w-7' : 'relative desk:max-w-full desk:min-w-[4rem]'
+      }
+    >
       <button
         ref={triggerRef}
         type="button"
@@ -437,11 +444,17 @@ export function ModelPicker({ value, onChange, placement = 'top', unavailable = 
         data-model-picker=""
         aria-haspopup="listbox"
         aria-expanded={open}
-        className={`no-drag flex max-w-[280px] items-center desk:max-w-[min(280px,100%)] desk:min-w-0 gap-1.5 rounded-full px-2.5 text-[13px] transition-colors ${sheet ? 'min-h-11 min-w-0 px-3' : 'py-1'} ${open ? 'bg-hover text-fg' : 'text-muted hover:bg-hover hover:text-fg'}`}
-        title={`${value.providerID}/${value.modelID}`}
+        className={
+          plain
+            ? `no-drag flex h-7 max-w-full min-w-0 items-center rounded-lg px-1.5 text-[13px] text-fg transition-colors hover:bg-hover ${open ? 'bg-hover' : ''}`
+            : `no-drag flex max-w-[280px] items-center desk:max-w-[min(280px,100%)] desk:min-w-0 gap-1.5 rounded-full px-2.5 text-[13px] transition-colors ${sheet ? 'min-h-11 min-w-0 px-3' : 'py-1'} ${open ? 'bg-hover text-fg' : 'text-muted hover:bg-hover hover:text-fg'}`
+        }
+        title={plain ? `${modelText} · ${value.providerID}/${value.modelID}` : `${value.providerID}/${value.modelID}`}
         aria-label={triggerLabel}
       >
-        <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${current.name === null || unavailable ? 'bg-warning' : 'bg-accent'}`} />
+        {!plain && (
+          <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${current.name === null || unavailable ? 'bg-warning' : 'bg-accent'}`} />
+        )}
         {unavailable ? (
           <span className="truncate font-medium text-warning">
             {value.modelID} · {t('common.modelPicker.unavailable')}
@@ -460,7 +473,7 @@ export function ModelPicker({ value, onChange, placement = 'top', unavailable = 
             <span className="inline desk:@max-[41rem]:sr-only">{cap(effortValue!)}</span>
           </span>
         )}
-        <ChevronDown size={13} className={`shrink-0 transition-transform duration-200 ${open ? 'rotate-180' : ''}`} />
+        {!plain && <ChevronDown size={13} className={`shrink-0 transition-transform duration-200 ${open ? 'rotate-180' : ''}`} />}
       </button>
       {sheet && (
         <Sheet open={open} onClose={() => setOpen(false)} title={t('common.modelPicker.sheetTitle')} size="full">

@@ -75,11 +75,82 @@ interface Props {
   disabled?: boolean
   /** Nota corta al pie del menú (p. ej. lo que se pregunta siempre, sea cual sea la opción). */
   note?: string
+  /** Compositor simple de escritorio: texto discreto, sin cápsula ni flecha (el menú, el teclado y los nombres no cambian). */
+  plain?: boolean
   /** Aviso breve junto al chip (se muestra mientras exista; quien lo pasa decide cuándo quitarlo). */
   notice?: string
   /** Ancla de pruebas. */
   testId?: string
   className?: string
+}
+
+/** Filas de un menú de opciones. Las comparten el chip y los submenús del «+» del compositor. */
+export function ChipMenuOptions({
+  options,
+  value,
+  onPick,
+  heading = false,
+  sheet = false
+}: {
+  options: ChipMenuOption[]
+  value: string
+  onPick: (id: string) => void
+  /** Menú con encabezado propio (permisos): sin números y con el aviso en su color. */
+  heading?: boolean
+  sheet?: boolean
+}): React.JSX.Element {
+  return (
+    <>
+      {options.map((o, n) => (
+        <Fragment key={o.id}>
+          {o.separatorBefore && <div role="separator" className="my-1 h-px bg-border" />}
+          <button
+            type="button"
+            role={o.action ? 'menuitem' : 'menuitemradio'}
+            aria-checked={o.action ? undefined : o.id === value}
+            disabled={o.disabled}
+            data-option={o.id}
+            onClick={() => onPick(o.id)}
+            className={`flex w-full items-start gap-2.5 rounded-lg px-2.5 text-left outline-none hover:bg-hover focus-visible:bg-hover focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50 ${sheet ? 'min-h-12 py-2.5' : 'py-1.5'} ${
+              o.tone === 'danger'
+                ? 'text-danger'
+                : o.tone === 'warning'
+                  ? heading
+                    ? 'text-[color:var(--approval-warning)]'
+                    : 'text-warning'
+                  : heading || o.id === value || o.action
+                    ? 'text-fg'
+                    : 'text-muted'
+            }`}
+          >
+            {o.icon && <span className="mt-0.5 shrink-0">{o.icon}</span>}
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-[13px] font-medium">{o.label}</span>
+              {o.hint && (
+                <span
+                  className={`block text-[11.5px] leading-snug desk:text-meta ${heading && o.tone === 'warning' ? 'text-[color:var(--approval-warning)]' : 'text-subtle'}`}
+                >
+                  {o.hint}
+                </span>
+              )}
+            </span>
+            {(o.shortcut ?? (!heading && !sheet && n < 9 ? String(n + 1) : null)) && (
+              <kbd className="mt-0.5 shrink-0 rounded border border-border px-1 font-sans text-[10.5px] leading-4 text-subtle desk:text-meta">
+                {o.shortcut ?? String(n + 1)}
+              </kbd>
+            )}
+            {o.action ? (
+              <span className="w-3.5 shrink-0" />
+            ) : o.id === value ? (
+              <Check size={14} className={heading ? 'shrink-0 self-center text-fg' : 'mt-0.5 shrink-0 text-accent'} aria-hidden />
+            ) : (
+              <span className="w-3.5 shrink-0" />
+            )}
+          </button>
+        </Fragment>
+      ))}
+    </>
+  )
 }
 
 const chipBase = (): string =>
@@ -106,6 +177,7 @@ export function ChipMenu({
   align = 'left',
   disabled,
   note,
+  plain = false,
   notice,
   testId,
   className = ''
@@ -193,8 +265,15 @@ export function ChipMenu({
     }
   }
 
-  const toneClass =
-    tone === 'danger'
+  const toneClass = plain
+    ? tone === 'danger'
+      ? 'text-danger hover:bg-hover'
+      : tone === 'accent'
+        ? 'text-accent hover:bg-hover'
+        : tone === 'warning'
+          ? 'text-warning hover:bg-hover'
+          : 'text-muted hover:bg-hover hover:text-fg'
+    : tone === 'danger'
       ? 'bg-danger/10 text-danger'
       : tone === 'accent'
         ? 'bg-accent-soft text-accent'
@@ -217,54 +296,7 @@ export function ChipMenu({
     </details>
   )
 
-  const items = options.map((o, n) => (
-    <Fragment key={o.id}>
-      {o.separatorBefore && <div role="separator" className="my-1 h-px bg-border" />}
-      <button
-        type="button"
-        role={o.action ? 'menuitem' : 'menuitemradio'}
-        aria-checked={o.action ? undefined : o.id === value}
-        disabled={o.disabled}
-        data-option={o.id}
-        onClick={() => pick(o.id)}
-        className={`flex w-full items-start gap-2.5 rounded-lg px-2.5 text-left outline-none hover:bg-hover focus-visible:bg-hover focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50 ${sheet ? 'min-h-12 py-2.5' : 'py-1.5'} ${
-          o.tone === 'danger'
-            ? 'text-danger'
-            : o.tone === 'warning'
-              ? heading
-                ? 'text-[color:var(--approval-warning)]'
-                : 'text-warning'
-              : heading || o.id === value || o.action
-                ? 'text-fg'
-                : 'text-muted'
-        }`}
-      >
-        {o.icon && <span className="mt-0.5 shrink-0">{o.icon}</span>}
-        <span className="min-w-0 flex-1">
-          <span className="block truncate text-[13px] font-medium">{o.label}</span>
-          {o.hint && (
-            <span
-              className={`block text-[11.5px] leading-snug desk:text-meta ${heading && o.tone === 'warning' ? 'text-[color:var(--approval-warning)]' : 'text-subtle'}`}
-            >
-              {o.hint}
-            </span>
-          )}
-        </span>
-        {(o.shortcut ?? (!heading && !sheet && n < 9 ? String(n + 1) : null)) && (
-          <kbd className="mt-0.5 shrink-0 rounded border border-border px-1 font-sans text-[10.5px] leading-4 text-subtle desk:text-meta">
-            {o.shortcut ?? String(n + 1)}
-          </kbd>
-        )}
-        {o.action ? (
-          <span className="w-3.5 shrink-0" />
-        ) : o.id === value ? (
-          <Check size={14} className={heading ? 'shrink-0 self-center text-fg' : 'mt-0.5 shrink-0 text-accent'} aria-hidden />
-        ) : (
-          <span className="w-3.5 shrink-0" />
-        )}
-      </button>
-    </Fragment>
-  ))
+  const items = <ChipMenuOptions options={options} value={value} onPick={pick} heading={!!heading} sheet={sheet} />
 
   return (
     <div ref={rootRef} className={`relative ${className.includes('shrink') ? '' : 'shrink-0'} ${className}`}>
@@ -279,7 +311,7 @@ export function ChipMenu({
         aria-expanded={open}
         aria-label={full}
         title={chipShortcut ? `${full} (${chipShortcut})` : full}
-        className={`${chipBase()} ${toneClass} ${open ? 'bg-hover text-fg' : ''} disabled:cursor-not-allowed disabled:opacity-60`}
+        className={`${chipBase()} ${toneClass} ${open ? (plain ? 'bg-hover' : 'bg-hover text-fg') : ''} disabled:cursor-not-allowed disabled:opacity-60`}
       >
         {icon}
         <span className={`whitespace-nowrap ${labelClass} ${collapseClass}`}>{valueLabel}</span>
@@ -293,11 +325,13 @@ export function ChipMenu({
             {shortLabel}
           </span>
         )}
-        <ChevronDown
-          size={12}
-          aria-hidden
-          className={`shrink-0 opacity-70 transition-transform duration-200 ${open ? 'rotate-180' : ''} ${chevronClass}`}
-        />
+        {!plain && (
+          <ChevronDown
+            size={12}
+            aria-hidden
+            className={`shrink-0 opacity-70 transition-transform duration-200 ${open ? 'rotate-180' : ''} ${chevronClass}`}
+          />
+        )}
       </button>
       {sheet ? (
         <Sheet open={open} onClose={close} title={heading ?? name} size="half">

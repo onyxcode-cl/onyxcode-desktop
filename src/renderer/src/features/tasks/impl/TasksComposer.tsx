@@ -23,9 +23,11 @@ import { sandboxModelNotice } from '@shared/sandbox-providers'
 import { useT } from '../../../lib/i18n'
 import { isRemoteSurface, platformCaps } from '../../../lib/platform'
 import { TASKS_TERMS } from '@shared/tasks-glossary'
+import { ComposerBar, ComposerSend, COMPOSER_TEXT, COMPOSER_WIDTH } from '../../../components/composer/ComposerBar'
+import { ComposerPlus, type ComposerAction } from '../../../components/composer/ComposerPlus'
 import { ModelPicker } from '../../../components/ModelPicker'
 import { EffortPicker } from '../../../components/EffortPicker'
-import { UsageMeter } from '../../../components/UsageMeter'
+import { UsageMeter, useUsageAction } from '../../../components/UsageMeter'
 import { errorMessage } from '../../../lib/opencode'
 import { isSubmitKey, useAutosizeTextarea } from '../../../lib/textarea'
 import { useSessions, type MessageEntry } from '../../../stores/sessions'
@@ -53,10 +55,10 @@ interface Props {
   autoFocusKey?: string | null
   /** No mostrar el aviso de modelo incompatible (tarea terminada: ya no hay nada que decidir). */
   hideModelNotice?: boolean
-  /** Variante grande de la pantalla de inicio (con chip de carpeta). */
+  /** Pantalla de inicio: el texto puede crecer algo más y el margen inferior lo pone la página. */
   hero?: boolean
-  /** Controles extra en el pie (p.ej. selector de modo). */
-  extra?: React.ReactNode
+  /** Bloquea el selector de permisos (p. ej. mientras se prepara la carpeta). */
+  accessDisabled?: boolean
 }
 
 /** Método imperativo expuesto por `TasksComposer` (ver el comentario del archivo). */
@@ -65,7 +67,7 @@ export interface TasksComposerHandle {
 }
 
 export const TasksComposer = forwardRef<TasksComposerHandle, Props>(function TasksComposer(
-  { onSend, onAbort, busy: working, compact, allowInstruction, disabled, placeholder, autoFocusKey, hero, extra, hideModelNotice },
+  { onSend, onAbort, busy: working, compact, allowInstruction, disabled, placeholder, autoFocusKey, hero, accessDisabled, hideModelNotice },
   forwardedRef
 ) {
   const t = useT()
@@ -151,7 +153,25 @@ export const TasksComposer = forwardRef<TasksComposerHandle, Props>(function Tas
       })
   }
 
-  const width = `mx-auto w-full max-w-3xl px-6 desk:max-w-[calc(var(--measure-prose)+48px)] ${hero ? '' : 'pb-4'}`
+  // La nota flotante y el celular conservan su fila de siempre; el resto usa el compositor simple.
+  const simple = !compact && !isRemoteSurface()
+  const usageAction = useUsageAction(entries, model)
+  const attachTitle = folder ? t('tasks.comp.attach') : t('tasks.comp.pickFolder')
+  const plusActions: ComposerAction[] = simple
+    ? [
+        {
+          id: 'attach',
+          label: t('code.composer.attach'),
+          icon: attaching ? <Loader2 size={15} className="animate-spin" aria-hidden /> : <Paperclip size={15} aria-hidden />,
+          title: attachTitle,
+          disabled: !folder || attaching || changingApproval,
+          run: attach
+        },
+        ...(usageAction ? [usageAction] : [])
+      ].filter((a) => a.id !== 'attach' || platformCaps().nativeDialogs)
+    : []
+
+  const width = `${simple ? COMPOSER_WIDTH : 'mx-auto w-full max-w-3xl px-6 desk:max-w-[calc(var(--measure-prose)+48px)]'} ${hero ? '' : 'pb-4'}`
   if (locked) return <div className={width}>{notice}</div>
 
   return (
@@ -171,9 +191,12 @@ export const TasksComposer = forwardRef<TasksComposerHandle, Props>(function Tas
       />
       <div
         data-note-editor={compact ? '' : undefined}
-        className={`rounded-2xl border border-border bg-elevated shadow-sm transition focus-within:border-border-strong desk:border-transparent desk:shadow-[var(--elev-edge),var(--shadow-md)] desk:focus-within:border-accent/40${
-          hero ? ' desk:rounded-[20px]' : ''
-        }`}
+        data-composer-box={simple ? '' : undefined}
+        className={
+          simple
+            ? ''
+            : 'rounded-2xl border border-border bg-elevated shadow-sm transition focus-within:border-border-strong desk:border-transparent desk:shadow-[var(--elev-edge),var(--shadow-md)] desk:focus-within:border-accent/40'
+        }
       >
         <ElementChipRow
           elements={elements}
@@ -245,7 +268,7 @@ export const TasksComposer = forwardRef<TasksComposerHandle, Props>(function Tas
           data-kb-composer=""
           aria-label={compact ? placeholder : undefined}
           value={text}
-          rows={hero ? 3 : 1}
+          rows={1}
           disabled={disabled || changingApproval || blocked || (sending && !allowInstruction)}
           readOnly={sending && allowInstruction}
           placeholder={
@@ -284,78 +307,126 @@ export const TasksComposer = forwardRef<TasksComposerHandle, Props>(function Tas
               submit()
             }
           }}
-          className={`block w-full resize-none bg-transparent px-4 pt-3.5 pb-1 outline-none placeholder:text-subtle disabled:opacity-60 desk:leading-6 desk:placeholder:text-muted ${
-            hero ? 'min-h-[84px] text-base desk:min-h-[66px]' : 'text-[15px]'
-          }`}
+          className={
+            simple
+              ? COMPOSER_TEXT
+              : 'block w-full resize-none bg-transparent px-4 pt-3.5 pb-1 outline-none placeholder:text-subtle disabled:opacity-60 desk:leading-6 desk:placeholder:text-muted text-[15px]'
+          }
         />
-        <div
-          data-composer-tools={compact ? '' : undefined}
-          className="flex items-center gap-1.5 px-2.5 pb-2.5 desk:@container desk:@max-[26rem]:[&_[data-usage-meter]]:hidden"
-        >
-          <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-1.5">
-            {platformCaps().nativeDialogs && (
+        {simple && (
+          <ComposerBar
+            start={
+              <>
+                <ComposerPlus actions={plusActions} />
+                <AutoModeChip plain disabled={accessDisabled} />
+              </>
+            }
+            model={
+              <>
+                <UsageMeter messages={entries} model={model} onlyHigh />
+                <ModelPicker value={model} onChange={setTaskModel} effort={{ variant, onChange: setTaskVariant }} plain />
+                <EffortPicker
+                  model={model}
+                  variant={variant}
+                  onChange={setTaskVariant}
+                  collapseClass="inline desk:@max-[24rem]:sr-only"
+                  plain
+                />
+              </>
+            }
+            end={
+              <>
+                <VoiceDictationButton onText={insertDictated} size={16} className="size-7 shrink-0 justify-center" />
+                <ComposerSend
+                  sending={sending ? t('tasks.comp.sending') : undefined}
+                  stop={
+                    busy && !retrying && !allowInstruction
+                      ? {
+                          label: t('tasks.comp.stop'),
+                          title: shells > 0 ? t('engine.stop.bg', { count: shells }) : undefined,
+                          onClick: () => onAbort?.()
+                        }
+                      : undefined
+                  }
+                  send={
+                    busy && !retrying && !allowInstruction
+                      ? undefined
+                      : { label: t('tasks.comp.send'), title: t('tasks.comp.sendTitle'), disabled: !canSend, onClick: submit }
+                  }
+                />
+              </>
+            }
+          />
+        )}
+        {!simple && (
+          <div
+            data-composer-tools={compact ? '' : undefined}
+            className="flex items-center gap-1.5 px-2.5 pb-2.5 desk:@container desk:@max-[26rem]:[&_[data-usage-meter]]:hidden"
+          >
+            <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-1.5">
+              {platformCaps().nativeDialogs && (
+                <button
+                  type="button"
+                  onClick={attach}
+                  data-composer-attach={compact ? '' : undefined}
+                  disabled={!folder || attaching || changingApproval}
+                  title={folder ? t('tasks.comp.attach') : t('tasks.comp.pickFolder')}
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-muted transition hover:bg-hover hover:text-fg disabled:opacity-40"
+                >
+                  {attaching ? <Loader2 size={15} className="animate-spin" /> : <Paperclip size={15} />}
+                </button>
+              )}
+              <VoiceDictationButton onText={insertDictated} size={15} className="h-7 w-7 shrink-0 rounded-lg" />
+              {/* En el inicio ya está junto al selector de carpeta. */}
+              {!hero && !compact && <AutoModeChip />}
+              {!compact && <ModelPicker value={model} onChange={setTaskModel} effort={{ variant, onChange: setTaskVariant }} />}
+              {/* Con la fila angosta (panel derecho abierto, ventana pequeña) el esfuerzo queda en su ícono: así el botón de enviar nunca lo pisa. */}
+              {!compact && (
+                <EffortPicker
+                  model={model}
+                  variant={variant}
+                  onChange={setTaskVariant}
+                  collapseClass="inline desk:@max-[40rem]:sr-only"
+                  chevronClass="block desk:@max-[40rem]:hidden"
+                />
+              )}
+            </div>
+            {!compact && <UsageMeter messages={entries} model={model} />}
+            {sending ? (
               <button
                 type="button"
-                onClick={attach}
-                data-composer-attach={compact ? '' : undefined}
-                disabled={!folder || attaching || changingApproval}
-                title={folder ? t('tasks.comp.attach') : t('tasks.comp.pickFolder')}
-                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-muted transition hover:bg-hover hover:text-fg disabled:opacity-40"
+                disabled
+                data-testid="composer-sending"
+                title={t('tasks.comp.sending')}
+                aria-label={t('tasks.comp.sending')}
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-accent text-accent-fg opacity-70"
               >
-                {attaching ? <Loader2 size={15} className="animate-spin" /> : <Paperclip size={15} />}
+                <Loader2 size={17} className="animate-spin" />
+              </button>
+            ) : busy && !retrying && !allowInstruction ? (
+              <button
+                type="button"
+                onClick={onAbort}
+                title={shells > 0 ? t('engine.stop.bg', { count: shells }) : t('tasks.comp.stop')}
+                aria-label={t('tasks.comp.stop')}
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-fg text-bg transition hover:opacity-85"
+              >
+                <Square size={13} fill="currentColor" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={submit}
+                disabled={!canSend}
+                title={t('tasks.comp.sendTitle')}
+                aria-label={t('tasks.comp.send')}
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-accent text-accent-fg transition hover:opacity-90 disabled:opacity-35 desk:disabled:bg-hover desk:disabled:text-muted desk:disabled:opacity-100"
+              >
+                <ArrowUp size={17} />
               </button>
             )}
-            <VoiceDictationButton onText={insertDictated} size={15} className="h-7 w-7 shrink-0 rounded-lg" />
-            {/* En el inicio ya está junto al selector de carpeta. */}
-            {!hero && !compact && <AutoModeChip />}
-            {extra}
-            {!compact && <ModelPicker value={model} onChange={setTaskModel} effort={{ variant, onChange: setTaskVariant }} />}
-            {/* Con la fila angosta (panel derecho abierto, ventana pequeña) el esfuerzo queda en su ícono: así el botón de enviar nunca lo pisa. */}
-            {!compact && (
-              <EffortPicker
-                model={model}
-                variant={variant}
-                onChange={setTaskVariant}
-                collapseClass="inline desk:@max-[40rem]:sr-only"
-                chevronClass="block desk:@max-[40rem]:hidden"
-              />
-            )}
           </div>
-          {!compact && <UsageMeter messages={entries} model={model} />}
-          {sending ? (
-            <button
-              type="button"
-              disabled
-              data-testid="composer-sending"
-              title={t('tasks.comp.sending')}
-              aria-label={t('tasks.comp.sending')}
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-accent text-accent-fg opacity-70"
-            >
-              <Loader2 size={17} className="animate-spin" />
-            </button>
-          ) : busy && !retrying && !allowInstruction ? (
-            <button
-              type="button"
-              onClick={onAbort}
-              title={shells > 0 ? t('engine.stop.bg', { count: shells }) : t('tasks.comp.stop')}
-              aria-label={t('tasks.comp.stop')}
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-fg text-bg transition hover:opacity-85"
-            >
-              <Square size={13} fill="currentColor" />
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={submit}
-              disabled={!canSend}
-              title={t('tasks.comp.sendTitle')}
-              aria-label={t('tasks.comp.send')}
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-accent text-accent-fg transition hover:opacity-90 disabled:opacity-35 desk:disabled:bg-hover desk:disabled:text-muted desk:disabled:opacity-100"
-            >
-              <ArrowUp size={17} />
-            </button>
-          )}
-        </div>
+        )}
       </div>
       {sending && !saving && !allowInstruction && (
         <p role="status" data-testid="composer-sending-note" className="mt-1.5 flex items-center gap-1.5 text-xs text-muted">

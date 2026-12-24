@@ -27,6 +27,7 @@ import {
 } from 'lucide-react'
 import { t as tg } from '@shared/i18n'
 import { liveShellCount } from '@shared/engine-notes'
+import { sameModel } from '@shared/model-change'
 import { useComposerCompaction } from '../../../components/conversation/CompactionComposer'
 import { toChatAttachment } from '../../../lib/attachments'
 import { conClic } from '../../../lib/latencia'
@@ -39,14 +40,18 @@ import { handlePaste } from '../../../lib/paste-attachments'
 import { isImeComposing, useAutosizeTextarea } from '../../../lib/textarea'
 import { VoiceDictationButton } from '../../../components/VoiceDictationButton'
 import { useClient } from './client'
+import { ComposerPlus, type ComposerAction } from '../../../components/composer/ComposerPlus'
+import { ComposerBar, ComposerContext, ComposerSend, COMPOSER_TEXT, COMPOSER_WIDTH } from '../../../components/composer/ComposerBar'
+import { useUsageAction } from '../../../components/UsageMeter'
 import {
   AgentChip,
-  ComposerMoreMenu,
   ModelControls,
   PermissionChip,
   ProjectChip,
-  useAgentShortcut,
-  useCodeAiGate
+  useAgentAction,
+  useCodeAiGate,
+  folderAction,
+  useCodeFolder
 } from './ComposerControls'
 import { subscribeComposerInbox } from './composer-inbox'
 import { usePendingTerminalOutput } from './terminal-output'
@@ -57,7 +62,7 @@ import type { Attachment, FileAttachment } from './types'
 import { ElementChipRow } from '../../browser/ElementChip'
 import { addElementAttachment, isElementAttachment, type ElementAttachment, type ElementInclude } from '../../browser/element-context'
 import { stopPicking } from '../../browser/pick-state'
-import { maybeInterceptSubmit, useCompareArmed } from '../../compare'
+import { CompareControls, maybeInterceptSubmit, useCompareAction, useCompareArmed } from '../../compare'
 import { Kbd, MOD } from './ui'
 import { validatePhoneAttachments } from './mobile-logic'
 import { SheetAction } from './SheetAction'
@@ -76,7 +81,9 @@ function QueueList({ sessionID }: { sessionID: string }): React.JSX.Element | nu
   const touch = isRemoteSurface()
   const qbtn = touch ? 'h-11 w-11' : 'h-5 w-5'
   return (
-    <div className={`mx-auto mb-2 flex w-full max-w-3xl flex-col gap-1.5 desk:max-w-[var(--measure-prose)] ${touch ? 'px-3' : 'px-6'}`}>
+    <div
+      className={`mx-auto mb-2 flex w-full max-w-3xl flex-col gap-1.5 desk:max-w-[calc(var(--composer-width)+48px)] ${touch ? 'px-3' : 'px-6'}`}
+    >
       {items.map((m, i) => (
         <div
           key={m.id}
@@ -211,13 +218,13 @@ function useFileSearch(directory: string | null, query: string | null): { files:
 
 const NO_MENTIONS: string[] = []
 const NO_ATTACHMENTS: Attachment[] = []
+const NO_ENTRIES: never[] = []
 
 /** Por debajo de este ancho (px) de la caja, el texto de ayuda largo no cabe en una línea: se usa el corto. */
 const COMPOSER_SHORT_HINT_PX = 560
 
 export function Composer({ busy: working, disabled }: { busy: boolean; disabled?: boolean }): React.JSX.Element {
   const t = useT()
-  const agentShortcut = useAgentShortcut()
   const [menuIndex, setMenuIndex] = useState(0)
   const [dismissed, setDismissed] = useState<number | null>(null)
   const [focused, setFocused] = useState(false)
@@ -300,6 +307,15 @@ export function Composer({ busy: working, disabled }: { busy: boolean; disabled?
   const newSession = useCode((s) => s.newSession)
   const aiGate = useCodeAiGate()
   const compareArmed = useCompareArmed('code', directory ?? null)
+  const variant = useCode((s) => s.variant)
+  const entries = useCode((s) => (s.activeSessionID ? s.messages[s.activeSessionID] : undefined))
+  const plusRef = useRef<HTMLButtonElement>(null)
+  const [comparing, setComparing] = useState(false)
+  const shownModel = aiGate.effective ?? aiGate.wanted
+  const agentAction = useAgentAction(agent, setAgent)
+  const folder = useCodeFolder()
+  const compareAction = useCompareAction(() => setComparing(true))
+  const usageAction = useUsageAction(entries ?? NO_ENTRIES, shownModel)
   const sendTitle =
     compareArmed.armed && !paused
       ? tg('compare.send', { count: compareArmed.count })
@@ -594,12 +610,25 @@ export function Composer({ busy: working, disabled }: { busy: boolean; disabled?
     if (el) setCaret(el.selectionStart ?? el.value.length)
   }
 
-  const width = `mx-auto w-full max-w-3xl desk:max-w-[var(--measure-prose)] ${mobile ? 'px-3' : 'px-6'}`
+  const width = mobile ? 'mx-auto w-full max-w-3xl px-3' : COMPOSER_WIDTH
   if (locked) return <div className={width}>{notice}</div>
+  const plusActions: ComposerAction[] = mobile
+    ? []
+    : [
+        {
+          id: 'attach',
+          label: t('code.composer.attach'),
+          icon: <Paperclip size={15} aria-hidden />,
+          run: () => fileInputRef.current?.click()
+        },
+        { id: 'mention', label: t('code.composer.mention'), icon: <AtSign size={15} aria-hidden />, shortcut: '@', run: insertMention },
+        agentAction,
+        ...[folderAction(folder), compareAction, usageAction].filter((a) => a !== null)
+      ]
   const cannotSend = (!text.trim() && attachments.length === 0 && !termOut) || disabled || pausedCommand
 
   return (
-    <div data-effort-scope="" className={`group/cc ${mobile ? 'pb-2' : 'pb-4'}`}>
+    <div data-effort-scope="" className={mobile ? 'pb-2' : 'pb-4'}>
       {mobile && <MobileCodeBackgroundJobs />}
       <CodeHelpersBoard />
       {activeSessionID && !paused && <QueueList sessionID={activeSessionID} />}
@@ -615,7 +644,7 @@ export function Composer({ busy: working, disabled }: { busy: boolean; disabled?
         {notice}
         <div className="relative">
           {dragOver && (
-            <div className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center rounded-2xl border-2 border-dashed border-accent bg-accent-soft/80 text-sm font-medium text-accent">
+            <div className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center rounded-[20px] border-2 border-dashed border-accent bg-accent-soft/80 text-sm font-medium text-accent">
               {t('code.composer.drop')}
             </div>
           )}
@@ -674,8 +703,27 @@ export function Composer({ busy: working, disabled }: { busy: boolean; disabled?
             </div>
           )}
           <div
-            className={`${mobile ? 'rounded-[24px]' : 'rounded-2xl'} border border-border bg-elevated shadow-sm transition focus-within:border-border-strong focus-within:shadow-md desk:rounded-2xl desk:border-transparent desk:shadow-[var(--elev-edge),var(--shadow-md)] desk:focus-within:border-transparent desk:focus-within:shadow-[var(--elev-edge),var(--shadow-md),0_0_0_1px_color-mix(in_srgb,var(--accent)_40%,transparent)]`}
+            data-composer-box={mobile ? undefined : ''}
+            className={
+              mobile
+                ? 'rounded-[24px] border border-border bg-elevated shadow-sm transition focus-within:border-border-strong focus-within:shadow-md'
+                : ''
+            }
           >
+            {!mobile && (
+              <ComposerContext>
+                <ProjectChip folder={folder} />
+                <CompareControls
+                  mode="code"
+                  directory={directory}
+                  current={shownModel}
+                  variant={sameModel(shownModel, model ?? shownModel) ? variant : null}
+                  open={comparing}
+                  onClose={() => setComparing(false)}
+                  anchor={plusRef}
+                />
+              </ComposerContext>
+            )}
             {termOut && (
               <TerminalOutputPill
                 item={termOut}
@@ -802,7 +850,11 @@ export function Composer({ busy: working, disabled }: { busy: boolean; disabled?
                       ? t('code.composer.placeholderPlan')
                       : t('code.composer.placeholderBuild')
               }
-              className="block max-h-64 w-full resize-none bg-transparent px-4 pt-3.5 pb-1 text-[15px] leading-relaxed outline-none placeholder:text-subtle desk:max-h-72 desk:leading-6 desk:placeholder:truncate"
+              className={
+                mobile
+                  ? 'block max-h-64 w-full resize-none bg-transparent px-4 pt-3.5 pb-1 text-[15px] leading-relaxed outline-none placeholder:text-subtle'
+                  : `${COMPOSER_TEXT} max-h-64`
+              }
             />
             {mobile ? (
               <>
@@ -877,57 +929,51 @@ export function Composer({ busy: working, disabled }: { busy: boolean; disabled?
                 )}
               </>
             ) : (
-              <div className="flex min-w-0 flex-nowrap items-center gap-1 px-3 pb-2.5 desk:@container">
-                <AgentChip agent={agent} onChange={setAgent} />
-                <button
-                  type="button"
-                  title={t('code.composer.mention')}
-                  aria-label={t('code.composer.mention')}
-                  onClick={insertMention}
-                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted hover:bg-hover hover:text-fg desk:h-7 desk:w-7 desk:rounded-lg desk:@max-[34rem]:hidden"
-                >
-                  <AtSign size={14} />
-                </button>
-                <VoiceDictationButton
-                  onText={insertDictated}
-                  size={14}
-                  className="h-6 w-6 shrink-0 rounded-md desk:h-7 desk:w-7 desk:rounded-lg desk:@max-[17rem]:hidden"
-                />
-                <button
-                  type="button"
-                  title={t('code.composer.attach')}
-                  aria-label={t('code.composer.attach')}
-                  onClick={() => fileInputRef.current?.click()}
-                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted hover:bg-hover hover:text-fg desk:h-7 desk:w-7 desk:rounded-lg desk:@max-[34rem]:hidden"
-                >
-                  <Paperclip size={14} />
-                </button>
-                <PermissionChip />
-                <ProjectChip />
-                <ComposerMoreMenu onMention={insertMention} onAttach={() => fileInputRef.current?.click()} />
-                <ModelControls />
-                {busy && (
-                  <button
-                    type="button"
-                    onClick={() => void abort()}
-                    title={shells > 0 ? tg('engine.stop.bg', { count: shells }) : t('code.composer.stop')}
-                    aria-label={t('code.composer.stop')}
-                    className="flex h-8 w-8 items-center justify-center rounded-full bg-fg text-bg transition hover:opacity-85 desk:shrink-0"
-                  >
-                    <Square size={12} fill="currentColor" />
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => submit(false)}
-                  disabled={cannotSend}
-                  title={sendTitle}
-                  aria-label={sendTitle}
-                  className="relative z-10 flex h-8 w-8 items-center justify-center rounded-full bg-accent text-accent-fg transition hover:opacity-90 disabled:opacity-30 desk:shrink-0 desk:disabled:bg-hover desk:disabled:text-muted desk:disabled:opacity-100"
-                >
-                  {busy ? <Send size={14} /> : <ArrowUp size={16} />}
-                </button>
-              </div>
+              <ComposerBar
+                start={
+                  <>
+                    <ComposerPlus
+                      anchor={plusRef}
+                      onOpen={() => setComparing(false)}
+                      actions={plusActions}
+                      hints={
+                        <>
+                          <span>
+                            <Kbd>/</Kbd> {t('code.composer.hintCommands')}
+                          </span>
+                          <span>
+                            <Kbd>@</Kbd> {t('code.composer.hintFiles')}
+                          </span>
+                          <span>
+                            <Kbd>{isWindowsPlatform() ? 'Shift+Enter' : '⇧↵'}</Kbd> {t('code.composer.hintNewline')}
+                          </span>
+                        </>
+                      }
+                    />
+                    <PermissionChip />
+                    {agent === 'plan' && <AgentChip agent={agent} onChange={setAgent} />}
+                  </>
+                }
+                model={<ModelControls />}
+                end={
+                  <>
+                    <VoiceDictationButton onText={insertDictated} size={16} className="size-7 shrink-0 justify-center" />
+                    <ComposerSend
+                      stop={
+                        busy
+                          ? {
+                              label: t('code.composer.stop'),
+                              title: shells > 0 ? tg('engine.stop.bg', { count: shells }) : undefined,
+                              onClick: () => void abort()
+                            }
+                          : undefined
+                      }
+                      // Trabajando y sin nada escrito solo queda detener; con algo escrito, la flecha lo pone en cola.
+                      send={busy && cannotSend ? undefined : { label: sendTitle, disabled: cannotSend, onClick: () => submit(false) }}
+                    />
+                  </>
+                }
+              />
             )}
           </div>
         </div>
@@ -953,24 +999,11 @@ export function Composer({ busy: working, disabled }: { busy: boolean; disabled?
           <p className="px-4 py-3 text-xs text-subtle">{t('code.m.attach.limits')}</p>
         </Sheet>
       )}
-      <div
-        className={`mx-auto mt-1.5 max-h-[1.1rem] max-w-3xl flex-wrap overflow-hidden desk:max-w-[var(--measure-prose)] justify-center gap-x-3 px-6 text-[11px] text-subtle desk:text-meta desk:opacity-0 desk:transition-opacity desk:duration-150 desk:group-focus-within/cc:opacity-100 ${mobile ? 'hidden' : 'flex'}`}
-      >
-        <span>
-          <Kbd>/</Kbd> {t('code.composer.hintCommands')}
-        </span>
-        <span>
-          <Kbd>@</Kbd> {t('code.composer.hintFiles')}
-        </span>
-        {agentShortcut && (
-          <span>
-            <Kbd>{agentShortcut}</Kbd> {t('code.agent.plan') + ' / ' + t('code.agent.build')}
-          </span>
-        )}
-        <span>
-          <Kbd>{isWindowsPlatform() ? 'Shift+Enter' : '⇧↵'}</Kbd> {t('code.composer.hintNewline')}
-        </span>
-      </div>
+      {!mobile && attachError && (
+        <p role="alert" className="mx-auto mt-2 max-w-3xl px-6 text-center text-meta text-danger">
+          {attachError}
+        </p>
+      )}
     </div>
   )
 }

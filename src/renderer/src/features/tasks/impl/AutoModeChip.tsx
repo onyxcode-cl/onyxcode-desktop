@@ -7,7 +7,7 @@ import { selectTaskApproval } from './actions'
 import { useTasks } from './store'
 import { taskApprovalMode, useUnified } from './unified'
 
-export function AutoModeChip({ disabled }: { disabled?: boolean } = {}): React.JSX.Element {
+export function AutoModeChip({ disabled, plain }: { disabled?: boolean; plain?: boolean } = {}): React.JSX.Element {
   const t = useT()
   const wantAuto = useUnified((s) => s.wantAuto)
   const lastAuto = useUnified((s) => s.lastAuto)
@@ -34,6 +34,7 @@ export function AutoModeChip({ disabled }: { disabled?: boolean } = {}): React.J
       notice={notice}
       testId="auto-mode-chip"
       scope="tasks"
+      plain={plain}
       disabled={disabled || unavailable}
       disableFull={!platformCaps().computer || disableFull}
       disableAuto={disableAuto}

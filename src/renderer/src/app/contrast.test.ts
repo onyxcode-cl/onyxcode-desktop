@@ -85,7 +85,6 @@ describe('botones de acento deshabilitados (escritorio)', () => {
   const src = (p: string): string => readFileSync(join(__dirname, '..', p), 'utf8')
   for (const file of [
     'components/Button.tsx',
-    'features/code/impl/Composer.tsx',
     'features/code/impl/panels/ChangesPanel.tsx',
     'features/tasks/impl/TasksComposer.tsx',
     'features/tasks/impl/SideChat.tsx'
@@ -94,6 +93,50 @@ describe('botones de acento deshabilitados (escritorio)', () => {
       expect(src(file)).toContain(DISABLED)
     })
   }
+})
+
+/**
+ * Compositor simple de escritorio (F8-B515): el vidrio deja ver el fondo, así que se mide compuesto sobre el más claro y el más
+ * oscuro que puede haber detrás.
+ */
+describe('compositor simple de escritorio', () => {
+  const desk = readFileSync(join(__dirname, 'desktop/tokens.css'), 'utf8')
+  const vars = (dark: boolean): Record<string, string> => {
+    const block = (sel: string): string => desk.slice(desk.indexOf(sel), desk.indexOf('\n}', desk.indexOf(sel)))
+    const css = block(":root[data-shell='desktop'] {") + (dark ? block(":root[data-shell='desktop'][data-theme='dark'] {") : '')
+    return Object.fromEntries([...css.matchAll(/--((?:composer|effort)[\w-]*):\s*([^;]+);/g)].map((m) => [m[1], m[2]]))
+  }
+  const hex = (rgb: number[]): string => '#' + rgb.map((c) => Math.round(c).toString(16).padStart(2, '0')).join('')
+  const rgbOf = (h: string): number[] => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16))
+  const mix = (top: number[], alpha: number, under: string): string => hex(rgbOf(under).map((c, i) => top[i] * alpha + c * (1 - alpha)))
+  for (const theme of ['light', 'dark'] as const) {
+    const t = THEMES[theme]
+    const v = vars(theme === 'dark')
+    const [cr, cg, cb, alpha] = v['composer-bg'].match(/[\d.]+/g)!.map(Number)
+    const boxes = ['bg', 'bg-sidebar', 'bg-elevated'].map((under) => mix([cr, cg, cb], alpha, t[under]))
+    it(`${theme}: el vidrio es neutro y el texto, el permiso, el esfuerzo y los avisos llegan a 4,5 sobre la caja`, () => {
+      expect(cr === cg && cg === cb).toBe(true)
+      for (const box of boxes) {
+        for (const ink of [t['fg'], t['fg-muted'], t['warning'], t['danger'], v['effort']]) {
+          expect(contrast(ink, box), `${ink} sobre ${box}`).toBeGreaterThanOrEqual(4.5)
+        }
+      }
+    })
+    it(`${theme}: el botón de enviar se distingue de la caja y su flecha se lee, también deshabilitado`, () => {
+      const send = v['composer-send'] === 'var(--fg)' ? t['fg'] : v['composer-send']
+      expect(contrast(v['composer-send-fg'], send)).toBeGreaterThanOrEqual(4.5)
+      for (const box of boxes) {
+        expect(contrast(send, box)).toBeGreaterThanOrEqual(3)
+        expect(contrast(t['fg-muted'], mix(rgbOf(t['fg']), 0.14, box))).toBeGreaterThanOrEqual(3)
+      }
+    })
+  }
+  it('oscuro: gris neutro de referencia, ≈ #353535', () => {
+    const [cr, cg, cb, alpha] = vars(true)
+      ['composer-bg'].match(/[\d.]+/g)!
+      .map(Number)
+    for (const c of rgbOf(mix([cr, cg, cb], alpha, THEMES.dark['bg']))) expect(Math.abs(c - 0x35)).toBeLessThanOrEqual(3)
+  })
 })
 
 /**

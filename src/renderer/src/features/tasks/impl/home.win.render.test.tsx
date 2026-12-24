@@ -9,7 +9,6 @@ import { setI18nPlatform } from '@shared/i18n'
 
 vi.mock('../../../lib/notify', () => ({ sendNotification: vi.fn(), setAttentionCount: vi.fn() }))
 
-import { ScopePicker } from './ScopePicker'
 import { Home } from './Home'
 import { Onboarding } from './Onboarding'
 
@@ -27,7 +26,7 @@ const noop = (): void => undefined
 describe('Tareas en Windows sin Control del PC', () => {
   it('el selector de aprobación sigue visible aunque no haya Control del PC', () => {
     win()
-    expect(renderToStaticMarkup(<ScopePicker />)).toContain('auto-mode-chip')
+    expect(renderToStaticMarkup(<Home onSend={async () => undefined} sendError={null} folderBusy={false} />)).toContain('auto-mode-chip')
   })
   it('el inicio no ofrece la categoría de controlar el equipo ni nombra el Mac', () => {
     win()
@@ -46,7 +45,8 @@ describe('Tareas en Windows sin Control del PC', () => {
 })
 describe('Tareas en macOS (referencia)', () => {
   it('el selector de modo y la categoría siguen estando', () => {
-    expect(renderToStaticMarkup(<ScopePicker />)).toContain('auto-mode-chip')
-    expect(renderToStaticMarkup(<Home onSend={async () => undefined} sendError={null} folderBusy={false} />)).toContain('Control del Mac')
+    const html = renderToStaticMarkup(<Home onSend={async () => undefined} sendError={null} folderBusy={false} />)
+    expect(html).toContain('auto-mode-chip')
+    expect(html).toContain('Control del Mac')
   })
 })

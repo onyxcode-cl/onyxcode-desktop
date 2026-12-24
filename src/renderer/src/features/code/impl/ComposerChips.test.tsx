@@ -48,16 +48,18 @@ describe('PermissionChip (Code)', () => {
     expect(trigger().textContent).toContain('Solicitar aprobación')
     expect(trigger().getAttribute('aria-label')).toBe('Modo de permisos: Solicitar aprobación')
     const label = Array.from(trigger().querySelectorAll('span')).find((s) => s.textContent === 'Solicitar aprobación')!
-    expect(label.className).toContain('desk:@max-[56rem]:sr-only')
+    expect(label.className).toContain('desk:@max-[30rem]:sr-only')
     expect(trigger().title).toBe('Modo de permisos: Solicitar aprobación')
   })
 
   it('al no caber la etiqueta completa queda una etiqueta corta («Preguntar») en el mismo punto de corte, sin cambiar el nombre accesible', () => {
     render(createElement(PermissionChip))
     const short = Array.from(trigger().querySelectorAll('span')).find((x) => x.textContent === 'Preguntar')!
-    expect(short.className).toContain('desk:@max-[56rem]:inline')
-    expect(short.className).toContain('desk:@max-[48rem]:sr-only')
-    expect(trigger().querySelector('svg:last-child')?.classList.contains('desk:@max-[48rem]:hidden')).toBe(true)
+    expect(short.className).toContain('desk:@max-[30rem]:inline')
+    expect(short.className).toContain('desk:@max-[20rem]:sr-only')
+    // Compositor simple: sin flecha; el escudo solo aparece cuando ya no cabe ni la etiqueta corta.
+    expect(trigger().querySelector('.lucide-chevron-down')).toBeNull()
+    expect(trigger().querySelector('svg')?.classList.contains('desk:@max-[20rem]:block')).toBe(true)
     expect(short.className).toContain('hidden')
     expect(short.getAttribute('aria-hidden')).toBe('true')
     expect(trigger().getAttribute('aria-label')).toBe('Modo de permisos: Solicitar aprobación')
@@ -114,6 +116,7 @@ describe('PermissionChip (Code)', () => {
     useCode.setState({ permissionMode: 'bypass' } as never)
     render(createElement(PermissionChip))
     expect(trigger().className).toContain('text-warning')
+    expect(trigger().querySelector('svg')!.classList.contains('hidden')).toBe(false)
   })
 })
 
@@ -147,10 +150,10 @@ describe('AgentChip (Build / Plan)', () => {
     expect(trigger().textContent).toContain('Planear')
   })
 
-  it.each(['build', 'plan'] as const)('%s cede texto y flecha después de permisos, conservando nombre y tooltip', (agent) => {
+  it.each(['build', 'plan'] as const)('%s cede el texto después de permisos, conservando nombre y tooltip', (agent) => {
     render(createElement(AgentChip, { agent, onChange: onAgent }))
-    expect(trigger().querySelector('span')?.classList.contains('desk:@max-[36rem]:sr-only')).toBe(true)
-    expect(trigger().querySelector('svg:last-child')?.classList.contains('desk:@max-[36rem]:hidden')).toBe(true)
+    expect(trigger().querySelector('span')?.classList.contains('desk:@max-[24rem]:sr-only')).toBe(true)
+    expect(trigger().querySelector('.lucide-chevron-down')).toBeNull()
     const name = `Modo de trabajo: ${agent === 'build' ? 'Hacer' : 'Planear'}`
     expect(trigger().getAttribute('aria-label')).toBe(name)
     expect(trigger().title).toBe(`${name} (⇧Tab)`)
@@ -214,12 +217,14 @@ describe('ModelControls (Code)', () => {
       expect(picker.textContent).toBe(name)
       const modelBox = picker.parentElement!.parentElement!
       expect(modelBox.classList.contains('desk:shrink')).toBe(true)
-      expect(modelBox.classList.contains('desk:min-w-[4.5rem]')).toBe(true)
+      expect(picker.parentElement!.className).toContain('desk:min-w-[4rem] desk:@max-[24rem]:min-w-7')
+      expect(picker.title).toContain(name)
       expect(modelBox.classList.contains('desk:flex-1')).toBe(false)
       const effort = host.querySelector<HTMLButtonElement>('[data-testid="effort-picker"]')!
       expect(effort.textContent).toBe('Estándar')
       expect(effort.querySelector('span')?.classList.contains('desk:@max-[24rem]:sr-only')).toBe(true)
-      expect(effort.querySelector('svg:last-child')?.classList.contains('desk:@max-[24rem]:hidden')).toBe(true)
+      expect(effort.querySelector('.lucide-chevron-down')).toBeNull()
+      expect(effort.className).toContain('text-[color:var(--effort)]')
       expect(effort.getAttribute('aria-label')).toBe('Esfuerzo del modelo: Estándar')
       expect(effort.title).toBe('Esfuerzo del modelo: Estándar (⌘E)')
     }

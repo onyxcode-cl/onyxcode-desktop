@@ -254,7 +254,7 @@ export function Home({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-      <div className="m-auto w-full max-w-3xl py-10 desk:max-w-[calc(var(--measure-prose)+48px)]">
+      <div className="m-auto w-full max-w-3xl py-10 desk:max-w-[calc(var(--composer-width)+48px)]">
         <div className="mb-6 px-6 text-center">
           <LogoMark size={44} className="mx-auto mb-3" />
           {hour !== null && <p className="mb-1.5 animate-rise-in text-sm font-medium text-accent">{t(greetingKey(hour))}</p>}
@@ -283,6 +283,7 @@ export function Home({
         </div>
         <TasksComposer
           hero
+          accessDisabled={folderBusy}
           onSend={onSend}
           busy={false}
           disabled={phase === 'starting' || blocked}

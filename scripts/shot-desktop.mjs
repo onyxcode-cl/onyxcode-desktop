@@ -1289,7 +1289,8 @@ const MODELS = [
 
 async function armCompareAndAsk(page, text) {
   await newChat(page)
-  await page.getByRole('button', { name: 'Comparar modelos…' }).click()
+  await page.locator('main [data-composer-plus]:visible').click()
+  await page.getByRole('menuitem', { name: 'Comparar modelos…' }).click()
   const launcher = page.getByRole('dialog', { name: 'Comparar modelos' })
   await vis(launcher, 10_000)
   const opt = launcher.getByRole('option', { name: new RegExp(MODELS[1].name) })
@@ -4528,13 +4529,14 @@ const S = {
       await page.keyboard.press('Escape').catch(() => {})
     }
   },
-  // Chip de proyecto de la caja de Code (carpeta + rama de ESTA sesión) con su menú abierto.
+  // Proyecto en el «+» de la caja de Code (carpeta + rama de ESTA sesión) con su menú abierto.
   async 'caja-proyecto'(ctx) {
     await seedCode(ctx)
     const { page } = ctx
-    const chip = page.getByRole('button', { name: /^Proyecto:/ })
-    await vis(chip, 15_000)
-    await chip.click()
+    const plus = page.locator('main [data-composer-plus]:visible')
+    await vis(plus, 15_000)
+    await plus.click()
+    await page.getByTestId('project-action').click()
     await vis(page.getByRole('menuitem', { name: /Agregar proyecto/ }), 10_000)
     await sleep(500)
     return async () => {
