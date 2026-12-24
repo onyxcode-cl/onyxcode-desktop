@@ -1,5 +1,18 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B513 — El Excel guarda el resultado de sus fórmulas, y donde no hay resultado no pone una cifra
+
+- **Fallo 1:** sin GridCraft, solo las sumas llevaban su resultado real. `B5/$B$7` guardaba el redondeo del modelo (0,063273) y no 0,06327423051505224; una proporción mal hecha quedaba tal cual.
+- **Fallo 2:** ante una fórmula circular, GridCraft escribe 0 en el archivo y la revisión lo daba por calculado. Además, si el modelo no declaraba el resultado, el saneado ponía un 0 que el respaldo guardaba como si fuera la respuesta.
+- **Ahora** se resuelven números, referencias a una celda, `+ - * /`, signo, paréntesis, `%` detrás de un número y `SUM`, combinados y encadenados en cualquier orden, con un analizador propio que no ejecuta texto. El cociente no se recorta.
+- **División por cero demostrada:** se guarda `#DIV/0!`, como Excel y GridCraft. **Circular** (directa, indirecta, por rango o entre hojas) y lo que depende de ella: la celda queda vacía por las dos rutas. **Sin resultado declarado y sin poder calcularlo:** vacía, nunca 0.
+- **La revisión** vuelve a calcular con las celdas del archivo por las dos rutas. Lo circular es ✘; lo que podría serlo dentro de un `IF`, un aviso. Un porcentaje declarado con redondeo es un aviso, no un ✘.
+- **La marca de GridCraft ya no acredita nada:** es un dato del propio archivo. Antes bastaba para dar ✔ a dos cifras iguales y equivocadas, o para mandar usar la guardada aunque la buena fuera la declarada. Ahora solo lo recalculado aquí da ✔ o ✘ y dice qué valor usar. Lo demás queda «sin comprobar»; si lo declarado y lo guardado difieren, se muestran los dos sin elegir.
+- **Por qué esa diferencia es un aviso y no un ✘:** un ✘ manda rehacer el archivo y empuja a cambiar una cifra por la otra sin saber cuál vale. Los casos de `review.declared.test.ts` que exigían lo anterior se cambiaron porque cambió el requisito.
+- **Un texto «#DIV/0!»** que devuelve una fórmula sigue siendo texto en el archivo; error de Excel es solo la división por cero demostrada. La revisión marca los dos, porque quien abre el archivo ve lo mismo, y dice cuál es texto.
+- **Comprobado** en el `.xlsx` final por las dos rutas, con GridCraft 0.5.0 real como segundo calculador sobre 600 fórmulas generadas con semilla, y en el visor de la app con IA simulada (`chat-planilla-total`).
+- Límites: `IF`, `ROUND`, `AVERAGE` y demás funciones siguen sin recalcularse: sin GridCraft conservan lo que declaró el modelo, y en Chat no se avisa. La guía de Excel aún dice «usa el valor del archivo»: es texto aprobado y congelado por prueba, no se tocó. No se comparó con Excel.
+
 ## F8-B512 — Overdrive prueba los casos límite de lo que calcula o programa
 
 - **Origen:** en un ejercicio real, dos entregas pasaban todas las pruebas y aun así perdían un peso en 20 de 101 porcentajes. Overdrive solo pedía comprobar que el archivo existiera, no estuviera vacío y tuviera el formato pedido.

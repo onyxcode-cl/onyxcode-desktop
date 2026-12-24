@@ -6,7 +6,7 @@
  */
 import ExcelJS from 'exceljs'
 import type { XlsxCell, XlsxColumnFormat, XlsxFormulaCell, XlsxSpec } from '@shared/chat-doc-spec'
-import { cellKey, provenSums } from '@shared/xlsx-sums'
+import { analyzeFormulas, cellKey, DIV_ZERO } from '@shared/xlsx-sums'
 
 export { isXlsxSpec, type XlsxSheetSpec, type XlsxSpec } from '@shared/chat-doc-spec'
 
@@ -26,14 +26,20 @@ function isFormulaCell(cell: XlsxCell): cell is XlsxFormulaCell {
   return !!cell && typeof cell === 'object'
 }
 
-/** El valor que ExcelJS necesita para esta celda — una fórmula se pasa como `{formula, result}` (su propio shape). */
-function cellValue(cell: XlsxCell): string | number | null | { formula: string; result: number | string } {
-  return isFormulaCell(cell) ? { formula: cell.formula.replace(/^\s*=/, ''), result: cell.value } : cell
+/**
+ * El valor que ExcelJS necesita para esta celda — una fórmula se pasa como `{formula, result}` (su propio shape). Un resultado
+ * vacío va como texto vacío, no ausente: los lectores (el visor también) muestran 0 si falta. `divZero` llega aparte porque una fórmula puede dar
+ * el TEXTO «#DIV/0!», y eso no es un error de Excel.
+ */
+function cellValue(cell: XlsxCell, divZero: boolean): ExcelJS.CellValue {
+  if (!isFormulaCell(cell)) return cell
+  return { formula: cell.formula.replace(/^\s*=/, ''), result: divZero ? { error: DIV_ZERO } : cell.value }
 }
 
-/** Texto a mostrar para calcular el ancho de columna (de una fórmula, su resultado — no "[object Object]"). */
+/** Texto a mostrar para calcular el ancho de columna (de una fórmula, su resultado). La cola de decimales de un cociente no la ensancha. */
 function cellDisplayText(cell: XlsxCell): string {
-  return String((isFormulaCell(cell) ? cell.value : cell) ?? '')
+  const v = isFormulaCell(cell) ? cell.value : cell
+  return String((isFormulaCell(cell) && typeof v === 'number' ? Math.round(v * 1e4) / 1e4 : v) ?? '')
 }
 
 /**
@@ -52,15 +58,18 @@ export async function renderXlsx(data: XlsxSpec): Promise<Buffer> {
     usedNames.add(name)
     return { name, rows: sheet.rows }
   })
-  // exceljs no calcula: guardaría el valor que escribió el modelo aunque la cuenta esté mal. Las sumas que se pueden demostrar llevan su
-  // resultado real; las demás fórmulas conservan el valor declarado, que la revisión del documento NO da por comprobado.
-  const sums = provenSums(named)
+  // exceljs no calcula: guardaría el valor que escribió el modelo aunque la cuenta esté mal. Lo que se puede demostrar lleva su resultado
+  // real (o su #DIV/0!) y una fórmula circular queda sin valor, porque no tiene ninguno. Las demás conservan el valor declarado, que la
+  // revisión del documento NO da por comprobado.
+  const found = analyzeFormulas(named)
+  const resultOf = (key: string, declared: number | string): number | string =>
+    found.divZero.has(key) ? DIV_ZERO : found.circular.has(key) ? '' : (found.values.get(key) ?? declared)
   for (const [sheetIndex, sheet] of data.sheets.entries()) {
     const ws = wb.addWorksheet(named[sheetIndex].name)
     const rows = sheet.rows.map((row, r) =>
-      row.map((cell, c) => (isFormulaCell(cell) ? { ...cell, value: sums.get(cellKey(sheetIndex, r, c)) ?? cell.value } : cell))
+      row.map((cell, c) => (isFormulaCell(cell) ? { ...cell, value: resultOf(cellKey(sheetIndex, r, c), cell.value) } : cell))
     )
-    for (const row of rows) ws.addRow(row.map(cellValue))
+    rows.forEach((row, r) => ws.addRow(row.map((cell, c) => cellValue(cell, found.divZero.has(cellKey(sheetIndex, r, c))))))
     if (rows.length > 0) {
       const header = ws.getRow(1)
       header.font = { bold: true }
