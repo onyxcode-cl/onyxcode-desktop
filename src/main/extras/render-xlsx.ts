@@ -6,6 +6,7 @@
  */
 import ExcelJS from 'exceljs'
 import type { XlsxCell, XlsxColumnFormat, XlsxFormulaCell, XlsxSpec } from '@shared/chat-doc-spec'
+import { cellKey, provenSums } from '@shared/xlsx-sums'
 
 export { isXlsxSpec, type XlsxSheetSpec, type XlsxSpec } from '@shared/chat-doc-spec'
 
@@ -27,7 +28,7 @@ function isFormulaCell(cell: XlsxCell): cell is XlsxFormulaCell {
 
 /** El valor que ExcelJS necesita para esta celda — una fórmula se pasa como `{formula, result}` (su propio shape). */
 function cellValue(cell: XlsxCell): string | number | null | { formula: string; result: number | string } {
-  return isFormulaCell(cell) ? { formula: cell.formula, result: cell.value } : cell
+  return isFormulaCell(cell) ? { formula: cell.formula.replace(/^\s*=/, ''), result: cell.value } : cell
 }
 
 /** Texto a mostrar para calcular el ancho de columna (de una fórmula, su resultado — no "[object Object]"). */
@@ -42,16 +43,25 @@ function cellDisplayText(cell: XlsxCell): string {
  */
 export async function renderXlsx(data: XlsxSpec): Promise<Buffer> {
   const wb = new ExcelJS.Workbook()
-  // exceljs no calcula: guarda el valor que escribió quien armó el spec. Excel y LibreOffice lo recalculan al abrir.
+  // Excel y LibreOffice recalculan al abrir; el visor y las vistas previas muestran el valor guardado.
   wb.calcProperties.fullCalcOnLoad = true
   const usedNames = new Set<string>()
-  for (const sheet of data.sheets) {
+  const named = data.sheets.map((sheet) => {
     let name = (sheet.name || 'Hoja').slice(0, MAX_SHEET_NAME) || 'Hoja'
     while (usedNames.has(name)) name = `${name.slice(0, MAX_SHEET_NAME - 2)}·2`.slice(0, MAX_SHEET_NAME)
     usedNames.add(name)
-    const ws = wb.addWorksheet(name)
-    for (const row of sheet.rows) ws.addRow(row.map(cellValue))
-    if (sheet.rows.length > 0) {
+    return { name, rows: sheet.rows }
+  })
+  // exceljs no calcula: guardaría el valor que escribió el modelo aunque la cuenta esté mal. Las sumas que se pueden demostrar llevan su
+  // resultado real; las demás fórmulas conservan el valor declarado, que la revisión del documento NO da por comprobado.
+  const sums = provenSums(named)
+  for (const [sheetIndex, sheet] of data.sheets.entries()) {
+    const ws = wb.addWorksheet(named[sheetIndex].name)
+    const rows = sheet.rows.map((row, r) =>
+      row.map((cell, c) => (isFormulaCell(cell) ? { ...cell, value: sums.get(cellKey(sheetIndex, r, c)) ?? cell.value } : cell))
+    )
+    for (const row of rows) ws.addRow(row.map(cellValue))
+    if (rows.length > 0) {
       const header = ws.getRow(1)
       header.font = { bold: true }
       header.eachCell((cell) => {
@@ -63,7 +73,7 @@ export async function renderXlsx(data: XlsxSpec): Promise<Buffer> {
     })
     ws.columns.forEach((col, colIndex) => {
       let max = 10
-      for (const row of sheet.rows) {
+      for (const row of rows) {
         const len = cellDisplayText(row[colIndex]).length
         if (len > max) max = len
       }

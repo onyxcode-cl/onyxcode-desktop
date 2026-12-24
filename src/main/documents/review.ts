@@ -10,7 +10,8 @@ import JSZip from 'jszip'
 import { htmlFontSizesPt, pdfPageCount } from '../extras/pdf-options'
 import type { PptxSpec } from '@shared/chat-doc-spec'
 import { foldSubtitles, layoutOf } from '../office/craft/chat-deck'
-import { isXlsxSpec } from '@shared/chat-doc-spec'
+import { isXlsxSpec, type XlsxCell } from '@shared/chat-doc-spec'
+import { provenSums, XLSX_MAX_COL, XLSX_MAX_ROW, type SumSheet } from '@shared/xlsx-sums'
 import { colLetter } from '../office/craft/chat-grid'
 import { reviewFormulas } from './formula-review'
 import {
@@ -463,6 +464,14 @@ async function sheetFiles(zip: JSZip): Promise<Array<{ path: string; title: stri
     .map((path, i) => ({ path, title: `Hoja${i + 1}` }))
 }
 
+/** Celda leída del archivo para comprobar sumas. Lo que no se sabe interpretar (fórmula compartida, error, lógico) va como fórmula opaca. */
+function storedCell(c: { type: string; f: boolean; fText?: string; v?: string; text: string | null }): XlsxCell {
+  if (c.f) return { formula: c.fText || '?', value: 0 }
+  if (c.text !== null) return c.text
+  if (c.v === undefined || c.v === '') return null
+  return c.type === 'n' && Number.isFinite(Number(c.v)) ? Number(c.v) : { formula: '?', value: 0 }
+}
+
 async function reviewXlsx(zip: JSZip, spec?: unknown): Promise<ReviewResult> {
   const r = new Builder()
   const sst = (await zip.file('xl/sharedStrings.xml')?.async('string')) ?? ''
@@ -482,12 +491,16 @@ async function reviewXlsx(zip: JSZip, spec?: unknown): Promise<ReviewResult> {
   const naCells: string[] = []
   /** Resultado numérico guardado en el archivo para cada celda con fórmula, por posición de hoja y celda. */
   const computed = new Map<string, number>()
+  /** Contenido leído del archivo, para comprobar las sumas sobre lo que de verdad quedó guardado. */
+  const stored: SumSheet[] = []
   const known = new Set(sheets.map((x) => x.title.toLowerCase()))
   let allText = ''
   let formulas = 0
   for (const [sheetIndex, { path: name, title }] of sheets.entries()) {
     const xml = (await zip.file(name)!.async('string')) ?? ''
     const sheet = title
+    const rows: (XlsxCell | undefined)[][] = []
+    stored.push({ name: title, rows })
     for (const row of xml.match(/<row\b[\s\S]*?<\/row>/g) ?? []) {
       const cells = [...row.matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)].map((m) => {
         const attrs = m[1]
@@ -505,6 +518,9 @@ async function reviewXlsx(zip: JSZip, spec?: unknown): Promise<ReviewResult> {
       })
       const label = cells.find((c) => c.text && !c.f && TOTAL_LABEL.test(c.text))
       for (const c of cells) {
+        const at = Number(/\d+$/.exec(c.ref)?.[0] ?? 0)
+        const col = colNumber(c.ref)
+        if (at && at <= XLSX_MAX_ROW && col <= XLSX_MAX_COL) (rows[at - 1] ??= [])[col - 1] = storedCell(c)
         if (c.text) allText += '\n' + c.text
         if (c.text && isNaCell(c.text)) naCells.push(`${sheet}!${c.ref}`)
         // Número escrito como texto en una celda que no es un encabezado ni un código con ceros a la izquierda.
@@ -527,6 +543,20 @@ async function reviewXlsx(zip: JSZip, spec?: unknown): Promise<ReviewResult> {
       }
     }
   }
+  const app = (await zip.file('docProps/app.xml')?.async('string')) ?? ''
+  const byGridCraft = /<Application>GridCraft<\/Application>/.test(app)
+  // Sin GridCraft solo se da por calculado lo que se puede demostrar con las celdas del propio archivo.
+  const checked = new Set<string>()
+  const wrong: string[] = []
+  if (!byGridCraft)
+    for (const [key, sum] of provenSums(stored)) {
+      const [si, ri, ci] = key.split(':').map(Number)
+      const ref = `${colLetter(ci)}${ri + 1}`
+      const saved = computed.get(`${si}:${ref}`)
+      if (saved === undefined) continue
+      if (Math.abs(saved - sum) <= Math.max(1e-9, Math.abs(sum) * 1e-9)) checked.add(`${si}:${ref}`)
+      else wrong.push(`${stored[si].name}!${ref} (guarda ${saved}, su rango suma ${sum})`)
+    }
   r.check(errors.length === 0, 'Ninguna celda con error', `Celdas con error: ${short(errors)}`)
   r.check(
     brokenRefs.length === 0,
@@ -566,8 +596,7 @@ async function reviewXlsx(zip: JSZip, spec?: unknown): Promise<ReviewResult> {
       )
     }
     // Valor declarado (`value`) contra el que calculó el programa: si el modelo se equivocó en la cuenta, también se equivocará en su resumen.
-    const app = (await zip.file('docProps/app.xml')?.async('string')) ?? ''
-    if (/<Application>GridCraft<\/Application>/.test(app)) {
+    if (byGridCraft || checked.size) {
       const big: string[] = []
       const small: string[] = []
       spec.sheets.forEach((sh, si) =>
@@ -576,7 +605,7 @@ async function reviewXlsx(zip: JSZip, spec?: unknown): Promise<ReviewResult> {
             if (cell === null || typeof cell !== 'object' || typeof cell.value !== 'number') return
             const ref = `${colLetter(ci)}${ri + 1}`
             const real = computed.get(`${si}:${ref}`)
-            if (real === undefined) return
+            if (real === undefined || !(byGridCraft || checked.has(`${si}:${ref}`))) return
             const diff = Math.abs(cell.value - real)
             const tol = Math.max(1e-6, Math.abs(real) * 1e-6)
             if (diff <= tol) return
@@ -604,23 +633,26 @@ async function reviewXlsx(zip: JSZip, spec?: unknown): Promise<ReviewResult> {
     `Fila de total con número pegado, no fórmula: ${short(pasted)}`
   )
   if (formulas) {
-    const app = (await zip.file('docProps/app.xml')?.async('string')) ?? ''
-    const calculated = /<Application>GridCraft<\/Application>/.test(app)
     if (noValue.length)
       r.check(
         false,
         '',
         `${noValue.length} fórmula(s) sin valor recalculado (se verán vacías en visores que no calculan): ${short(noValue)}`
       )
-    else if (calculated) r.check(true, `Las ${formulas} fórmula(s) tienen su valor calculado por GridCraft`, '')
-    else
-      r.items.push({
-        ok: true,
-        note: true,
-        text:
-          `El archivo guarda resultados para ${formulas} fórmula${formulas === 1 ? '' : 's'}. El valor de cada fórmula NO se recalculó en esta revisión. ` +
-          'Compruébalos por separado antes de citarlos como verificados. Indica en «Para revisar» los que no puedas comprobar.'
-      })
+    else if (byGridCraft) r.check(true, `Las ${formulas} fórmula(s) tienen su valor calculado por GridCraft`, '')
+    else {
+      const pending = formulas - checked.size - wrong.length
+      if (wrong.length) r.check(false, '', `Sumas cuyo valor guardado no es el de su rango: ${short(wrong, 4)}`)
+      if (checked.size) r.check(true, `${checked.size} de ${formulas} fórmula(s) son sumas y su valor guardado coincide con su rango`, '')
+      if (pending)
+        r.items.push({
+          ok: true,
+          note: true,
+          text:
+            `El archivo guarda resultados para ${pending} fórmula${pending === 1 ? '' : 's'} sin comprobar. El valor de cada una NO se recalculó en esta revisión. ` +
+            'Compruébalos por separado antes de citarlos como verificados. Indica en «Para revisar» los que no puedas comprobar.'
+        })
+    }
   } else r.items.push({ ok: true, text: 'No hay fórmulas que recalcular' })
   return r.done()
 }

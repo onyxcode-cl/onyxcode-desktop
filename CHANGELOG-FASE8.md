@@ -1,5 +1,15 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B510 — El Excel de respaldo guarda la suma de verdad, no la cuenta del modelo
+
+- **Fallo:** sin GridCraft, el generador de respaldo copiaba el resultado que escribió el modelo. En una planilla de gastos, `SUM(B2:B6)` mostraba 713.190 y el rango sumaba 711.190. Excel lo recalcula al abrir, pero el visor de la app y las vistas previas mostraban la cifra mala, y Chat no pasa por la revisión.
+- **Ahora** las sumas que se pueden demostrar llevan su resultado real: `SUM` de celdas, rangos o columnas, también entre hojas y de subtotales. La fórmula y el formato no cambian; el redondeo es solo de lo que se ve.
+- **No se evalúa código:** se reconoce esa única forma y se suman números que ya están en el libro. Otra función, una operación, un ciclo o un rango con una celda sin comprobar conservan el valor declarado, y la revisión del documento dice cuántas quedaron sin comprobar.
+- **Revisión sin GridCraft:** vuelve a sumar con las celdas del archivo. Marca ✔ solo esas sumas, avisa si el modelo declaró otra cifra y falla si el valor guardado no es el de su rango.
+- **Comprobado** leyendo el `.xlsx` final como lo hace el visor, por las dos rutas (GridCraft 0.5.0 real), de 1 a 4.998 filas.
+- **En la app:** un E2E pide la planilla en Chat, la abre y lee el total en el visor (`chat-planilla-total`, con IA simulada).
+- Límite: en Chat, el visor no distingue los resultados sin comprobar (por ejemplo `B2/B5` o `ROUND`) cuando falta GridCraft.
+
 ## F8-B509 — La medición de tiempos anota lo que se ve y quién respondió
 
 - **Visible** exige que el texto o la tarjeta estén a la vista con la ventana visible. Si aparece oculto o fuera de vista, espera y lo marca.

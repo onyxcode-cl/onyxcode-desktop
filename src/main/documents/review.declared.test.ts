@@ -53,8 +53,13 @@ describe('valores declarados vs calculados', () => {
     expect(r.ok).toBe(true)
     expect(r.items.some((i) => i.note && /menor al 1 %/.test(i.text))).toBe(true)
   })
-  it('sin la marca de GridCraft no se compara (el valor del archivo es el declarado)', async () => {
+  it('sin la marca de GridCraft se comparan las sumas demostrables: ✘ con el valor real', async () => {
     const r = await reviewDocument('xlsx', await renderBytes({ kind: 'xlsx', data: spec }, 'prueba'), spec)
+    expect(r.items.find((i) => !i.ok)?.text).toMatch(/declaraste 800, la fórmula da 865/)
+  })
+  it('sin la marca de GridCraft no se compara lo que no se puede demostrar (el valor del archivo es el declarado)', async () => {
+    const other = JSON.parse(JSON.stringify(spec).replace('SUM(B2:B3)', 'B2+B3')) as XlsxSpec
+    const r = await reviewDocument('xlsx', await renderBytes({ kind: 'xlsx', data: other }, 'prueba'), other)
     expect(r.items.some((i) => /declarados/i.test(i.text))).toBe(false)
   })
 })
