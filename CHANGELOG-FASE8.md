@@ -1,5 +1,11 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B511 — La sonda del resumen distingue el resumen de las citas de la persona
+
+- **Fallo de la sonda, no del motor:** desde la .58 el motor guarda siempre, junto al resumen, el primer pedido y el último tal como los escribió la persona. Dos comprobaciones (`resumen (a)` y `(b)`) contaban esa parte como un segundo resumen y fallaban igual en Mac y en Windows.
+- **Ahora** exige un solo mensaje de resumen y, como mucho, una parte de citas con los pedidos exactos. Lo demás se comprueba igual que antes.
+- **Comprobado** con los motores .41, .56 y .63 en Mac y con la .63 en Windows: 7 de 7 en cada uno.
+
 ## F8-B510 — El Excel de respaldo guarda la suma de verdad, no la cuenta del modelo
 
 - **Fallo:** sin GridCraft, el generador de respaldo copiaba el resultado que escribió el modelo. En una planilla de gastos, `SUM(B2:B6)` mostraba 713.190 y el rango sumaba 711.190. Excel lo recalcula al abrir, pero el visor de la app y las vistas previas mostraban la cifra mala, y Chat no pasa por la revisión.
