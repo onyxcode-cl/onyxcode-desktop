@@ -1,5 +1,12 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B512 — Overdrive prueba los casos límite de lo que calcula o programa
+
+- **Origen:** en un ejercicio real, dos entregas pasaban todas las pruebas y aun así perdían un peso en 20 de 101 porcentajes. Overdrive solo pedía comprobar que el archivo existiera, no estuviera vacío y tuviera el formato pedido.
+- **Ahora**, si la tarea crea o cambia un cálculo, una fórmula o un programa, las instrucciones piden probar los casos límite que esas operaciones hacen probables y comparar con un resultado obtenido por otra vía. No menciona precios ni ningún ejemplo.
+- El motor lleva la misma idea en el texto de los modelos sin instrucciones propias, pero solo llega a la app cuando se cambie de motor.
+- Límite: es una instrucción, no una garantía. Su efecto con modelos reales no está medido.
+
 ## F8-B511 — La sonda del resumen distingue el resumen de las citas de la persona
 
 - **Fallo de la sonda, no del motor:** desde la .58 el motor guarda siempre, junto al resumen, el primer pedido y el último tal como los escribió la persona. Dos comprobaciones (`resumen (a)` y `(b)`) contaban esa parte como un segundo resumen y fallaban igual en Mac y en Windows.

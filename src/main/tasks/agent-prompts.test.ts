@@ -25,6 +25,14 @@ describe('prompts de agente', () => {
     expect(head).toMatch(/^mode: primary$/m)
   })
 
+  it('tasks.md pide casos límite según lo que se calcula o programa, sin atarlos a un ejemplo (F8-B512)', () => {
+    const regla = read('tasks')
+      .split('\n')
+      .find((l) => l.includes('casos límite que esas operaciones hacen probables'))
+    expect(regla).toMatch(/cálculo, una fórmula o un programa.*recorre un rango.*resultados obtenidos por otra vía/)
+    expect(regla).not.toMatch(/precio|descuento|porcentaje|redonde/i)
+  })
+
   it('tasks.md pide el marcador neutro que detecta la tarjeta de escalada', () => {
     expect(read('tasks')).toContain(ESCALATE_MARKER)
     expect(read('tasks')).toContain('**Necesita Control total del Mac**')
