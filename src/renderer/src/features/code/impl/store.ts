@@ -863,6 +863,86 @@ export const useCode = create<CodeState>((set, get) => {
     return !!e && e.kind !== kind && Date.now() - e.at < IDLE_DUP_WINDOW_MS
   }
 
+  /**
+   * Último turno pedido por conversación. Tras interrumpir otro (`waiting`), un reposo solo es de ESTE cuando el motor ya confirmó su
+   * `busy`: antes puede ser el del turno cortado, que llega tarde. Si no hay `busy`, se le pregunta al motor (`checkTurn`).
+   */
+  interface Turn {
+    client: ReturnType<typeof requireClient>
+    dir: string
+    /** Último mensaje de la persona antes de este pedido (`''`: ninguno). Sin él, la conversación no estaba cargada. */
+    before: string | undefined
+    waiting: boolean
+    accepted: boolean
+    /** Llegó un reposo o un error que aún no se puede atribuir. */
+    doubt: boolean
+    failed: boolean
+    checking: boolean
+  }
+  const turns = new Map<string, Turn>()
+  /** Conversaciones con un turno cortado por la app o la persona: su reposo puede llegar después del siguiente pedido. */
+  const interrupted = new Set<string>()
+
+  /** Fin de turno acreditado: reposo, avisos y siguiente de la cola. */
+  const turnEnded = (sessionID: string): void => {
+    turns.delete(sessionID)
+    const running = get().runState[sessionID] !== 'idle'
+    set((s) => ({ runState: { ...s.runState, [sessionID]: 'idle' }, fsVersion: s.fsVersion + 1 }))
+    if (running) {
+      markUnread(sessionID)
+      notifyCode(sessionID, t('code.store.notifyDone'))
+    }
+    void maybeAutoSend(sessionID)
+  }
+
+  /**
+   * Pregunta al motor si `turn` acabó: en reposo Y con su respuesta cerrada (o con un error que le impidió empezar). Si aún no empezó,
+   * vuelve a mirar; si trabaja, su reposo llegará por el canal de eventos.
+   */
+  const checkTurn = async (sessionID: string, turn: Turn): Promise<void> => {
+    if (!turn.accepted || turn.checking) return
+    turn.checking = true
+    const current = (): boolean => turns.get(sessionID) === turn && getClient() === turn.client && known(sessionID)
+    try {
+      for (let wait = 200; current(); wait = Math.min(wait * 2, 5000)) {
+        const [status, history] = await Promise.all([
+          turn.client.session.status({ directory: turn.dir }).catch(() => null),
+          turn.client.session.messages({ sessionID, directory: turn.dir, limit: 20 }).catch(() => null)
+        ])
+        if (!current()) return
+        const run = status?.data?.[sessionID]?.type
+        if (run && run !== 'idle') return
+        const last = history?.data?.map((m) => m.info).findLast((m) => m.role === 'assistant')
+        const answered =
+          !!last?.time.completed && (turn.before !== undefined ? last.parentID > turn.before : last.error?.name !== 'MessageAbortedError')
+        if (status?.data && (answered || turn.failed)) {
+          // Lo que quede por llegar de este turno no puede cerrar el siguiente.
+          interrupted.add(sessionID)
+          return turnEnded(sessionID)
+        }
+        if (!turn.waiting) return
+        await new Promise((r) => setTimeout(r, wait))
+      }
+    } finally {
+      turn.checking = false
+    }
+  }
+
+  const lastRequest = (sid: string): string | undefined => {
+    const entries = get().messages[sid]
+    return entries && (entries.findLast((m) => m.info.role === 'user')?.info.id ?? '')
+  }
+
+  /** ¿Este reposo (o error) puede no ser del turno en curso? Entonces no lo cierra: se comprueba con el motor. */
+  const doubtful = (sessionID: string, failed = false): boolean => {
+    const turn = turns.get(sessionID)
+    if (!turn?.waiting) return false
+    turn.doubt = true
+    if (failed && turn.accepted) turn.failed = true
+    void checkTurn(sessionID, turn)
+    return true
+  }
+
   /** Parche que borra TODO el estado de varios ids a la vez (F7-B17 generalizado a varios: antes solo se quitaban
    *  `sessions` y `sessionProject`; cerrar un proyecto entero purga todas sus sesiones en un solo `set`). */
   const purgeManyPatch = (s: CodeState, ids: ReadonlySet<string>): Partial<CodeState> => {
@@ -907,6 +987,9 @@ export const useCode = create<CodeState>((set, get) => {
       buffers.loading.delete(id)
       inflightLoads.delete(id)
       idleSeen.delete(id)
+      turns.delete(id)
+      interrupted.delete(id)
+      unreplaced.delete(id)
     }
     forgetOrphansOf(buffers, ids)
   }
@@ -1057,7 +1140,9 @@ export const useCode = create<CodeState>((set, get) => {
           [
             ...Object.entries(s.sessionProject)
               .filter(([, proj]) => proj === dir)
-              .map(([sid]) => sid),
+              .map(([sid]) => sid)
+              // Pedido tras un corte y sin empezar todavía: lo aclara `checkTurn`, aquí abajo.
+              .filter((sid) => !turns.get(sid)?.waiting),
             ...Object.keys(s.runState).filter((sid) => !(sid in s.sessionProject))
           ],
           beforeRun,
@@ -1068,6 +1153,9 @@ export const useCode = create<CodeState>((set, get) => {
         const messages = interruptSettledSessions(s.runState, runState, s.messages)
         return messages ? { runState, messages } : { runState }
       })
+      // Si el reposo se perdió con el canal de eventos, la cola lo seguiría esperando.
+      for (const [sid, turn] of turns)
+        if (turn.dir === dir && turn.client === client && (map[sid]?.type ?? 'idle') === 'idle') void checkTurn(sid, turn)
     }
   }
 
@@ -1104,6 +1192,8 @@ export const useCode = create<CodeState>((set, get) => {
     model: ModelRef | null
     variant: string | null
     choice: ReturnType<typeof codeSendModel>
+    /** Último mensaje de la persona antes de deshacer (editar y reintentar): lo deshecho no cuenta como respuesta al nuevo. */
+    before?: string
   }
   /** `created`: la conversación la acaba de crear este envío, con esas elecciones y en esa carpeta. */
   const captureSend = (sid: string, created?: Pick<CodeState, 'agent' | 'model' | 'variant'> & { dir: string }): SendTarget | null => {
@@ -1324,6 +1414,23 @@ export const useCode = create<CodeState>((set, get) => {
         return false
       }
     }
+    const turn: Turn = {
+      client,
+      dir,
+      before: target.before ?? lastRequest(sid),
+      waiting: interrupted.delete(sid),
+      accepted: false,
+      doubt: false,
+      failed: false,
+      checking: false
+    }
+    turns.set(sid, turn)
+    /** No salió: el reposo del turno cortado sigue pendiente para el próximo envío. */
+    const dropTurn = (): void => {
+      if (turns.get(sid) !== turn) return
+      turns.delete(sid)
+      if (turn.waiting) interrupted.add(sid)
+    }
     set((s) => ({ runState: { ...s.runState, [sid]: 'busy' } }))
     const fileParts = [...new Set(files)].flatMap((rel) => {
       const start = trimmed.indexOf(`@${rel}`)
@@ -1339,18 +1446,19 @@ export const useCode = create<CodeState>((set, get) => {
     // Memoria aprobada al día (de usuario y de este proyecto): se relee justo antes de enviar, así lo que se aprobó hace un
     // momento ya vale en este mensaje. Nunca desde el celular (ver el comentario de `system` más abajo).
     const memory = !remote && hasTasksBridge() ? await readCodeLearnedMemory(dir) : useCodeLearnedMemory.getState()
-    if (!stillThere(target)) return gone(target, true)
+    if (!stillThere(target)) return (dropTurn(), gone(target, true))
     if (sendModel.freeOnly) {
       try {
         await verifyFreeRequest(client, dir, sendModel)
       } catch (err) {
+        dropTurn()
         setError(sid, errorMessage(err))
         set((s) => ({ runState: { ...s.runState, [sid]: 'idle' } }))
         return false
       }
-      if (!stillThere(target)) return gone(target, true)
+      if (!stillThere(target)) return (dropTurn(), gone(target, true))
     }
-    if (faseCompactacion(sid)) return false
+    if (faseCompactacion(sid)) return (dropTurn(), false)
     const elementParts = [
       ...elementPartsOf(attachments.filter(isElementAttachment)),
       ...keptElementTexts.map((text) => ({ type: 'text' as const, text, synthetic: true as const, metadata: ELEMENT_METADATA }))
@@ -1392,12 +1500,15 @@ export const useCode = create<CodeState>((set, get) => {
         )
       })
       sdkData(await latenciaAdmision(sid, envio))
+      turn.accepted = true
+      if (turn.waiting && turn.doubt) void checkTurn(sid, turn)
       if (trimmed) {
         markFirstStepDone('message')
         markFirstStepDone('model')
       }
       return true
     } catch (err) {
+      dropTurn()
       // La conversación pudo cerrarse mientras el motor contestaba: no se le recrea estado.
       if (target.registered && !known(sid)) return false
       setError(sid, errorMessage(err))
@@ -1428,7 +1539,62 @@ export const useCode = create<CodeState>((set, get) => {
   }
 
   // El idle que produce abort no debe sacar otro mensaje mientras se interrumpe la espera.
-  const restartingQueue = new Set<string>()
+  const restarting = new Map<string, number>()
+  const restartingQueue = {
+    has: (sid: string): boolean => restarting.has(sid),
+    add: (sid: string): void => void restarting.set(sid, (restarting.get(sid) ?? 0) + 1),
+    delete: (sid: string): void => {
+      const left = (restarting.get(sid) ?? 0) - 1
+      if (left > 0) restarting.set(sid, left)
+      else restarting.delete(sid)
+    }
+  }
+
+  /** Último envío que se adelanta a la cola («Enviar ahora», editar y reintentar), por conversación. */
+  const jumps = new Map<string, Promise<boolean>>()
+  /** Conversaciones cuyo turno se cortó y aún no tiene relevo aceptado. */
+  const unreplaced = new Set<string>()
+  /**
+   * Un envío que se adelanta a la cola: mientras corta el turno y se acepta no sale ningún otro. Los que se piden seguidos van uno tras
+   * otro; `joined` dice que el anterior se aceptó mientras este esperaba, así que ya no queda nada viejo que cortar. `send` devuelve si
+   * salió, y llama a `cut` si corta un turno; la cola sigue tras el turno nuevo, o ya mismo si ese turno no llegó a existir o ya acabó.
+   */
+  const jumpQueue = async (sid: string, send: (joined: boolean, cut: () => void) => Promise<boolean>): Promise<boolean> => {
+    const previous = jumps.get(sid)
+    restartingQueue.add(sid)
+    const job = (async () => send(previous ? await previous.catch(() => false) : false, () => void unreplaced.add(sid)))()
+    jumps.set(sid, job)
+    let ok = false
+    try {
+      ok = await job
+      return ok
+    } finally {
+      restartingQueue.delete(sid)
+      if (jumps.get(sid) === job) jumps.delete(sid)
+      if (ok) {
+        unreplaced.delete(sid)
+        // El turno nuevo pudo empezar y acabar antes de que se confirmara el envío.
+        if (known(sid) && get().runState[sid] === 'idle') void maybeAutoSend(sid)
+      } else if (unreplaced.has(sid)) void resumeAfterReject(sid)
+    }
+  }
+
+  /** Se cortó un turno y el envío que lo relevaba no salió: la cola sigue, si el motor de verdad quedó en reposo. */
+  const resumeAfterReject = async (sid: string): Promise<void> => {
+    const client = getClient()
+    const dir = linkedDir(sid)
+    if (!client || !dir) return
+    const status = await client.session.status({ directory: dir }).catch(() => null)
+    if (getClient() !== client || !known(sid) || restartingQueue.has(sid) || get().runState[sid] !== 'idle') return
+    unreplaced.delete(sid)
+    const run = status?.data?.[sid]?.type
+    // El corte no llegó a parar el turno: su reposo hará seguir la cola.
+    if (run && run !== 'idle') return set((s) => ({ runState: { ...s.runState, [sid]: run } }))
+    const reason = get().errors[sid]
+    await maybeAutoSend(sid)
+    // Que siga la cola no esconde por qué no salió el otro.
+    if (reason && known(sid) && !get().errors[sid]) setError(sid, reason)
+  }
 
   /** Envía un solo pendiente; el resto conserva su orden hasta que termine ese turno. */
   const maybeAutoSend = (sessionID: string, from?: SendTarget): Promise<void> => {
@@ -1468,6 +1634,7 @@ export const useCode = create<CodeState>((set, get) => {
     if (!target) return
     restartingQueue.add(sessionID)
     try {
+      interrupted.add(sessionID)
       sdkData(await target.client.session.abort({ sessionID, directory: target.dir, ...AUTOMATIC_ABORT }))
       if (stillThere(target)) await maybeAutoSend(sessionID, target)
     } catch (err) {
@@ -1939,7 +2106,11 @@ export const useCode = create<CodeState>((set, get) => {
             (x) => x.sessionID
           )
         })
+        const turn = turns.get(sid)
+        interrupted.add(sid)
         sdkData(await client.session.abort({ sessionID: sid, directory: dir }))
+        // Un turno cortado antes de confirmar su `busy` no tendrá respuesta que lo acredite: el motor acaba de cerrarlo.
+        if (turn?.waiting && turn.accepted && turns.get(sid) === turn) turnEnded(sid)
         await Promise.allSettled(kids.map((id) => client.session.abort({ sessionID: id, directory: s.sessionProject[id] ?? dir })))
         // Detener con una tarjeta de permiso abierta: el motor sigue esperando esa respuesta y, si la persona la aprobaba después, la acción
         // se ejecutaba tras «Detenido». Se rechazan las pendientes de la conversación detenida y de sus ayudantes (la tarjeta se va).
@@ -2011,41 +2182,46 @@ export const useCode = create<CodeState>((set, get) => {
           .map((p) => ({ id: p.id, name: p.filename ?? p.url, mime: p.mime, url: p.url }))
         const elementTexts = elementTextsOf(entry.parts)
         if (!trimmed && attachments.length === 0 && elementTexts.length === 0) return false
-        if (get().runState[sid] && get().runState[sid] !== 'idle') {
-          await client.session.abort({ sessionID: sid, directory: dir }).catch(() => null)
-          const until = Date.now() + 5000
-          while (Date.now() < until) {
-            const st = await client.session.status({ directory: dir }).catch(() => null)
-            const ty = st?.data?.[sid]?.type
-            if (!ty || ty === 'idle') break
-            await new Promise((r) => setTimeout(r, 200))
+        return await jumpQueue(sid, async (_joined, cut) => {
+          if (get().runState[sid] && get().runState[sid] !== 'idle') {
+            cut()
+            interrupted.add(sid)
+            await client.session.abort({ sessionID: sid, directory: dir }).catch(() => null)
+            const until = Date.now() + 5000
+            while (Date.now() < until) {
+              const st = await client.session.status({ directory: dir }).catch(() => null)
+              const ty = st?.data?.[sid]?.type
+              if (!ty || ty === 'idle') break
+              await new Promise((r) => setTimeout(r, 200))
+            }
+            set((st) => ({ runState: { ...st.runState, [sid]: 'idle' } }))
           }
-          set((st) => ({ runState: { ...st.runState, [sid]: 'idle' } }))
-        }
-        if (!stillThere(target)) return gone(target)
-        const reverted = sdkData(await client.session.revert({ sessionID: sid, directory: dir, messageID }))
-        set((st) => ({
-          sessions: { ...st.sessions, [reverted.id]: reverted },
-          // Lo posterior se descarta ya en pantalla (el motor lo borra al aceptar el nuevo prompt).
-          messages: { ...st.messages, [sid]: (st.messages[sid] ?? []).filter((m) => m.info.id < messageID) },
-          fsVersion: st.fsVersion + 1
-        }))
-        // Los bloques de elemento (texto sintético) también vuelven, o el modelo perdería el contexto de la página.
-        const ok = await doSend(target, trimmed, [], attachments, elementTexts)
-        if (ok) {
-          // El motor consolidó el revert al aceptar el prompt: se quita la marca para no ocultar el mensaje nuevo.
-          set((st) => {
-            const cur = st.sessions[sid]
-            return cur?.revert ? { sessions: { ...st.sessions, [sid]: { ...cur, revert: undefined } } } : {}
-          })
-        } else {
-          // No se pudo enviar: se deshace el `revert` y se recarga para no dejar la sesión recortada.
-          // Con la conexión de ahora: si el motor se reinició a mitad, el `revert` sigue guardado y hay que quitarlo igual.
-          const un = await (getClient() ?? client).session.unrevert({ sessionID: sid, directory: dir }).catch(() => null)
-          if (un?.data) set((st) => ({ sessions: { ...st.sessions, [un.data!.id]: un.data! } }))
-          if (known(sid)) await loadMessages(sid)
-        }
-        return ok
+          if (!stillThere(target)) return gone(target)
+          const before = lastRequest(sid)
+          const reverted = sdkData(await client.session.revert({ sessionID: sid, directory: dir, messageID }))
+          set((st) => ({
+            sessions: { ...st.sessions, [reverted.id]: reverted },
+            // Lo posterior se descarta ya en pantalla (el motor lo borra al aceptar el nuevo prompt).
+            messages: { ...st.messages, [sid]: (st.messages[sid] ?? []).filter((m) => m.info.id < messageID) },
+            fsVersion: st.fsVersion + 1
+          }))
+          // Los bloques de elemento (texto sintético) también vuelven, o el modelo perdería el contexto de la página.
+          const ok = await doSend({ ...target, before }, trimmed, [], attachments, elementTexts)
+          if (ok) {
+            // El motor consolidó el revert al aceptar el prompt: se quita la marca para no ocultar el mensaje nuevo.
+            set((st) => {
+              const cur = st.sessions[sid]
+              return cur?.revert ? { sessions: { ...st.sessions, [sid]: { ...cur, revert: undefined } } } : {}
+            })
+          } else {
+            // No se pudo enviar: se deshace el `revert` y se recarga para no dejar la sesión recortada.
+            // Con la conexión de ahora: si el motor se reinició a mitad, el `revert` sigue guardado y hay que quitarlo igual.
+            const un = await (getClient() ?? client).session.unrevert({ sessionID: sid, directory: dir }).catch(() => null)
+            if (un?.data) set((st) => ({ sessions: { ...st.sessions, [un.data!.id]: un.data! } }))
+            if (known(sid)) await loadMessages(sid)
+          }
+          return ok
+        })
       } catch (err) {
         set({ globalError: errorMessage(err) })
         return false
@@ -2441,15 +2617,20 @@ export const useCode = create<CodeState>((set, get) => {
       if (from && faseCompactacion(from)) return sendAfterCompaction(from, trimmed, files, attachments)
       const target = await sendTargetOf(from)
       if (!target) return false
-      const run = get().runState[target.sid]
-      if (run === 'busy' || run === 'retry') {
-        try {
-          sdkData(await target.client.session.abort({ sessionID: target.sid, directory: target.dir }))
-        } catch {
-          // si ya había terminado, seguimos igual
+      const { client, dir, sid } = target
+      return jumpQueue(sid, async (joined, cut) => {
+        const run = get().runState[sid]
+        if (!joined && stillThere(target) && (run === 'busy' || run === 'retry')) {
+          cut()
+          interrupted.add(sid)
+          try {
+            sdkData(await client.session.abort({ sessionID: sid, directory: dir }))
+          } catch {
+            // si ya había terminado, seguimos igual
+          }
         }
-      }
-      return doSend(target, trimmed, files, attachments)
+        return doSend(target, trimmed, files, attachments)
+      })
     },
     sendQueuedNow: async (sessionID, id) => {
       const index = (get().queue[sessionID] ?? []).findIndex((m) => m.id === id)
@@ -2852,6 +3033,9 @@ export const useCode = create<CodeState>((set, get) => {
           if (!known(sessionID)) return
           noteRetryStatus(event as never)
           const next = toRunState(status)
+          if (next === 'idle' && doubtful(sessionID)) return
+          const turn = turns.get(sessionID)
+          if (turn && next !== 'idle') turn.waiting = false
           const dir = sessionDirectory(get(), sessionID)
           if (dir)
             useRejectionNotices
@@ -2860,20 +3044,16 @@ export const useCode = create<CodeState>((set, get) => {
           if (next === 'idle' && isDupIdle(sessionID, 'status')) return // duplicado de `session.idle` ya tratado (F7-B18)
           if (next !== 'idle') idleSeen.delete(sessionID) // `busy` confirmado por el servidor: nueva ejecución
           const prev = get().runState[sessionID]
-          set((s) => ({ runState: { ...s.runState, [sessionID]: next } }))
-          if (next === 'retry') void resumeRetryQueue(sessionID)
           if (prev !== 'idle' && next === 'idle') {
             idleSeen.set(sessionID, { kind: 'status', at: Date.now() })
-            set((s) => ({ fsVersion: s.fsVersion + 1 }))
-            markUnread(sessionID)
-            notifyCode(sessionID, t('code.store.notifyDone'))
-            maybeAutoSend(sessionID)
-          }
+            turnEnded(sessionID)
+          } else set((s) => ({ runState: { ...s.runState, [sessionID]: next } }))
+          if (next === 'retry') void resumeRetryQueue(sessionID)
           break
         }
         case 'session.idle': {
           const { sessionID } = event.properties
-          if (!known(sessionID)) return
+          if (!known(sessionID) || doubtful(sessionID)) return
           const dir = sessionDirectory(get(), sessionID)
           if (dir)
             useRejectionNotices
@@ -2889,16 +3069,14 @@ export const useCode = create<CodeState>((set, get) => {
           }
           if (isDupIdle(sessionID, 'idle')) return
           idleSeen.set(sessionID, { kind: 'idle', at: Date.now() })
-          set((s) => ({ runState: { ...s.runState, [sessionID]: 'idle' }, fsVersion: s.fsVersion + 1 }))
-          markUnread(sessionID)
-          notifyCode(sessionID, t('code.store.notifyDone'))
-          maybeAutoSend(sessionID)
+          turnEnded(sessionID)
           break
         }
         case 'session.error': {
           const { sessionID, error } = event.properties
           if (sessionID && known(sessionID) && error && error.name !== 'MessageAbortedError') {
             setError(sessionID, error)
+            doubtful(sessionID, true)
           }
           break
         }

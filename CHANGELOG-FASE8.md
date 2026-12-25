@@ -1,5 +1,15 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B521 — «Enviar ahora» saca solo el mensaje elegido
+
+- **Fallo** (anterior a F8-B520): con mensajes en cola, «Enviar ahora» y «Editar y reintentar» detienen el turno en marcha. El reposo de ese turno sacaba además el primero de la cola, antes o después del elegido.
+- **Solo sale el elegido.** Los demás conservan su orden y esperan a que acabe ese turno.
+- **De quién es cada reposo:** tras detener un turno, un reposo solo cierra el nuevo si el motor ya confirmó que empezó (`busy`). Si llega antes, se le pregunta al motor: el turno acabó si está en reposo y su respuesta está cerrada. No hay esperas fijas para decidirlo.
+- **La cola no se atasca** si falla la detención, se rechaza el envío, el turno es muy corto, falla antes de empezar o sus avisos se pierden (sigue al reconectar). Si el envío se rechaza, el motivo sigue a la vista.
+- **Dos «Enviar ahora» seguidos** salen en orden y una vez cada uno. El segundo no detiene al primero si aún no se había aceptado.
+- Chat y Overdrive no tienen cola: no se cambió nada.
+- Pruebas: `src/test/envio-turno-cola.test.ts`.
+
 ## F8-B520 — Un envío pertenece a la conversación donde se pulsó
 
 - **Fallo** (auditoría de F8-B519; ya existía antes): en Code, si se cambiaba de proyecto o de chat mientras el motor contestaba, el mensaje salía con la carpeta, el agente, el modelo y los archivos de la conversación visible, o llegaba a ella. Overdrive cancelaba el envío. Chat ya lo hacía bien.
