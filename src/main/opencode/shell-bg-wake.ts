@@ -12,6 +12,9 @@
  *    con el hijo (docs/DISENO-SEGUNDO-PLANO.md §3.2; evita el fallo #83627 de Claude Code). Se sube por `parentID`, fail-closed:
  *    ciclo o más de 8 niveles → se ignora; sesión desconocida (404) → NO se despierta nada; error transitorio → se reintenta.
  *  - `ShellBgWake`: orquesta (sin duplicados, sin despertar sesiones borradas, con reintentos acotados).
+ *  - Detener (F8-B517, `shell-bg-stop.ts`): el aviso de un trabajo lanzado ANTES de una detención no abre ningún turno. Se guarda en la
+ *    conversación como nota (`noReply`): la persona la ve y el agente la lee cuando ella vuelva a escribir. Con un turno en marcha la nota
+ *    espera a que acabe, porque el motor la tomaría por un pedido más de ese turno. Lo que espera sobrevive a un reinicio (`heldFile`).
  *
  * QUIÉN ES LA SESIÓN. El MCP no conoce la sesión que lo llama: la inyecta el plugin `lazunox-session` como argumento
  * `lazunox_session` (hoy solo para `browser_*`; ver el informe: hay que extenderlo a `bgshell_*`, zona intocable). El MCP la separa de
@@ -24,8 +27,10 @@
  * motor (si no la conoce, no se envía).
  */
 import { createOpencodeClient } from '@opencode-ai/sdk/v2/client'
-import { closeSync, fstatSync, openSync, readSync, truncateSync } from 'node:fs'
-import { SHELL_BG_WAKE_HEAD, SHELL_BG_WAKE_KEY } from '../../shared/shell-bg-wake-marker'
+import { closeSync, fstatSync, openSync, readFileSync, readSync, truncateSync, writeFileSync } from 'node:fs'
+import { SHELL_BG_WAKE_HEAD, SHELL_BG_WAKE_KEY, shellBgWakeOf } from '../../shared/shell-bg-wake-marker'
+import { readWatchdogMark } from '../../shared/watchdog-mark'
+import { lastActivity, launchTurnGone, stopPoint, type TurnHistory, type TurnMessage } from './shell-bg-stop'
 
 // ── Límites ───────────────────────────────────────────────────────────────────────────────────────────────────
 /** Una línea más larga que esto se descarta entera (un aviso real cabe de sobra: ~20 líneas de salida acotadas). */
@@ -63,6 +68,13 @@ export const MAX_BATCH_NOTICES = 50
 /** Sesiones raíz con un lote pendiente a la vez. */
 const MAX_BATCHES = 32
 const MAX_SUMMARY_COMMAND_CHARS = 60
+/** Sin actividad en la sesión durante este tiempo antes de guardar una nota: justo al quedar libre puede salir el siguiente mensaje de la cola. */
+export const NOTE_SETTLE_MS = 1500
+/** Tras despertar, cuándo se comprueba si la persona detuvo mientras el aviso viajaba. */
+const RECHECK_MS = 300
+const RECHECK_POLLS = 2
+/** Mensajes que se piden al motor, de menos a más, hasta llegar al lanzamiento del trabajo más viejo. */
+const HISTORY_LIMITS = [30, 200, 2000]
 
 // ── Avisos ────────────────────────────────────────────────────────────────────────────────────────────────────
 export interface ShellBgNotice {
@@ -78,6 +90,8 @@ export interface ShellBgNotice {
   idleMs: number
   repeat: number
   lastLines: string[]
+  /** Cuándo se lanzó, o `null` si la línea no lo trae (se estima al leerla). */
+  startedAt: number | null
 }
 
 const JOB_ID_RE = /^bg_[A-Za-z0-9]{1,40}$/
@@ -130,7 +144,8 @@ export function parseShellBgEventLine(line: string): ShellBgNotice | null {
     durationMs: num(o.durationMs, 1e12),
     idleMs: num(o.idleMs, 1e12),
     repeat: num(o.repeat, 1e6),
-    lastLines: lines.map((l) => clean(l, MAX_TAIL_LINE_CHARS))
+    lastLines: lines.map((l) => clean(l, MAX_TAIL_LINE_CHARS)),
+    startedAt: num(o.startedAt, 1e14) || null
   }
 }
 
@@ -234,11 +249,20 @@ export function wakeBatchMessage(items: readonly ShellBgNotice[], overflow = 0):
   return `${head}${fenceOpen}${lines.join('\n')}${fenceClose}${foot}`
 }
 
-/** Metadatos de la parte: `jobs` y `event` los usa el renderer para pintar el aviso compacto. */
+/** Nota de lo que terminó después de Detener: los mismos datos, pero sin pedir al agente que siga con lo que la persona detuvo. */
+export function stoppedNoteMessage(items: readonly ShellBgNotice[], overflow = 0): string {
+  const text = wakeBatchMessage(items, overflow).replace(
+    /; después sigue con lo que estabas haciendo e informa a la persona del resultado\.$/,
+    '.'
+  )
+  return `${text}\nLa persona detuvo la conversación después de lanzar esto. Es solo información: no retomes lo detenido si no te lo pide.`
+}
+
+/** Metadatos de la parte: `jobs` y `event` los usa el renderer para pintar el aviso compacto; `notices`, el despertador para reconocer lo ya enviado. */
 export function wakeMetadata(items: readonly ShellBgNotice[], overflow = 0): Record<string, unknown> {
   const types = new Set(items.map((n) => n.type))
   const event = types.size === 1 ? items[0]!.type : 'batch'
-  return { lazunox: SHELL_BG_WAKE_KEY, job: items[0]!.id, event, jobs: items.length + overflow }
+  return { lazunox: SHELL_BG_WAKE_KEY, job: items[0]!.id, event, jobs: items.length + overflow, notices: items.map(noticeKey) }
 }
 
 // ── Lectura incremental ───────────────────────────────────────────────────────────────────────────────────────
@@ -410,6 +434,8 @@ export class WakeEngineError extends Error {
 export interface WakeContext {
   agent?: string
   model?: { providerID: string; modelID: string }
+  /** Instrucciones del modo que llevaba ese mensaje. Solo las usan las notas. */
+  system?: string
 }
 
 /** Lo que el despertador necesita del motor (inyectable; `createSdkWakeEngine` lo implementa con el SDK). */
@@ -421,6 +447,14 @@ export interface WakeEngine {
   prompt(
     a: { sessionID: string; directory: string; text: string; metadata: Record<string, unknown>; synthetic: boolean } & WakeContext
   ): Promise<void>
+  /** Turnos de la sesión desde `since` (como mínimo), para saber si se detuvo. `null` si el motor no responde. */
+  history(sessionID: string, directory: string, since: number): Promise<TurnHistory | null>
+  /** ¿Tiene un turno en marcha? `null` si el motor no responde. */
+  busy(sessionID: string, directory: string): Promise<boolean | null>
+  /** Guarda el mensaje SIN abrir un turno (`noReply`). Lanza `WakeEngineError`. */
+  note(a: { sessionID: string; directory: string; text: string; metadata: Record<string, unknown> } & WakeContext): Promise<void>
+  /** Detiene la sesión: solo para deshacer un turno que abrió un aviso que se cruzó con Detener. */
+  abort(sessionID: string, directory: string): Promise<void>
 }
 
 export interface WakeStats {
@@ -428,6 +462,12 @@ export interface WakeStats {
   delivered: number
   /** Mensajes (`promptAsync`) enviados: con agrupación es menor o igual que `delivered`. */
   prompts: number
+  /** Avisos guardados como nota porque la persona detuvo la conversación. */
+  noted: number
+  /** Avisos de trabajos detenidos que esperan a que la sesión quede libre. */
+  held: number
+  /** Turnos abiertos por un aviso que se cruzó con Detener y se volvieron a detener. */
+  undone: number
   duplicates: number
   ignored: number
   dropped: { noOwner: number; gone: number; failed: number; overflow: number; stopped: number }
@@ -447,6 +487,8 @@ export interface ShellBgWakeOptions {
   now?: () => number
   /** Marcar la parte como `synthetic`: el cliente la oculta en la conversación. Por defecto NO (la persona ve que fue un aviso automático). */
   synthetic?: boolean
+  /** Dónde se guardan los avisos que esperan para ser nota, por si la app o el motor se cierran antes. Sin él, solo en memoria. */
+  heldFile?: string
   onError?: (err: unknown) => void
 }
 
@@ -455,17 +497,33 @@ interface Pending {
   n: ShellBgNotice
   owner: string
   attempts: number
+  launchedAt: number
+}
+
+/** Aviso dentro de un lote, con quién lo lanzó y cuándo. */
+interface Item {
+  n: ShellBgNotice
+  owner: string
+  launchedAt: number
 }
 
 /** Avisos de una misma sesión raíz esperando a que acabe la ventana. Un lote pendiente por sesión. */
 interface Batch {
   root: string
   directory: string
-  items: ShellBgNotice[]
+  items: Item[]
   /** Avisos viejos descartados por el tope de memoria (se cuentan en el «y N más»). */
   overflow: number
   firstAt: number
   attempts: number
+}
+
+/** Aviso recién enviado: por si la persona detuvo mientras viajaba. */
+interface Recent {
+  root: string
+  directory: string
+  items: Item[]
+  polls: number
 }
 
 export class ShellBgWake {
@@ -473,6 +531,12 @@ export class ShellBgWake {
   private readonly seen = new Set<string>()
   private retry: Pending[] = []
   private batches = new Map<string, Batch>()
+  /** Avisos de trabajos detenidos, por sesión raíz. No vuelven a decidirse: solo esperan a poder guardarse como nota. */
+  private held = new Map<string, Batch>()
+  /** Raíces con una nota en camino (el ciclo y el temporizador de la ventana pueden coincidir). */
+  private readonly noting = new Set<string>()
+  private recent: Recent[] = []
+  private recheckTimer: ReturnType<typeof setTimeout> | null = null
   private timer: ReturnType<typeof setInterval> | null = null
   private flushTimer: ReturnType<typeof setTimeout> | null = null
   private polling = false
@@ -481,6 +545,9 @@ export class ShellBgWake {
   readonly stats: WakeStats = {
     delivered: 0,
     prompts: 0,
+    noted: 0,
+    held: 0,
+    undone: 0,
     duplicates: 0,
     ignored: 0,
     dropped: { noOwner: 0, gone: 0, failed: 0, overflow: 0, stopped: 0 },
@@ -489,6 +556,7 @@ export class ShellBgWake {
 
   constructor(private readonly o: ShellBgWakeOptions) {
     this.tail = new JsonlTail(o.eventsFile)
+    this.loadHeld()
   }
 
   private get windowMs(): number {
@@ -517,6 +585,9 @@ export class ShellBgWake {
     this.timer = null
     if (this.flushTimer) clearTimeout(this.flushTimer)
     this.flushTimer = null
+    if (this.recheckTimer) clearTimeout(this.recheckTimer)
+    this.recheckTimer = null
+    this.recent = []
     let lost = this.retry.length
     for (const b of this.batches.values()) lost += b.items.length + b.overflow
     this.retry = []
@@ -552,14 +623,17 @@ export class ShellBgWake {
           this.stats.dropped.noOwner++
           continue
         }
-        queue.push({ n, owner, attempts: 0 })
+        // Sin la hora de lanzamiento se estima por lo que llevaba corriendo; nunca se usa para afirmar que el turno desapareció.
+        queue.push({ n, owner, attempts: 0, launchedAt: n.startedAt ?? this.now() - Math.max(n.durationMs, n.idleMs) })
       }
       const roots = new Map<string, Promise<RootResolution>>()
       for (const p of queue) {
         if (this.stopped) return
         await this.ingest(p, roots)
       }
+      await this.recheck()
       await this.flushDue()
+      await this.flushHeld()
       this.tail.compact()
     } catch (e) {
       this.o.onError?.(e)
@@ -649,11 +723,11 @@ export class ShellBgWake {
       this.batches.set(root.rootID, b)
       this.armFlushTimer()
     }
-    this.addToBatch(b, p.n)
+    this.addToBatch(b, p)
   }
 
-  private addToBatch(b: Batch, n: ShellBgNotice): void {
-    b.items.push(n)
+  private addToBatch(b: Batch, n: Item): void {
+    b.items.push({ n: n.n, owner: n.owner, launchedAt: n.launchedAt })
     if (b.items.length > MAX_BATCH_NOTICES) {
       b.items.shift()
       b.overflow++
@@ -671,21 +745,40 @@ export class ShellBgWake {
     this.batches.set(b.root, b)
   }
 
+  /**
+   * Reparte el lote según lo que diga el historial JUSTO antes de enviar (cubre lo que esperaba en la ventana o en reintentos cuando la
+   * persona detuvo): lo lanzado antes de una detención pasa a `held` y el resto despierta como siempre.
+   */
   private async send(b: Batch): Promise<void> {
-    const count = b.items.length
+    let count = b.items.length
     try {
+      const stopped = await this.stoppedItems(b)
+      if (stopped === 'wait') {
+        b.firstAt = this.now()
+        this.requeue(b)
+        return
+      }
+      if (stopped.size > 0) {
+        this.hold(b, stopped)
+        await this.flushHeld(b.root)
+        b.items = b.items.filter((it) => !stopped.has(it))
+        count = b.items.length
+        if (count === 0 || this.stopped) return
+      }
+      const notices = b.items.map((it) => it.n)
       const ctx = (await this.o.engine.lastContext(b.root, b.directory).catch(() => null)) ?? {}
       await this.o.engine.prompt({
         sessionID: b.root,
         directory: b.directory,
-        text: wakeBatchMessage(b.items, b.overflow),
-        metadata: wakeMetadata(b.items, b.overflow),
+        text: wakeBatchMessage(notices, b.overflow),
+        metadata: wakeMetadata(notices, b.overflow),
         synthetic: this.o.synthetic === true,
         ...(ctx.agent ? { agent: ctx.agent } : {}),
         ...(ctx.model ? { model: ctx.model } : {})
       })
       this.stats.delivered += count
       this.stats.prompts++
+      this.watch(b)
     } catch (e) {
       if (e instanceof WakeEngineError && e.reason === 'not-found') this.stats.dropped.gone += count
       else {
@@ -694,6 +787,182 @@ export class ShellBgWake {
         else this.requeue(b)
       }
       this.o.onError?.(e)
+    }
+  }
+
+  // ── Detener ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+  /** Avisos del lote cuyo trabajo quedó detenido; `'wait'` si un turno puede estar empezando y aún no se sabe. */
+  private async stoppedItems(b: Batch): Promise<Set<Item> | 'wait'> {
+    const out = new Set<Item>()
+    const since = Math.min(...b.items.map((it) => it.launchedAt))
+    const read = async (id: string): Promise<TurnHistory> => {
+      const h = await this.o.engine.history(id, b.directory, since)
+      if (!h) throw new WakeEngineError('failed', 'no se pudo leer el historial')
+      return h
+    }
+    const root = await read(b.root)
+    const stop = stopPoint(root)
+    for (const owner of new Set(b.items.map((it) => it.owner))) {
+      // Un ayudante detenido por separado: sus trabajos tampoco despiertan. Solo vale su detención anotada (`busy`): que esté libre no prueba nada.
+      const own = owner === b.root ? stop : stopPoint({ ...(await read(owner)), busy: true })
+      for (const it of b.items) {
+        if (it.owner !== owner) continue
+        const by = [stop, own].filter((s) => it.launchedAt < s.before)
+        if (by.length > 0) {
+          if (by.every((s) => s.tentative) && this.now() - lastActivity(root) < NOTE_SETTLE_MS) return 'wait'
+          out.add(it)
+        } else if (it.n.startedAt !== null && owner === b.root && launchTurnGone(root, it.n.startedAt)) out.add(it)
+      }
+    }
+    return out
+  }
+
+  private hold(b: Batch, items: Iterable<Item>): void {
+    let h = this.held.get(b.root)
+    if (!h) {
+      if (this.held.size >= MAX_BATCHES) {
+        this.stats.dropped.overflow += [...items].length
+        return
+      }
+      h = { root: b.root, directory: b.directory, items: [], overflow: 0, firstAt: this.now(), attempts: 0 }
+      this.held.set(b.root, h)
+    }
+    for (const it of items) {
+      // Un trabajo olvidado (un servidor de desarrollo, p. ej.) avisaría de su silencio cada hora: basta la primera nota, y sobra si ya acabó.
+      if (it.n.type === 'possibly-stuck' && it.n.repeat > 1) continue
+      if (it.n.type === 'exit') h.items = h.items.filter((x) => x.n.id !== it.n.id)
+      this.addToBatch(h, it)
+    }
+    if (h.items.length === 0) this.held.delete(b.root)
+    this.saveHeld()
+  }
+
+  /** Guarda como nota lo detenido de las sesiones que ya están libres. */
+  private async flushHeld(only?: string): Promise<void> {
+    for (const h of [...this.held.values()]) {
+      if (this.stopped) return
+      if ((only !== undefined && h.root !== only) || this.noting.has(h.root)) continue
+      this.noting.add(h.root)
+      let items = [...h.items]
+      const taken = items
+      const overflow = h.overflow
+      // Lo que llegue mientras la nota viaja se queda para la siguiente.
+      const settle = (): void => {
+        h.items = h.items.filter((it) => !taken.includes(it))
+        h.overflow -= overflow
+        if (h.items.length === 0) this.held.delete(h.root)
+        this.saveHeld()
+      }
+      try {
+        if ((await this.o.engine.busy(h.root, h.directory)) !== false) continue
+        const hist = await this.o.engine.history(h.root, h.directory, Math.min(...items.map((it) => it.launchedAt || this.now())))
+        if (!hist || hist.busy || hist.reverted || this.now() - lastActivity(hist) < NOTE_SETTLE_MS) continue
+        // Una sola vez: si la app se cerró entre guardar la nota y apuntarlo aquí, ya está en la conversación.
+        const written = new Set(hist.messages.flatMap((m) => m.notices))
+        items = items.filter((it) => !written.has(noticeKey(it.n)))
+        if (items.length === 0) {
+          settle()
+          continue
+        }
+        const notices = items.map((it) => it.n)
+        const ctx = (await this.o.engine.lastContext(h.root, h.directory).catch(() => null)) ?? {}
+        await this.o.engine.note({
+          sessionID: h.root,
+          directory: h.directory,
+          text: stoppedNoteMessage(notices, overflow),
+          metadata: { ...wakeMetadata(notices, overflow), note: true },
+          ...ctx
+        })
+        this.stats.noted += items.length
+        settle()
+      } catch (e) {
+        if (e instanceof WakeEngineError && e.reason === 'not-found') {
+          this.stats.dropped.gone += items.length
+          settle()
+        }
+        // Cualquier otro fallo: sigue guardado y se intenta en el próximo ciclo. No abre turnos ni crece, así que no hace falta rendirse.
+        this.o.onError?.(e)
+      } finally {
+        this.noting.delete(h.root)
+      }
+    }
+  }
+
+  private watch(b: Batch): void {
+    this.recent.push({ root: b.root, directory: b.directory, items: b.items, polls: 0 })
+    if (this.recheckTimer || this.stopped || (this.o.pollMs ?? 1500) <= 0) return
+    this.recheckTimer = setTimeout(() => {
+      this.recheckTimer = null
+      void this.recheck()
+    }, RECHECK_MS)
+    this.recheckTimer.unref?.()
+  }
+
+  /**
+   * Detener y el envío se pueden cruzar: el motor detiene y, un instante después, acepta el aviso y arranca otra vez. Si tras enviar aparece
+   * una detención posterior al lanzamiento y lo que corre es el turno de ese aviso, se vuelve a detener. Un pedido de la persona manda:
+   * si ya escribió otra cosa, no se toca.
+   */
+  private async recheck(): Promise<void> {
+    const list = this.recent
+    this.recent = []
+    for (const r of list) {
+      if (this.stopped) return
+      try {
+        const since = Math.min(...r.items.map((it) => it.launchedAt))
+        const h = await this.o.engine.history(r.root, r.directory, since)
+        const mine = h?.messages.findLast((m) => m.role === 'user')
+        if (h && h.busy && mine?.notices.includes(noticeKey(r.items[0]!.n))) {
+          const stop = stopPoint(h)
+          if (r.items.some((it) => it.launchedAt < stop.before)) {
+            await this.o.engine.abort(r.root, r.directory)
+            this.stats.undone++
+            continue
+          }
+        }
+      } catch (e) {
+        this.o.onError?.(e)
+      }
+      if (++r.polls < RECHECK_POLLS) this.recent.push(r)
+    }
+  }
+
+  private saveHeld(): void {
+    this.stats.held = [...this.held.values()].reduce((n, h) => n + h.items.length, 0)
+    if (!this.o.heldFile) return
+    const lines = [...this.held.values()].flatMap((h) =>
+      h.items.map((it) => JSON.stringify({ root: h.root, directory: h.directory, notice: it.n }))
+    )
+    try {
+      writeFileSync(this.o.heldFile, lines.map((l) => l + '\n').join(''), { mode: 0o600 })
+    } catch (e) {
+      this.o.onError?.(e)
+    }
+  }
+
+  private loadHeld(): void {
+    if (!this.o.heldFile) return
+    let text: string
+    try {
+      text = readFileSync(this.o.heldFile, 'utf8')
+    } catch {
+      return
+    }
+    if (text.length > MAX_BACKLOG_BYTES) return
+    for (const line of text.split('\n')) {
+      let raw: Record<string, unknown> | null = null
+      try {
+        raw = rec(JSON.parse(line))
+      } catch {
+        continue
+      }
+      const n = parseShellBgEventLine(JSON.stringify(raw?.notice ?? null))
+      const root = str(raw?.root)
+      const directory = str(raw?.directory)
+      if (!n || !root || !directory || !SESSION_ID_RE.test(root)) continue
+      this.remember(noticeKey(n))
+      this.hold({ root, directory, items: [], overflow: 0, firstAt: 0, attempts: 0 }, [{ n, owner: root, launchedAt: n.startedAt ?? 0 }])
     }
   }
 }
@@ -743,7 +1012,8 @@ export function createSdkWakeEngine(conn: { baseUrl: string; authorization: stri
             at,
             ctx: {
               ...(str(info.agent) ? { agent: str(info.agent)! } : {}),
-              ...(providerID && modelID ? { model: { providerID, modelID } } : {})
+              ...(providerID && modelID ? { model: { providerID, modelID } } : {}),
+              ...(str(info.system) ? { system: str(info.system)! } : {})
             }
           }
         }
@@ -767,6 +1037,90 @@ export function createSdkWakeEngine(conn: { baseUrl: string; authorization: stri
       }
       if (res.error)
         throw new WakeEngineError(res.response?.status === 404 ? 'not-found' : 'failed', `engine ${res.response?.status ?? '?'}`)
+    },
+    async history(sessionID, directory, since) {
+      try {
+        const session = rec(((await client.session.get({ sessionID })) as { data?: unknown }).data)
+        // El estado se lee ANTES que los mensajes: si un turno empieza entre medias, su mensaje ya aparece en la lista.
+        const status = (await client.session.status({ directory })) as { data?: unknown }
+        const states = rec(status.data)
+        if (!session || !states) return null
+        const type = rec(states[sessionID])?.type
+        for (const limit of HISTORY_LIMITS) {
+          const r = (await client.session.messages({ sessionID, directory, limit })) as { data?: unknown }
+          if (!Array.isArray(r.data)) return null
+          const messages = r.data.flatMap((m) => turnMessage(m) ?? []).sort((a, b) => a.created - b.created)
+          const complete = r.data.length < limit
+          if (complete || (messages[0]?.created ?? Infinity) <= since || limit === HISTORY_LIMITS.at(-1))
+            return { messages, complete, busy: type !== undefined && type !== 'idle', reverted: !!rec(session.revert) }
+        }
+        return null
+      } catch {
+        return null
+      }
+    },
+    async busy(sessionID, directory) {
+      try {
+        const states = rec(((await client.session.status({ directory })) as { data?: unknown }).data)
+        const type = states && rec(states[sessionID])?.type
+        return states ? type !== undefined && type !== 'idle' : null
+      } catch {
+        return null
+      }
+    },
+    async note(a) {
+      let res: { error?: unknown; response?: { status?: number } }
+      try {
+        res = (await client.session.prompt({
+          sessionID: a.sessionID,
+          directory: a.directory,
+          noReply: true,
+          ...(a.agent ? { agent: a.agent } : {}),
+          ...(a.model ? { model: a.model } : {}),
+          ...(a.system ? { system: a.system } : {}),
+          parts: [{ type: 'text', text: a.text, metadata: a.metadata }]
+        })) as typeof res
+      } catch (err) {
+        throw new WakeEngineError('failed', err instanceof Error ? err.message : 'error')
+      }
+      if (res.error)
+        throw new WakeEngineError(res.response?.status === 404 ? 'not-found' : 'failed', `engine ${res.response?.status ?? '?'}`)
+    },
+    async abort(sessionID, directory) {
+      const res = (await client.session.abort({ sessionID, directory })) as { error?: unknown; response?: { status?: number } }
+      if (res.error) throw new WakeEngineError('failed', `engine ${res.response?.status ?? '?'}`)
     }
+  }
+}
+
+const noticesOf = (metadata: unknown): string[] => {
+  const list = rec(metadata)?.notices
+  return Array.isArray(list) ? list.filter((k): k is string => typeof k === 'string') : []
+}
+
+/** Lo que `shell-bg-stop.ts` necesita de un mensaje del motor. */
+function turnMessage(raw: unknown): TurnMessage | null {
+  const m = rec(raw)
+  const info = rec(m?.info)
+  const time = rec(info?.time)
+  if (!info || typeof time?.created !== 'number' || (info.role !== 'user' && info.role !== 'assistant')) return null
+  const parts = (Array.isArray(m?.parts) ? (m.parts as unknown[]) : []).map(rec).filter((p) => p !== null)
+  const error = str(rec(info.error)?.name)
+  const wake = info.role === 'user' ? shellBgWakeOf(parts) : null
+  const texts = parts.filter((p) => p.type === 'text')
+  return {
+    role: info.role,
+    created: time.created,
+    completed: typeof time.completed === 'number' ? time.completed : null,
+    finish: str(info.finish),
+    aborted: error === 'MessageAbortedError' && !readWatchdogMark(parts),
+    // Una herramienta cortada por Detener lleva `interrupted`; cualquier otro fallo (un permiso rechazado, p. ej.) cierra el turno por su cuenta.
+    failed:
+      (error !== null && error !== 'MessageAbortedError') ||
+      (error !== null && readWatchdogMark(parts) !== null) ||
+      parts.some((p) => p.type === 'tool' && rec(p.state)?.status === 'error' && rec(rec(p.state)?.metadata)?.interrupted !== true),
+    automatic: !!wake || (parts.length > 0 && parts.length === texts.length && texts.every((p) => p.synthetic === true)),
+    notices: wake ? noticesOf(texts[0]?.metadata) : [],
+    note: wake?.note === true
   }
 }

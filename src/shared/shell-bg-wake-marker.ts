@@ -13,6 +13,8 @@ export interface ShellBgWakeInfo {
   kind: ShellBgWakeKind
   /** Texto completo (el que lee el modelo), para el detalle plegable. */
   text: string
+  /** Se guardó sin abrir un turno, porque la persona había detenido la conversación (F8-B517): no es un pedido que se pueda reintentar. */
+  note?: true
 }
 
 interface PartLike {
@@ -40,5 +42,8 @@ export function shellBgWakeOf(parts: readonly PartLike[]): ShellBgWakeInfo | nul
   const count = typeof jobs === 'number' && Number.isInteger(jobs) && jobs >= 1 && jobs <= 100000 ? jobs : 1
   const event = meta?.event
   const kind: ShellBgWakeKind = event === 'possibly-stuck' ? 'possibly-stuck' : event === 'batch' ? 'batch' : 'exit'
-  return { count, kind, text }
+  return { count, kind, text, ...(meta?.note === true ? { note: true as const } : {}) }
 }
+
+/** ¿Es una nota que nadie contestó? «Reintentar», «Deshacer» y «el último turno» se refieren al pedido de la persona, no a ella. */
+export const isShellBgNote = (parts: readonly PartLike[]): boolean => shellBgWakeOf(parts)?.note === true

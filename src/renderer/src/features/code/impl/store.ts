@@ -53,6 +53,7 @@ import { classifyAutoCommand } from './auto-command'
 import { approvalSession, autoHelperEdit } from './helper-auto'
 import { ReviewTracker, decideAuto, requestReview } from '@shared/auto-review'
 import { NO_AI_ERROR } from '@shared/ai-errors'
+import { isShellBgNote } from '@shared/shell-bg-wake-marker'
 import { buildCodeSystemPrompt } from '@shared/code-prompt'
 import { videoEffort, withVideoPrompt } from '@shared/video-intent'
 import { t } from '@shared/i18n'
@@ -543,6 +544,9 @@ function readPermissionState(): Pick<
   }
   return { permissionMode, lastPermissionMode: permissionMode, agent, sessionPermissionModes, sessionAgents }
 }
+
+/** Pedido de la persona: una nota de `bgshell` guardada tras Detener no se reintenta ni se deshace como si lo fuera. */
+const isRequest = (m: CodeMessage): boolean => m.info.role === 'user' && !isShellBgNote(m.parts)
 
 function sessionMode(s: CodeState, sid: string): PermissionMode {
   const saved = s.sessionPermissionModes[sid]
@@ -1872,7 +1876,7 @@ export const useCode = create<CodeState>((set, get) => {
         const { client, dir, sid } = activeDir()
         const sess = get().sessions[sid]
         const boundary = sess?.revert?.messageID
-        const users = (get().messages[sid] ?? []).filter((m) => m.info.role === 'user' && (!boundary || m.info.id < boundary))
+        const users = (get().messages[sid] ?? []).filter((m) => isRequest(m) && (!boundary || m.info.id < boundary))
         const target = users[users.length - 1]
         if (!target) throw new Error(t('code.store.nothingToRevert'))
         const updated = sdkData(await client.session.revert({ sessionID: sid, directory: dir, messageID: target.info.id }))
@@ -1948,7 +1952,7 @@ export const useCode = create<CodeState>((set, get) => {
     retryLast: async () => {
       const sid = get().activeSessionID
       if (!sid) return false
-      const users = (get().messages[sid] ?? []).filter((m) => m.info.role === 'user')
+      const users = (get().messages[sid] ?? []).filter(isRequest)
       const target = users[users.length - 1]
       if (!target) return false
       const text = target.parts

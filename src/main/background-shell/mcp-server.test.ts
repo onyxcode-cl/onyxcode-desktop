@@ -233,5 +233,9 @@ describe.skipIf(!posixOnly)('paquete esbuild real como proceso aparte', () => {
     }
     const events = readFileSync(join(base, 'events.jsonl'), 'utf8')
     expect(events).toContain('bundle-ok')
+    // F8-B517: la hora de lanzamiento viaja en el aviso; con ella se sabe si la persona detuvo después.
+    const first = JSON.parse(events.split('\n')[0]!)
+    expect(first.startedAt).toBeGreaterThan(1_600_000_000_000)
+    expect(first.startedAt).toBeLessThanOrEqual(first.at)
   })
 })

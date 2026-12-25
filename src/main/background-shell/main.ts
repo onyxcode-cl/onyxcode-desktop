@@ -55,9 +55,10 @@ async function main(): Promise<void> {
       sink.server?.notifyEvent(e)
       if (eventsFile) {
         try {
+          const startedAt = manager.list().find((j) => j.id === e.id)?.startedAt
           appendFileSync(
             eventsFile,
-            JSON.stringify({ ...e, sessionID: sink.server?.ownerOf(e.id), message: formatEvent(e), at: Date.now() }) + '\n',
+            JSON.stringify({ ...e, sessionID: sink.server?.ownerOf(e.id), message: formatEvent(e), at: Date.now(), startedAt }) + '\n',
             { mode: 0o600 }
           )
         } catch {

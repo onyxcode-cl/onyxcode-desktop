@@ -254,6 +254,18 @@ describe('ShellBgWake', () => {
       async lastContext() {
         return { agent: 'build', model: { providerID: 'p', modelID: 'm' } }
       },
+      async history() {
+        return { messages: [], complete: true, busy: false, reverted: false }
+      },
+      async busy() {
+        return false
+      },
+      async note() {
+        throw new Error('sin Detener no se guardan notas')
+      },
+      async abort() {
+        throw new Error('sin Detener no se detiene nada')
+      },
       async prompt(a) {
         if (this.notFound.has(a.sessionID)) throw new WakeEngineError('not-found', '404')
         if (this.failNext > 0) {
@@ -422,6 +434,18 @@ describe('ShellBgWake: agrupación de avisos (F8-B207)', () => {
     },
     async lastContext() {
       return { agent: 'build' }
+    },
+    async history() {
+      return { messages: [], complete: true, busy: false, reverted: false }
+    },
+    async busy() {
+      return false
+    },
+    async note() {
+      throw new Error('sin Detener no se guardan notas')
+    },
+    async abort() {
+      throw new Error('sin Detener no se detiene nada')
     },
     async prompt(a) {
       if (failNext > 0) {

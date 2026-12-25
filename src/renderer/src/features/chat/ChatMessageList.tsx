@@ -31,7 +31,7 @@ import { lastAssistantFailed } from '../../lib/conversation/errors'
 import { ConversationAnnouncer } from '../../components/conversation/ConversationAnnouncer'
 import { ShellBgWakeNote } from '../../components/conversation/ShellBgWakeNote'
 import { VideoReminderNote } from '../../components/conversation/VideoReminderNote'
-import { shellBgWakeOf } from '@shared/shell-bg-wake-marker'
+import { isShellBgNote, shellBgWakeOf } from '@shared/shell-bg-wake-marker'
 import { videoReminderOf } from '@shared/video-intent'
 import { ChatToolCall } from './ChatToolCall'
 import { RecoveredErrorsContext } from '../code/impl/ToolCard'
@@ -597,6 +597,9 @@ export function ChatMessageList({
   // Sin ningún mensaje de usuario no hay nada que reenviar: no se ofrece «Reintentar».
   const canRetry = entries.some((e) => e.info.role === 'user')
 
+  // Una nota de `bgshell` guardada tras Detener no quita las acciones de la última respuesta.
+  const lastRow = rows.findLastIndex((e) => e.info.role !== 'user' || !isShellBgNote(e.parts))
+
   return (
     <div className="relative min-h-0 flex-1 desk:before:pointer-events-none desk:before:absolute desk:before:inset-x-0 desk:before:bottom-0 desk:before:h-6 desk:before:bg-gradient-to-t desk:before:from-bg desk:before:to-transparent">
       <ConversationAnnouncer busy={busy} error={error} entries={entries} />
@@ -609,7 +612,7 @@ export function ChatMessageList({
           }
         >
           {rows.map((entry, i) => {
-            const isLast = i === rows.length - 1
+            const isLast = i === lastRow
             const old = isOldRow(i, rows.length)
             if (entry.info.role === 'user') {
               const wake = shellBgWakeOf(entry.parts)

@@ -6,6 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { SHELL_BG_WAKE_HEAD } from '@shared/shell-bg-wake-marker'
 import { click, mount, type Mounted } from '../../../../test/dom-render'
 import { assistantMessage, textPart, userMessage } from '../../../../test/fixtures/events'
+import { lastUserMessageId } from '../../features/chat/actions'
 import { ChatMessageList } from '../../features/chat/ChatMessageList'
 import { ShellBgWakeNote } from './ShellBgWakeNote'
 
@@ -32,6 +33,24 @@ describe('ShellBgWakeNote', () => {
     expect(html).not.toContain('user-bubble')
     expect(html).not.toContain('bg_job001')
     expect(html).toContain('Listo')
+  })
+
+  it('F8-B517: guardado como nota tras Detener se ve igual y no quita «Reintentar» a la última respuesta', () => {
+    const note = {
+      ...wakeEntry,
+      parts: wakeEntry.parts.map((p) => ({ ...p, metadata: { ...(p as { metadata?: object }).metadata, note: true } }))
+    }
+    const actions = (entries: unknown[]): number =>
+      renderToStaticMarkup(createElement(ChatMessageList, { entries: entries as never, busy: false, onRetry: () => undefined })).split(
+        'aria-label="Reintentar"'
+      ).length - 1
+    expect(renderToStaticMarkup(createElement(ChatMessageList, { entries: [normal, reply, note] as never, busy: false }))).toContain(
+      'Terminaron 6 trabajos'
+    )
+    expect(actions([normal, reply])).toBeGreaterThan(0)
+    expect(actions([normal, reply, note])).toBe(actions([normal, reply]))
+    expect(lastUserMessageId([normal, reply, note] as never)).toBe(normal.info.id)
+    expect(lastUserMessageId([normal, reply, wakeEntry] as never)).toBe(wakeEntry.info.id)
   })
 
   it('un mensaje normal de la persona sigue siendo su burbuja', () => {

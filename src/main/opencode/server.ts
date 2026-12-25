@@ -448,6 +448,7 @@ export class OpencodeServer extends EventEmitter<ServerEvents> {
     this.stopShellBgWake()
     const wake = new ShellBgWake({
       eventsFile,
+      heldFile: `${eventsFile}.detenidos`,
       engine: createSdkWakeEngine(conn),
       onError: (err) => console.warn('[Lazunox Motor] bgshell: aviso de fin no entregado:', err instanceof Error ? err.message : err)
     })

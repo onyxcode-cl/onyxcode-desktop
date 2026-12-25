@@ -261,6 +261,7 @@
     "POST /session/{sessionID}/abort": "39ddcc9c8cc80096",
     "POST /session/{sessionID}/command": "a32c68813fea8e9d",
     "POST /session/{sessionID}/fork": "81c84daef5bb9e2c",
+    "POST /session/{sessionID}/message": "acf0a10f747e48af",
     "POST /session/{sessionID}/prompt_async": "1a8f35bccd57ca50",
     "POST /session/{sessionID}/revert": "193f680deae222eb",
     "POST /session/{sessionID}/summarize": "0f719c0804a69738",

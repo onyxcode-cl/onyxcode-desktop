@@ -74,6 +74,18 @@ describe('editAndRetry', () => {
     expect(parts[0]).toEqual({ type: 'text', text: 'dos' })
   })
 
+  it('F8-B517: una nota de bgshell tras Detener no es el pedido que se reintenta ni el que se deshace', async () => {
+    const { session } = install()
+    const meta = { lazunox: 'shell-bg-wake', event: 'exit', jobs: 1, note: true }
+    const note = { info: userMessage('m5', 's1'), parts: [{ ...textPart('p5', 'm5', 's1', '[Aviso automático]'), metadata: meta }] }
+    useCode.setState((s) => ({ messages: { s1: [...s.messages.s1!, note as never] } }))
+    expect(await useCode.getState().retryLast()).toBe(true)
+    expect(session.revert).toHaveBeenCalledWith(expect.objectContaining({ messageID: 'm3' }))
+    session.revert.mockClear()
+    await useCode.getState().revertLast()
+    expect(session.revert.mock.calls[0]![0].messageID).not.toBe('m5')
+  })
+
   it('si el envío falla deshace el revert y recarga', async () => {
     const { calls, session } = install(() => Promise.reject(new Error('red caída')))
     expect(await useCode.getState().editAndRetry('m3', 'dos')).toBe(false)

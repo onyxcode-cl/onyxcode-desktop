@@ -54,7 +54,7 @@ import type { TurnSummary } from '@shared/rewind'
 import { ElementReadonlyChip } from '../../browser/ElementChip'
 import { ShellBgWakeNote } from '../../../components/conversation/ShellBgWakeNote'
 import { VideoReminderNote } from '../../../components/conversation/VideoReminderNote'
-import { shellBgWakeOf } from '@shared/shell-bg-wake-marker'
+import { isShellBgNote, shellBgWakeOf } from '@shared/shell-bg-wake-marker'
 import { videoReminderOf } from '@shared/video-intent'
 import { elementTextsOf, isElementContextText, parseElementContext } from '../../browser/element-context'
 import { isRemoteSurface } from '../../../lib/platform'
@@ -838,7 +838,9 @@ export function MessageStream(props: Props): React.JSX.Element {
     el.scrollTop = el.scrollHeight
   }, [pending, scrollRef, stickRef])
 
-  const lastTurn = turns[turns.length - 1]
+  // Una nota de `bgshell` guardada tras Detener no quita las acciones del último turno de la persona.
+  const lastTurnAt = turns.findLastIndex((x) => !x.user || !isShellBgNote(x.user.parts))
+  const lastTurn = turns[lastTurnAt]
   const lastAssistant = lastTurn?.assistant[lastTurn.assistant.length - 1]
   const lastHasOutput = !!lastAssistant?.parts.some((p) => (p.type === 'text' && p.text) || p.type === 'tool' || p.type === 'reasoning')
   const showThinking = busy && !compacting && !lastHasOutput && permissions.length === 0 && elicitations.length === 0
@@ -864,7 +866,7 @@ export function MessageStream(props: Props): React.JSX.Element {
                 key={turn.user?.info.id ?? `t${ti}`}
                 user={turn.user}
                 assistant={turn.assistant}
-                isLastTurn={ti === turns.length - 1}
+                isLastTurn={ti === lastTurnAt}
                 compacting={compacting}
                 old={isOldRow(ti, turns.length, 4)}
                 busy={busy}

@@ -6,6 +6,7 @@ import { PERMISSION_REPLACE_BODY } from '@shared/permission-rules'
 import { chatApprovalMode, chatApprovalRules, shownChatApproval } from '@shared/chat-approvals'
 import { continueChat, loadChatApprovals, selectChatApproval, useChatApprovals } from './approvals'
 import { NO_AI_ERROR } from '@shared/ai-errors'
+import { isShellBgNote } from '@shared/shell-bg-wake-marker'
 import { t } from '@shared/i18n'
 import { buildChatSystemPrompt } from '@shared/chat-prompt'
 import { videoCorrection, videoEffort, withVideoCorrection, withVideoPrompt, type ReminderMessage } from '@shared/video-intent'
@@ -562,9 +563,10 @@ export function userMessageContent(entry: MessageEntry): { text: string; files: 
   return { text, files }
 }
 
-/** Id del último mensaje del usuario de la conversación (o null). */
+/** Id del último mensaje del usuario de la conversación (o null). Una nota de `bgshell` tras Detener no es un pedido que se reenvíe. */
 export function lastUserMessageId(entries: readonly MessageEntry[]): string | null {
-  for (let i = entries.length - 1; i >= 0; i--) if (entries[i].info.role === 'user') return entries[i].info.id
+  for (let i = entries.length - 1; i >= 0; i--)
+    if (entries[i].info.role === 'user' && !isShellBgNote(entries[i].parts)) return entries[i].info.id
   return null
 }
 

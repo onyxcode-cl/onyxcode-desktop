@@ -1,5 +1,20 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B517 — Detener manda sobre los avisos de los trabajos en segundo plano
+
+- **Fallo:** al pulsar Detener, un trabajo de `bgshell` lanzado antes seguía su curso y, al terminar, su aviso abría un turno nuevo. La conversación detenida volvía a trabajar sola.
+- **Regla:** lo lanzado antes de una detención no despierta a nadie. Su aviso se guarda en la conversación como nota, sin pedir respuesta: la persona la ve y el agente la lee, una sola vez, con el siguiente mensaje.
+- **Turno nuevo en marcha:** la nota espera a que acabe; no lo interrumpe ni entra en él. Con mensajes deshechos que aún se pueden recuperar también espera.
+- **No cambia** nada sin Detener, ni en otras conversaciones, ni para los trabajos lanzados después.
+- **Cómo se sabe:** se lee del historial del motor justo antes de enviar, no de cada botón. Vale para cualquier vía que use la detención del motor (botón, Esc, celular, «Enviar ahora») y sobrevive a reinicios. El corte automático de una tarea por límites no cuenta como Detener.
+- **Carreras:** cubre el aviso que esperaba en la ventana o en reintentos. Si Detener se cruza con el envío, el turno que abrió el aviso se vuelve a detener, salvo que la persona ya haya escrito otra cosa.
+- **Reinicio:** lo que espera se guarda junto a los avisos (`events.jsonl.detenidos`); si la nota ya se escribió, no se repite.
+- «Reintentar», «Editar» y «Deshacer» siguen tomando el último mensaje de la persona, no la nota.
+- `api-routes.json` suma la huella de `POST /session/{sessionID}/message`, que la app no usaba. Es la misma en el motor fijado; las otras 50 no cambian.
+- La regla y tres casos de prueba siguen a OpenCode v2.6.7 (MIT); el código es propio.
+- Pruebas: `shell-bg-stop.test.ts`, `shell-bg-wake.test.ts`, `mcp-server.test.ts`, `ShellBgWakeNote.test.tsx`, `store.calidad-t2.test.ts`.
+- Límites: detener una orden `!comando` de la terminal no deja señal en el historial. Si la persona escribe en los milisegundos entre comprobar que la conversación está libre y guardar la nota, la nota puede entrar en ese turno. No se probó en Windows ni desde un celular real.
+
 ## F8-B516 — El compositor vuelve a los colores de Lazunox
 
 - **Motivo:** F8-B515 cambió la distribución y también los colores. Solo se pedía la distribución.
