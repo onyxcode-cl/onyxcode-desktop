@@ -94,7 +94,7 @@ it.each(['Chat', 'Code', 'Overdrive'])('%s conserva el borrador y permite enviar
   await act(async () => pressKey(input(), 'Enter'))
   expect(mode === 'Overdrive' ? sendTask : send).toHaveBeenCalledWith(
     'Cambio confirmado',
-    ...(mode === 'Overdrive' ? [] : mode === 'Chat' ? [[]] : [[], []])
+    ...(mode === 'Overdrive' ? [] : mode === 'Chat' ? [[]] : [[], [], id])
   )
   expect(sendNow).not.toHaveBeenCalled()
 })
