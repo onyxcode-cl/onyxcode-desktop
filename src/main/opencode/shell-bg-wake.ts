@@ -30,8 +30,10 @@
  */
 import { createOpencodeClient } from '@opencode-ai/sdk/v2/client'
 import { closeSync, fstatSync, openSync, readSync, truncateSync } from 'node:fs'
+import { freeRequestParts } from '../../shared/free-request'
 import { shellBgToolId } from '../../shared/shell-bg-permissions'
 import { SHELL_BG_WAKE_HEAD, SHELL_BG_WAKE_KEY, shellBgWakeOf } from '../../shared/shell-bg-wake-marker'
+import { videoReminderOf } from '../../shared/video-intent'
 import { readWatchdogMark } from '../../shared/watchdog-mark'
 import { readPanelJobs } from '../background-shell/panel-control'
 import { EVENT_FORMAT } from '../background-shell/types'
@@ -488,12 +490,17 @@ export interface WakeContext {
   model?: { providerID: string; modelID: string }
   /** Instrucciones del modo que llevaba ese mensaje. Solo las usan las notas. */
   system?: string
+  /** El último pedido de la persona en esa conversación era «solo gratis». El motor lee un aviso sin la marca como un pedido nuevo sin límite. */
+  freeOnly?: true
 }
 
 /** Lo que el despertador necesita del motor (inyectable; `createSdkWakeEngine` lo implementa con el SDK). */
 export interface WakeEngine {
   getSession(id: string): Promise<WakeSession | null | 'error'>
-  /** Agente y modelo del último mensaje de la persona, para que el turno nuevo siga con los mismos (si no, el motor usa los de por defecto). */
+  /**
+   * Agente, modelo y límite del último mensaje de la persona, para que el turno nuevo siga con los mismos (si no, el motor usa los de por
+   * defecto). `null` si la conversación no tiene mensajes; lanza si no se pudo leer: sin saber el límite no se puede enviar nada.
+   */
   lastContext(sessionID: string, directory: string): Promise<WakeContext | null>
   /** `promptAsync`: vuelve cuando el motor acepta el mensaje. Lanza `WakeEngineError`. */
   prompt(
@@ -1055,7 +1062,7 @@ export class ShellBgWake {
     if (v.wait.length > 0) b.waiting = true
     if (v.wake.length === 0 || this.stopped) return
     const { notices, overflow } = listed(b, v.wake)
-    const ctx = (await this.o.engine.lastContext(b.root, b.directory).catch(() => null)) ?? {}
+    const ctx = (await this.o.engine.lastContext(b.root, b.directory)) ?? {}
     await this.o.engine.prompt({
       sessionID: b.root,
       directory: b.directory,
@@ -1063,7 +1070,8 @@ export class ShellBgWake {
       metadata: wakeMetadata(notices, overflow),
       synthetic: this.o.synthetic === true,
       ...(ctx.agent ? { agent: ctx.agent } : {}),
-      ...(ctx.model ? { model: ctx.model } : {})
+      ...(ctx.model ? { model: ctx.model } : {}),
+      ...(ctx.freeOnly ? { freeOnly: true as const } : {})
     })
     this.stats.delivered += v.wake.length
     this.stats.prompts++
@@ -1169,7 +1177,7 @@ export class ShellBgWake {
           continue
         }
         const { notices, overflow } = listed(h, left)
-        const ctx = (await this.o.engine.lastContext(h.root, h.directory).catch(() => null)) ?? {}
+        const ctx = (await this.o.engine.lastContext(h.root, h.directory)) ?? {}
         const reasons = new Set(left.map((it) => it.reason ?? 'detenida'))
         await this.o.engine.note({
           sessionID: h.root,
@@ -1274,6 +1282,41 @@ export function createSdkWakeEngine(conn: { baseUrl: string; authorization: stri
     known = Array.isArray(data.capacidades) && data.capacidades.includes(TURN_NOTICE_CAPABILITY)
     return known
   }
+  /** Lee la conversación desde el final hacia atrás hasta que `enough` se cumpla o no quede más. `null` si el motor no responde. */
+  const readBack = async <T>(
+    sessionID: string,
+    directory: string,
+    pick: (raw: unknown) => T | null,
+    enough: (list: T[]) => boolean
+  ): Promise<{ list: T[]; complete: boolean } | null> => {
+    const page = async (
+      limit: number,
+      before?: string
+    ): Promise<{ list: T[]; size: number; complete: boolean; next: string | null } | null> => {
+      const r = (await client.session.messages({ sessionID, directory, limit, ...(before ? { before } : {}) })) as {
+        data?: unknown
+        response?: Response
+      }
+      if (!Array.isArray(r.data)) return null
+      const next = r.response?.headers.get('x-next-cursor') ?? null
+      const list = r.data.flatMap((m) => pick(m) ?? []) as T[]
+      return { list, size: r.data.length, complete: !next && (!!before || r.data.length < limit), next }
+    }
+    for (const limit of HISTORY_LIMITS) {
+      let last = await page(limit)
+      if (!last) return null
+      let { list, size } = last
+      while (last.next && !enough(list) && size < MAX_HISTORY) {
+        last = await page(HISTORY_PAGE, last.next)
+        if (!last) return null
+        list = [...last.list, ...list]
+        size += last.size
+      }
+      // Un motor que no da páginas solo admite pedir más de una vez.
+      if (last.complete || last.next || enough(list) || limit === HISTORY_LIMITS.at(-1)) return { list, complete: last.complete }
+    }
+    return null
+  }
   return {
     decides,
     async getSession(id) {
@@ -1290,31 +1333,14 @@ export function createSdkWakeEngine(conn: { baseUrl: string; authorization: stri
       }
     },
     async lastContext(sessionID, directory) {
-      try {
-        const r = (await client.session.messages({ sessionID, directory, limit: 30 })) as { data?: unknown }
-        if (!Array.isArray(r.data)) return null
-        let best: { at: number; ctx: WakeContext } | null = null
-        for (const m of r.data) {
-          const info = rec(rec(m)?.info)
-          if (!info || info.role !== 'user') continue
-          const at = typeof rec(info.time)?.created === 'number' ? (rec(info.time)!.created as number) : 0
-          if (best && at < best.at) continue
-          const model = rec(info.model)
-          const providerID = str(model?.providerID)
-          const modelID = str(model?.modelID)
-          best = {
-            at,
-            ctx: {
-              ...(str(info.agent) ? { agent: str(info.agent)! } : {}),
-              ...(providerID && modelID ? { model: { providerID, modelID } } : {}),
-              ...(str(info.system) ? { system: str(info.system)! } : {})
-            }
-          }
-        }
-        return best?.ctx ?? null
-      } catch {
-        return null
-      }
+      const read = await readBack(sessionID, directory, requestOf, (list) => list.some((r) => r.freeOnly !== null)).catch(() => null)
+      if (!read) throw new WakeEngineError('failed', 'no se pudo leer la conversación')
+      const newest = (list: UserMessage[]): UserMessage | undefined =>
+        list.reduce<UserMessage | undefined>((a, r) => (a && a.at > r.at ? a : r), undefined)
+      const chosen = newest(read.list.filter((r) => r.freeOnly !== null))
+      if (!chosen && !read.complete) throw new WakeEngineError('failed', 'no se encontró el último pedido de la persona')
+      const last = newest(read.list)
+      return last ? { ...last.ctx, ...(chosen?.freeOnly ? { freeOnly: true } : {}) } : null
     },
     async prompt(a) {
       let res: { error?: unknown; response?: { status?: number } }
@@ -1324,7 +1350,7 @@ export function createSdkWakeEngine(conn: { baseUrl: string; authorization: stri
           directory: a.directory,
           ...(a.agent ? { agent: a.agent } : {}),
           ...(a.model ? { model: a.model } : {}),
-          parts: [{ type: 'text', text: a.text, metadata: a.metadata, ...(a.synthetic ? { synthetic: true } : {}) }]
+          parts: freeRequestParts(a, [{ type: 'text', text: a.text, metadata: a.metadata, ...(a.synthetic ? { synthetic: true } : {}) }])
         })) as typeof res
       } catch (err) {
         throw new WakeEngineError('failed', err instanceof Error ? err.message : 'error')
@@ -1387,18 +1413,6 @@ export function createSdkWakeEngine(conn: { baseUrl: string; authorization: stri
       }
     },
     async history(sessionID, directory, since, jobs = []) {
-      const page = async (
-        limit: number,
-        before?: string
-      ): Promise<{ messages: TurnMessage[]; complete: boolean; next: string | null } | null> => {
-        const r = (await client.session.messages({ sessionID, directory, limit, ...(before ? { before } : {}) })) as {
-          data?: unknown
-          response?: Response
-        }
-        if (!Array.isArray(r.data)) return null
-        const next = r.response?.headers.get('x-next-cursor') ?? null
-        return { messages: r.data.flatMap((m) => turnMessage(m) ?? []), complete: !next && (!!before || r.data.length < limit), next }
-      }
       try {
         const session = rec(((await client.session.get({ sessionID })) as { data?: unknown }).data)
         // El estado se lee ANTES que los mensajes: si un turno empieza entre medias, su mensaje ya aparece en la lista.
@@ -1416,19 +1430,8 @@ export function createSdkWakeEngine(conn: { baseUrl: string; authorization: stri
           messages.some((m) => m.created <= since) || (jobs.length > 0 && jobs.every((job) => messages.some((m) => m.jobs?.includes(job))))
         // Con mensajes deshechos solo toca esperar.
         if (session.revert) return done([], false)
-        for (const limit of HISTORY_LIMITS) {
-          let last = await page(limit)
-          if (!last) return null
-          let messages = last.messages
-          while (last.next && !far(messages) && messages.length < MAX_HISTORY) {
-            last = await page(HISTORY_PAGE, last.next)
-            if (!last) return null
-            messages = [...last.messages, ...messages]
-          }
-          // Un motor que no da páginas solo admite pedir más de una vez.
-          if (last.complete || last.next || far(messages) || limit === HISTORY_LIMITS.at(-1)) return done(messages, last.complete)
-        }
-        return null
+        const read = await readBack(sessionID, directory, turnMessage, far)
+        return read && done(read.list, read.complete)
       } catch {
         return null
       }
@@ -1452,7 +1455,7 @@ export function createSdkWakeEngine(conn: { baseUrl: string; authorization: stri
           ...(a.agent ? { agent: a.agent } : {}),
           ...(a.model ? { model: a.model } : {}),
           ...(a.system ? { system: a.system } : {}),
-          parts: [{ type: 'text', text: a.text, metadata: a.metadata }]
+          parts: freeRequestParts(a, [{ type: 'text', text: a.text, metadata: a.metadata }])
         })) as typeof res
       } catch (err) {
         throw new WakeEngineError('failed', err instanceof Error ? err.message : 'error')
@@ -1466,6 +1469,37 @@ export function createSdkWakeEngine(conn: { baseUrl: string; authorization: stri
 const noticesOf = (metadata: unknown): string[] => {
   const list = rec(metadata)?.notices
   return Array.isArray(list) ? list.filter((k): k is string => typeof k === 'string') : []
+}
+
+interface UserMessage {
+  at: number
+  ctx: WakeContext
+  /** ¿Pidió la persona «solo gratis»? `null` si el mensaje no es suyo: un aviso, una nota, un recordatorio o una continuación del motor. */
+  freeOnly: boolean | null
+}
+
+/** Mensaje de usuario de la conversación, de la persona o automático. La regla del límite es la del motor (`solo-gratis.ts`). */
+function requestOf(raw: unknown): UserMessage | null {
+  const m = rec(raw)
+  const info = rec(m?.info)
+  if (info?.role !== 'user') return null
+  const parts = (Array.isArray(m?.parts) ? (m.parts as unknown[]) : []).map(rec).filter((p) => p !== null)
+  const model = rec(info.model)
+  const providerID = str(model?.providerID)
+  const modelID = str(model?.modelID)
+  const created = rec(info.time)?.created
+  const marked = parts.some((p) => p.type === 'text' && rec(p.metadata)?.lazunox_free_only === true)
+  const written = parts.some((p) => p.type !== 'compaction' && (p.type !== 'text' || p.synthetic !== true))
+  const own = !shellBgWakeOf(parts) && videoReminderOf(parts) === null
+  return {
+    at: typeof created === 'number' ? created : 0,
+    ctx: {
+      ...(str(info.agent) ? { agent: str(info.agent)! } : {}),
+      ...(providerID && modelID ? { model: { providerID, modelID } } : {}),
+      ...(str(info.system) ? { system: str(info.system)! } : {})
+    },
+    freeOnly: own && (marked || written) ? marked : null
+  }
 }
 
 const START_TOOL = shellBgToolId('start')

@@ -39,7 +39,7 @@ type PromptPart = TextPartInput | FilePartInput | AgentPartInput | SubtaskPartIn
  * El motor guarda los metadatos con el turno. No se insertan instrucciones en el texto del usuario. `autoVariant`: el esfuerzo lo puso la
  * app solo para este turno (`videoEffort`); sin la marca, al reabrir parecería una elección de la persona (`modelSelection`).
  */
-export function freeRequestParts(model: ModelRef | null | undefined, parts: PromptPart[], autoVariant = false): PromptPart[] {
+export function freeRequestParts(model: Partial<ModelRef> | null | undefined, parts: PromptPart[], autoVariant = false): PromptPart[] {
   if (!model?.freeOnly && !autoVariant) return parts
   const index = parts.findIndex((part) => part.type === 'text')
   const marker = { ...(model?.freeOnly ? { lazunox_free_only: true } : {}), ...(autoVariant ? { [AUTO_VARIANT_KEY]: true } : {}) }

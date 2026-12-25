@@ -7,13 +7,14 @@ const client = {
     messages: vi.fn(),
     abort: vi.fn(),
     delete: vi.fn()
-  }
+  },
+  config: { providers: vi.fn() }
 }
 vi.mock('../client', () => ({
   requireClient: () => client,
   errorMessage: (e: unknown) => (e instanceof Error ? e.message : typeof e === 'string' ? e : JSON.stringify(e))
 }))
-let gate: { effective: { providerID: string; modelID: string } | null; gate: { blocked: boolean; reason?: string } } = {
+let gate: { effective: { providerID: string; modelID: string; freeOnly?: true } | null; gate: { blocked: boolean; reason?: string } } = {
   effective: { providerID: 'opencode', modelID: 'deepseek-v4.1-flash-free' },
   gate: { blocked: false }
 }
@@ -68,6 +69,34 @@ describe('finishedAnswer', () => {
 })
 
 describe('askModel', () => {
+  describe('F8-B522: el límite «solo gratis» del modelo elegido', () => {
+    const free = { providerID: 'opencode', modelID: 'gratis', freeOnly: true as const }
+    const price = (input: number): void => {
+      const cost = { input, output: 0, cache: { read: 0, write: 0 } }
+      client.config.providers.mockReset()
+      client.config.providers.mockResolvedValue({ data: { providers: [{ id: 'opencode', models: { gratis: { id: 'gratis', cost } } }] } })
+    }
+    const parts = (): { metadata?: unknown }[] => client.session.promptAsync.mock.calls[0]![0].parts
+
+    it.each(['chat', 'code'] as const)('viaja con el pedido (%s)', async (mode) => {
+      gate = { ...gate, effective: free }
+      price(0)
+      client.session.messages.mockResolvedValue({ data: [assistant('ok')] })
+      expect(await askModel('/p', 'x', { ...noWait, mode })).toBe('ok')
+      expect(parts()[0]!.metadata).toEqual({ lazunox_free_only: true })
+    })
+    it('si el modelo ya no es gratis no se envía nada', async () => {
+      gate = { ...gate, effective: free }
+      price(1)
+      await expect(askModel('/p', 'x', noWait)).rejects.toThrow()
+      expect(client.session.create).not.toHaveBeenCalled()
+    })
+    it('sin límite elegido no se inventa', async () => {
+      client.session.messages.mockResolvedValue({ data: [assistant('ok')] })
+      await askModel('/p', 'x', noWait)
+      expect(parts()[0]!.metadata).toBeUndefined()
+    })
+  })
   it('sesión efímera SIN herramientas reales: todo denegado salvo `read` de una ruta inexistente (el modelo gratuito la exige), agente de conversación, modelo elegido', async () => {
     client.session.messages
       .mockResolvedValueOnce({ data: [assistant('a medias', false)] })

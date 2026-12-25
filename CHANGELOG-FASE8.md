@@ -1,5 +1,13 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B522 — Los avisos de `bgshell` conservan el «solo gratis» de la conversación
+
+- **Fallo** (vía para motores sin `aviso-turno`, incluido el .41): el aviso y la nota salían sin la marca del límite y el motor los leía como un pedido nuevo sin límite. Si el último pedido era «solo gratis» y el modelo cobraba, el aviso hacía una petición de pago.
+- **El aviso y la nota llevan el límite del último pedido de la persona en esa conversación.** No cuentan como pedido suyo los avisos, las notas, el recordatorio de video ni lo que añade el motor al compactar. Sin límite no se añade.
+- **Si no se puede leer ese pedido, no se envía nada:** el aviso sigue guardado y se reintenta. Antes salía sin agente ni modelo.
+- **Textos sueltos de Code y Chat** (mensaje de commit, PR, revisión y traducción de PDF): tenían el mismo hueco. Ahora comprueban la tarifa y mandan la marca.
+- Pruebas: `src/main/opencode/shell-bg-free.test.ts`, `pr-ai.test.ts`.
+
 ## F8-B521 — «Enviar ahora» saca solo el mensaje elegido
 
 - **Fallo** (anterior a F8-B520): con mensajes en cola, «Enviar ahora» y «Editar y reintentar» detienen el turno en marcha. El reposo de ese turno sacaba además el primero de la cola, antes o después del elegido.
