@@ -310,6 +310,24 @@ describe('cambio de modelo pedido con palabras en Código', () => {
     await useCode.getState().send('continúa', [])
     expect(promptAsync).toHaveBeenCalledWith(expect.objectContaining({ model: next, variant: 'high' }))
   })
+  it('recargar la conversación no deshace el modelo recién elegido hasta que se usa', async () => {
+    messages.mockImplementation(async () => ({ data: history(false) }))
+    await useCode.getState().selectSession('s1')
+    expect(useCode.getState().model).toMatchObject(next)
+    useCode.getState().setModel(old)
+    // La resincronización vuelve a seleccionar la conversación abierta; también vale irse a otra y volver.
+    await useCode.getState().selectSession('s1')
+    expect(useCode.getState().model).toMatchObject(old)
+    await useCode.getState().selectSession('s2')
+    await useCode.getState().selectSession('s1')
+    expect(useCode.getState().model).toMatchObject(old)
+    // Llegó otro mensaje (p. ej. desde el celular, con otro modelo): vuelve a mandar el historial.
+    const otro = { info: userMessage('m4', 's1', { model: next }), parts: [textPart('p4', 'm4', 's1', 'más')] }
+    messages.mockImplementation(async () => ({ data: [...history(false), otro] }))
+    await useCode.getState().selectSession('s1')
+    expect(useCode.getState().model).toMatchObject(next)
+  })
+
   it('al reabrir sustituye una elección antigua en memoria por el último usuario del motor', async () => {
     useCode.getState().setModel(old, false)
     await useCode.getState().selectSession('s2')

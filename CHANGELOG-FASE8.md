@@ -1,5 +1,12 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B529 — Code no deshace el modelo recién elegido al resincronizar
+
+- **Fallo:** al elegir otro modelo en una conversación con mensajes, Code podía volver solo al anterior antes de enviar. Pasaba si la app recargaba la conversación en ese momento, por ejemplo cuando el motor avisa de precios nuevos. El cambio era silencioso y podía ir de uno gratis a uno de pago.
+- **Causa:** la recarga repone el modelo del último mensaje guardado, que es anterior a la elección.
+- **Ahora** la elección se conserva hasta que se usa. Después vuelve a mandar el historial, así que un cambio hecho desde el celular se sigue viendo.
+- Pruebas: `store.model-change.test.ts` y el recorrido de la app empaquetada, que lo encontró.
+
 ## F8-B528 — «Solo gratis» también vale para las conversaciones de Code ya abiertas
 
 - **Fallo:** al marcar «Usar solo si sigue gratis» en Ajustes › Modelos › Code, una conversación abierta antes seguía sin el límite. Si el modelo pasaba a cobrar, el pedido salía sin aviso. Chat y Overdrive sí lo respetaban.

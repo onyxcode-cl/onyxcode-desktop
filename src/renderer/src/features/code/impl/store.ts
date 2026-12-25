@@ -246,6 +246,14 @@ function toRunState(s: SessionStatus): RunState {
   return s.type === 'busy' || s.type === 'retry' ? s.type : 'idle'
 }
 
+/** `unusedSince`: último mensaje que había cuando la persona lo eligió. Mientras no llegue otro, la elección está sin usar. */
+interface SessionModel {
+  model: ModelRef
+  variant: string | null
+  requested: boolean
+  unusedSince?: string | null
+}
+
 export interface CodeState {
   /** Carpeta del proyecto CON FOCO (chat, barra superior, paneles, compositor). `null` solo si no hay ninguno abierto. */
   directory: string | null
@@ -294,7 +302,7 @@ export interface CodeState {
   agent: CodeAgent
   model: ModelRef | null
   /** Elección local por conversación; `requested` prima sobre modelos de Planear/Hacer. Nunca se escribe en ajustes. */
-  sessionModels: Record<string, { model: ModelRef; variant: string | null; requested: boolean }>
+  sessionModels: Record<string, SessionModel>
   modelChanges: Record<string, ModelChangeNotice[]>
   /** Modelo de planear/ejecutar cambiado en la conversación (D2), por sesión (`''` = aún sin sesión). Solo memoria; no toca los ajustes. */
   roleModels: Record<string, PlanExecModels>
@@ -628,6 +636,10 @@ function withoutKey<V>(rec: Record<string, V>, key: string): Record<string, V> {
   return out
 }
 
+/** Último mensaje de la persona (`null` = ninguno). */
+const lastUserID = (messages: readonly CodeMessage[] | undefined): string | null =>
+  messages?.findLast((m) => m.info.role === 'user')?.info.id ?? null
+
 /** La sesión y el paso actual mandan también en comandos y ayudas de Code. */
 export function codeSendModel(state: CodeState, sid = state.activeSessionID, agent = state.agent, model = state.model) {
   const selection = sid ? state.sessionModels[sid] : undefined
@@ -770,12 +782,22 @@ export const useCode = create<CodeState>((set, get) => {
 
   const setError = (sessionID: string, error: ConvError | null): void => set((s) => ({ errors: { ...s.errors, [sessionID]: error } }))
 
-  const setLocalModel = (model: ModelRef | null, variant: string | null): void =>
-    set(({ activeSessionID: id, sessionModels }) => ({
+  const setLocalModel = (model: ModelRef | null, variant: string | null, picked = true): void =>
+    set(({ activeSessionID: id, sessionModels, messages }) => ({
       model,
       variant,
       ...(id && model
-        ? { sessionModels: { ...sessionModels, [id]: { model, variant, requested: sessionModels[id]?.requested ?? false } } }
+        ? {
+            sessionModels: {
+              ...sessionModels,
+              [id]: {
+                model,
+                variant,
+                requested: sessionModels[id]?.requested ?? false,
+                unusedSince: picked ? lastUserID(messages[id]) : sessionModels[id]?.unusedSince
+              }
+            }
+          }
         : {})
     }))
 
@@ -812,10 +834,10 @@ export const useCode = create<CodeState>((set, get) => {
           const merged = mergeSnapshot(entries, s.messages[sessionID] ?? [], tracker)
           // El último usuario también puede ser sintético: es como el motor persiste un cambio de modelo.
           // Al reabrir manda el historial; una elección/evento recibido DURANTE la carga gana al snapshot anterior.
-          const restored =
-            !s.sessionModels[sessionID] || (restoreModel && s.sessionModels[sessionID] === selectionAtLoad)
-              ? restoredSelection(merged)
-              : null
+          // Tampoco pisa lo que la persona eligió y todavía no ha usado: ese mensaje es de antes de elegirlo.
+          const own = s.sessionModels[sessionID]
+          const unused = own?.unusedSince !== undefined && own.unusedSince === lastUserID(merged)
+          const restored = !own || (restoreModel && own === selectionAtLoad && !unused) ? restoredSelection(merged) : null
           // Reabrir debe mostrar y usar el último modelo del motor, también con ajustes de Planear/Hacer.
           const selection = restored ? { ...restored, requested: true } : undefined
           // Sesión que SE SABE ociosa: lo «en curso» que traiga la base del motor es un fantasma (reinicio del motor).
@@ -1962,7 +1984,8 @@ export const useCode = create<CodeState>((set, get) => {
         sessionModels[before.activeSessionID] = {
           model: before.model,
           variant: before.variant,
-          requested: sessionModels[before.activeSessionID]?.requested ?? false
+          requested: sessionModels[before.activeSessionID]?.requested ?? false,
+          unusedSince: sessionModels[before.activeSessionID]?.unusedSince
         }
       const selection = sessionID ? sessionModels[sessionID] : undefined
       set({
@@ -2576,7 +2599,7 @@ export const useCode = create<CodeState>((set, get) => {
 
     setModel: (model, remember = true) => {
       if (remember && deferCodeChange(() => get().setModel(model), false, true)) return
-      setLocalModel(model, sameModel(get().model, model) ? get().variant : null)
+      setLocalModel(model, sameModel(get().model, model) ? get().variant : null, remember)
       if (remember) setModeModel('code', model)
     },
     setRoleModel: (role, model) => {
