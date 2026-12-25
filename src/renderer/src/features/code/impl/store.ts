@@ -91,7 +91,7 @@ import { chooseRoleModel, withRoleModel, type PlanExecModels, type PlanExecRole 
 import { currentAiGate } from '../../../lib/ai-gate'
 import { catalogModel, useProviders } from '../../../stores/providers'
 import { useSettings } from '../../../stores/settings'
-import { resolveModelForMode, setModeModel, useExtrasPrefs } from '../../settings/preferences'
+import { conversationModel, resolveModelForMode, setModeModel, useExtrasPrefs } from '../../settings/preferences'
 import { readCodeLearnedMemory, useCodeLearnedMemory } from './learned-memory-store'
 import { hasTasksBridge } from '../../tasks/bridge'
 import { sendNotification } from '../../../lib/notify'
@@ -631,7 +631,7 @@ function withoutKey<V>(rec: Record<string, V>, key: string): Record<string, V> {
 /** La sesión y el paso actual mandan también en comandos y ayudas de Code. */
 export function codeSendModel(state: CodeState, sid = state.activeSessionID, agent = state.agent, model = state.model) {
   const selection = sid ? state.sessionModels[sid] : undefined
-  const conversation = selection?.model ?? model ?? resolveModelForMode('code')
+  const conversation = conversationModel(selection?.model ?? model, resolveModelForMode('code'))
   const choice = chooseRoleModel({
     agent,
     config: selection?.requested ? undefined : useExtrasPrefs.getState().prefs.planExecModels,
@@ -1649,7 +1649,7 @@ export const useCode = create<CodeState>((set, get) => {
   }
 
   const modelToCompact = (sid: string): ModelRef =>
-    get().sessionModels[sid]?.model ?? (sid === get().activeSessionID ? get().model : null) ?? resolveModelForMode('code')
+    conversationModel(get().sessionModels[sid]?.model ?? (sid === get().activeSessionID ? get().model : null), resolveModelForMode('code'))
 
   // Solo un envío explícito puede reanudar. El idle del resumen no debe sacar otro mensaje en paralelo.
   const sendAfterCompaction = async (sid: string, text: string, files: string[], attachments: Attachment[]): Promise<boolean> => {
@@ -2594,7 +2594,7 @@ export const useCode = create<CodeState>((set, get) => {
     setVariant: (variant) => {
       if (deferCodeChange(() => get().setVariant(variant), variant === get().variant)) return
       // El selector muestra el modelo efectivo incluso antes de la primera conversación.
-      const wanted = get().model ?? resolveModelForMode('code')
+      const wanted = conversationModel(get().model, resolveModelForMode('code'))
       setLocalModel(variant ? (currentAiGate(wanted).effective ?? wanted) : get().model, variant)
     },
 

@@ -99,6 +99,43 @@ describe('cambio de modelo pedido con palabras en Código', () => {
       parts: [{ type: 'text', text: 'genera un video', metadata: { lazunox_free_only: true } }]
     })
   })
+  it('marcar «solo gratis» en Ajustes vale para una conversación ya abierta con ese modelo', async () => {
+    const { useProviders } = await import('../../../stores/providers')
+    const { useServer } = await import('../../../stores/server')
+    // Lo que hace `setModeModel` con el puente de la app.
+    const update = vi.fn(async (patch: object) => useExtrasPrefs.setState({ prefs: { ...useExtrasPrefs.getState().prefs, ...patch } }))
+    useExtrasPrefs.setState({ update } as never)
+    const { setModeModel } = await import('../../settings/preferences')
+    const catalog = (output: number) => [
+      { id: 'p', models: { old: { cost: { input: 0, output } }, new: { cost: { input: 1, output: 2 } } } }
+    ]
+    const cobra = (output: number) => {
+      useProviders.setState({ providers: catalog(output) as never })
+      const providers = vi.fn().mockResolvedValue({ data: { providers: catalog(output) } })
+      useServer.setState({ client: { ...useServer.getState().client, config: { providers } } as never })
+    }
+    cobra(0)
+    expect(await useCode.getState().send('uno')).toBe(true)
+    promptAsync.mockClear()
+    useCode.setState({ runState: { s1: 'idle' } })
+    setModeModel('code', { ...old, freeOnly: true })
+    cobra(1)
+    expect(await useCode.getState().send('dos')).toBe(false)
+    expect(promptAsync).not.toHaveBeenCalled()
+    expect(useCode.getState().errors.s1).toBeTruthy()
+    // Elegirlo a mano, ya de pago, es una decisión de la persona y también cambia el ajuste.
+    useCode.setState({ runState: { s1: 'idle' } })
+    useCode.getState().setModel(old)
+    expect(await useCode.getState().send('tres')).toBe(true)
+    expect(JSON.stringify(promptAsync.mock.calls[0])).not.toContain('lazunox_free_only')
+  })
+  it('el filtro de Ajustes no alcanza a una conversación que usa otro modelo', async () => {
+    const { conversationModel } = await import('../../settings/preferences')
+    expect(conversationModel(next, { ...old, freeOnly: true })).toEqual(next)
+    expect(conversationModel(old, { ...old, freeOnly: true })).toEqual({ ...old, freeOnly: true })
+    expect(conversationModel({ ...old, freeOnly: true }, old)).toEqual({ ...old, freeOnly: true })
+    expect(conversationModel(null, old)).toEqual(old)
+  })
   it.each([true, false])('un /comando como primer mensaje lleva la elección «solo gratis» (%s) al motor', async (freeOnly) => {
     const { useProviders } = await import('../../../stores/providers')
     const { useServer } = await import('../../../stores/server')

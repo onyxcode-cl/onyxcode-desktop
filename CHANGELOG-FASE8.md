@@ -1,5 +1,13 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B528 — «Solo gratis» también vale para las conversaciones de Code ya abiertas
+
+- **Fallo:** al marcar «Usar solo si sigue gratis» en Ajustes › Modelos › Code, una conversación abierta antes seguía sin el límite. Si el modelo pasaba a cobrar, el pedido salía sin aviso. Chat y Overdrive sí lo respetaban.
+- **Causa:** cada conversación de Code guarda su propio modelo, copiado antes de marcar la casilla.
+- **Ahora** hereda el límite si usa ese mismo modelo: al enviar, en los comandos, al compactar, en la revisión de código y en lo que muestra el selector. Elegir a mano un modelo de pago sigue siendo posible, y otro modelo elegido para esa conversación no se toca.
+- **Límite:** desmarcar la casilla no lo quita de una conversación que ya lo tenía. Hay que elegir otro modelo en ella.
+- Pruebas: `store.model-change.test.ts` y el recorrido de la app empaquetada.
+
 ## F8-B527 — El selector muestra el precio y la disponibilidad que usa el motor
 
 - **Fallo:** la lista de modelos se cargaba una vez. Si el catálogo cambiaba con la app abierta, seguía diciendo gratis lo que ya cobraba, y un modelo que pasaba a gratis o aparecía después no se podía usar hasta reiniciar. El motor nuevo rehace su lista cuando cambia el catálogo; la app la sigue.

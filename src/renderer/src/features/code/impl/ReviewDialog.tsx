@@ -12,7 +12,7 @@ import { Button } from '../../../components/Button'
 import { DialogFrame } from '../../../components/DialogFrame'
 import { call } from '../../../lib/api'
 import { useT } from '../../../lib/i18n'
-import { resolveModelForMode } from '../../settings/preferences'
+import { conversationModel, resolveModelForMode } from '../../settings/preferences'
 import { errorMessage, getClient } from './client'
 import { useCode } from './store'
 
@@ -113,7 +113,7 @@ export function ReviewDialog({
     startedAt.current = Date.now()
     setPhase({ kind: 'running' })
     try {
-      const picked = useCode.getState().model ?? resolveModelForMode('code')
+      const picked = conversationModel(useCode.getState().model, resolveModelForMode('code'))
       if (picked.freeOnly) {
         const client = getClient()
         if (!client) throw new Error(t('code.client.notConnected'))

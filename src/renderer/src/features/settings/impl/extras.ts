@@ -8,6 +8,7 @@ import { create } from 'zustand'
 import { markFirstStepDone } from '../../../stores/first-steps'
 import { t } from '@shared/i18n'
 import { DEFAULT_EXTRAS_PREFS, type ExtrasPrefs, type ExtrasPrefsState, type ModelMode } from '@shared/ipc-extras'
+import { sameModel } from '@shared/model-change'
 import { modelChoice, type ModelRef } from '@shared/types'
 import { useSettings } from '../../../stores/settings'
 
@@ -84,6 +85,15 @@ export function withModeModel(
 /** Modelo efectivo para un modo (override por modo o el predeterminado global). */
 export function resolveModelForMode(mode: ModelMode): ModelRef {
   return pickModeModel(useExtrasPrefs.getState().prefs.modelsByMode, mode, useSettings.getState().settings.defaultModel)
+}
+
+/**
+ * Modelo de una conversación ya abierta. Marcar «usar solo si sigue gratis» en Ajustes también vale para las que usan ese mismo modelo: cada una
+ * guarda el suyo desde antes. Elegir a mano uno de pago cambia a la vez el ajuste del modo, así que esa elección no se toca.
+ */
+export function conversationModel(own: ModelRef | null | undefined, modeModel: ModelRef): ModelRef {
+  if (!own) return modeModel
+  return !own.freeOnly && modeModel.freeOnly && sameModel(own, modeModel) ? { ...own, freeOnly: true } : own
 }
 
 /** Hook reactivo equivalente a `resolveModelForMode`. */

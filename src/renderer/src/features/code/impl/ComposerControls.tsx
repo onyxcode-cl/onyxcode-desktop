@@ -17,7 +17,7 @@ import { ModelPicker } from '../../../components/ModelPicker'
 import { EffortPicker } from '../../../components/EffortPicker'
 import { UsageMeter } from '../../../components/UsageMeter'
 import { useAiGate, type AiGate } from '../../../lib/ai-gate'
-import { useModeModel } from '../../settings/preferences'
+import { conversationModel, useModeModel } from '../../settings/preferences'
 import { useCode } from './store'
 import { useRoleModels } from './PlanExecStrip'
 import { roleOfAgent } from '@shared/plan-exec-models'
@@ -35,7 +35,7 @@ export function useCodeAiGate(): AiGate & { wanted: ModelRef; roleModel?: ModelR
   const modeModel = useModeModel('code')
   const agent = useCode((s) => s.agent)
   const sessionID = useCode((s) => s.activeSessionID)
-  const conversation = model ?? modeModel
+  const conversation = conversationModel(model, modeModel)
   const configured = useRoleModels(sessionID)[roleOfAgent(agent)]
   const roleModel = conversation.freeOnly ? undefined : configured
   const wanted = roleModel ?? conversation

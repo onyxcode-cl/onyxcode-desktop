@@ -26,7 +26,10 @@ vi.mock('./store', () => {
   })
   return { useCode: Object.assign((sel: (s: Record<string, unknown>) => unknown) => sel(state()), { getState: state }) }
 })
-vi.mock('../../settings/preferences', () => ({ resolveModelForMode: () => ({ providerID: 'p', modelID: 'm' }) }))
+vi.mock('../../settings/preferences', () => ({
+  conversationModel: (own: unknown, mode: unknown) => own ?? mode,
+  resolveModelForMode: () => ({ providerID: 'p', modelID: 'm' })
+}))
 
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
