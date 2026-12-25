@@ -82,4 +82,12 @@ export interface QueuedMessage {
   /** Rutas `@mencionadas` relativas al proyecto. */
   files: string[]
   attachments: Attachment[]
+  /** No se envió y no sale sola: la persona decide (ver `held-queue.ts`). */
+  held?: true
+  /** Carpeta de origen de lo que quedó sin enviar. */
+  dir?: string
+  /** Era un comando `/…`: solo puede volver a la caja, porque desde la cola saldría como texto. */
+  command?: true
+  /** Adjuntos que no cupieron al guardarlo para una recarga. */
+  lost?: number
 }

@@ -149,7 +149,7 @@ export function ChatView(): React.JSX.Element {
     if (effective) reconcileChatVariant(effective)
   }, [effective, activeId, providers])
   const [sendError, setSendError] = useState<unknown>(null)
-  const [insert, setInsert] = useState<{ text: string; key: number; attachments?: ChatAttachment[] } | null>(null)
+  const [insert, setInsert] = useState<{ text: string; key: number } | null>(null)
   // «Comparar modelos» (solo texto): activo únicamente en escritorio.
   useCompareBoot()
   const compareId = useShownCompare('chat', null)
@@ -179,15 +179,14 @@ export function ChatView(): React.JSX.Element {
     setSendError(null)
     // Con una comparación armada el envío lo hace la comparación (con su diálogo previo); si se cancela, el borrador vuelve.
     if (!compacting && useCompare.getState().armed['chat:']) {
-      const started = await requestCompare({
+      // `false`: el compositor devuelve el mensaje a SU conversación, sin pisar lo que haya ahora en la caja.
+      return await requestCompare({
         mode: 'chat',
         directory: null,
         text,
         attachments: files,
         permissionMode: activeId ? shownChatApproval(session?.permission) : useChatApprovals.getState().draft
       })
-      if (!started) setInsert({ text, key: Date.now(), attachments: files })
-      return started
     }
     const id = useChat.getState().activeSessionId
     try {

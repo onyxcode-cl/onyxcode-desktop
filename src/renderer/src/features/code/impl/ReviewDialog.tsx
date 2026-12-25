@@ -127,7 +127,7 @@ export function ReviewDialog({
   const cancel = (): void => {
     run.current++ // el resultado que llegue después se ignora
     setPhase({ kind: 'cancelled' })
-    void useCode.getState().abort()
+    void useCode.getState().abort(sessionId)
   }
 
   const footer = (

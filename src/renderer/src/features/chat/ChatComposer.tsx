@@ -3,7 +3,8 @@ import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } 
 import { fitTextarea, isSubmitKey, useAutosizeTextarea } from '../../lib/textarea'
 import { ArrowUp, FileText, Languages, Paperclip, Presentation, Sheet, Square, X } from 'lucide-react'
 import { useT } from '../../lib/i18n'
-import { useDraft } from '../../stores/drafts'
+import { getDraft, useDraft } from '../../stores/drafts'
+import { UnsentMessage } from '../../components/conversation/UnsentMessage'
 import { isRemoteSurface, platformCaps } from '../../lib/platform'
 import { openTranslatePdf } from '../translate-pdf/TranslatePdfDialog'
 import { chatModelInfo } from '../translate-pdf/model-info'
@@ -98,6 +99,14 @@ function useMobileMax(mobile: boolean): number {
   return mobile ? max : MAX_HEIGHT
 }
 
+/** Mensajes que no se enviaron cuando la caja ya tenía otra cosa. */
+interface Unsent {
+  id: string
+  text: string
+  files: ChatAttachment[]
+}
+const NO_UNSENT: Unsent[] = []
+
 export function ChatComposer({
   onSend,
   onAbort,
@@ -122,6 +131,7 @@ export function ChatComposer({
   const { locked, paused, notice } = useComposerCompaction(autoFocusKey, text)
   const busy = working && !paused
   const [attachments, setAttachments] = useDraft(`chat-att:${autoFocusKey ?? 'new'}`, NO_ATTACHMENTS)
+  const [unsent, setUnsent] = useDraft<Unsent[]>(`chat-unsent:${autoFocusKey ?? 'new'}`, NO_UNSENT)
   const officeFiles = useMemo(() => officeEditFiles(text, attachments), [text, attachments])
   const [officeReady, setOfficeReady] = useState(false)
   const [officeBusy, setOfficeBusy] = useState(false)
@@ -291,8 +301,14 @@ export function ChatComposer({
     setAttachments([])
     setAttachError(null)
     const restore = (): void => {
-      setText((cur) => (cur.trim() ? cur : value))
-      setAttachments((cur) => (cur.length ? cur : files))
+      // Entero a la caja de su conversación o, si en ella ya hay otra cosa, entero aparte: dos mensajes no se mezclan.
+      const id = autoFocusKey ?? 'new'
+      if (getDraft(`chat:${id}`, '').trim() || getDraft(`chat-att:${id}`, NO_ATTACHMENTS).length) {
+        setUnsent((cur) => [...cur, { id: `u${Date.now()}${cur.length}`, text: value, files }])
+        return
+      }
+      setText(value)
+      setAttachments(files)
     }
     // H3: el borrador se vacía al instante pero vuelve si el envío falla.
     void Promise.resolve()
@@ -337,6 +353,20 @@ export function ChatComposer({
   return (
     <div data-effort-scope="" className={width}>
       {notice}
+      {unsent.map((m) => (
+        <UnsentMessage
+          key={m.id}
+          text={m.text}
+          attachments={m.files.length}
+          boxEmpty={!text.trim() && !attachments.length && !locked}
+          onEdit={() => {
+            setUnsent((cur) => cur.filter((x) => x !== m))
+            setText(m.text)
+            setAttachments(m.files)
+          }}
+          onRemove={() => setUnsent((cur) => cur.filter((x) => x !== m))}
+        />
+      ))}
       <div
         data-composer-box={mobile ? undefined : 'chat'}
         className={

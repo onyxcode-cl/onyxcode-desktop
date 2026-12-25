@@ -188,7 +188,7 @@ describe('Overdrive: envío durante retry sin cola', () => {
     expect(sent()).toEqual(['uno'])
   })
 
-  it('cambiar de conversación durante abort no envía allí ni al volver', async () => {
+  it('cambiar de conversación durante abort envía a la de origen, nunca a la otra, y una sola vez al volver', async () => {
     let release!: () => void
     abort.mockImplementationOnce(
       () =>
@@ -202,12 +202,11 @@ describe('Overdrive: envío durante retry sin cola', () => {
     tasks.useTasks.setState({ activeTaskId: 'otra' })
     release()
     await sending
-    expect(prompt).not.toHaveBeenCalled()
-    expect(state().draft).toBe('uno')
-    expect(state().attachments).toEqual([ATT])
+    expect(prompt.mock.calls.map(([p]) => [p.sessionID, p.directory])).toEqual([['s1', '/tmp/p']])
+    expect(state()).toMatchObject({ activeTaskId: 'otra', draft: '', attachments: [] })
     tasks.useTasks.setState({ activeTaskId: 's1' })
     await Promise.resolve()
-    expect(prompt).not.toHaveBeenCalled()
+    expect(prompt).toHaveBeenCalledTimes(1)
   })
 })
 

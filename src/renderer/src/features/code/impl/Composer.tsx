@@ -58,6 +58,8 @@ import { usePendingTerminalOutput } from './terminal-output'
 import { TerminalOutputPill } from './TerminalOutputPill'
 import { getDraft, setDraft, useDraft } from '../../../stores/drafts'
 import { useCode } from './store'
+import { isNewQueueKey, newQueueKey } from './held-queue'
+import { UnsentMessage } from '../../../components/conversation/UnsentMessage'
 import type { Attachment, FileAttachment } from './types'
 import { ElementChipRow } from '../../browser/ElementChip'
 import { addElementAttachment, isElementAttachment, type ElementAttachment, type ElementInclude } from '../../browser/element-context'
@@ -76,6 +78,12 @@ export function QueueList({ sessionID }: { sessionID: string }): React.JSX.Eleme
   const dequeue = useCode((s) => s.dequeue)
   const moveQueued = useCode((s) => s.moveQueued)
   const sendQueuedNow = useCode((s) => s.sendQueuedNow)
+  const directory = useCode((s) => s.directory)
+  const box = `code:${directory ?? ''}:${isNewQueueKey(sessionID) ? 'new' : sessionID}`
+  const [text] = useDraft(box, '')
+  const [mentions] = useDraft<string[]>(`${box}:mentions`, NO_MENTIONS)
+  const [atts] = useDraft<Attachment[]>(`${box}:att`, NO_ATTACHMENTS)
+  const output = usePendingTerminalOutput((s) => (directory ? s.byDir[directory] : undefined))
   if (!items || items.length === 0) return null
   // En el celular los botones de la cola miden 44 px y bajan a una segunda línea.
   const touch = isRemoteSurface()
@@ -84,58 +92,86 @@ export function QueueList({ sessionID }: { sessionID: string }): React.JSX.Eleme
     <div
       className={`mx-auto mb-2 flex w-full max-w-3xl flex-col gap-1.5 desk:max-w-[calc(var(--composer-width)+48px)] ${touch ? 'px-3' : 'px-6'}`}
     >
-      {items.map((m, i) => (
-        <div
-          key={m.id}
-          className={`flex items-center gap-2 rounded-xl border border-dashed border-border bg-elevated/60 px-3 py-1.5 text-[13px] ${touch ? 'flex-wrap' : ''}`}
-        >
-          <span className="shrink-0 rounded bg-hover px-1.5 py-0.5 text-[10px] desk:text-meta font-medium text-subtle">
-            {t('code.queue.queued')}
-          </span>
-          <span className={`min-w-0 flex-1 truncate text-muted ${touch ? 'basis-40' : ''}`}>{m.text}</span>
-          {m.attachments.length > 0 && (
-            <span className="shrink-0 text-[11px] desk:text-meta text-subtle">
-              {t('code.queue.attachments', { count: m.attachments.length })}
+      {items.map((m, i) =>
+        m.held ? (
+          <UnsentMessage
+            key={m.id}
+            text={m.text}
+            attachments={m.attachments.length}
+            lost={m.lost}
+            boxEmpty={!text.trim() && !mentions.length && !atts.length && !output}
+            onEdit={() => {
+              dequeue(sessionID, m.id)
+              setDraft(box, m.text)
+              setDraft(`${box}:mentions`, m.files)
+              setDraft(`${box}:att`, m.attachments)
+            }}
+            onRemove={() => dequeue(sessionID, m.id)}
+          >
+            {!m.command && (
+              <button
+                type="button"
+                title={t('code.queue.sendNow')}
+                onClick={() => void sendQueuedNow(sessionID, m.id)}
+                className={`flex ${qbtn} shrink-0 items-center justify-center rounded text-accent hover:bg-accent-soft`}
+              >
+                <Send size={12} />
+              </button>
+            )}
+          </UnsentMessage>
+        ) : (
+          <div
+            key={m.id}
+            className={`flex items-center gap-2 rounded-xl border border-dashed border-border bg-elevated/60 px-3 py-1.5 text-[13px] ${touch ? 'flex-wrap' : ''}`}
+          >
+            <span className="shrink-0 rounded bg-hover px-1.5 py-0.5 text-[10px] desk:text-meta font-medium text-subtle">
+              {t('code.queue.queued')}
             </span>
-          )}
-          <span className={touch ? 'ml-auto flex shrink-0 items-center' : 'contents'}>
-            <button
-              type="button"
-              title={t('code.queue.up')}
-              disabled={i === 0}
-              onClick={() => moveQueued(sessionID, m.id, -1)}
-              className={`flex ${qbtn} shrink-0 items-center justify-center rounded text-subtle hover:bg-hover hover:text-fg disabled:opacity-30`}
-            >
-              <ArrowUp size={12} />
-            </button>
-            <button
-              type="button"
-              title={t('code.queue.down')}
-              disabled={i === items.length - 1}
-              onClick={() => moveQueued(sessionID, m.id, 1)}
-              className={`flex ${qbtn} shrink-0 items-center justify-center rounded text-subtle hover:bg-hover hover:text-fg disabled:opacity-30`}
-            >
-              <ArrowDown size={12} />
-            </button>
-            <button
-              type="button"
-              title={t('code.queue.sendNow')}
-              onClick={() => void sendQueuedNow(sessionID, m.id)}
-              className={`flex ${qbtn} shrink-0 items-center justify-center rounded text-accent hover:bg-accent-soft`}
-            >
-              <Send size={12} />
-            </button>
-            <button
-              type="button"
-              title={t('code.queue.remove')}
-              onClick={() => dequeue(sessionID, m.id)}
-              className={`flex ${qbtn} shrink-0 items-center justify-center rounded text-subtle hover:bg-hover hover:text-danger`}
-            >
-              <X size={12} />
-            </button>
-          </span>
-        </div>
-      ))}
+            <span className={`min-w-0 flex-1 truncate text-muted ${touch ? 'basis-40' : ''}`}>{m.text}</span>
+            {m.attachments.length > 0 && (
+              <span className="shrink-0 text-[11px] desk:text-meta text-subtle">
+                {t('code.queue.attachments', { count: m.attachments.length })}
+              </span>
+            )}
+            <span className={touch ? 'ml-auto flex shrink-0 items-center' : 'contents'}>
+              <button
+                type="button"
+                title={t('code.queue.up')}
+                disabled={i === 0}
+                onClick={() => moveQueued(sessionID, m.id, -1)}
+                className={`flex ${qbtn} shrink-0 items-center justify-center rounded text-subtle hover:bg-hover hover:text-fg disabled:opacity-30`}
+              >
+                <ArrowUp size={12} />
+              </button>
+              <button
+                type="button"
+                title={t('code.queue.down')}
+                disabled={i === items.length - 1}
+                onClick={() => moveQueued(sessionID, m.id, 1)}
+                className={`flex ${qbtn} shrink-0 items-center justify-center rounded text-subtle hover:bg-hover hover:text-fg disabled:opacity-30`}
+              >
+                <ArrowDown size={12} />
+              </button>
+              <button
+                type="button"
+                title={t('code.queue.sendNow')}
+                onClick={() => void sendQueuedNow(sessionID, m.id)}
+                className={`flex ${qbtn} shrink-0 items-center justify-center rounded text-accent hover:bg-accent-soft`}
+              >
+                <Send size={12} />
+              </button>
+              <button
+                type="button"
+                title={t('code.queue.remove')}
+                onClick={() => dequeue(sessionID, m.id)}
+                className={`flex ${qbtn} shrink-0 items-center justify-center rounded text-subtle hover:bg-hover hover:text-danger`}
+              >
+                <X size={12} />
+              </button>
+            </span>
+          </div>
+        )
+      )}
     </div>
   )
 }
@@ -385,18 +421,39 @@ export function Composer({ busy: working, disabled }: { busy: boolean; disabled?
     setAttachments([])
   }
 
-  const restore = (d: { text: string; mentions: string[]; attachments: Attachment[] }): void => {
-    setText((cur) => (cur.trim() ? cur : d.text))
-    setMentions((cur) => (cur.length ? cur : d.mentions))
-    // Enviar desde una sesión nueva la crea ANTES de saber si el motor acepta el mensaje: el compositor ya mira
-    // el borrador de la sesión nueva, así que el texto también vuelve ahí (solo si está vacío).
+  /** Lo que había en la caja al enviar. `sessions`: las conversaciones que ya existían, para reconocer la que cree este envío. */
+  const snapshot = () => ({ text, mentions, attachments, output: termOut, sessions: useCode.getState().sessions })
+  /**
+   * El envío no salió: el mensaje vuelve ENTERO a la caja de su conversación, o ENTERO a «sin enviar» si en ella ya hay otra cosa (texto,
+   * menciones, adjuntos o salida de terminal). Nunca se mezclan ni se pisan. `command`: era un comando `/…`.
+   */
+  const restore = (d: ReturnType<typeof snapshot>, command = false): void => {
+    // Enviar desde una sesión nueva la crea ANTES de saber si el motor acepta el mensaje: si el compositor ya la mira, el texto vuelve
+    // ahí. Si la persona abrió otra conversación, vuelve a la de origen y nunca a la que tiene delante.
     const now = draftKeyRef.current
-    if (now !== draftKey && draftKey.endsWith(':new')) {
-      if (!getDraft(now, '').trim()) setDraft(now, d.text)
-      if (getDraft<string[]>(`${now}:mentions`, NO_MENTIONS).length === 0) setDraft(`${now}:mentions`, d.mentions)
-      if (getDraft<Attachment[]>(`${now}:att`, NO_ATTACHMENTS).length === 0) setDraft(`${now}:att`, d.attachments)
+    const base = `code:${directory ?? ''}:`
+    const created = !activeSessionID && now.startsWith(base) && now !== draftKey && !(now.slice(base.length) in d.sessions)
+    const key = created ? now : draftKey
+    const terminal = usePendingTerminalOutput.getState()
+    const busyBox =
+      !!getDraft(key, '').trim() ||
+      getDraft<string[]>(`${key}:mentions`, NO_MENTIONS).length > 0 ||
+      getDraft<Attachment[]>(`${key}:att`, NO_ATTACHMENTS).length > 0 ||
+      (!!directory && !!terminal.byDir[directory])
+    if (busyBox) {
+      const whole = d.output ? (d.text.trim() ? `${d.text.trim()}\n\n${d.output.text}` : d.output.text) : d.text.trim()
+      useCode.getState().holdUnsent(created ? now.slice(base.length) : activeSessionID, directory, {
+        text: whole,
+        files: d.mentions.filter((m) => d.text.includes(`@${m}`)),
+        attachments: d.attachments,
+        ...(command ? { command: true as const } : {})
+      })
+      return
     }
-    setAttachments((cur) => (cur.length ? cur : d.attachments))
+    setDraft(key, d.text)
+    setDraft(`${key}:mentions`, d.mentions)
+    setDraft(`${key}:att`, d.attachments)
+    if (d.output && directory) terminal.setPending(directory, d.output)
   }
 
   const localCommands: MenuItem[] = useMemo(
@@ -496,7 +553,10 @@ export function Composer({ busy: working, disabled }: { busy: boolean; disabled?
     const command = !busy && !paused && cmd && serverCommands.find((c) => c.name === cmd[1])
     if (command && cmd) {
       clear()
-      void runCommand(command.name, cmd[2], command)
+      const draft = snapshot()
+      void runCommand(command.name, cmd[2], command, activeSessionID).then((ok) => {
+        if (!ok) restore(draft, true)
+      })
       return
     }
     // «Comparar modelos…» armado: el envío se hace cargo la comparación (diálogo previo); el borrador se limpia al arrancar.
@@ -518,7 +578,7 @@ export function Composer({ busy: working, disabled }: { busy: boolean; disabled?
     const atts = attachments
     const outgoing = termOut ? (t ? `${t}\n\n${termOut.text}` : termOut.text) : t
     if (termOut && directory && !paused) clearTermOut(directory)
-    const draft = { text, mentions, attachments: atts }
+    const draft = snapshot()
     if (!paused) clear()
     // Al enviar se apaga el modo «Seleccionar elemento» (si seguía activo en el navegador de este proyecto).
     if (directory) stopPicking({ kind: 'code', directory })
@@ -532,16 +592,13 @@ export function Composer({ busy: working, disabled }: { busy: boolean; disabled?
         if (termOut && directory && usePendingTerminalOutput.getState().byDir[directory] === termOut) clearTermOut(directory)
         return
       }
-      if (ok) return
-      restore(draft)
-      const pending = usePendingTerminalOutput.getState()
-      if (termOut && directory && !pending.byDir[directory]) pending.setPending(directory, termOut)
+      if (!ok) restore(draft)
     }
     if (force) {
-      void conClic(() => sendNow(outgoing, used, atts), 'code')().then(settle, () => settle(false))
+      void conClic(() => sendNow(outgoing, used, atts, activeSessionID), 'code')().then(settle, () => settle(false))
       return
     }
-    void conClic(() => send(outgoing, used, atts), 'code')().then(settle, () => settle(false))
+    void conClic(() => send(outgoing, used, atts, activeSessionID), 'code')().then(settle, () => settle(false))
   }
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>): void => {
@@ -631,7 +688,7 @@ export function Composer({ busy: working, disabled }: { busy: boolean; disabled?
     <div data-effort-scope="" className={mobile ? 'pb-2' : 'pb-4'}>
       {mobile && <MobileCodeBackgroundJobs />}
       <CodeHelpersBoard />
-      {activeSessionID && !paused && <QueueList sessionID={activeSessionID} />}
+      {!paused && <QueueList sessionID={activeSessionID ?? newQueueKey(directory)} />}
       <div
         className={width}
         onDragOver={(e) => {
@@ -890,7 +947,7 @@ export function Composer({ busy: working, disabled }: { busy: boolean; disabled?
                     <button
                       type="button"
                       onMouseDown={keepFocus}
-                      onClick={() => void abort()}
+                      onClick={() => void abort(activeSessionID)}
                       aria-label={t('code.toolbar.stop')}
                       title={t('code.toolbar.stop')}
                       className="flex h-9 w-9 items-center justify-center rounded-full bg-fg text-bg active:opacity-80"
@@ -964,7 +1021,7 @@ export function Composer({ busy: working, disabled }: { busy: boolean; disabled?
                           ? {
                               label: t('code.composer.stop'),
                               title: shells > 0 ? tg('engine.stop.bg', { count: shells }) : undefined,
-                              onClick: () => void abort()
+                              onClick: () => void abort(activeSessionID)
                             }
                           : undefined
                       }

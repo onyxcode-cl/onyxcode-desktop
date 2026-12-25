@@ -1,5 +1,16 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B520 — Un envío pertenece a la conversación donde se pulsó
+
+- **Fallo** (auditoría de F8-B519; ya existía antes): en Code, si se cambiaba de proyecto o de chat mientras el motor contestaba, el mensaje salía con la carpeta, el agente, el modelo y los archivos de la conversación visible, o llegaba a ella. Overdrive cancelaba el envío. Chat ya lo hacía bien.
+- **Los tres modos mantienen el origen:** sesión, conexión, carpeta, agente, modelo, esfuerzo, adjuntos y referencias se fijan al pulsar. Los permisos son los de esa conversación al salir el mensaje. Vale para el envío directo, la cola, «Enviar ahora», comandos, editar y reintentar, compactar y Detener.
+- **Destino que ya no está** (conversación borrada, proyecto cerrado, otra conexión): no se detiene, actualiza ni envía nada. Se sabe porque la app lo anotó al soltarla; una conversación recién creada que aún no consta sí envía.
+- **«Sin enviar»:** el mensaje que no salió vuelve entero a la caja si está vacía del todo (texto, menciones, adjuntos y salida de terminal). Si no, queda aparte, encima de la caja, sin tocar el borrador. No sale solo: la persona lo recupera, lo envía o lo descarta.
+- **Cerrar un proyecto con mensajes en cola** ya no los descarta: esperan como «sin enviar». En Code sobreviven a reabrir el proyecto y a recargar la ventana (`sessionStorage`), no a cerrar la app. Si los adjuntos no caben al guardarlos, tras recargar se dice cuántos faltan.
+- **Chat:** cancelar una comparación ya no pisa lo escrito mientras tanto.
+- **Excepción:** mientras se espera un resumen en pausa, cambiar de conversación cancela el envío y conserva el borrador, como antes.
+- Pruebas: `src/test/envio-origen.test.ts`, `send-retry.test.ts` y `send-rollback.test.ts`. En estas dos cambió lo esperado: Overdrive ahora mantiene el origen en vez de cancelar.
+
 ## F8-B519 — Un envío que el motor no guardó se explica y no se pierde
 
 - **Contexto:** el motor que guarda el pedido antes de confirmarlo contesta 400, 409, 503 o 504 con el motivo en `data.message`. Chat, Code y Overdrive ya lo enseñaban y devolvían el texto a la caja, salvo en tres casos.

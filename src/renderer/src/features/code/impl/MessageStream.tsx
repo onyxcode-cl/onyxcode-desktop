@@ -244,7 +244,7 @@ const UserMessage = memo(function UserMessage({
     if (!ok) return
     setPending(true)
     try {
-      if (await editAndRetry(entry.info.id, next)) setEditing(false)
+      if (await editAndRetry(entry.info.id, next, entry.info.sessionID)) setEditing(false)
     } finally {
       setPending(false)
     }

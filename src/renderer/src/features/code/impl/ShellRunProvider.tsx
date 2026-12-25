@@ -41,7 +41,11 @@ export function deliverCommandOutput(opts: {
   if (!(shareOn || force) || !sessionID || st.activeSessionID !== sessionID) return attach()
   const busy = st.runState[sessionID] === 'busy' || st.runState[sessionID] === 'retry'
   if (busy) return st.enqueue(sessionID, msg) ? 'queued' : attach()
-  void st.send(msg)
+  // Si no se aceptó, la salida queda adjunta para el siguiente mensaje.
+  void st.send(msg, [], [], sessionID).then(
+    (ok) => void (ok || attach()),
+    () => void attach()
+  )
   return 'sent'
 }
 

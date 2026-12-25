@@ -17,9 +17,16 @@ export const useCodeLearnedMemory = create<CodeLearnedMemoryState>(() => ({ lear
 
 /** Relee la memoria aprobada (de usuario y, con `folder`, del proyecto). */
 export async function loadCodeLearnedMemory(folder?: string | null): Promise<void> {
+  await readCodeLearnedMemory(folder)
+}
+
+/** Como `loadCodeLearnedMemory`, y devuelve lo de ESTA carpeta: otro envío puede cambiar el estado común mientras este espera. */
+export async function readCodeLearnedMemory(folder?: string | null): Promise<CodeLearnedMemoryState> {
   const m = await loadPromptMemory(folder)
-  if (!m) return
-  useCodeLearnedMemory.setState({ learnedUser: m.usuario, learnedProject: m.proyecto })
+  if (!m) return { learnedUser: useCodeLearnedMemory.getState().learnedUser, learnedProject: null }
+  const memory = { learnedUser: m.usuario, learnedProject: m.proyecto }
+  useCodeLearnedMemory.setState(memory)
+  return memory
 }
 
 /** Guarda las propuestas aprobadas; las de «proyecto» solo si se da la carpeta. */

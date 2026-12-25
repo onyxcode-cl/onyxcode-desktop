@@ -92,12 +92,13 @@ import { currentAiGate } from '../../../lib/ai-gate'
 import { catalogModel, useProviders } from '../../../stores/providers'
 import { useSettings } from '../../../stores/settings'
 import { resolveModelForMode, setModeModel, useExtrasPrefs } from '../../settings/preferences'
-import { loadCodeLearnedMemory, useCodeLearnedMemory } from './learned-memory-store'
+import { readCodeLearnedMemory, useCodeLearnedMemory } from './learned-memory-store'
 import { hasTasksBridge } from '../../tasks/bridge'
 import { sendNotification } from '../../../lib/notify'
 import { debounce } from '../../../lib/debounce'
 import { lruMax } from '../../../lib/lru'
 import { createFrameQueue } from '../../../lib/frame-queue'
+import { isNewQueueKey, newQueueKey, saveHeld, takeHeld } from './held-queue'
 import { elicitationConn } from '../../../lib/elicitation-conn'
 import { findPlanQuestion, parsePlanDecided, parsePlanReady, planAnswers, type PlanReady } from '@shared/plan-mode'
 import {
@@ -364,12 +365,15 @@ export interface CodeState {
   deleteSession: (sessionID: string) => Promise<void>
   /** Envía un prompt. `files` = rutas relativas al proyecto mencionadas con @. */
   /** Devuelve `true` si el motor aceptó el mensaje (el compositor restaura el borrador si no). */
-  send: (text: string, files?: string[], attachments?: Attachment[]) => Promise<boolean>
+  // `from`: conversación desde la que se pide (`null`: una nueva). Sin él, la visible en ese instante. Lo que define el envío se fija al
+  // llamar; cambiar de conversación o de proyecto después no lo desvía.
+  send: (text: string, files?: string[], attachments?: Attachment[], from?: string | null) => Promise<boolean>
   /** Envío normal del compositor: busy encola, retry interrumpe la espera y respeta FIFO. */
-  submit: (text: string, files?: string[], attachments?: Attachment[]) => Promise<boolean>
+  submit: (text: string, files?: string[], attachments?: Attachment[], from?: string | null) => Promise<boolean>
   /** Ejecuta un comando del servidor (`/nombre args`). */
-  runCommand: (name: string, args: string, config?: Pick<Command, 'agent' | 'model'>) => Promise<void>
-  abort: () => Promise<void>
+  /** `false` si el comando no se ejecutó o el motor lo rechazó. */
+  runCommand: (name: string, args: string, config?: Pick<Command, 'agent' | 'model'>, from?: string | null) => Promise<boolean>
+  abort: (sessionID?: string | null) => Promise<void>
   revertLast: () => Promise<void>
   /** Revierte la sesión hasta (e incluyendo) el mensaje de usuario indicado. */
   revertTo: (messageID: string) => Promise<void>
@@ -428,9 +432,11 @@ export interface CodeState {
   /** Devuelve `false` si no había nada que encolar (sin texto ni adjuntos). */
   enqueue: (sessionID: string, text: string, files?: string[], attachments?: Attachment[]) => boolean
   dequeue: (sessionID: string, id: string) => void
+  /** Guarda aparte un mensaje que no se envió, sin tocar el borrador ni reenviarlo. `sessionID` `null`: no llegó a tener conversación. */
+  holdUnsent: (sessionID: string | null, directory: string | null, message: Omit<QueuedMessage, 'id' | 'held'> & { id?: string }) => void
   moveQueued: (sessionID: string, id: string, dir: -1 | 1) => void
   /** Interrumpe la ejecución actual (si la hay) y envía el texto de inmediato, saltando la cola. */
-  sendNow: (text: string, files?: string[], attachments?: Attachment[]) => Promise<boolean>
+  sendNow: (text: string, files?: string[], attachments?: Attachment[], from?: string | null) => Promise<boolean>
   /** `sendNow` con un mensaje de la cola: si el motor no lo acepta, vuelve a su sitio. */
   sendQueuedNow: (sessionID: string, id: string) => Promise<boolean>
 
@@ -462,7 +468,7 @@ export interface CodeState {
    * «Editar y reintentar»: detiene si hace falta, revierte desde ese mensaje (archivos incluidos, como «Revertir»)
    * y reenvía el texto editado con los mismos adjuntos. `false` = no se envió (la sesión queda como estaba).
    */
-  editAndRetry: (messageID: string, text: string) => Promise<boolean>
+  editAndRetry: (messageID: string, text: string, sessionID?: string) => Promise<boolean>
   /** «Reintentar» tras un error: igual que `editAndRetry` con el texto original del último mensaje del usuario. */
   retryLast: () => Promise<boolean>
 
@@ -1065,12 +1071,77 @@ export const useCode = create<CodeState>((set, get) => {
     }
   }
 
-  const activeDir = (): { client: ReturnType<typeof requireClient>; dir: string; sid: string } => {
+  /** Conversaciones que la app soltó: al borrarlas o al cerrar su proyecto. Un id que solo falta en el almacén puede ser nuevo; estos no. */
+  const released = new Map<string, 'borrada' | 'cerrada'>()
+  /**
+   * Carpeta a la que pertenece `sid`, o `null` si perdió su vínculo. La carpeta a la vista solo vale para la conversación a la vista que
+   * aún no consta en el almacén, nunca para una soltada ni para otra cualquiera.
+   */
+  const linkedDir = (sid: string): string | null => {
+    const s = get()
+    return s.sessionProject[sid] ?? (sid === s.activeSessionID && !released.has(sid) ? s.directory : null)
+  }
+
+  const activeDir = (sid = get().activeSessionID): { client: ReturnType<typeof requireClient>; dir: string; sid: string } => {
     const client = requireClient()
-    const { directory, activeSessionID } = get()
-    if (!directory) throw new Error(t('code.store.noProject'))
-    if (!activeSessionID) throw new Error(t('code.store.noSession'))
-    return { client, dir: get().sessionProject[activeSessionID] ?? directory, sid: activeSessionID }
+    if (!get().directory) throw new Error(t('code.store.noProject'))
+    const dir = sid && linkedDir(sid)
+    if (!sid || !dir) throw new Error(t('code.store.noSession'))
+    return { client, dir, sid }
+  }
+
+  /**
+   * Destino y elecciones de un envío, leídos una sola vez al pedirlo. Tras una espera la conversación visible puede ser otra: nada de lo
+   * que sigue la consulta. El modo de permisos no se copia: se lee por el id de ESTA conversación, para que valga lo último que eligió la
+   * persona en ella.
+   */
+  interface SendTarget {
+    client: ReturnType<typeof requireClient>
+    dir: string
+    sid: string
+    registered: boolean
+    agent: CodeAgent
+    model: ModelRef | null
+    variant: string | null
+    choice: ReturnType<typeof codeSendModel>
+  }
+  /** `created`: la conversación la acaba de crear este envío, con esas elecciones y en esa carpeta. */
+  const captureSend = (sid: string, created?: Pick<CodeState, 'agent' | 'model' | 'variant'> & { dir: string }): SendTarget | null => {
+    const s = get()
+    const client = getClient()
+    const dir = linkedDir(sid) ?? (released.has(sid) ? null : created?.dir)
+    if (!client || !dir) return null
+    const own = s.sessionModels[sid]
+    const from =
+      created ?? (sid === s.activeSessionID ? s : { agent: sessionAgent(s, sid), model: own?.model ?? null, variant: own?.variant ?? null })
+    const choice = codeSendModel(s, sid, from.agent, from.model)
+    return { client, dir, sid, registered: known(sid), agent: from.agent, model: from.model, variant: from.variant, choice }
+  }
+  /** ¿Sigue existiendo el destino? Falso si se borró la conversación, se cerró su proyecto o cambió la conexión con el motor. */
+  const stillThere = (x: SendTarget): boolean => {
+    if (getClient() !== x.client) return false
+    // Una recién creada puede no constar todavía (`registered` falso); una que constaba y ya no, se soltó.
+    return known(x.sid) ? get().sessionProject[x.sid] === x.dir : !x.registered && !released.has(x.sid)
+  }
+  /** El envío ya no es aplicable: no va a ningún otro sitio. Quien lo pidió conserva el mensaje. */
+  const gone = (x: SendTarget, markedBusy = false): false => {
+    if (known(x.sid)) {
+      setError(x.sid, t('code.client.notConnected'))
+      if (markedBusy) set((s) => ({ runState: { ...s.runState, [x.sid]: 'idle' } }))
+    }
+    return false
+  }
+  /** Destino de `from` o, si no hay conversación, de una nueva con lo elegido en el momento de pedirlo. */
+  const sendTargetOf = async (from: string | null): Promise<SendTarget | null> => {
+    if (from) {
+      // Un destino soltado no se sustituye por la carpeta a la vista: no se hace nada y quien lo pidió conserva el mensaje.
+      const target = linkedDir(from) ? captureSend(from) : null
+      if (!target && linkedDir(from)) requireClient() // lanza con el motivo
+      return target
+    }
+    const { agent, model, variant, directory } = get()
+    const sid = await get().newSession()
+    return sid && directory ? captureSend(sid, { agent, model, variant, dir: directory }) : null
   }
 
   /** Una actualización fallida o en vuelo no debe autorizar con un bloque automático que la persona ya desactivó. */
@@ -1201,21 +1272,18 @@ export const useCode = create<CodeState>((set, get) => {
 
   /** Envía un prompt a `sid` (no necesariamente la sesión activa: lo usa también el auto-envío de la cola). */
   const doSend = async (
-    client: ReturnType<typeof requireClient>,
-    dir: string,
-    sid: string,
+    target: SendTarget,
     trimmed: string,
     files: string[],
     attachments: Attachment[],
-    agent: CodeAgent,
-    model: ModelRef | null,
-    variant: string | null,
     /** Bloques de elemento ya armados (reintentar un mensaje que los llevaba): se reenvían tal cual. */
     keptElementTexts: string[] = []
   ): Promise<boolean> => {
+    const { client, dir, sid, agent, variant } = target
     if (faseCompactacion(sid)) return false
+    if (!stillThere(target)) return gone(target)
     lastAccess.set(sid, ++accessTick)
-    const { choice, effective: sendModel, keepVariant, error, selection } = codeSendModel(get(), sid, agent, model)
+    const { choice, effective: sendModel, keepVariant, error, selection } = target.choice
     const sendVariant = selection ? selection.variant : variant
     if (!sendModel) {
       setError(sid, error)
@@ -1239,15 +1307,18 @@ export const useCode = create<CodeState>((set, get) => {
       const rf = refreshGlobalConfigRules()
       if (rf) await rf
     }
+    if (!stillThere(target)) return gone(target)
     const wantRules = rulesetForState(sessionMode(get(), sid), agent, linkedOf(dir), projectAskOf(dir, agent))
     if (!sessionRulesUpToDate(sid, get().sessions[sid]?.permission, wantRules)) {
       try {
         const updated = sdkData(
           await client.session.update({ sessionID: sid, directory: dir, permission: wantRules, ...PERMISSION_REPLACE_BODY })
         )
+        if (!stillThere(target)) return gone(target)
         noteRulesReplaced(sid)
         set((st) => ({ sessions: { ...st.sessions, [updated.id]: updated } }))
       } catch (err) {
+        if (!stillThere(target)) return gone(target)
         // Falla cerrado en TODOS los modos (D4): sin las reglas del modo y las `ask` de proyecto en la sesión no se envía.
         setError(sid, errorMessage(err))
         return false
@@ -1267,7 +1338,8 @@ export const useCode = create<CodeState>((set, get) => {
     const remote = isRemoteSurface()
     // Memoria aprobada al día (de usuario y de este proyecto): se relee justo antes de enviar, así lo que se aprobó hace un
     // momento ya vale en este mensaje. Nunca desde el celular (ver el comentario de `system` más abajo).
-    if (!remote && hasTasksBridge()) await loadCodeLearnedMemory(dir)
+    const memory = !remote && hasTasksBridge() ? await readCodeLearnedMemory(dir) : useCodeLearnedMemory.getState()
+    if (!stillThere(target)) return gone(target, true)
     if (sendModel.freeOnly) {
       try {
         await verifyFreeRequest(client, dir, sendModel)
@@ -1276,6 +1348,7 @@ export const useCode = create<CodeState>((set, get) => {
         set((s) => ({ runState: { ...s.runState, [sid]: 'idle' } }))
         return false
       }
+      if (!stillThere(target)) return gone(target, true)
     }
     if (faseCompactacion(sid)) return false
     const elementParts = [
@@ -1304,8 +1377,8 @@ export const useCode = create<CodeState>((set, get) => {
               buildCodeSystemPrompt({
                 learningEnabled: useSettings.getState().settings.learningEnabled,
                 instructions: useSettings.getState().settings.userInstructions,
-                learnedUser: useCodeLearnedMemory.getState().learnedUser,
-                learnedProject: useCodeLearnedMemory.getState().learnedProject,
+                learnedUser: memory.learnedUser,
+                learnedProject: memory.learnedProject,
                 projectName: dir.split(/[\\/]/).filter(Boolean).pop() ?? null
               }),
               trimmed,
@@ -1325,6 +1398,8 @@ export const useCode = create<CodeState>((set, get) => {
       }
       return true
     } catch (err) {
+      // La conversación pudo cerrarse mientras el motor contestaba: no se le recrea estado.
+      if (target.registered && !known(sid)) return false
       setError(sid, errorMessage(err))
       set((s) => ({ runState: { ...s.runState, [sid]: 'idle' } }))
       return false
@@ -1356,23 +1431,25 @@ export const useCode = create<CodeState>((set, get) => {
   const restartingQueue = new Set<string>()
 
   /** Envía un solo pendiente; el resto conserva su orden hasta que termine ese turno. */
-  const maybeAutoSend = (sessionID: string, selection?: Pick<CodeState, 'agent' | 'model' | 'variant'>): Promise<void> => {
+  const maybeAutoSend = (sessionID: string, from?: SendTarget): Promise<void> => {
     const s = get()
     const q = s.queue[sessionID]
-    if (faseCompactacion(sessionID) || (!selection && restartingQueue.has(sessionID)) || !q?.length) return Promise.resolve()
-    const dir = sessionDirectory(s, sessionID)
-    const client = getClient()
-    if (!dir || !client) return Promise.resolve()
-    const [next, ...rest] = q
-    set((st) => ({ queue: { ...st.queue, [sessionID]: rest } }))
-    const { model, variant } = selection ?? s
-    // Si la cola se vacía en segundo plano, no adoptar Hacer de otra conversación.
-    const agent = sessionID === s.activeSessionID ? (selection ?? s).agent : sessionAgent(s, sessionID)
+    if (faseCompactacion(sessionID) || (!from && restartingQueue.has(sessionID))) return Promise.resolve()
+    // Lo que quedó sin enviar espera a la persona: no sale solo ni frena a los demás.
+    const at = q?.findIndex((m) => !m.held) ?? -1
+    if (!q || at < 0) return Promise.resolve()
+    // Si la cola se vacía en segundo plano, no adopta el agente ni el modelo de la conversación visible.
+    const target = from ?? captureSend(sessionID)
+    if (!target) return Promise.resolve()
+    const next = q[at]
+    set((st) => ({ queue: { ...st.queue, [sessionID]: q.filter((m) => m !== next) } }))
     const restore = (): void => {
-      if (!known(sessionID)) return
-      set((st) => ({ queue: { ...st.queue, [sessionID]: [next, ...(st.queue[sessionID] ?? [])] } }))
+      // Su proyecto se cerró mientras salía: espera aparte, como el resto de esa cola.
+      if (!known(sessionID)) return get().holdUnsent(sessionID, target.dir, next)
+      const list = get().queue[sessionID] ?? []
+      set((st) => ({ queue: { ...st.queue, [sessionID]: [...list.slice(0, at), next, ...list.slice(at)] } }))
     }
-    return doSend(client, dir, sessionID, next.text, next.files, next.attachments, agent, model, variant).then(
+    return doSend(target, next.text, next.files, next.attachments).then(
       (ok) => {
         if (!ok) restore()
       },
@@ -1386,14 +1463,13 @@ export const useCode = create<CodeState>((set, get) => {
   /** Retry es una espera, no trabajo: interrumpirla permite usar ya el modelo del selector. */
   const resumeRetryQueue = async (sessionID: string): Promise<void> => {
     const s = get()
-    if (faseCompactacion(sessionID) || restartingQueue.has(sessionID) || !s.queue[sessionID]?.length) return
-    const dir = sessionDirectory(s, sessionID)
-    const client = getClient()
-    if (!dir || !client) return
+    if (faseCompactacion(sessionID) || restartingQueue.has(sessionID) || !s.queue[sessionID]?.some((m) => !m.held)) return
+    const target = captureSend(sessionID)
+    if (!target) return
     restartingQueue.add(sessionID)
     try {
-      sdkData(await client.session.abort({ sessionID, directory: dir, ...AUTOMATIC_ABORT }))
-      if (getClient() === client && known(sessionID)) await maybeAutoSend(sessionID, s)
+      sdkData(await target.client.session.abort({ sessionID, directory: target.dir, ...AUTOMATIC_ABORT }))
+      if (stillThere(target)) await maybeAutoSend(sessionID, target)
     } catch (err) {
       // No sacar nada de la cola si no se pudo interrumpir la espera.
       setError(sessionID, errorMessage(err))
@@ -1403,29 +1479,30 @@ export const useCode = create<CodeState>((set, get) => {
     }
   }
 
+  const modelToCompact = (sid: string): ModelRef =>
+    get().sessionModels[sid]?.model ?? (sid === get().activeSessionID ? get().model : null) ?? resolveModelForMode('code')
+
   // Solo un envío explícito puede reanudar. El idle del resumen no debe sacar otro mensaje en paralelo.
   const sendAfterCompaction = async (sid: string, text: string, files: string[], attachments: Attachment[]): Promise<boolean> => {
     const trimmed = text.trim()
     if ((!trimmed && !attachments.length) || restartingQueue.has(sid)) return false
-    const s = get()
-    const client = getClient()
-    const dir = sessionDirectory(s, sid)
-    if (!client || !dir) return false
+    const target = captureSend(sid)
+    if (!target) return false
     restartingQueue.add(sid)
     try {
       if (!(await prepararEnvioCompactado(sid))) return false
       const now = get()
-      if (now.activeSessionID !== sid || getClient() !== client || sessionDirectory(now, sid) !== dir) return false
+      if (now.activeSessionID !== sid || !stillThere(target)) return false
       if (faseCompactacion(sid)) return false
       // La confirmación HTTP de fin puede adelantarse a los dos idle por SSE.
       // El próximo busy confirmado por el motor abre el turno nuevo.
       idleSeen.set(sid, { kind: 'compact', at: Date.now() })
-      if (now.queue[sid]?.length) {
+      if (now.queue[sid]?.some((m) => !m.held)) {
         if (!now.enqueue(sid, trimmed, files, attachments)) return false
-        await maybeAutoSend(sid, s)
+        await maybeAutoSend(sid, target)
         return true
       }
-      return await doSend(client, dir, sid, trimmed, files, attachments, s.agent, s.model, s.variant)
+      return await doSend(target, trimmed, files, attachments)
     } finally {
       restartingQueue.delete(sid)
     }
@@ -1549,8 +1626,16 @@ export const useCode = create<CodeState>((set, get) => {
       const next = wasFocused ? nextFocusAfterClose(candidates, directory, focusRank) : (s.directory ?? null)
       // Si se cierra el proyecto con foco, el foco pasa al siguiente EN LA MISMA actualización: si no, `openDirs` seguiría
       // contando la carpeta cerrada (por ser `directory`) y `focusProject` la volvía a guardar en la lista (reaparecía al reiniciar).
+      for (const id of ids) released.set(id, 'cerrada')
+      // Lo que estaba en cola ya no puede salir solo, pero lo escribió la persona: la espera al reabrir el proyecto.
+      const waiting = Object.fromEntries(
+        Object.entries(s.queue)
+          .filter(([id, list]) => ids.has(id) && list.length)
+          .map(([id, list]) => [id, list.map((m) => ({ ...m, held: true as const, dir: s.sessionProject[id] ?? directory }))])
+      )
       set((st) => ({
         ...purgeManyPatch(st, ids),
+        queue: { ...purgeManyPatch(st, ids).queue, ...waiting },
         openDirectories,
         ...(st.restoredFocus && sameDir(st.restoredFocus, directory) ? { restoredFocus: null } : {}),
         ...(wasFocused ? { directory: next ?? null, activeSessionID: null } : {})
@@ -1626,6 +1711,8 @@ export const useCode = create<CodeState>((set, get) => {
       const client = getClient()
       const dir = dirArg ?? get().directory
       if (!client || !dir) return
+      for (const [id, list] of Object.entries(takeHeld(dir)))
+        set((s) => ({ queue: { ...s.queue, [id]: [...list, ...(s.queue[id] ?? [])] } }))
       set((s) => ({ loadingSessionsByDir: { ...s.loadingSessionsByDir, [dir]: true } }))
       try {
         const limit = codeSessionLimits.get(dir) ?? SESSIONS_PAGE
@@ -1654,6 +1741,7 @@ export const useCode = create<CodeState>((set, get) => {
     },
 
     newSessionAt: async (dir, title) => {
+      const before = get().activeSessionID
       const mode = get().lastPermissionMode
       const draftModel =
         !get().activeSessionID && get().model ? { model: get().model!, variant: get().variant, requested: false } : undefined
@@ -1682,7 +1770,8 @@ export const useCode = create<CodeState>((set, get) => {
           sessionProject: { ...s.sessionProject, [sess.id]: dir },
           messages: { ...s.messages, [sess.id]: s.messages[sess.id] ?? [] }
         }))
-        if (dir === get().directory) {
+        // Si la persona abrió otra conversación mientras se creaba, no se la quita de delante.
+        if (dir === get().directory && get().activeSessionID === before) {
           const loading = get().selectSession(sess.id)
           if (get().activeSessionID === sess.id) set({ agent })
           await loading
@@ -1735,54 +1824,56 @@ export const useCode = create<CodeState>((set, get) => {
         return
       }
       deltaQueue.flush()
+      released.set(sessionID, 'borrada')
       set((s) => purgePatch(s, sessionID))
       purgeSessionSideState(sessionID)
     },
 
-    submit: async (text, files = [], attachments = []) => {
-      const sid = get().activeSessionID
+    submit: async (text, files = [], attachments = [], from = get().activeSessionID) => {
+      const sid = from
       if (sid && faseCompactacion(sid)) return sendAfterCompaction(sid, text, files, attachments)
       if (
         sid &&
-        (restartingQueue.has(sid) || get().runState[sid] === 'busy' || get().runState[sid] === 'retry' || get().queue[sid]?.length)
+        (restartingQueue.has(sid) ||
+          get().runState[sid] === 'busy' ||
+          get().runState[sid] === 'retry' ||
+          get().queue[sid]?.some((m) => !m.held))
       ) {
         const accepted = get().enqueue(sid, text, files, attachments)
         if (accepted && get().runState[sid] === 'idle') void maybeAutoSend(sid)
         return accepted
       }
-      return get().send(text, files, attachments)
+      return get().send(text, files, attachments, sid)
     },
 
-    send: async (text, files = [], attachments = []) => {
+    send: async (text, files = [], attachments = [], from = get().activeSessionID) => {
       const trimmed = text.trim()
       if (!trimmed && attachments.length === 0) return false
-      let sid = get().activeSessionID
-      if (sid && faseCompactacion(sid)) return sendAfterCompaction(sid, trimmed, files, attachments)
-      if (!sid) sid = await get().newSession()
-      if (!sid) return false
-      const { client, dir } = activeDir()
-      const { agent, model, variant } = get()
-      return doSend(client, dir, sid, trimmed, files, attachments, agent, model, variant)
+      if (from && faseCompactacion(from)) return sendAfterCompaction(from, trimmed, files, attachments)
+      const target = await sendTargetOf(from)
+      return !!target && doSend(target, trimmed, files, attachments)
     },
 
-    runCommand: async (name, args, config) => {
-      let sid = get().activeSessionID
-      if (!sid) sid = await get().newSession()
-      if (!sid || faseCompactacion(sid)) return
-      const { client, dir } = activeDir()
-      const { variant } = get()
-      const agent = config?.agent === 'plan' ? 'plan' : get().agent
-      const { effective: model, error, keepVariant } = codeSendModel(get(), sid, agent)
+    runCommand: async (name, args, config, from = get().activeSessionID) => {
+      const target = await sendTargetOf(from)
+      if (!target || faseCompactacion(target.sid)) return false
+      const { client, dir, sid, variant } = target
+      const agent = config?.agent === 'plan' ? 'plan' : target.agent
+      const {
+        effective: model,
+        error,
+        keepVariant
+      } = agent === target.agent ? target.choice : codeSendModel(get(), sid, agent, target.model)
       if (!model) {
         setError(sid, error)
-        return
+        return false
       }
       const modelID = `${model.providerID}/${model.modelID}`
       // Un comando con agente propio puede elegir otro modelo dentro del motor.
       const inheritsModel = config && !config.agent && (!config.model || config.model === modelID)
       if (model.freeOnly && !inheritsModel) {
         setError(sid, t('errors.freePrice'))
-        return
+        return false
       }
       setError(sid, null)
       // Igual que `doSend`: el comando `/…` también puede usar herramientas de los conectores de la carpeta, así que la sesión debe llevar ya
@@ -1791,22 +1882,26 @@ export const useCode = create<CodeState>((set, get) => {
         const rf = refreshGlobalConfigRules()
         if (rf) await rf
       }
+      if (!stillThere(target)) return gone(target)
       const wantRules = rulesetForState(sessionMode(get(), sid), agent, linkedOf(dir), projectAskOf(dir, agent))
       if (!sessionRulesUpToDate(sid, get().sessions[sid]?.permission, wantRules)) {
         try {
           const updated = sdkData(
             await client.session.update({ sessionID: sid, directory: dir, permission: wantRules, ...PERMISSION_REPLACE_BODY })
           )
+          if (!stillThere(target)) return gone(target)
           noteRulesReplaced(sid)
           set((st) => ({ sessions: { ...st.sessions, [updated.id]: updated } }))
         } catch (err) {
+          if (!stillThere(target)) return gone(target)
           setError(sid, errorMessage(err))
-          return
+          return false
         }
       }
       set((s) => ({ runState: { ...s.runState, [sid]: 'busy' } }))
       try {
         if (model.freeOnly) await verifyFreeRequest(client, dir, model)
+        if (!stillThere(target)) return gone(target, true)
         useRejectionNotices.getState().clearConversation({ mode: 'code', directory: dir, sessionID: sid })
         sdkData(
           await client.session.command({
@@ -1819,15 +1914,18 @@ export const useCode = create<CodeState>((set, get) => {
             ...(inheritsModel && keepVariant && variant ? { variant } : {})
           })
         )
+        return true
       } catch (err) {
+        if (target.registered && !known(sid)) return false
         setError(sid, errorMessage(err))
         set((s) => ({ runState: { ...s.runState, [sid]: 'idle' } }))
+        return false
       }
     },
 
-    abort: async () => {
+    abort: async (sessionID) => {
       try {
-        const { client, dir, sid } = activeDir()
+        const { client, dir, sid } = activeDir(sessionID ?? undefined)
         // Detener la conversación también detiene a sus ayudantes en segundo plano (el motor lo hace con la raíz; aquí se pide
         // explícitamente para no depender de ello y para cubrir hijas que sigan vivas tras abortar).
         const s = get()
@@ -1899,10 +1997,11 @@ export const useCode = create<CodeState>((set, get) => {
       }
     },
 
-    editAndRetry: async (messageID, text) => {
+    editAndRetry: async (messageID, text, sessionID) => {
       try {
-        const { client, dir, sid } = activeDir()
-        if (faseCompactacion(sid)) return false
+        const { client, dir, sid } = activeDir(sessionID)
+        const target = captureSend(sid)
+        if (!target || faseCompactacion(sid)) return false
         const entry = (get().messages[sid] ?? []).find((m) => m.info.id === messageID && m.info.role === 'user')
         if (!entry) return false
         const trimmed = text.trim()
@@ -1923,6 +2022,7 @@ export const useCode = create<CodeState>((set, get) => {
           }
           set((st) => ({ runState: { ...st.runState, [sid]: 'idle' } }))
         }
+        if (!stillThere(target)) return gone(target)
         const reverted = sdkData(await client.session.revert({ sessionID: sid, directory: dir, messageID }))
         set((st) => ({
           sessions: { ...st.sessions, [reverted.id]: reverted },
@@ -1930,9 +2030,8 @@ export const useCode = create<CodeState>((set, get) => {
           messages: { ...st.messages, [sid]: (st.messages[sid] ?? []).filter((m) => m.info.id < messageID) },
           fsVersion: st.fsVersion + 1
         }))
-        const { agent, model, variant } = get()
         // Los bloques de elemento (texto sintético) también vuelven, o el modelo perdería el contexto de la página.
-        const ok = await doSend(client, dir, sid, trimmed, [], attachments, agent, model, variant, elementTexts)
+        const ok = await doSend(target, trimmed, [], attachments, elementTexts)
         if (ok) {
           // El motor consolidó el revert al aceptar el prompt: se quita la marca para no ocultar el mensaje nuevo.
           set((st) => {
@@ -1941,9 +2040,10 @@ export const useCode = create<CodeState>((set, get) => {
           })
         } else {
           // No se pudo enviar: se deshace el `revert` y se recarga para no dejar la sesión recortada.
-          const un = await client.session.unrevert({ sessionID: sid, directory: dir }).catch(() => null)
+          // Con la conexión de ahora: si el motor se reinició a mitad, el `revert` sigue guardado y hay que quitarlo igual.
+          const un = await (getClient() ?? client).session.unrevert({ sessionID: sid, directory: dir }).catch(() => null)
           if (un?.data) set((st) => ({ sessions: { ...st.sessions, [un.data!.id]: un.data! } }))
-          await loadMessages(sid)
+          if (known(sid)) await loadMessages(sid)
         }
         return ok
       } catch (err) {
@@ -1962,7 +2062,7 @@ export const useCode = create<CodeState>((set, get) => {
         .filter((p): p is TextPart => p.type === 'text' && !p.synthetic)
         .map((p) => p.text)
         .join('\n')
-      return get().editAndRetry(target.info.id, text)
+      return get().editAndRetry(target.info.id, text, sid)
     },
 
     unrevert: async () => {
@@ -2335,42 +2435,56 @@ export const useCode = create<CodeState>((set, get) => {
         return { queue: { ...s.queue, [sessionID]: next } }
       })
     },
-    sendNow: async (text, files = [], attachments = []) => {
+    sendNow: async (text, files = [], attachments = [], from = get().activeSessionID) => {
       const trimmed = text.trim()
       if (!trimmed && attachments.length === 0) return false
-      let sid = get().activeSessionID
-      if (!sid) sid = await get().newSession()
-      if (!sid) return false
-      if (faseCompactacion(sid)) return sendAfterCompaction(sid, trimmed, files, attachments)
-      const run = get().runState[sid]
+      if (from && faseCompactacion(from)) return sendAfterCompaction(from, trimmed, files, attachments)
+      const target = await sendTargetOf(from)
+      if (!target) return false
+      const run = get().runState[target.sid]
       if (run === 'busy' || run === 'retry') {
         try {
-          const { client, dir } = activeDir()
-          sdkData(await client.session.abort({ sessionID: sid, directory: dir }))
+          sdkData(await target.client.session.abort({ sessionID: target.sid, directory: target.dir }))
         } catch {
           // si ya había terminado, seguimos igual
         }
       }
-      const { client, dir } = activeDir()
-      const { agent, model, variant } = get()
-      return doSend(client, dir, sid, trimmed, files, attachments, agent, model, variant)
+      return doSend(target, trimmed, files, attachments)
     },
     sendQueuedNow: async (sessionID, id) => {
       const index = (get().queue[sessionID] ?? []).findIndex((m) => m.id === id)
       const item = get().queue[sessionID]?.[index]
-      if (!item) return false
+      if (!item || item.command) return false
+      const isNew = isNewQueueKey(sessionID)
+      const directory = item.dir ?? (isNew ? get().directory : linkedDir(sessionID))
       get().dequeue(sessionID, id)
       const ok = await get()
-        .sendNow(item.text, item.files, item.attachments)
+        .sendNow(item.text, item.files, item.attachments, isNew ? null : sessionID)
         .catch((err: unknown) => {
-          setError(sessionID, errorMessage(err))
+          if (known(sessionID)) setError(sessionID, errorMessage(err))
           return false
         })
-      if (!ok && known(sessionID)) {
+      if (ok) return true
+      // No salió: vuelve a su sitio y espera a la persona. Si su conversación se borró, a la pantalla de conversación nueva del proyecto.
+      if (released.get(sessionID) === 'borrada' && !known(sessionID)) get().holdUnsent(null, directory, item)
+      else {
         const list = get().queue[sessionID] ?? []
-        set((s) => ({ queue: { ...s.queue, [sessionID]: [...list.slice(0, index), item, ...list.slice(index)] } }))
+        const unsent = { held: true as const, ...(directory ? { dir: directory } : {}) }
+        if (!list.some((m) => m.id === id))
+          set((s) => ({ queue: { ...s.queue, [sessionID]: [...list.slice(0, index), { ...item, ...unsent }, ...list.slice(index)] } }))
       }
-      return ok
+      return false
+    },
+    holdUnsent: (sessionID, directory, message) => {
+      const gone = !!sessionID && released.get(sessionID) === 'borrada' && !known(sessionID)
+      const key = sessionID && !gone ? sessionID : newQueueKey(directory)
+      const item: QueuedMessage = {
+        ...message,
+        id: message.id ?? `q${Date.now()}${Math.random().toString(36).slice(2, 6)}`,
+        held: true,
+        ...(directory ? { dir: directory } : {})
+      }
+      set((s) => ({ queue: { ...s.queue, [key]: [...(s.queue[key] ?? []).filter((m) => m.id !== item.id), item] } }))
     },
 
     // -- Modo de permisos --
@@ -2507,13 +2621,14 @@ export const useCode = create<CodeState>((set, get) => {
       if (faseCompactacion(sessionID)) return
       const finalizar = iniciarCompactacion(sessionID)
       try {
-        const { client, dir } = activeDir()
+        const { client, dir } = activeDir(sessionID)
         setError(sessionID, null)
         set((s) => ({ runState: { ...s.runState, [sessionID]: 'busy' } }))
         // El motor publicado (hasta lazunox.9) EXIGE el modelo en `summarize`; sin él respondía 400 y «Compactar historial» no hacía nada.
         // Se manda el modelo elegido en esta sesión (o el de Code); los motores nuevos también aceptan que falte.
-        const m = get().sessionModels[sessionID]?.model ?? get().model ?? resolveModelForMode('code')
+        const m = modelToCompact(sessionID)
         if (m.freeOnly) await verifyFreeRequest(client, dir, m)
+        if (getClient() !== client) throw new Error(t('code.client.notConnected'))
         sdkData(await client.session.summarize({ sessionID, directory: dir, providerID: m.providerID, modelID: m.modelID }))
       } catch (err) {
         set({ globalError: errorMessage(err) })
@@ -2526,15 +2641,15 @@ export const useCode = create<CodeState>((set, get) => {
     compactUpTo: async (sessionID, upTo) => {
       if (faseCompactacion(sessionID)) return false
       const conn = elicitationConn()
-      const dir = sessionDirectory(get(), sessionID) ?? undefined
-      if (!conn || isRemoteSurface() || get().rewindSupport[sessionID] !== true) return false
+      const dir = linkedDir(sessionID)
+      if (!conn || !dir || isRemoteSurface() || get().rewindSupport[sessionID] !== true) return false
       // Misma comprobación que hará el motor (409): si ya se sabe que no, no se molesta.
       const blocked = compactBlockOf(get(), sessionID)
       if (blocked) {
         set({ globalError: t(`code.compaction.upTo.blocked.${blocked}`) })
         return false
       }
-      const m = get().sessionModels[sessionID]?.model ?? get().model ?? resolveModelForMode('code')
+      const m = modelToCompact(sessionID)
       if (m.freeOnly) {
         const client = getClient()
         try {
@@ -2727,6 +2842,7 @@ export const useCode = create<CodeState>((set, get) => {
         case 'session.deleted': {
           const id = event.properties.info.id
           if (!known(id)) return
+          released.set(id, 'borrada')
           set((s) => purgePatch(s, id))
           purgeSessionSideState(id)
           break
@@ -2902,6 +3018,11 @@ export const useCode = create<CodeState>((set, get) => {
   }
 })
 
+// Lo que quedó sin enviar sobrevive a recargar la ventana.
+useCode.subscribe((s, before) => {
+  if (s.queue !== before.queue) saveHeld(s.queue)
+})
+
 /** `tool` de una pregunta del motor (`{ messageID, callID }`), solo si trae ids de texto; el SDK fijado puede no tenerlo tipado. */
 function questionTool(q: unknown): { tool?: { messageID?: string; callID?: string } } {
   const tool = (q as { tool?: { messageID?: unknown; callID?: unknown } } | null)?.tool
@@ -3067,7 +3188,7 @@ export function deferCodeChange(apply: () => void | Promise<void>, unchanged = f
       },
       current: () =>
         useCode.getState().activeSessionID === id && useCode.getState().directory === directory && useServer.getState().client === client,
-      stop: () => useCode.getState().abort(),
+      stop: () => useCode.getState().abort(id),
       subscribe: (listener) => {
         const offCode = useCode.subscribe(listener)
         const offServer = useServer.subscribe(listener)

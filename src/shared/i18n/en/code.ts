@@ -324,7 +324,7 @@ export const code = {
   'code.sessions.closeProject': 'Close {name}',
   'code.sessions.closeProjectBusyTitle': 'Close {name} anyway?',
   'code.sessions.closeProjectBusyMessage':
-    "The project will continue working in the background, but you won't see the agent's notifications and queued messages will be discarded.",
+    "The project will continue working in the background, but you won't see the agent's notifications. Queued messages won't be sent: they will be waiting when you reopen it.",
   'code.sessions.closeProjectConfirm': 'Close anyway',
   'code.sessions.searchPlaceholder': 'Search sessions by title…',
   'code.sessions.noResults': 'No results.',

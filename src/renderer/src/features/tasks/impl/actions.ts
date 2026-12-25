@@ -773,20 +773,24 @@ export async function sendToTask(rawText: string, model?: ModelRef, opts?: { var
   const compactando = id && faseCompactacion(id)
   if (run === 'busy' && !compactando) return
   const target = taskDestination()
-  const current = (): boolean => sameTaskConnection(target) && useTasks.getState().activeTaskId === id
+  const registered = !!id && !!useSessions.getState().sessions[id]
+  // El envío es de la tarea donde se pidió: abrir otra no lo desvía ni lo cancela. Sí se cancela, con el texto en la caja, si esa tarea
+  // se borró o cambió la carpeta o la conexión.
+  const current = (): boolean => sameTaskConnection(target) && (!id || !!useSessions.getState().sessions[id] === registered)
+  const visible = (): boolean => sameTaskConnection(target) && useTasks.getState().activeTaskId === id
   const selected = currentTasksModel()
   const wanted = model ?? selected
   const variant = opts?.variant ?? (sameModel(wanted, selected) ? currentTasksVariant() : undefined)
   useTasks.setState({ sending: true })
   try {
     if (id && compactando) {
-      if (!(await prepararEnvioCompactado(id)) || !current() || faseCompactacion(id)) return
+      if (!(await prepararEnvioCompactado(id)) || !visible() || faseCompactacion(id)) return
     } else if (id && run === 'retry') {
       const res = await target.client.session.abort({ sessionID: id, directory: target.directory })
       if (!current()) return
       if (res.error) throw new Error(errorMessage(res.error))
     }
-    await sendToTaskNow(rawText, target, id, wanted, variant, current, { composer: state })
+    await sendToTaskNow(rawText, target, id, wanted, variant, current, { composer: state, visible })
   } finally {
     useTasks.setState({ sending: false })
   }
@@ -922,6 +926,8 @@ function clearSentComposer(composer: TaskComposerSnapshot, folder: string, creat
 
 type TaskSendOptions = {
   composer?: TaskComposerSnapshot
+  /** ¿Sigue delante la tarea donde se pidió? Solo decide qué se enseña, nunca a dónde va el mensaje. */
+  visible?: () => boolean
   instruction?: boolean
   /** Esfuerzo que la app puso en el turno al que se responde: vale para este envío si la persona no eligió otro. */
   autoVariant?: string
@@ -943,8 +949,10 @@ async function sendToTaskNow(
   wanted: ModelRef,
   requestedVariant: string | undefined,
   current: () => boolean,
-  { composer, reminder, instruction, autoVariant }: TaskSendOptions = {}
+  { composer, reminder, instruction, autoVariant, visible = current }: TaskSendOptions = {}
 ): Promise<boolean> {
+  // La aprobación de una tarea nueva es la elegida al enviar, no la de la tarea que esté abierta cuando termine de crearse.
+  const chosen = { state: useTasks.getState(), draft: useUnified.getState() }
   if (instruction && !current()) return false
   if (needsTaskFallbackRefresh(target.connection) && (!(await refreshTaskDestination(target)) || !current())) return false
   const { client, folder, connection, directory } = target
@@ -1037,16 +1045,16 @@ async function sendToTaskNow(
       const id = sessionID
       useSessions.setState((s) => ({ messages: { ...s.messages, [id]: s.messages[id] ?? [] }, loaded: { ...s.loaded, [id]: true } }))
       // Un consentimiento de control no es una petición de Auto. Ni siquiera una carpeta con Auto puede imponerse a la elección.
-      const state = useTasks.getState()
-      const { autoMode, policy } = state
-      const draft = useUnified.getState()
+      const { autoMode, policy } = useTasks.getState()
+      const { state, draft } = chosen
       if (
         !isRemoteSurface() &&
         !autoMode?.policyDisabled &&
         !policy?.disableAutoMode &&
         (draft.on || autoMode || draft.wantAuto || hasTasksBridge())
       ) {
-        const on = taskApprovalMode(state, draft) === 'auto'
+        // La prohibición de la empresa, en cambio, vale la de ahora.
+        const on = taskApprovalMode({ ...state, policy }, draft) === 'auto'
         await setConversationAuto(id, on, draft.wantAuto)
         if (current()) useUnified.setState({ wantAuto: false })
       }
@@ -1077,7 +1085,7 @@ async function sendToTaskNow(
       return false
     }
     accepted = true
-    if (current() && composer) clearSentComposer(composer, folder, created)
+    if (current() && composer) clearSentComposer(composer, folder, visible() ? created : null)
     if (text.trim() && !reminder) {
       markFirstStepDone('message')
       markFirstStepDone('model')
@@ -1093,7 +1101,13 @@ async function sendToTaskNow(
       sessions.setStatus(sessionID, 'idle')
       sessions.setError(sessionID, errorMessage(err))
     }
-    if (!accepted && composer && current() && !useTasks.getState().draft) useTasks.setState({ draft: rawText })
+    if (!accepted && composer && visible()) {
+      // El texto no sale de la caja hasta que se acepta. Solo vuelve si en ella no hay nada nuevo con lo que mezclarlo.
+      const box = useTasks.getState()
+      const added =
+        box.attachments.some((a) => !composer.attachments.includes(a)) || box.elements.some((e) => !composer.elements.includes(e))
+      if (!box.draft && !added) useTasks.setState({ draft: rawText })
+    }
     throw err
   } finally {
     if (created && !accepted) {

@@ -321,7 +321,7 @@ export const code = {
   'code.sessions.closeProject': 'Cerrar {name}',
   'code.sessions.closeProjectBusyTitle': '¿Cerrar {name} de todos modos?',
   'code.sessions.closeProjectBusyMessage':
-    'El proyecto seguirá funcionando en segundo plano, pero no verás los avisos del agente y se descartarán los mensajes en cola.',
+    'El proyecto seguirá funcionando en segundo plano, pero no verás los avisos del agente. Los mensajes en cola no se enviarán: te esperan al volver a abrirlo.',
   'code.sessions.closeProjectConfirm': 'Cerrar de todos modos',
   'code.sessions.searchPlaceholder': 'Buscar sesión por título…',
   'code.sessions.noResults': 'Sin resultados.',

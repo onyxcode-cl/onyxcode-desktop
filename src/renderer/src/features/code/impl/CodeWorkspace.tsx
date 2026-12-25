@@ -557,7 +557,7 @@ function Toolbar({ directory }: { directory: string }): React.JSX.Element {
             <button
               type="button"
               aria-label={t('code.toolbar.stop')}
-              onClick={() => void abort()}
+              onClick={() => void abort(activeSessionID)}
               className="no-drag flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium text-danger hover:bg-danger/10"
             >
               <Square size={10} fill="currentColor" />
@@ -750,7 +750,7 @@ function PlanApprovalCard({ sessionID }: { sessionID: string }): React.JSX.Eleme
           onClick={() => {
             setDismissedFor(lastAssistant.info.id)
             setAgent('build')
-            void send(t('code.plan.proceed'))
+            void send(t('code.plan.proceed'), [], [], sessionID)
           }}
           className={`shrink-0 whitespace-nowrap rounded-md bg-accent px-2.5 py-1 text-xs font-medium text-accent-fg hover:opacity-90 ${isRemoteSurface() ? 'min-h-11 flex-1 px-4 text-[13px]' : ''}`}
         >
