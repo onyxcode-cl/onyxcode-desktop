@@ -96,3 +96,9 @@ export interface StartOptions {
   /** Rutas absolutas cuyo crecimiento (tamaño) cuenta como señal de vida. */
   watchPaths?: string[]
 }
+
+/**
+ * Marca (`formato`) de cada línea de `events.jsonl`. Dice que la escribió una app con bandeja de avisos (F8-B518) y que se puede retomar tras
+ * un reinicio. Las versiones anteriores no la ponen. Solo cambia si un aviso viejo deja de poder retomarse.
+ */
+export const EVENT_FORMAT = 2

@@ -14,6 +14,9 @@
  * con el siguiente pedido de la persona. Allí la guardan una bandeja y un timbre en la base del motor; el nuestro no los tiene.
  *
  * Todo trabajo lanzado antes del siguiente mensaje de usuario pertenece al turno detenido o a uno anterior.
+ *
+ * Desde F8-B518 esto solo decide con un motor que no registra las detenciones. Ese historial no siempre alcanza para saberlo: ante la duda
+ * el aviso queda como nota. Con un motor que las registra por turno, decide él.
  */
 export interface TurnMessage {
   role: 'user' | 'assistant'
@@ -30,6 +33,8 @@ export interface TurnMessage {
   notices: string[]
   /** Aviso guardado sin abrir un turno: nadie lo contesta y no parte la conversación. */
   note: boolean
+  /** Trabajos de `bgshell` que lanzó esta respuesta: su identificador dice a qué turno pertenecen, sin mirar la hora. */
+  jobs?: string[]
 }
 
 export interface TurnHistory {
@@ -47,9 +52,14 @@ export interface StopPoint {
   before: number
   /** La única señal es que la sesión está libre y el último turno no cerró: con actividad reciente puede ser un turno que está empezando. */
   tentative: boolean
+  /**
+   * Lo lanzado antes de este instante quizá quedó detenido: la persona escribió justo cuando el turno estaba entre dos pasos, y el historial
+   * es igual si detuvo y volvió a escribir enseguida («Enviar ahora») que si su mensaje se sumó al turno.
+   */
+  doubt?: number
 }
 
-/** Entre dos pasos el motor tarda milisegundos. Una persona que detiene y vuelve a escribir tarda más. */
+/** Entre dos pasos el motor tarda milisegundos. Con más separación el turno estaba parado; con menos no se puede saber. */
 const STEP_GAP_MS = 1000
 /** Margen entre el reloj del proceso que lanza el trabajo y el instante que guarda el motor. */
 const CLOCK_SLACK_MS = 250
@@ -60,6 +70,7 @@ const unfinished = (m: TurnMessage): boolean =>
 export function stopPoint(h: TurnHistory): StopPoint {
   const all = h.messages.filter((m) => !m.note)
   let sure = 0
+  let doubt = 0
   let tail = false
   all.forEach((m, i) => {
     if (m.role === 'assistant') {
@@ -82,9 +93,22 @@ export function stopPoint(h: TurnHistory): StopPoint {
     const running = all.some((x) => x.role === 'assistant' && x.created <= next.created && (x.completed ?? Infinity) >= m.created)
     if (!last && running) return
     if (next.created - (last?.completed ?? m.created) > STEP_GAP_MS) sure = Math.max(sure, next.created)
+    else doubt = Math.max(doubt, next.created)
   })
-  return tail ? { before: Infinity, tentative: sure !== Infinity } : { before: sure, tentative: false }
+  const stop = tail ? { before: Infinity, tentative: sure !== Infinity } : { before: sure, tentative: false }
+  return doubt > stop.before ? { ...stop, doubt } : stop
 }
+
+/** Cuándo se lanzó, según el motor si el trabajo aparece en el historial (así no importa que el reloj cambie), o según el aviso. */
+export const launchTime = (h: TurnHistory, job: string, startedAt: number): number =>
+  h.messages.find((m) => m.jobs?.includes(job))?.created ?? startedAt
+
+/** ¿El historial llega hasta el lanzamiento? Si no, que no se vea una detención no prueba que no la hubiera. */
+export const reaches = (h: TurnHistory, launchedAt: number): boolean => h.complete || (h.messages[0]?.created ?? Infinity) <= launchedAt
+
+/** ¿Escribió la persona después de ese instante? */
+export const wroteAfter = (h: TurnHistory, at: number): boolean =>
+  h.messages.some((m) => m.role === 'user' && !m.automatic && !m.note && m.created > at)
 
 /**
  * ¿El turno que lanzó el trabajo ya no existe? «Reintentar» y «Editar» borran los mensajes del turno, y con ellos la señal de que se

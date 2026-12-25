@@ -15,8 +15,9 @@
  * (`@shared/shell-bg-permissions`, re-exportado aquí: el renderer de Code también lo usa).
  * (Hallazgo 1 de `docs/PRUEBA-REAL-GO.md`: en Code las herramientas MCP corren SIN preguntar si no hay regla; por eso se les da una.)
  */
-import { chmodSync, lstatSync, mkdirSync, truncateSync, writeFileSync } from 'node:fs'
+import { chmodSync, lstatSync, mkdirSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
+import { setAsidePrevious } from './shell-bg-inbox'
 
 export {
   SHELL_BG_SERVER,
@@ -46,7 +47,8 @@ export function shellBgPaths(root: string): ShellBgPaths {
 
 /**
  * Prepara las carpetas ANTES de arrancar el motor: raíz y `work` privadas (0700), y el archivo de avisos vacío (0600), de modo que
- * los avisos de una ejecución anterior (de otro motor ya muerto) nunca se lean como nuevos. Lanza si la raíz no es un directorio
+ * los avisos de una ejecución anterior (de otro motor ya muerto) nunca se lean como nuevos. Los que quedaran sin entregar se apartan
+ * antes para el despertador (`shell-bg-inbox.ts`). Lanza si la raíz no es un directorio
  * real nuestro (un enlace simbólico puesto por otro). En Windows `chmod` no restringe nada y se omite.
  */
 export function prepareShellBgDirs(paths: ShellBgPaths): void {
@@ -62,11 +64,12 @@ export function prepareShellBgDirs(paths: ShellBgPaths): void {
   try {
     const ev = lstatSync(paths.eventsFile)
     if (!ev.isFile()) throw new Error(`shell-bg: el archivo de avisos no es un archivo normal: ${paths.eventsFile}`)
-    truncateSync(paths.eventsFile, 0)
+    setAsidePrevious(paths.eventsFile)
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e
-    writeFileSync(paths.eventsFile, '', { mode: 0o600 })
   }
+  // Añadir nada: lo crea si falta y no toca lo que no se pudo apartar.
+  writeFileSync(paths.eventsFile, '', { mode: 0o600, flag: 'a' })
   if (process.platform !== 'win32') chmodSync(paths.eventsFile, 0o600)
 }
 

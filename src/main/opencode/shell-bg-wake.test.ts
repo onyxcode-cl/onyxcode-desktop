@@ -263,9 +263,6 @@ describe('ShellBgWake', () => {
       async note() {
         throw new Error('sin Detener no se guardan notas')
       },
-      async abort() {
-        throw new Error('sin Detener no se detiene nada')
-      },
       async prompt(a) {
         if (this.notFound.has(a.sessionID)) throw new WakeEngineError('not-found', '404')
         if (this.failNext > 0) {
@@ -392,14 +389,53 @@ describe('ShellBgWake', () => {
     await w.poll()
     expect(prompts).toHaveLength(2)
   })
-  it('se rinde tras varios intentos', async () => {
-    const w = make()
-    engine.failNext = 99
+  it('tras varios fallos deja de insistir en cada ciclo, pero no pierde el aviso: lo intenta cada minuto', async () => {
+    let t = 1_800_000_000_000
+    const w = make({ now: () => t })
+    engine.failNext = 5
     add(exitEv())
     for (let i = 0; i < 8; i++) await w.poll()
     expect(prompts).toHaveLength(0)
-    expect(w.stats.retrying).toBe(0)
-    expect(w.stats.dropped.failed).toBe(1)
+    expect(engine.failNext).toBe(0)
+    expect(w.stats).toMatchObject({ retrying: 0, parked: 1 })
+    t += 60_000
+    await w.poll()
+    expect(prompts).toHaveLength(1)
+    expect(w.stats).toMatchObject({ delivered: 1, parked: 0 })
+  })
+  it('lo mismo si el motor no llega a decir de quién es la sesión', async () => {
+    let t = 1_800_000_000_000
+    const w = make({ now: () => t })
+    engine.getErrors = 5
+    add(exitEv())
+    for (let i = 0; i < 8; i++) await w.poll()
+    expect(w.stats).toMatchObject({ retrying: 0, parked: 1, delivered: 0 })
+    t += 60_000
+    await w.poll()
+    expect(prompts).toHaveLength(1)
+  })
+  it('si el reloj retrocede una hora, el aviso sale igual', async () => {
+    let t = 1_800_000_000_000
+    const w = make({ now: () => t, batchWindowMs: 2000 })
+    add(exitEv())
+    await w.poll()
+    expect(prompts).toHaveLength(0)
+    t -= 3_600_000
+    await w.poll()
+    expect(prompts).toHaveLength(1)
+    w.stop()
+  })
+  it('conversación archivada: queda una nota y no se abre ningún turno', async () => {
+    const notes: string[] = []
+    engine.getSession = async (id) => ({ id, parentID: null, directory: '/proj', archived: true })
+    engine.note = async (a) => void notes.push(a.text)
+    const w = make()
+    add(exitEv())
+    await w.poll()
+    await w.poll()
+    expect(prompts).toHaveLength(0)
+    expect(notes).toHaveLength(1)
+    expect(notes[0]).toContain('archivó')
   })
   it('stop() detiene todo; poll no hace nada después', async () => {
     const w = make()
@@ -443,9 +479,6 @@ describe('ShellBgWake: agrupación de avisos (F8-B207)', () => {
     },
     async note() {
       throw new Error('sin Detener no se guardan notas')
-    },
-    async abort() {
-      throw new Error('sin Detener no se detiene nada')
     },
     async prompt(a) {
       if (failNext > 0) {
@@ -657,16 +690,29 @@ describe('ShellBgWake: agrupación de avisos (F8-B207)', () => {
     expect(w.stats.retrying).toBe(0)
   })
 
-  it('stop() con avisos pendientes: no envía, los descarta con registro y no deja temporizadores', async () => {
+  it('stop() con avisos pendientes: no envía, no deja temporizadores y el próximo arranque los entrega una vez', async () => {
     const w = make()
     add(jobEv(1), jobEv(2), jobEv(3))
     await w.poll()
     w.stop()
     await vi.advanceTimersByTimeAsync(10_000)
     expect(prompts).toHaveLength(0)
-    expect(w.stats.dropped.stopped).toBe(3)
+    expect(w.stats.saved).toBe(3)
     expect(errors).toHaveLength(1)
     expect(String((errors[0] as Error).message)).toContain('3 aviso')
     expect(vi.getTimerCount()).toBe(0)
+    truncateSync(file, 0)
+    const next = make()
+    for (let i = 0; i < 3; i++) {
+      await next.poll()
+      await vi.advanceTimersByTimeAsync(2000)
+    }
+    expect(prompts).toHaveLength(1)
+    expect(prompts[0]!.metadata).toMatchObject({ jobs: 3 })
+    next.stop()
+    const third = make()
+    await third.poll()
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(prompts).toHaveLength(1)
   })
 })

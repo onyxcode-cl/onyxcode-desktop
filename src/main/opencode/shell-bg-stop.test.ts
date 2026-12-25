@@ -11,7 +11,7 @@ import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { launchTurnGone, stopPoint, type TurnHistory, type TurnMessage } from './shell-bg-stop'
+import { launchTurnGone, reaches, stopPoint, type TurnHistory, type TurnMessage } from './shell-bg-stop'
 import { ShellBgWake, createSdkWakeEngine, stoppedNoteMessage, parseShellBgEventLine, type WakeEngine } from './shell-bg-wake'
 
 const base = { completed: null, finish: null, aborted: false, failed: false, automatic: false, notices: [], note: false }
@@ -63,6 +63,15 @@ describe('stopPoint', () => {
     expect(stopPoint(hist([user(1), reply(2, 9, { finish: 'tool-calls' }), user(5000, { automatic: true })], { busy: true })).before).toBe(
       0
     )
+  })
+  it('escribir entre dos pasos no prueba una detención, pero deja la duda', () => {
+    const h = hist([user(1), reply(2, 9, { finish: 'tool-calls' }), user(20), reply(30, 40)])
+    expect(stopPoint(h)).toEqual({ before: 0, tentative: false, doubt: 20 })
+    expect(stopPoint(hist([user(1), reply(2, 9), user(20), reply(30, 40)])).doubt).toBeUndefined()
+  })
+  it('un historial recortado después del lanzamiento no acredita nada', () => {
+    const h = hist([user(5000), reply(5001, 6000)], { complete: false })
+    expect([reaches(h, 1400), reaches(h, 5500), reaches({ ...h, complete: true }, 1400)]).toEqual([false, true, true])
   })
   it('una nota no parte la conversación ni cuenta como pedido sin contestar', () => {
     expect(stopPoint(hist([user(1), reply(2, 9), user(20, { automatic: true, note: true })])).before).toBe(0)
@@ -138,9 +147,6 @@ class Engine implements WakeEngine {
     this.notes.push({ session: a.sessionID, text: a.text, system: a.system })
     this.sessions[a.sessionID]!.messages.push(user(Date.now(), { automatic: true, note: true, notices: a.metadata.notices as string[] }))
   }
-  async abort(id: string) {
-    this.halt(id)
-  }
 }
 
 describe('ShellBgWake y Detener', () => {
@@ -207,19 +213,37 @@ describe('ShellBgWake y Detener', () => {
     expect(wake.stats).toMatchObject({ noted: 1, held: 0, prompts: 0 })
   })
 
-  it('sin Detener despierta como siempre, con el turno terminado o en marcha', async () => {
+  it('sin Detener despierta una vez; con el turno en marcha espera a que acabe (este motor no puede evitar que se cruce con Detener)', async () => {
     engine.ask('A')
     const end = job(1)
     const end2 = job(2)
     pass(1000)
     end()
     await wake.poll()
+    expect(engine.turns).toEqual([])
+    expect(wake.stats.waiting).toBe(1)
+    engine.finish('A')
+    await wake.poll()
+    expect(engine.turns).toHaveLength(1)
     engine.finish('A')
     pass(5000)
     end2()
-    await wake.poll()
+    for (let i = 0; i < 3; i++) await wake.poll()
     expect(engine.turns).toHaveLength(2)
     expect(engine.notes).toEqual([])
+  })
+
+  it('Detener mientras el aviso espera a que acabe el turno: nota, sin abrir ni detener nada', async () => {
+    engine.ask('A')
+    const end = job(1)
+    pass(1000)
+    end()
+    await wake.poll()
+    engine.halt('A')
+    pass(3000)
+    await wake.poll()
+    expect(engine.turns).toEqual([])
+    expect(engine.notes).toHaveLength(1)
   })
 
   it('un aviso viejo no entra en un turno nuevo: espera a que acabe y queda como nota', async () => {
@@ -328,39 +352,21 @@ describe('ShellBgWake y Detener', () => {
     expect(engine.notes).toHaveLength(1)
   })
 
-  it('Detener justo mientras se envía: el turno que abrió el aviso se vuelve a detener', async () => {
+  it('un pedido de la persona que llega mientras se envía el aviso sigue en marcha: nada lo detiene', async () => {
     engine.ask('A')
     const end = job(1)
     pass(1000)
+    engine.finish('A')
+    pass(3000)
     engine.onPrompt = () => {
-      engine.halt('A')
-      pass(5)
+      engine.onPrompt = null
+      engine.ask('A')
     }
     end()
-    await wake.poll()
-    expect(engine.sessions.A!.busy).toBe(true) // el cruce: el motor arrancó otra vez
-    await wake.poll()
-    expect(engine.sessions.A!.busy).toBe(false)
-    expect(wake.stats.undone).toBe(1)
-    expect(engine.turns).toHaveLength(1)
-  })
-
-  it('en ese cruce, si la persona ya escribió otra cosa, su turno no se toca', async () => {
-    engine.ask('A')
-    const end = job(1)
-    pass(1000)
-    engine.onPrompt = () => {
-      engine.halt('A')
-      pass(5)
-    }
-    end()
-    await wake.poll()
-    pass(50)
-    engine.ask('A')
-    await wake.poll()
-    await wake.poll()
+    for (let i = 0; i < 4; i++) await wake.poll()
     expect(engine.sessions.A!.busy).toBe(true)
-    expect(wake.stats.undone).toBe(0)
+    expect(engine.turns).toHaveLength(1)
+    expect('abort' in createSdkWakeEngine({ baseUrl: 'http://127.0.0.1:1', authorization: '' })).toBe(false)
   })
 
   it('un aviso normal no se deshace aunque hubiera una detención más antigua', async () => {
@@ -428,7 +434,11 @@ describe('ShellBgWake y Detener', () => {
     engine.sessions.A!.messages.push(reply(Date.now(), null))
     engine.sessions.A!.busy = true
     await wake.poll()
+    expect(engine.notes).toEqual([])
+    engine.finish('A')
+    await wake.poll()
     expect(engine.turns).toHaveLength(1)
+    expect(engine.notes).toEqual([])
   })
 
   it('OpenCode · lo que esperaba sobrevive a un reinicio y se entrega una sola vez', async () => {
@@ -557,8 +567,7 @@ describe('createSdkWakeEngine: historial, nota y detención por HTTP', () => {
       expect(stopPoint(h).before).toBe(4)
       seen.length = 0
       await sdk.note({ sessionID: 's', directory: '/p', text: 'fin', metadata: { note: true } })
-      await sdk.abort('s', '/p')
-      expect(seen.map((r) => `${r.method} ${r.path}`)).toEqual(['POST /session/s/message', 'POST /session/s/abort'])
+      expect(seen.map((r) => `${r.method} ${r.path}`)).toEqual(['POST /session/s/message'])
       expect(JSON.parse(seen[0]!.body)).toMatchObject({ noReply: true, parts: [{ type: 'text', text: 'fin', metadata: { note: true } }] })
     } finally {
       srv.close()

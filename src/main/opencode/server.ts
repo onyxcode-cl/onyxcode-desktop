@@ -306,7 +306,7 @@ export class OpencodeServer extends EventEmitter<ServerEvents> {
       // se asegura de que el MCP del navegador conoce la implementación real.
       embeddedBrowserMcp.setApi(embeddedBrowser)
       const browserMcp = await embeddedBrowserMcp.configFor({ product: 'code', sandboxed: false, folder: null })
-      // Shell en segundo plano (F8-B204): carpetas privadas recién vaciadas (avisos de un proceso anterior no cuentan) y bloque `mcp`.
+      // Shell en segundo plano (F8-B204): carpetas privadas, con los avisos de un proceso anterior apartados para retomarlos, y bloque `mcp`.
       // Sin Node incluido o sin el `.cjs`, el motor arranca igual sin `bgshell`.
       this.stopShellBgWake()
       const shellBg = prepareMainShellBg()
@@ -597,7 +597,7 @@ function inlineKey(permission: Record<string, unknown>, chatSubagents: boolean, 
 
 /**
  * `bgshell` del sidecar principal (F8-B204): `userData/shell-bg/code` (una carpeta por motor), preparada ANTES de cada arranque (0700,
- * avisos vaciados) y su bloque `mcp`. El MCP se lanza con el Node incluido de la app y, en macOS/Linux, con `MCP_ENV_WRAPPER` (no
+ * avisos anteriores apartados) y su bloque `mcp`. El MCP se lanza con el Node incluido de la app y, en macOS/Linux, con `MCP_ENV_WRAPPER` (no
  * hereda la contraseña del motor ni la config inline). `null` si no se puede ofrecer o algo falla: el motor arranca igual sin él.
  */
 function prepareMainShellBg(): { block: Record<string, unknown>; eventsFile: string } | null {

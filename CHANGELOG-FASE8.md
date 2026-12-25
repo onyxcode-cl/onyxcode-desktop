@@ -1,5 +1,22 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B518 — Cada aviso de un trabajo en segundo plano pertenece al turno que lo lanzó
+
+- **Fallos** (auditoría de F8-B517, seis de quince casos): el aviso abría un turno con mensajes deshechos sin confirmar; al cruzarse con un pedido nuevo se detenía la conversación entera; con más de 2.000 mensajes o una parada sin marca se despertaba un turno detenido; y un reinicio durante la agrupación perdía el aviso.
+- **Turno exacto:** el motor le dice a `bgshell` qué turno llama (`_meta["lazunox/turno"]`) y cada línea de `events.jsonl` lo guarda.
+- **Motor que registra las detenciones** (`capacidades: ["aviso-turno"]` en `/global/health`): el escritorio manda el aviso con su turno y el motor decide en una sola operación si abre un turno, deja una nota, ya lo tenía o hay que esperar.
+- **Motor sin ese soporte** (el publicado): decide el escritorio con el historial completo, por páginas, y busca el trabajo por su id. Solo despierta con la conversación libre. Si no puede acreditar el turno deja una nota que lo dice.
+- **Nunca detiene una conversación** para corregir una carrera: se quitó esa vía.
+- **Detener, editar y reintentar:** al reintentar, el motor borra el mensaje donde se detuvo. El aviso del trabajo anterior queda en una sola nota, sin despertar ni cancelar el pedido nuevo, también si se repite o la app se reinicia. Los trabajos del pedido nuevo despiertan.
+- **Sin pérdidas:** cada aviso se guarda en `events.jsonl.pendientes` antes de clasificarlo y sale cuando está entregado. Los fallos repetidos ya no lo descartan: se reintenta cada minuto.
+- **Fallos del disco:** solo «no existe» cuenta como vacío. Con cualquier otro error no se escribe, vacía ni renombra encima; se reintenta y lo dañado se conserva.
+- **Primer arranque:** la bandeja solo se da por abierta cuando su archivo existe. Que falte ya no se toma por una actualización: cada aviso lleva `formato: 2`. Los que no lo llevan son de una versión anterior; no despiertan a nadie y se guardan en `events.jsonl.conservados`. `events.jsonl` nunca se vacía al arrancar.
+- **Conversación archivada:** nota, sin turno.
+- **Cortes que pide la app** (el vigilante de tareas y el relevo de una espera de reintento) van con `motivo=automatico`: no cuentan como Detener.
+- Reglas y casos contrastados con OpenCode v2.6.7 (MIT); el código es propio.
+- Pruebas: `shell-bg-turn.test.ts`, `shell-bg-inbox.test.ts`, `shell-bg-stop.test.ts`, `shell-bg-wake.test.ts`, `mcp-server.test.ts`.
+- Límites: con un motor sin soporte, un aviso que llega con el turno en marcha espera a que acabe, y tras reiniciar no se ve lo que se borró mientras la app estaba cerrada. Los fallos de Windows (`EPERM`, `EBUSY`) son simulados.
+
 ## F8-B517 — Detener manda sobre los avisos de los trabajos en segundo plano
 
 - **Fallo:** al pulsar Detener, un trabajo de `bgshell` lanzado antes seguía su curso y, al terminar, su aviso abría un turno nuevo. La conversación detenida volvía a trabajar sola.

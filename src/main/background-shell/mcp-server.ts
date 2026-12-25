@@ -18,6 +18,11 @@ import { ShellBgError, type ShellBgEvent } from './types'
 export const SERVER_NAME = 'bgshell'
 /** Argumento reservado que el plugin `lazunox-session` rellena con la sesión que llama (nunca figura en el esquema del modelo). */
 export const SESSION_ARG = 'lazunox_session'
+/**
+ * Capacidad con la que se pide al motor el turno de cada llamada, y clave de `_meta` en la que llega (F8-B518). Un motor que no la conoce
+ * no manda nada y el trabajo queda sin turno.
+ */
+export const TURN_CAPABILITY = 'lazunox/turno'
 const SESSION_ID_RE = /^[A-Za-z0-9_.-]{1,128}$/
 const MAX_OWNERS = 2000
 export const SERVER_VERSION = '0.1.0'
@@ -249,11 +254,16 @@ export class ShellBgMcpServer {
   private readonly write: (line: string) => void
   private readonly defaultCwd: string
   /** Trabajo → sesión que lo lanzó (la que llamó a `start`; la raíz se resuelve fuera). Acotado: se descartan los más viejos. */
-  private readonly owners = new Map<string, string>()
+  private readonly owners = new Map<string, { session: string; turn?: string }>()
 
   /** Sesión que lanzó el trabajo, o `undefined` si el plugin no la inyectó. */
   ownerOf(id: string): string | undefined {
-    return this.owners.get(id)
+    return this.owners.get(id)?.session
+  }
+
+  /** Mensaje de la persona que abrió el turno que lanzó el trabajo, o `undefined` si el motor no lo dijo. */
+  turnOf(id: string): string | undefined {
+    return this.owners.get(id)?.turn
   }
 
   constructor(o: McpServerOptions) {
@@ -314,7 +324,7 @@ export class ShellBgMcpServer {
         const version = typeof asked === 'string' && SUPPORTED_PROTOCOLS.includes(asked) ? asked : SUPPORTED_PROTOCOLS[0]
         return {
           protocolVersion: version,
-          capabilities: { tools: { listChanged: false }, logging: {} },
+          capabilities: { tools: { listChanged: false }, logging: {}, experimental: { [TURN_CAPABILITY]: {} } },
           serverInfo: { name: SERVER_NAME, version: SERVER_VERSION },
           instructions:
             'Background shell. Start long commands with bgshell_start and keep working: you are notified when they finish or look stuck. Never poll with sleep.'
@@ -336,7 +346,7 @@ export class ShellBgMcpServer {
   }
 
   private async callTool(params: unknown): Promise<unknown> {
-    const p = params as { name?: unknown; arguments?: unknown } | undefined
+    const p = params as { name?: unknown; arguments?: unknown; _meta?: unknown } | undefined
     const def = typeof p?.name === 'string' ? TOOLS.find((t) => t.name === p.name) : undefined
     if (!def) throw new RpcError(-32602, `Unknown tool: ${String(p?.name)}`)
     let args = p?.arguments ?? {}
@@ -348,6 +358,7 @@ export class ShellBgMcpServer {
       if (typeof raw === 'string' && SESSION_ID_RE.test(raw)) session = raw
       args = rest
     }
+    const origin = turnFrom(p?._meta)
     const bad = validateArgs(def.inputSchema, args)
     if (bad) return toolError(`Invalid arguments for ${def.name}: ${bad}`)
     const a = args as Record<string, unknown>
@@ -367,7 +378,8 @@ export class ShellBgMcpServer {
               const oldest = this.owners.keys().next().value
               if (oldest !== undefined) this.owners.delete(oldest)
             }
-            this.owners.set(id, session)
+            // Un turno de otra sesión no acredita nada: se queda sin turno.
+            this.owners.set(id, { session, ...(origin?.session === session ? { turn: origin.turn } : {}) })
           }
           return toolOk({
             id,
@@ -394,6 +406,13 @@ export class ShellBgMcpServer {
     }
     throw new RpcError(-32602, 'Unknown tool')
   }
+}
+
+function turnFrom(meta: unknown): { session: string; turn: string } | null {
+  const raw = (meta as Record<string, unknown> | null | undefined)?.[TURN_CAPABILITY]
+  const { sessionID, turno } = (raw ?? {}) as { sessionID?: unknown; turno?: unknown }
+  if (typeof sessionID !== 'string' || typeof turno !== 'string') return null
+  return SESSION_ID_RE.test(sessionID) && SESSION_ID_RE.test(turno) ? { session: sessionID, turn: turno } : null
 }
 
 class RpcError extends Error {

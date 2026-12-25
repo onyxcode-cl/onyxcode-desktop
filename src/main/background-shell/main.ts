@@ -33,6 +33,7 @@ import { createInterface } from 'node:readline'
 import { BackgroundShellManager } from './manager'
 import { ShellBgMcpServer, formatEvent } from './mcp-server'
 import { createPanelControl } from './panel-control'
+import { EVENT_FORMAT } from './types'
 
 function envInt(name: string): number | undefined {
   const v = process.env[name]
@@ -58,7 +59,15 @@ async function main(): Promise<void> {
           const startedAt = manager.list().find((j) => j.id === e.id)?.startedAt
           appendFileSync(
             eventsFile,
-            JSON.stringify({ ...e, sessionID: sink.server?.ownerOf(e.id), message: formatEvent(e), at: Date.now(), startedAt }) + '\n',
+            JSON.stringify({
+              ...e,
+              formato: EVENT_FORMAT,
+              sessionID: sink.server?.ownerOf(e.id),
+              turno: sink.server?.turnOf(e.id),
+              message: formatEvent(e),
+              at: Date.now(),
+              startedAt
+            }) + '\n',
             { mode: 0o600 }
           )
         } catch {
