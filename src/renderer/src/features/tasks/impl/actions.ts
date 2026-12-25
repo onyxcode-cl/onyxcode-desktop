@@ -20,7 +20,7 @@ import type { ModelRef } from '@shared/types'
 import { sameModel, turnVariant } from '@shared/model-change'
 import type { ApprovalMode } from '@shared/approval-mode'
 import { confirmDialog } from '../../../components/ConfirmDialog'
-import { freeRequestParts, verifyFreeRequest } from '@shared/free-request'
+import { FREE_ONLY_BODY, freeRequestParts, verifyFreeRequest } from '@shared/free-request'
 import { currentAiGate } from '../../../lib/ai-gate'
 import { latenciaAdmision, latenciaEnvio } from '../../../lib/latencia'
 import type { VideoReminderRequest } from '../../../lib/video-reminder'
@@ -1729,7 +1729,8 @@ export async function compactTask(taskId: string): Promise<void> {
       sessionID: taskId,
       directory: sdkDir(folder),
       providerID: m?.providerID,
-      modelID: m?.modelID
+      modelID: m?.modelID,
+      ...(m?.freeOnly ? FREE_ONLY_BODY : {})
     })
     const err = (res as { error?: unknown }).error
     if (err) throw err

@@ -615,6 +615,14 @@ describe('prompts', () => {
     ).toBe('deny:model-unknown')
     expect(cls(http('POST', '/session/ses_1/command', dq, { command: 'init', agent: 'build', model: 'x/y' }))).toBe('deny:model-unknown')
     expect(cls(http('POST', '/session/ses_1/command', dq, { command: 'init', agent: 'build', model: 'anthropic/sonnet' }))).toBe('M')
+    // «Solo gratis» solo puede añadirse: el celular no la retira con otro valor.
+    for (const [path, body] of [
+      ['command', { command: 'init', agent: 'build' }],
+      ['summarize', {}]
+    ] as const) {
+      expect(cls(http('POST', `/session/ses_1/${path}`, dq, { ...body, freeOnly: true }))).toBe('M')
+      expect(cls(http('POST', `/session/ses_1/${path}`, dq, { ...body, freeOnly: false }))).toBe('deny:body-invalid')
+    }
     expect(cls(http('POST', '/session/ses_1/summarize', dq, { providerID: 'x', modelID: 'y' }))).toBe('deny:model-unknown')
     expect(cls(http('POST', '/session/ses_1/summarize', dq, { providerID: 'anthropic', modelID: 'sonnet' }))).toBe('M')
   })

@@ -166,7 +166,8 @@ const compareIndex = num({ int: true, min: 0, max: 3 })
 const compareModel = obj({
   providerID: str({ max: 200, min: 1 }),
   modelID: str({ max: 200, min: 1 }),
-  variant: optional(str({ max: 64, min: 1 }))
+  variant: optional(str({ max: 64, min: 1 })),
+  freeOnly: optional(literal(true))
 })
 const compareModels: Validator<ReturnType<typeof compareModel>[]> = (v, path = '') => {
   const list = arr(compareModel, 4)(v, path)
@@ -698,7 +699,8 @@ const APP_SCHEMAS: { [C in IpcInvokeChannel]: Validator<IpcRequest<C>> } = {
   'review:run': obj({
     sessionID: sessionId,
     directory: optional(str({ min: 1, max: 4096 })),
-    model: optional(str({ min: 3, max: 200, pattern: /^[^\s]+$/ }))
+    model: optional(str({ min: 3, max: 200, pattern: /^[^\s]+$/ })),
+    freeOnly: optional(literal(true))
   }),
   'jobs:resume': obj({
     sessionID: str({ min: 1, max: 200, pattern: /^[A-Za-z0-9_-]+$/ }),

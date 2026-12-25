@@ -388,6 +388,8 @@ export interface CompareModelRef {
   providerID: string
   modelID: string
   variant?: string
+  /** «Solo gratis»: cada envío de la columna, también los reintentos, exige tarifa cero verificada. */
+  freeOnly?: true
 }
 
 /** `null` = el motor no lo informó (nunca se rellena con 0). `costUsd` también es `null` si el motor da 0. */

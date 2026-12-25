@@ -217,14 +217,19 @@ function textsOfMessage(msg: unknown): string[] {
 
 export async function runReview(
   conn: Conn,
-  req: { sessionID: string; directory?: string; model?: string },
+  req: { sessionID: string; directory?: string; model?: string; freeOnly?: true },
   fetchImpl: FetchLike = longFetch,
   timeoutMs: number = REVIEW_TIMEOUT_MS
 ): Promise<ReviewResult> {
   const res = await fetchImpl(withQuery(`${conn.baseUrl}/session/${encodeURIComponent(req.sessionID)}/command`, req.directory), {
     method: 'POST',
     headers: headers(conn, true),
-    body: JSON.stringify({ command: 'review', arguments: '', ...(req.model ? { model: req.model } : {}) }),
+    body: JSON.stringify({
+      command: 'review',
+      arguments: '',
+      ...(req.model ? { model: req.model } : {}),
+      ...(req.freeOnly ? { freeOnly: true } : {})
+    }),
     signal: AbortSignal.timeout(timeoutMs)
   })
   if (res.status === 404 || res.status === 405) return { status: 'unavailable' }

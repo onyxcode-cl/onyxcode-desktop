@@ -185,7 +185,8 @@ export function ChatView(): React.JSX.Element {
         directory: null,
         text,
         attachments: files,
-        permissionMode: activeId ? shownChatApproval(session?.permission) : useChatApprovals.getState().draft
+        permissionMode: activeId ? shownChatApproval(session?.permission) : useChatApprovals.getState().draft,
+        freeOnly: shownModel.freeOnly
       })
     }
     const id = useChat.getState().activeSessionId

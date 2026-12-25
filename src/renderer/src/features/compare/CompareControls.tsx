@@ -6,6 +6,7 @@ import { providerLabel } from '../../lib/provider-label'
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Check, Columns3, Search, X } from 'lucide-react'
+import { isVerifiedFreeChoice } from '@shared/ai-availability'
 import { COMPARE_MODELS_MAX } from '@shared/ipc-code'
 import type { CompareMode, CompareModelRef } from '@shared/ipc-code'
 import type { ModelRef } from '@shared/types'
@@ -208,18 +209,20 @@ function Launcher({
   }, [anchor, align, rows, selected, loaded, loading, t])
 
   const isOn = (r: CompareModelRef): boolean => selected.some((s) => s.providerID === r.providerID && s.modelID === r.modelID)
+  // Con «solo gratis» activo solo se pueden añadir modelos con tarifa cero; uno marcado antes se puede quitar.
+  const paid = (r: CompareModelRef): boolean => !!current.freeOnly && !isVerifiedFreeChoice(providers, r)
   const toggle = (r: CompareModelRef): void =>
     setSelected((cur) => {
       if (cur.some((s) => s.providerID === r.providerID && s.modelID === r.modelID)) {
         return cur.filter((s) => !(s.providerID === r.providerID && s.modelID === r.modelID))
       }
-      if (cur.length >= COMPARE_MODELS_MAX) return cur
+      if (cur.length >= COMPARE_MODELS_MAX || paid(r)) return cur
       // El esfuerzo elegido en el compositor solo acompaña al modelo actual.
       const v = variant && r.providerID === current.providerID && r.modelID === current.modelID ? { variant } : {}
       return [...cur, { ...r, ...v }]
     })
 
-  const issue = validateSelection(selected)
+  const issue = validateSelection(selected) ?? (loaded && selected.some(paid) ? 'paid' : null)
   const submit = (): void => {
     if (issue) return
     armModels(mode, directory, selected)
@@ -260,7 +263,7 @@ function Launcher({
   const hint =
     issue === 'min'
       ? t('compare.launcher.min')
-      : selected.length >= COMPARE_MODELS_MAX
+      : selected.length >= COMPARE_MODELS_MAX && issue !== 'paid'
         ? t('compare.launcher.max')
         : t('compare.launcher.hint')
 
@@ -313,7 +316,7 @@ function Launcher({
         {loaded && rows.length === 0 && <div className="px-3 py-3 text-[13px] text-muted">{t('compare.launcher.empty')}</div>}
         {rows.map((r, i) => {
           const on = isOn(r.ref)
-          const full = !on && selected.length >= COMPARE_MODELS_MAX
+          const full = !on && (selected.length >= COMPARE_MODELS_MAX || paid(r.ref))
           return (
             <div
               key={modelKey(r.ref)}
@@ -345,7 +348,9 @@ function Launcher({
         })}
       </div>
       <div className="flex shrink-0 items-center gap-2 border-t border-border p-2.5">
-        <p className="min-w-0 flex-1 text-[11.5px] desk:text-meta leading-snug text-subtle">{t('compare.launcher.note')}</p>
+        <p className="min-w-0 flex-1 text-[11.5px] desk:text-meta leading-snug text-subtle">
+          {t(current.freeOnly ? 'compare.launcher.freeOnly' : 'compare.launcher.note')}
+        </p>
         <Button size="sm" variant="primary" disabled={!!issue} onClick={submit}>
           {t('compare.launcher.submit', { count: selected.length })}
         </Button>

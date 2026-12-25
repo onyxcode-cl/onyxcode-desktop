@@ -186,7 +186,12 @@ export class CompareService {
     const created: { path: string; branch: string }[] = []
     const columns: CompareColumnManifest[] = req.models.map((model, index) => ({
       index,
-      model: { providerID: model.providerID, modelID: model.modelID, ...(model.variant ? { variant: model.variant } : {}) },
+      model: {
+        providerID: model.providerID,
+        modelID: model.modelID,
+        ...(model.variant ? { variant: model.variant } : {}),
+        ...(model.freeOnly ? { freeOnly: true } : {})
+      },
       sessionID: null,
       worktree: null,
       state: 'queued',
@@ -414,7 +419,7 @@ export class CompareService {
       sessionID: c.sessionID,
       directory: dir,
       agent: run.m.mode === 'code' ? 'build' : CHAT_AGENT,
-      model: { providerID: c.model.providerID, modelID: c.model.modelID },
+      model: { providerID: c.model.providerID, modelID: c.model.modelID, ...(c.model.freeOnly ? { freeOnly: true } : {}) },
       ...(c.model.variant ? { variant: c.model.variant } : {}),
       text: run.prompt
     })

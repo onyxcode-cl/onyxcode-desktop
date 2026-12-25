@@ -33,6 +33,12 @@ export async function verifyFreeRequest(client: CatalogClient, directory: string
   throw new Error(t('errors.freePrice'))
 }
 
+/**
+ * Un comando o una compactación no llevan partes de texto propias donde poner la marca: la elección viaja en el cuerpo. El SDK fijado no
+ * conoce el campo; un motor anterior lo ignora y queda la comprobación previa al envío.
+ */
+export const FREE_ONLY_BODY = { $body_freeOnly: true } as const
+
 type PromptPart = TextPartInput | FilePartInput | AgentPartInput | SubtaskPartInput
 
 /**

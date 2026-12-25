@@ -66,6 +66,21 @@ describe('esfuerzo que la app puso para un solo turno', () => {
   ])('%s', (_, messages, variant) => {
     expect(restoredSelection(messages)).toEqual({ model: messages.at(-1)!.info.model.modelID === 'otro' ? other : model, variant })
   })
+  it.each([
+    ['compactar', [user(undefined, { metadata: { lazunox_free_only: true } }), answer, compaction], true],
+    [
+      'continuación del motor con otro modelo',
+      [user(undefined, { metadata: { lazunox_free_only: true } }), user(undefined, engine, other)],
+      true
+    ],
+    [
+      'la persona eligió después sin restricción',
+      [user(undefined, { metadata: { lazunox_free_only: true } }), user(undefined, {}), compaction],
+      false
+    ]
+  ])('«solo gratis» al reabrir: %s', (_, messages, freeOnly) => {
+    expect(restoredSelection(messages)!.model.freeOnly === true).toBe(freeOnly)
+  })
   it('sin mensajes de usuario no hay nada que restaurar', () => {
     expect(restoredSelection([])).toBeNull()
     expect(restoredSelection([answer])).toBeNull()

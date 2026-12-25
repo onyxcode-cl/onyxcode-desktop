@@ -573,6 +573,8 @@ export interface CompareRequestCtx {
   attachments?: readonly unknown[]
   /** Modo de permisos de Code (`plan` no existe en una comparación: se usa `manual`). */
   permissionMode?: ComparePermissionMode | 'plan'
+  /** «Solo gratis» en el compositor al enviar: vale para todas las columnas, también si se armaron antes con otra elección. */
+  freeOnly?: boolean
 }
 
 let confirmResolve: ((started: boolean) => void) | null = null
@@ -601,7 +603,9 @@ function newId(): string {
  */
 export function requestCompare(ctx: CompareRequestCtx): Promise<boolean> {
   const api = compareApi()
-  const models = get().armed[ctxKey(ctx.mode, ctx.directory)]
+  const models = get().armed[ctxKey(ctx.mode, ctx.directory)]?.map(({ freeOnly: _, ...model }): CompareModelRef =>
+    ctx.freeOnly ? { ...model, freeOnly: true } : model
+  )
   if (!api || !models || get().confirm) return Promise.resolve(false)
   const id = newId()
   const permissionMode: ComparePermissionMode = !ctx.permissionMode || ctx.permissionMode === 'plan' ? 'manual' : ctx.permissionMode
@@ -660,6 +664,7 @@ export function maybeInterceptSubmit(
     directory: string | null
     attachments: readonly unknown[]
     permissionMode?: CompareRequestCtx['permissionMode']
+    freeOnly?: boolean
     onStarted?: () => void
   }
 ): boolean {
@@ -669,7 +674,8 @@ export function maybeInterceptSubmit(
     directory: ctx.directory,
     text,
     attachments: ctx.attachments,
-    permissionMode: ctx.permissionMode
+    permissionMode: ctx.permissionMode,
+    freeOnly: ctx.freeOnly
   }).then((started) => {
     if (started) ctx.onStarted?.()
   })

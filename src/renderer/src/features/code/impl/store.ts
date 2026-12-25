@@ -86,7 +86,7 @@ import {
 import { mergeTurns, noticeFromResult, noticeFromUndo, type RewindNotice } from './rewind-logic'
 import { compactBlockReason, postSummarize, type CompactBlockReason } from '@shared/compaction'
 import type { ModelRef } from '@shared/types'
-import { freeRequestParts, verifyFreeRequest } from '@shared/free-request'
+import { FREE_ONLY_BODY, freeRequestParts, verifyFreeRequest } from '@shared/free-request'
 import { chooseRoleModel, withRoleModel, type PlanExecModels, type PlanExecRole } from '@shared/plan-exec-models'
 import { currentAiGate } from '../../../lib/ai-gate'
 import { catalogModel, useProviders } from '../../../stores/providers'
@@ -2078,7 +2078,8 @@ export const useCode = create<CodeState>((set, get) => {
             arguments: args,
             agent,
             model: modelID,
-            ...(inheritsModel && keepVariant && variant ? { variant } : {})
+            ...(inheritsModel && keepVariant && variant ? { variant } : {}),
+            ...(model.freeOnly ? FREE_ONLY_BODY : {})
           })
         )
         return true
@@ -2810,7 +2811,15 @@ export const useCode = create<CodeState>((set, get) => {
         const m = modelToCompact(sessionID)
         if (m.freeOnly) await verifyFreeRequest(client, dir, m)
         if (getClient() !== client) throw new Error(t('code.client.notConnected'))
-        sdkData(await client.session.summarize({ sessionID, directory: dir, providerID: m.providerID, modelID: m.modelID }))
+        sdkData(
+          await client.session.summarize({
+            sessionID,
+            directory: dir,
+            providerID: m.providerID,
+            modelID: m.modelID,
+            ...(m.freeOnly ? FREE_ONLY_BODY : {})
+          })
+        )
       } catch (err) {
         set({ globalError: errorMessage(err) })
         set((s) => ({ runState: { ...s.runState, [sessionID]: 'idle' } }))
@@ -2849,6 +2858,7 @@ export const useCode = create<CodeState>((set, get) => {
         providerID: m.providerID,
         modelID: m.modelID,
         upTo,
+        freeOnly: m.freeOnly,
         directory: dir,
         enCurso: () => compactacionConfirmada(sessionID)
       }).finally(finalizar)

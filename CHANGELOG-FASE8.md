@@ -1,5 +1,15 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B525 — «Solo gratis» en Comparar, en el primer /comando y al compactar
+
+- **Comparar (Chat y Code):** al lanzar se perdía la restricción y las columnas de pago o sin tarifa conocida se enviaban. Ahora manda la elección del compositor al enviar, y vale para todas las columnas: primer envío, reintento automático, botón Reintentar y comparación reabierta. Una columna que pueda cobrar termina con un error claro, sin envío ni reintento.
+- **Lanzador:** con «solo gratis» no se pueden marcar modelos sin tarifa cero verificada. Uno marcado antes se puede quitar. Sin la restricción se elige cualquiera, como siempre.
+- **/comando como primer mensaje:** la app comprobaba la tarifa, pero el motor no recibía la restricción para los pasos, reintentos y avisos siguientes. Ahora viaja como `freeOnly`. También en «Compactar», «Compactar hasta aquí» y «Revisar cambios».
+- **Reabrir o cambiar de modelo:** compactar, aprobar un plan o un cambio de modelo hecho por el motor ya no retiran la restricción en Code, Overdrive ni Telegram. La quita la persona al elegir otra cosa.
+- **Celular:** puede añadir `freeOnly`, no enviarlo con otro valor.
+- **Necesita el motor de `fix/solo-gratis-motor`.** Uno anterior ignora `freeOnly` y solo queda la comprobación previa al envío.
+- Pruebas: `compare/engine.free.test.ts`, `compare/service.test.ts`, `CompareControls.position.test.tsx`, `store.model-change.test.ts`, `store.compactar.test.ts`, `model-change.test.ts`, `policy.test.ts`.
+
 ## F8-B522 — Los avisos de `bgshell` conservan el «solo gratis» de la conversación
 
 - **Fallo** (vía para motores sin `aviso-turno`, incluido el .41): el aviso y la nota salían sin la marca del límite y el motor los leía como un pedido nuevo sin límite. Si el último pedido era «solo gratis» y el modelo cobraba, el aviso hacía una petición de pago.

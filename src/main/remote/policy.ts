@@ -1027,7 +1027,8 @@ const sessionCommand: HttpSpec = (h, ctx) => {
   const s = httpScope(h, ctx)
   if (s) return s
   const body = rec(h.req.body)
-  if (!hasOnly(body, ['command', 'arguments', 'agent', 'model', 'variant', 'messageID'])) return deny('body-field-forbidden')
+  if (!hasOnly(body, ['command', 'arguments', 'agent', 'model', 'variant', 'messageID', 'freeOnly'])) return deny('body-field-forbidden')
+  if (body.freeOnly !== undefined && body.freeOnly !== true) return deny('body-invalid')
   if (!isStr(body.command)) return deny('body-invalid')
   const a = agentOutcome(body.agent, directoryOf(h) as string, ctx)
   if (a) return a
@@ -1042,7 +1043,8 @@ const sessionSummarize: HttpSpec = (h, ctx) => {
   const s = httpScope(h, ctx)
   if (s) return s
   const body = rec(h.req.body)
-  if (!hasOnly(body, ['providerID', 'modelID', 'auto'])) return deny('body-field-forbidden')
+  if (!hasOnly(body, ['providerID', 'modelID', 'auto', 'freeOnly'])) return deny('body-field-forbidden')
+  if (body.freeOnly !== undefined && body.freeOnly !== true) return deny('body-invalid')
   if (body.providerID !== undefined || body.modelID !== undefined) {
     const m = modelOutcome({ providerID: body.providerID, modelID: body.modelID }, ctx)
     if (m) return m

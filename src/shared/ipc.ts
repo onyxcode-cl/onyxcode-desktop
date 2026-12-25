@@ -121,7 +121,7 @@ export interface IpcInvokeContract {
   'budget:get': { req: { sessionID: string; directory?: string }; res: BudgetResult }
   'budget:set': { req: { sessionID: string; directory?: string; config: BudgetConfig }; res: BudgetResult }
   /** Lanza `/review` en la sesión (agente de solo lectura) y devuelve los hallazgos YA validados; el texto del modelo no pasa tal cual. */
-  'review:run': { req: { sessionID: string; directory?: string; model?: string }; res: ReviewResult }
+  'review:run': { req: { sessionID: string; directory?: string; model?: string; freeOnly?: true }; res: ReviewResult }
   /**
    * Ajustes › Ayudantes: carpeta elegida con el diálogo del sistema (main la recuerda como permitida), lista de `GET /agent`, lectura y
    * escritura del `.md` de `.opencode/agents/` (solo dentro de esa carpeta) y aviso de `.claude/agents`. Ver `helper-agents.ts`.

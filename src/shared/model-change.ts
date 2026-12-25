@@ -42,12 +42,20 @@ const engineMessage = (parts: readonly SelectionPart[]): boolean =>
 
 /**
  * El motor copia el modelo y el esfuerzo del último pedido con ese modelo en los mensajes y eventos que crea, pero no la marca. Si aquel
- * esfuerzo fue un ajuste de la app, tampoco aquí es una elección.
+ * esfuerzo fue un ajuste de la app, tampoco aquí es una elección. Y «solo gratis» dura hasta que la persona elija otra cosa: un cambio de
+ * modelo del motor o una compactación no la retiran.
  */
 export function engineSelection(
   selection: ModelSelection,
   messages: readonly { info: { role: string }; parts: readonly SelectionPart[] }[]
 ): ModelSelection {
+  if (!selection.model.freeOnly) {
+    const asked = messages.findLast(
+      ({ info, parts }) => info.role === 'user' && !!(info as Partial<SelectionInfo>).model && !engineMessage(parts)
+    )
+    if (asked && modelSelection(asked.info as unknown as SelectionInfo, asked.parts).model.freeOnly)
+      selection = { ...selection, model: { ...selection.model, freeOnly: true } }
+  }
   if (!selection.variant) return selection
   const origin = messages.findLast(({ info, parts }) => {
     const { model } = info as { model?: ModelRef }

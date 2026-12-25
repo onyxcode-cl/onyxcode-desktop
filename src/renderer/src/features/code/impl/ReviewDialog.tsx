@@ -6,13 +6,14 @@
  */
 import { useEffect, useRef, useState } from 'react'
 import { groupFindingsByFile, type ReviewFinding, type ReviewReport, type ReviewResult } from '@shared/engine-code-extras'
+import { verifyFreeRequest } from '@shared/free-request'
 import type { MsgKey } from '@shared/i18n'
 import { Button } from '../../../components/Button'
 import { DialogFrame } from '../../../components/DialogFrame'
 import { call } from '../../../lib/api'
 import { useT } from '../../../lib/i18n'
 import { resolveModelForMode } from '../../settings/preferences'
-import { errorMessage } from './client'
+import { errorMessage, getClient } from './client'
 import { useCode } from './store'
 
 const PRIORITY_KEY: Record<ReviewFinding['priority'], MsgKey> = {
@@ -113,10 +114,16 @@ export function ReviewDialog({
     setPhase({ kind: 'running' })
     try {
       const picked = useCode.getState().model ?? resolveModelForMode('code')
+      if (picked.freeOnly) {
+        const client = getClient()
+        if (!client) throw new Error(t('code.client.notConnected'))
+        await verifyFreeRequest(client, directory, picked)
+      }
       const result = await call('review:run', {
         sessionID: sessionId,
         ...(directory ? { directory } : {}),
-        model: `${picked.providerID}/${picked.modelID}`
+        model: `${picked.providerID}/${picked.modelID}`,
+        ...(picked.freeOnly ? { freeOnly: true } : {})
       })
       if (alive.current && mine === run.current) setPhase({ kind: 'done', result })
     } catch (err) {

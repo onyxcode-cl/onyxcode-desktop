@@ -28,7 +28,7 @@ const open = (): void => {
   act(() => row().click())
 }
 /** Como en Chat y Code: la acción vive en el «+» y el lanzador se ancla a ese botón. */
-function Harness({ modelID, align }: { modelID: string; align?: 'left' | 'right' }): React.JSX.Element {
+function Harness({ modelID, align, freeOnly }: { modelID: string; align?: 'left' | 'right'; freeOnly?: true }): React.JSX.Element {
   const anchor = useRef<HTMLButtonElement>(null)
   const [shown, setShown] = useState(false)
   const action = useCompareAction(() => setShown(true))
@@ -38,7 +38,7 @@ function Harness({ modelID, align }: { modelID: string; align?: 'left' | 'right'
       <CompareControls
         mode="chat"
         directory={null}
-        current={{ providerID: 'p', modelID }}
+        current={{ providerID: 'p', modelID, ...(freeOnly ? { freeOnly } : {}) }}
         align={align}
         open={shown}
         onClose={() => setShown(false)}
@@ -169,6 +169,40 @@ describe('Comparar: selector dentro de la ventana', () => {
     press('Escape')
     expect(panel()).toBeNull()
     expect(document.activeElement).toBe(trigger())
+  })
+
+  it('con «solo gratis» no deja añadir modelos que pueden cobrar, pero sí quitar uno marcado antes', () => {
+    const cost = (n: number): object => ({ input: n, output: n, cache: { read: 0, write: 0 } })
+    const models = { m0: cost(0), m1: cost(0), m2: cost(1), m3: undefined }
+    useProviders.setState({
+      providers: [
+        { id: 'p', name: 'P', models: Object.fromEntries(Object.entries(models).map(([id, c]) => [id, { id, name: id, cost: c }])) }
+      ] as unknown as Provider[]
+    })
+    useCompare.setState({
+      armed: {
+        [ctxKey('chat', null)]: [
+          { providerID: 'p', modelID: 'm0' },
+          { providerID: 'p', modelID: 'm2' }
+        ]
+      }
+    })
+    act(() => root.render(<Harness modelID="m0" freeOnly />))
+    open()
+    const option = (id: string): HTMLElement => panel()!.querySelector(`[role="option"][title^="${id} "]`)!
+    const submit = (): HTMLButtonElement => [...panel()!.querySelectorAll('button')].at(-1)!
+    const marked = (): string[] =>
+      [...panel()!.querySelectorAll<HTMLElement>('[role="option"][aria-selected="true"]')].map((o) => o.title.slice(0, 2))
+    expect(submit().disabled).toBe(true)
+    expect(panel()!.textContent).toContain('solo modelos gratuitos')
+    act(() => option('m2').click())
+    act(() => option('m2').click())
+    act(() => option('m3').click())
+    expect(marked()).toEqual(['m0'])
+    expect(option('m2').getAttribute('aria-disabled')).toBe('true')
+    act(() => option('m1').click())
+    expect(marked()).toEqual(['m0', 'm1'])
+    expect(submit().disabled).toBe(false)
   })
 
   it('la fila del «+» anuncia que abre un diálogo y se bloquea, con su motivo, mientras hay una comparación en marcha', () => {

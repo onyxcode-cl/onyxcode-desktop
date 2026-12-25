@@ -4,8 +4,10 @@
  */
 import { noteWork } from '../code/work-registry'
 import { createOpencodeClient, type PermissionRuleset } from '@opencode-ai/sdk/v2/client'
+import { freeRequestParts, verifyFreeRequest } from '@shared/free-request'
 import type { ComparePermissionMode } from '@shared/ipc-code'
 import { PERMISSION_REPLACE_BODY, rulesetForMode } from '@shared/permission-rules'
+import type { ModelRef } from '@shared/types'
 import type { MetricMessage } from './metrics'
 import { EngineCallError } from './rate-limit'
 
@@ -29,15 +31,11 @@ export interface CompareEngine {
     metadata: Record<string, unknown>
     permission?: PermissionRule[]
   }): Promise<string>
-  /** `promptAsync`: devuelve en cuanto el motor acepta el prompt; lanza `EngineCallError` si lo rechaza. */
-  prompt(a: {
-    sessionID: string
-    directory: string
-    agent: string
-    model: { providerID: string; modelID: string }
-    variant?: string
-    text: string
-  }): Promise<void>
+  /**
+   * `promptAsync`: devuelve en cuanto el motor acepta el prompt; lanza `EngineCallError` si lo rechaza. Con `freeOnly` comprueba antes la
+   * tarifa en el motor de destino y marca el pedido para que el motor la exija en cada llamada.
+   */
+  prompt(a: { sessionID: string; directory: string; agent: string; model: ModelRef; variant?: string; text: string }): Promise<void>
   abort(a: { sessionID: string; directory: string }): Promise<void>
   /** Estado de TODAS las sesiones de `directory` (una ausente = inactiva). */
   statuses(directory: string): Promise<Record<string, EngineStatus>>
@@ -82,15 +80,16 @@ export function createSdkEngine(conn: { baseUrl: string; authorization: string }
       return (data as { id: string }).id
     },
     async prompt(a) {
+      await verifyFreeRequest(client, a.directory, a.model)
       noteWork(a.directory)
       ok(
         await client.session.promptAsync({
           sessionID: a.sessionID,
           directory: a.directory,
           agent: a.agent,
-          model: a.model,
+          model: { providerID: a.model.providerID, modelID: a.model.modelID },
           ...(a.variant ? { variant: a.variant } : {}),
-          parts: [{ type: 'text', text: a.text }]
+          parts: freeRequestParts(a.model, [{ type: 'text', text: a.text }])
         })
       )
     },

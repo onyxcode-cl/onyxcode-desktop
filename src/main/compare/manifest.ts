@@ -60,7 +60,12 @@ function parseColumn(v: unknown, mode: 'code' | 'chat'): CompareColumnManifest |
       : null
   return {
     index,
-    model: { providerID: m.providerID, modelID: m.modelID, ...(typeof m.variant === 'string' && m.variant ? { variant: m.variant } : {}) },
+    model: {
+      providerID: m.providerID,
+      modelID: m.modelID,
+      ...(typeof m.variant === 'string' && m.variant ? { variant: m.variant } : {}),
+      ...(m.freeOnly === true ? { freeOnly: true } : {})
+    },
     sessionID: optStr(v.sessionID),
     worktree,
     state: v.state as CompareColumnState,

@@ -45,7 +45,7 @@ import { registerVideoReminderMode } from '../../lib/video-reminder'
 import { sameModel } from '@shared/model-change'
 import { rootOf } from '../../lib/session-root'
 import { MAIN_SOURCE, useSessions, type MessageEntry } from '../../stores/sessions'
-import { freeRequestParts, verifyFreeRequest } from '@shared/free-request'
+import { FREE_ONLY_BODY, freeRequestParts, verifyFreeRequest } from '@shared/free-request'
 import { adoptFreeModel, setModeModel, resolveModelForMode } from '../settings/preferences'
 import { isArchivedSession } from '../tasks/impl/util'
 import { useChat, type ChatPendingQuestion } from './store'
@@ -657,7 +657,13 @@ export async function compactChat(sessionID: string): Promise<void> {
       if (!model) throw new Error(t('errors.freePrice'))
       await verifyFreeRequest(client, directory, wanted)
     }
-    const res = await client.session.summarize({ sessionID, directory, providerID: model?.providerID, modelID: model?.modelID })
+    const res = await client.session.summarize({
+      sessionID,
+      directory,
+      providerID: model?.providerID,
+      modelID: model?.modelID,
+      ...(wanted.freeOnly ? FREE_ONLY_BODY : {})
+    })
     const err = (res as { error?: unknown }).error
     if (err) throw err
   } catch (err) {

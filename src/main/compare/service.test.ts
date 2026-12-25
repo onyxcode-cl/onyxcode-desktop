@@ -240,6 +240,34 @@ describe('límites de uso', () => {
     expect(engine.calls.filter((c) => c.fn === 'createSession')).toHaveLength(2)
   })
 
+  it('«solo gratis» acompaña a cada columna en el primer envío, en el reintento automático y en el botón Reintentar', async () => {
+    const { svc, engine } = mk({ a: { quotaFailures: Infinity }, b: {} }, { staggerMs: 10 })
+    const id = randomUUID()
+    await svc.start({
+      id,
+      mode: 'chat',
+      prompt: 'hola',
+      models: [
+        { providerID: 'pa', modelID: 'a', freeOnly: true },
+        { providerID: 'pb', modelID: 'b' }
+      ]
+    })
+    await waitFor(async () => {
+      const c = (await svc.list())[0].columns[0]
+      return c.state === 'rateLimited' && c.retryAt === null
+    })
+    await svc.retry(id, 0)
+    const sent = (modelID: string): unknown[] =>
+      engine.calls
+        .filter((c) => c.fn === 'prompt')
+        .map((c) => (c.args as { model: { modelID: string; freeOnly?: true } }).model)
+        .filter((m) => m.modelID === modelID)
+        .map((m) => m.freeOnly)
+    await waitFor(async () => sent('a').length === 3)
+    expect(sent('a')).toEqual([true, true, true])
+    expect(sent('b')).toEqual([undefined])
+  })
+
   it('cuota otra vez tras el reintento: se queda en rateLimited y pausa SOLO a su proveedor', async () => {
     const { svc, engine } = mk({ q: { quotaFailures: Infinity }, other: { write: { 'o.txt': 'o\n' } }, q2: {} }, { staggerMs: 10 })
     const id = randomUUID()

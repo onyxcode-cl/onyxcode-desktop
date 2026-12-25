@@ -99,6 +99,32 @@ describe('cambio de modelo pedido con palabras en Código', () => {
       parts: [{ type: 'text', text: 'genera un video', metadata: { lazunox_free_only: true } }]
     })
   })
+  it.each([true, false])('un /comando como primer mensaje lleva la elección «solo gratis» (%s) al motor', async (freeOnly) => {
+    const { useProviders } = await import('../../../stores/providers')
+    const { useServer } = await import('../../../stores/server')
+    const catalog = [{ id: 'p', models: { old: { cost: { input: 0, output: 0 } } } }]
+    useProviders.setState({ providers: catalog as never })
+    const providers = vi.fn(async () => ({ data: { providers: catalog } }))
+    useServer.setState({ client: { ...useServer.getState().client, config: { providers } } as never })
+    useCode.setState({ model: freeOnly ? { ...old, freeOnly: true } : old, variant: null })
+    expect(await useCode.getState().runCommand('revisa', '', {})).toBe(true)
+    expect(command).toHaveBeenCalledTimes(1)
+    expect((command.mock.calls[0]![0] as Record<string, unknown>).$body_freeOnly).toBe(freeOnly ? true : undefined)
+  })
+  it('un cambio de modelo del motor no retira «solo gratis»; la elección de la persona sí', () => {
+    const asked = history()
+      .slice(0, 1)
+      .map((m) => ({
+        ...m,
+        parts: m.parts.map((p) => ({ ...p, metadata: { lazunox_free_only: true } }) as typeof p)
+      }))
+    useCode.setState({ messages: { s1: asked } })
+    apply()
+    expect(useCode.getState().model).toEqual({ ...next, freeOnly: true })
+    useCode.setState({ messages: { s1: history().slice(0, 1) } })
+    apply()
+    expect(useCode.getState().model).toEqual(next)
+  })
   it('actualiza solo esa conversación sin tocar ajustes y sin requerir modo plan', async () => {
     const prefs = useExtrasPrefs.getState().prefs
     const settings = useSettings.getState().settings

@@ -296,6 +296,17 @@ describe('lanzamiento (requestCompare / confirmStart)', () => {
     expect(selectShown(s, 'code', '/repo')!.id).toBe(req.id)
     expect(selectShown(s, 'code', '/otro')).toBeNull()
   })
+  it.each([true, false])(
+    'todas las columnas siguen la elección del compositor al enviar (solo gratis: %s), no la de cuando se armó',
+    async (freeOnly) => {
+      armModels('chat', null, [{ ...MODELS[0]!, freeOnly: true }, MODELS[1]!])
+      const p = requestCompare({ mode: 'chat', directory: null, text: 'x', freeOnly })
+      await confirmStart()
+      expect(await p).toBe(true)
+      const req = (fake.api.start as ReturnType<typeof vi.fn>).mock.calls[0]![0]
+      expect(req.models).toEqual(MODELS.map((m) => (freeOnly ? { ...m, freeOnly: true } : m)))
+    }
+  )
   it('Code sin repositorio: se explica y no se lanza', async () => {
     ;(fake.api.preflight as ReturnType<typeof vi.fn>).mockResolvedValue({
       repo: false,
