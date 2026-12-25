@@ -3,6 +3,7 @@ import { setLang, t } from './i18n'
 import { MODEL_FALLBACK_MAX } from './model-fallback'
 import { DEFAULT_MODEL } from './types'
 import {
+  admitsFreeOnly,
   aiAvailability,
   automaticFallbacks,
   FREE_MODEL_PREFERENCE,
@@ -10,6 +11,8 @@ import {
   hasZeroCost,
   isChoiceUnavailable,
   isConfiguredProvider,
+  isVerifiedFreeChoice,
+  priceStatus,
   reconcileChoices,
   resolveModel,
   sendGate,
@@ -378,5 +381,34 @@ describe('textos del respaldo en Ajustes', () => {
     expect(description).toMatch(chosen)
     expect(description).not.toMatch(promise)
     expect(t('models.fallback.auto')).toMatch(first)
+  })
+})
+
+describe('priceStatus: el precio que muestra un selector', () => {
+  const zero = { input: 0, output: 0, cache: { read: 0, write: 0 } }
+  const list = (cost?: object, id = 'p'): ProviderLike[] => [{ id, source: 'api', models: { m: { ...(cost ? { cost } : {}) } } }]
+  it.each([
+    ['cero vigente', zero, 'free'],
+    ['de pago', { ...zero, input: 3 }, 'paid'],
+    ['cobra solo la caché', { ...zero, cache: { read: 0.1, write: 0 } }, 'paid'],
+    ['caducado', { ...zero, stale: true }, 'unknown'],
+    ['sin respaldo del catálogo', { ...zero, unverified: true }, 'unknown'],
+    ['sin tarifa', undefined, 'unknown']
+  ] as const)('%s', (_, cost, status) => {
+    const ref = { providerID: 'p', modelID: 'm' }
+    expect(priceStatus(list(cost), ref)).toBe(status)
+    expect(isVerifiedFreeChoice(list(cost), ref)).toBe(status === 'free')
+    // Con «solo gratis» sale lo confirmado. Lo caducado llega al motor, que lo renueva o lo detiene.
+    const asked = status === 'free' || !!(cost && 'stale' in cost)
+    expect(admitsFreeOnly(list(cost), ref)).toBe(asked)
+    expect(isChoiceUnavailable({ ...ref, freeOnly: true }, list(cost))).toBe(!asked)
+    expect(resolveModel({ ...ref, freeOnly: true }, list(cost), {})).toEqual(asked ? { ...ref, freeOnly: true } : null)
+    // Sin el límite se puede elegir cualquiera.
+    expect(isChoiceUnavailable(ref, list(cost))).toBe(false)
+  })
+  it('un modelo ausente no tiene precio, y una ruta de OpenRouter sin garantía no figura gratis', () => {
+    expect(priceStatus(list(zero), { providerID: 'p', modelID: 'otro' })).toBeNull()
+    expect(priceStatus(null, { providerID: 'p', modelID: 'm' })).toBeNull()
+    expect(priceStatus(list(zero, 'openrouter'), { providerID: 'openrouter', modelID: 'm' })).toBe('unknown')
   })
 })

@@ -11,6 +11,7 @@ import { openTasksTarget } from './tasks-runtime'
 import { initAttentionBadge } from '../lib/attention'
 import { call } from '../lib/api'
 import { useSidebarGlass, useTheme } from './useTheme'
+import { watchCatalog } from './catalog-watch'
 import { useUi } from '../stores/ui'
 import { platformCaps } from '../lib/platform'
 
@@ -36,6 +37,9 @@ export function useAppRuntime(): void {
       offSettings()
     }
   }, [])
+
+  // Precios y disponibilidad del selector al día con los que usa el motor.
+  useEffect(() => watchCatalog(), [])
 
   // Confirma al proceso principal que la interfaz pintó (marcador de arranque del actualizador).
   useEffect(() => {

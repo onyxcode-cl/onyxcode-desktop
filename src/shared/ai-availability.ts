@@ -24,6 +24,8 @@ export interface ModelCost extends ModelRate {
   experimentalOver200K?: ModelRate
   /** El motor rellenó la ficha con ceros por falta de una tarifa conocida. */
   unverified?: boolean
+  /** El precio publicado es cero, pero caducó sin poder renovarse: el motor no envía con «solo gratis» hasta confirmarlo. */
+  stale?: boolean
 }
 
 function zeroRate(rate: ModelRate): boolean {
@@ -74,7 +76,7 @@ export function hasModel(providers: ProviderLike[], ref: ModelRef): boolean {
  * usuario eligió: el predeterminado de fábrica (nunca tocado) sí puede sustituirse por el de la IA que sí tiene (`resolveModel`).
  */
 export function isChoiceUnavailable(wanted: ModelRef, providers: ProviderLike[] | null): boolean {
-  if (wanted.freeOnly) return !isVerifiedFreeChoice(providers, wanted)
+  if (wanted.freeOnly) return !admitsFreeOnly(providers, wanted)
   if (providers === null || aiAvailability(providers) !== 'ready') return false
   if (isFactoryDefault(wanted)) return false
   return !hasModel(providers, wanted)
@@ -102,7 +104,8 @@ function defaultOf(p: ProviderLike, defaults: Record<string, string>): ModelRef 
 
 /** Los catálogos antiguos sin tarifa permiten la elección manual. Solo se ofrece como gratis una tarifa comprobada. */
 function verifiedFree(model: unknown): boolean {
-  return !isDeprecated(model) && hasZeroCost((model as { cost?: ModelCost } | undefined)?.cost)
+  const cost = (model as { cost?: ModelCost } | undefined)?.cost
+  return !isDeprecated(model) && hasZeroCost(cost) && cost?.stale !== true
 }
 
 /** Comprueba la elección exacta, sin cambiar de cuenta, ruta ni modelo. */
@@ -110,6 +113,30 @@ export function isVerifiedFreeChoice(providers: ProviderLike[] | null, ref: Mode
   const provider = providers?.find((p) => p.id === ref.providerID)
   if (!provider || !Object.hasOwn(provider.models, ref.modelID)) return false
   return provider.id === 'openrouter' ? freeOpenRouterFallback(provider, ref.modelID) : verifiedFree(provider.models[ref.modelID])
+}
+
+/**
+ * ¿Se puede pedir este modelo con «solo gratis»? Con la tarifa caducada decide el motor, que la renueva antes de enviar o no envía y lo
+ * explica: solo él marca `stale`, así que tiene esa barrera. Para afirmar que es gratis o elegirlo por la persona, `isVerifiedFreeChoice`.
+ */
+export function admitsFreeOnly(providers: ProviderLike[] | null, ref: ModelRef): boolean {
+  const provider = providers?.find((p) => p.id === ref.providerID)
+  const model = provider && Object.hasOwn(provider.models, ref.modelID) ? (provider.models[ref.modelID] as { cost?: ModelCost }) : null
+  if (!provider || !model?.cost?.stale) return isVerifiedFreeChoice(providers, ref)
+  const { stale: _, ...cost } = model.cost
+  return isVerifiedFreeChoice([{ ...provider, models: { [ref.modelID]: { ...model, cost } } }], ref)
+}
+
+export type PriceStatus = 'free' | 'paid' | 'unknown'
+
+/** Lo que un selector puede decir del precio. `free` solo con una tarifa cero confirmada y vigente; `null` si el modelo no está. */
+export function priceStatus(providers: ProviderLike[] | null, ref: ModelRef): PriceStatus | null {
+  const provider = providers?.find((p) => p.id === ref.providerID)
+  if (!provider || !Object.hasOwn(provider.models, ref.modelID)) return null
+  if (isVerifiedFreeChoice([provider], ref)) return 'free'
+  const cost = (provider.models[ref.modelID] as { cost?: ModelCost } | undefined)?.cost
+  // Sin tarifa, caducada, o a cero sin que el servicio garantice que el destino no cobra.
+  return !cost || cost.unverified || cost.stale || hasZeroCost(cost) ? 'unknown' : 'paid'
 }
 
 /** La entrada de imágenes permite revisar capturas y fotogramas. Dentro de cada grupo se conserva el orden histórico. */
@@ -150,7 +177,7 @@ export function resolveModel(
   conversation?: ModelRef
 ): ModelRef | null {
   const protectedChoice = conversation?.freeOnly ? conversation : wanted
-  if (protectedChoice.freeOnly) return isVerifiedFreeChoice(providers, protectedChoice) ? protectedChoice : null
+  if (protectedChoice.freeOnly) return admitsFreeOnly(providers, protectedChoice) ? protectedChoice : null
   if (providers === null) return wanted
   if (hasModel(providers, wanted)) return wanted
   if (conversation && verifiedFree(providers.find((p) => p.id === conversation.providerID)?.models[conversation.modelID])) {

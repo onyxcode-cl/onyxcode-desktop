@@ -6,7 +6,7 @@ import { providerLabel } from '../../lib/provider-label'
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Check, Columns3, Search, X } from 'lucide-react'
-import { isVerifiedFreeChoice } from '@shared/ai-availability'
+import { admitsFreeOnly } from '@shared/ai-availability'
 import { COMPARE_MODELS_MAX } from '@shared/ipc-code'
 import type { CompareMode, CompareModelRef } from '@shared/ipc-code'
 import type { ModelRef } from '@shared/types'
@@ -210,7 +210,7 @@ function Launcher({
 
   const isOn = (r: CompareModelRef): boolean => selected.some((s) => s.providerID === r.providerID && s.modelID === r.modelID)
   // Con «solo gratis» activo solo se pueden añadir modelos con tarifa cero; uno marcado antes se puede quitar.
-  const paid = (r: CompareModelRef): boolean => !!current.freeOnly && !isVerifiedFreeChoice(providers, r)
+  const paid = (r: CompareModelRef): boolean => !!current.freeOnly && !admitsFreeOnly(providers, r)
   const toggle = (r: CompareModelRef): void =>
     setSelected((cur) => {
       if (cur.some((s) => s.providerID === r.providerID && s.modelID === r.modelID)) {

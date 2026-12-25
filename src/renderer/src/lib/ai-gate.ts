@@ -52,9 +52,10 @@ export function useAiGate(wanted: ModelRef, opts: AiGateOptions = {}): AiGate {
   )
 
   // La lista pudo quedar vieja (cargada antes de conectar la IA o de que el servidor trajera sus modelos): antes de dar el
-  // modelo por no disponible se recarga una vez por modelo.
+  // modelo por no disponible se recarga una vez cada vez que deja de estarlo.
   const reloaded = useRef('')
   useEffect(() => {
+    if (!result.unavailable) reloaded.current = ''
     if (!client || !result.unavailable) return
     const key = `${providerID}/${modelID}`
     if (reloaded.current === key) return

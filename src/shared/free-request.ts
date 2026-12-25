@@ -1,5 +1,5 @@
 import type { AgentPartInput, FilePartInput, SubtaskPartInput, TextPartInput } from '@opencode-ai/sdk/v2/client'
-import { isVerifiedFreeChoice, type ProviderLike } from './ai-availability'
+import { admitsFreeOnly, type ProviderLike } from './ai-availability'
 import { t } from './i18n'
 import { AUTO_VARIANT_KEY } from './model-change'
 import type { ModelRef } from './types'
@@ -11,7 +11,7 @@ interface CatalogClient {
 }
 
 /**
- * ¿El catálogo del motor de destino declara coste cero verificado (todas las tarifas) para este modelo? `null` si el catálogo no se
+ * ¿El motor de destino declara coste cero (todas las tarifas) para este modelo? Si la tarifa caducó, él la renueva o detiene el envío. `null` si el catálogo no se
  * pudo leer o está mal formado: tampoco confirma la tarifa.
  */
 export async function catalogFreeCheck(client: CatalogClient, directory: string | undefined, model: ModelRef): Promise<boolean | null> {
@@ -20,7 +20,7 @@ export async function catalogFreeCheck(client: CatalogClient, directory: string 
     if (error || !data) return null
     // El modelo ni siquiera está en el catálogo del motor de destino: no hay precio que verificar.
     if (!data.providers.some((p) => p.id === model.providerID && Object.hasOwn(p.models, model.modelID))) return null
-    return isVerifiedFreeChoice(data.providers, model)
+    return admitsFreeOnly(data.providers, model)
   } catch {
     return null
   }

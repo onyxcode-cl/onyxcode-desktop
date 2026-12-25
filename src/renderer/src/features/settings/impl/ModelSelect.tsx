@@ -2,10 +2,11 @@ import { providerLabel, providerRefLabel } from '../../../lib/provider-label'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Provider } from '@opencode-ai/sdk/v2/client'
 import { Check, ChevronsUpDown, Search } from 'lucide-react'
-import { FREE_PROVIDER_ID, isVerifiedFreeChoice } from '@shared/ai-availability'
+import { FREE_PROVIDER_ID, isVerifiedFreeChoice, priceStatus } from '@shared/ai-availability'
 import { sameModel } from '@shared/model-change'
 import type { ModelRef } from '@shared/types'
 import { useLocale, useT } from '../../../lib/i18n'
+import { ModelPrice } from '../../../components/ModelPrice'
 
 import { PREFERRED_PROVIDER, sortProviders } from '../../../stores/providers'
 
@@ -161,6 +162,7 @@ export function ModelSelect({
                   return (
                     <Option key={key} selected={key === current} onClick={() => pick({ providerID: provider.id, modelID: m.id })}>
                       <span className="flex-1 truncate">{m.name}</span>
+                      <ModelPrice status={priceStatus([provider], { providerID: provider.id, modelID: m.id })} />
                       {(m.status === 'alpha' || m.status === 'beta') && (
                         <span className="rounded-md bg-gold-soft px-1 text-[10px] desk:text-meta text-gold-text">{m.status}</span>
                       )}

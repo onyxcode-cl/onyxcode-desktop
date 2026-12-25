@@ -14,7 +14,12 @@ interface ProvidersState {
   client: OpencodeClient | null
   error: string | null
   load: (client: OpencodeClient, force?: boolean) => Promise<void>
+  /** Pone al día precios y disponibilidad sin mostrar una carga: si falla o nada cambió, la lista queda como estaba. */
+  refresh: (client: OpencodeClient) => Promise<void>
 }
+
+/** Una consulta en curso; `again` si se pidió otra mientras tanto (la primera pudo salir antes del cambio). */
+let refreshing: { client: OpencodeClient; again: boolean } | null = null
 
 export const PREFERRED_PROVIDER = 'opencode-go'
 
@@ -46,6 +51,29 @@ export const useProviders = create<ProvidersState>((set, get) => ({
       set({ providers, defaults: res.data.default, loading: false, loaded: true, client })
     } catch (err) {
       set({ error: errorMessage(err), loading: false })
+    }
+  },
+  refresh: async (client) => {
+    if (!get().loaded || get().client !== client) return get().load(client)
+    if (refreshing?.client === client) {
+      refreshing.again = true
+      return
+    }
+    const mine = (refreshing = { client, again: false })
+    try {
+      do {
+        mine.again = false
+        const { data } = await client.config.providers()
+        // Otro motor, o una carga pedida mientras tanto: esa respuesta es más nueva.
+        if (!data || get().client !== client || get().loading) return
+        const next = { providers: sortProviders(data.providers), defaults: data.default }
+        const { providers, defaults } = get()
+        if (JSON.stringify(next) !== JSON.stringify({ providers, defaults })) set({ ...next, error: null })
+      } while (mine.again)
+    } catch {
+      /* sin conexión: se repite con el próximo aviso */
+    } finally {
+      if (refreshing === mine) refreshing = null
     }
   }
 }))

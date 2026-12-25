@@ -1,5 +1,16 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B527 — El selector muestra el precio y la disponibilidad que usa el motor
+
+- **Fallo:** la lista de modelos se cargaba una vez. Si el catálogo cambiaba con la app abierta, seguía diciendo gratis lo que ya cobraba, y un modelo que pasaba a gratis o aparecía después no se podía usar hasta reiniciar. El motor nuevo rehace su lista cuando cambia el catálogo; la app la sigue.
+- **Cuándo se pone al día:** con el aviso del motor, al reconectar, al volver a la ventana, cada minuto a la vista y al abrir el selector. Sin parpadeo: si falla o nada cambió, la lista queda igual. El celular no recibe el aviso ni sondea.
+- **Precio en cada fila** (selector de Chat, Code y Overdrive, y Ajustes › Modelos): «Gratis», «De pago» o «Precio sin confirmar». «Gratis» exige una tarifa cero vigente. Una caducada (`cost.stale`) o que el catálogo no respalda (`cost.unverified`) figura sin confirmar.
+- **Tarifa caducada con «solo gratis»:** la app no lo bloquea por su cuenta. El motor la renueva antes de enviar o no envía y lo explica.
+- **Sin el límite** se puede elegir cualquier modelo, como siempre.
+- **Overdrive aislado:** sigue sin red. Lee la copia de solo lectura del catálogo, que la app actualiza cada 15 s.
+- **Necesita el motor de `fix/catalogo-coherente-motor`** para los cambios en caliente. Con uno anterior la lista es la de su arranque.
+- Pruebas: `catalog-watch.test.ts`, `ModelPicker.shortcuts.test.tsx`, `ai-availability.test.ts`.
+
 ## F8-B526 — Una tarifa vencida no confirma que un modelo sea gratis
 
 - **Fallo:** si el catálogo de tarifas no se podía volver a descargar, «solo gratis» seguía aceptando la última tarifa conocida, sin límite de tiempo. El motor nuevo la acepta 60 minutos desde la última descarga buena; después renueva o no envía.

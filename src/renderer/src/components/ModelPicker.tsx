@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Brain, Check, ChevronDown, ChevronLeft, ChevronRight, Loader2, Search } from 'lucide-react'
 import type { ModelRef } from '@shared/types'
+import { priceStatus } from '@shared/ai-availability'
 import { sameModel } from '@shared/model-change'
 import { PREFERRED_PROVIDER, sortProviders, useProviders } from '../stores/providers'
 import { useServer } from '../stores/server'
@@ -10,6 +11,7 @@ import { isSubmitKey } from '../lib/textarea'
 import { useT } from '../lib/i18n'
 import { isMacPlatform, isRemoteSurface } from '../lib/platform'
 import { useSettings } from '../stores/settings'
+import { ModelPrice } from './ModelPrice'
 import { Sheet } from './mobile/Sheet'
 import { portalContentHeight, portalPosition } from '../lib/portal-position'
 
@@ -36,7 +38,7 @@ export function ModelPicker({ value, onChange, placement = 'top', unavailable = 
   const client = useServer((s) => s.client)
   const defaultModel = useSettings((s) => s.settings.defaultModel)
   const mod = isMacPlatform() ? '⌘' : 'Ctrl+'
-  const { providers, loading, error, load, loaded } = useProviders()
+  const { providers, loading, error, load, loaded, refresh } = useProviders()
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [cursor, setCursor] = useState(0)
@@ -53,6 +55,11 @@ export function ModelPicker({ value, onChange, placement = 'top', unavailable = 
   useEffect(() => {
     if (client) void load(client)
   }, [client, load])
+
+  // Al abrir se muestra la lista que ya hay y se pone al día detrás.
+  useEffect(() => {
+    if (open && client) void refresh(client)
+  }, [open, client, refresh])
 
   useEffect(() => {
     if (!open || sheet) return
@@ -342,6 +349,7 @@ export function ModelPicker({ value, onChange, placement = 'top', unavailable = 
                         <Brain size={10} /> {t('common.modelPicker.reasons')}
                       </span>
                     )}
+                    <ModelPrice status={priceStatus([provider], { providerID: provider.id, modelID: m.id })} />
                     {m.id === defaultModel.modelID && provider.id === defaultModel.providerID && (
                       <span className="rounded-md bg-hover px-1.5 text-caption text-subtle">{t('common.modelPicker.default')}</span>
                     )}
