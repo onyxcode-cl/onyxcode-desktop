@@ -54,6 +54,7 @@ import { approvalSession, autoHelperEdit } from './helper-auto'
 import { ReviewTracker, decideAuto, requestReview } from '@shared/auto-review'
 import { NO_AI_ERROR } from '@shared/ai-errors'
 import { isShellBgNote } from '@shared/shell-bg-wake-marker'
+import { AUTOMATIC_ABORT } from '@shared/automatic-abort'
 import { buildCodeSystemPrompt } from '@shared/code-prompt'
 import { videoEffort, withVideoPrompt } from '@shared/video-intent'
 import { t } from '@shared/i18n'
@@ -1389,7 +1390,7 @@ export const useCode = create<CodeState>((set, get) => {
     if (!dir || !client) return
     restartingQueue.add(sessionID)
     try {
-      sdkData(await client.session.abort({ sessionID, directory: dir }))
+      sdkData(await client.session.abort({ sessionID, directory: dir, ...AUTOMATIC_ABORT }))
       if (getClient() === client && known(sessionID)) await maybeAutoSend(sessionID, s)
     } catch (err) {
       // No sacar nada de la cola si no se pudo interrumpir la espera.

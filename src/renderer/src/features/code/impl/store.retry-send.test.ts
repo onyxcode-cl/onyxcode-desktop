@@ -125,7 +125,8 @@ describe('Código: envío normal durante retry', () => {
     expect(state().model).toEqual(MODEL)
     expect(await state().submit('continúa')).toBe(true)
     await vi.waitFor(() => expect(prompt).toHaveBeenCalledTimes(1))
-    expect(abort).toHaveBeenCalledWith({ sessionID: 's1', directory: D })
+    // No es la persona quien detiene: los trabajos en segundo plano de ese turno siguen pudiendo avisar.
+    expect(abort).toHaveBeenCalledWith({ sessionID: 's1', directory: D, $query_motivo: 'automatico' })
     expect(abort.mock.invocationCallOrder[0]).toBeLessThan(prompt.mock.invocationCallOrder[0])
     expect(prompt.mock.calls[0][0]).toMatchObject({ sessionID: 's1', model: MODEL })
     expect(queued()).toEqual([])
