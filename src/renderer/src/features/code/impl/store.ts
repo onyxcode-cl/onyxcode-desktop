@@ -431,6 +431,8 @@ export interface CodeState {
   moveQueued: (sessionID: string, id: string, dir: -1 | 1) => void
   /** Interrumpe la ejecución actual (si la hay) y envía el texto de inmediato, saltando la cola. */
   sendNow: (text: string, files?: string[], attachments?: Attachment[]) => Promise<boolean>
+  /** `sendNow` con un mensaje de la cola: si el motor no lo acepta, vuelve a su sitio. */
+  sendQueuedNow: (sessionID: string, id: string) => Promise<boolean>
 
   // -- Modo de permisos --
   setPermissionMode: (mode: PermissionMode) => Promise<void>
@@ -2352,6 +2354,23 @@ export const useCode = create<CodeState>((set, get) => {
       const { client, dir } = activeDir()
       const { agent, model, variant } = get()
       return doSend(client, dir, sid, trimmed, files, attachments, agent, model, variant)
+    },
+    sendQueuedNow: async (sessionID, id) => {
+      const index = (get().queue[sessionID] ?? []).findIndex((m) => m.id === id)
+      const item = get().queue[sessionID]?.[index]
+      if (!item) return false
+      get().dequeue(sessionID, id)
+      const ok = await get()
+        .sendNow(item.text, item.files, item.attachments)
+        .catch((err: unknown) => {
+          setError(sessionID, errorMessage(err))
+          return false
+        })
+      if (!ok && known(sessionID)) {
+        const list = get().queue[sessionID] ?? []
+        set((s) => ({ queue: { ...s.queue, [sessionID]: [...list.slice(0, index), item, ...list.slice(index)] } }))
+      }
+      return ok
     },
 
     // -- Modo de permisos --

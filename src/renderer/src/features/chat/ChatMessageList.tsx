@@ -27,7 +27,7 @@ import { Reasoning } from '../../components/conversation/Reasoning'
 import { ScrollToEnd } from '../../components/conversation/ScrollToEnd'
 import { useStickToBottom } from '../../lib/conversation/use-stick-to-bottom'
 import { isOldRow, withCv } from '../../lib/conversation/cv'
-import { lastAssistantFailed } from '../../lib/conversation/errors'
+import { errorAlreadyShown } from '../../lib/conversation/errors'
 import { ConversationAnnouncer } from '../../components/conversation/ConversationAnnouncer'
 import { ShellBgWakeNote } from '../../components/conversation/ShellBgWakeNote'
 import { VideoReminderNote } from '../../components/conversation/VideoReminderNote'
@@ -669,7 +669,7 @@ export function ChatMessageList({
             <ElicitationNoticeRow key={n.id} notice={n} onDismiss={() => useChat.getState().dismissElicitationNotice(n.id)} />
           ))}
           {showThinking && <ThinkingIndicator label={retrying ? (retryLabel ?? t('chat.msg.retrying')) : undefined} />}
-          {error && !lastAssistantFailed(entries) && (
+          {error && !errorAlreadyShown(entries, error) && (
             <ErrorNotice error={error} variant="chat" onRetry={canRetry ? onRetry : undefined} onCompact={onCompact} />
           )}
         </div>

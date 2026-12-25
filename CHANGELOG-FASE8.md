@@ -1,5 +1,13 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B519 — Un envío que el motor no guardó se explica y no se pierde
+
+- **Contexto:** el motor que guarda el pedido antes de confirmarlo contesta 400, 409, 503 o 504 con el motivo en `data.message`. Chat, Code y Overdrive ya lo enseñaban y devolvían el texto a la caja, salvo en tres casos.
+- **«Enviar ahora» en la cola de Code:** el mensaje salía de la cola antes de saber si se aceptaba y se perdía con sus adjuntos. Ahora vuelve a su sitio.
+- **Salida de terminal adjunta en Code:** no volvía con el texto. Ahora vuelve.
+- **Motivo oculto en los tres modos:** si la respuesta anterior había fallado, el rechazo se tomaba por el mismo error y no se veía. Ahora solo se omite cuando es el mismo.
+- Pruebas: `src/test/envio-rechazado.test.ts`, con el SDK y HTTP reales contra un motor simulado.
+
 ## F8-B518 — Cada aviso de un trabajo en segundo plano pertenece al turno que lo lanzó
 
 - **Fallos** (auditoría de F8-B517, seis de quince casos): el aviso abría un turno con mensajes deshechos sin confirmar; al cruzarse con un pedido nuevo se detenía la conversación entera; con más de 2.000 mensajes o una parada sin marca se despertaba un turno detenido; y un reinicio durante la agrupación perdía el aviso.

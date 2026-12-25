@@ -70,12 +70,12 @@ import { CodeHelpersBoard } from './HelpersBoardConnector'
 import { PptxFileActions } from '../../../components/artifacts/PptxFileActions'
 
 /** Cola de mensajes de la sesión activa: reordenable, quitar, "Enviar ahora". */
-function QueueList({ sessionID }: { sessionID: string }): React.JSX.Element | null {
+export function QueueList({ sessionID }: { sessionID: string }): React.JSX.Element | null {
   const t = useT()
   const items = useCode((s) => s.queue[sessionID])
   const dequeue = useCode((s) => s.dequeue)
   const moveQueued = useCode((s) => s.moveQueued)
-  const sendNow = useCode((s) => s.sendNow)
+  const sendQueuedNow = useCode((s) => s.sendQueuedNow)
   if (!items || items.length === 0) return null
   // En el celular los botones de la cola miden 44 px y bajan a una segunda línea.
   const touch = isRemoteSurface()
@@ -120,10 +120,7 @@ function QueueList({ sessionID }: { sessionID: string }): React.JSX.Element | nu
             <button
               type="button"
               title={t('code.queue.sendNow')}
-              onClick={() => {
-                dequeue(sessionID, m.id)
-                void sendNow(m.text, m.files, m.attachments)
-              }}
+              onClick={() => void sendQueuedNow(sessionID, m.id)}
               className={`flex ${qbtn} shrink-0 items-center justify-center rounded text-accent hover:bg-accent-soft`}
             >
               <Send size={12} />
@@ -535,7 +532,10 @@ export function Composer({ busy: working, disabled }: { busy: boolean; disabled?
         if (termOut && directory && usePendingTerminalOutput.getState().byDir[directory] === termOut) clearTermOut(directory)
         return
       }
-      if (!ok) restore(draft)
+      if (ok) return
+      restore(draft)
+      const pending = usePendingTerminalOutput.getState()
+      if (termOut && directory && !pending.byDir[directory]) pending.setPending(directory, termOut)
     }
     if (force) {
       void conClic(() => sendNow(outgoing, used, atts), 'code')().then(settle, () => settle(false))

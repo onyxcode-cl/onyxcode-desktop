@@ -18,7 +18,7 @@ import { Markdown } from '../../../components/Markdown'
 import { AssistantError } from '../../../components/conversation/AssistantError'
 import { ErrorNotice } from '../../../components/conversation/ErrorNotice'
 import { isOldRow, withCv } from '../../../lib/conversation/cv'
-import { lastAssistantFailed } from '../../../lib/conversation/errors'
+import { errorAlreadyShown } from '../../../lib/conversation/errors'
 import { ConversationAnnouncer } from '../../../components/conversation/ConversationAnnouncer'
 import { errorMessage } from '../../../lib/opencode'
 import { usePrimerVisible } from '../../../lib/latencia'
@@ -637,7 +637,7 @@ export function TaskConversation({
             !compacting &&
             permissions.length === 0 &&
             (retrying ? <RetryNotice sessionId={retrySid!} /> : <WorkingCard entries={entries} />)}
-          {error && !lastAssistantFailed(entries) && <ErrorNotice error={error} onCompact={onCompact} />}
+          {error && !errorAlreadyShown(entries, error) && <ErrorNotice error={error} onCompact={onCompact} />}
           {!busy && !compacting && taskId && <ResultCard taskId={taskId} />}
           {footer}
         </div>

@@ -19,7 +19,7 @@ import { t } from '@shared/i18n'
 import { stripMemoryProposalBlock } from '@shared/memory-proposal'
 import { useT } from '../../../lib/i18n'
 import { isOldRow, withCv } from '../../../lib/conversation/cv'
-import { lastAssistantFailed } from '../../../lib/conversation/errors'
+import { errorAlreadyShown } from '../../../lib/conversation/errors'
 import { ConversationAnnouncer } from '../../../components/conversation/ConversationAnnouncer'
 import { AssistantError } from '../../../components/conversation/AssistantError'
 import { ScrollToEnd } from '../../../components/conversation/ScrollToEnd'
@@ -907,7 +907,7 @@ export function MessageStream(props: Props): React.JSX.Element {
             <ElicitationNoticeRow key={n.id} notice={n} onDismiss={() => dismissNotice(n.id)} />
           ))}
           {showThinking && <ThinkingIndicator label={retrying ? (retryLabel ?? t('chat.msg.retrying')) : t('code.msg.working')} />}
-          {error && !lastAssistantFailed(entries) && (
+          {error && !errorAlreadyShown(entries, error) && (
             <ErrorNotice
               error={error}
               onRetry={!busy && turns.length > 0 ? () => retryLast() : undefined}
