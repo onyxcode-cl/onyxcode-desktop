@@ -407,6 +407,18 @@ describe('motor que decide por turno', () => {
     expect(wake.stats).toMatchObject({ retrying: 0, waiting: 0 })
   })
 
+  it('el motor rechaza el turno de origen (400): una nota que lo dice, sin insistir ni despertar', async () => {
+    const end = launch('uno', 'A', engine.ask('A'))
+    engine.finish('A')
+    const tries = vi.spyOn(engine, 'deliver').mockRejectedValue(new WakeEngineError('rejected', 'engine 400'))
+    end()
+    await polls(8)
+    expect(tries).toHaveBeenCalledTimes(1)
+    expect(engine.turns).toEqual([])
+    expect(engine.notes).toHaveLength(1)
+    expect(engine.notes[0]!.text).toContain('no se pudo comprobar')
+  })
+
   it('si no se sabe todavía si el motor decide, se espera: no se recurre al historial', async () => {
     const end = launch('uno', 'A', engine.ask('A'))
     engine.halt('A')
@@ -584,6 +596,8 @@ describe('createSdkWakeEngine con un motor por HTTP', () => {
     }
     const send = (): Promise<unknown> => sdk.deliver!({ ...a, note: { text: '', metadata: {} } })
     await expect(send()).rejects.toMatchObject({ reason: 'not-found' })
+    status = 400
+    await expect(send()).rejects.toMatchObject({ reason: 'rejected' })
     status = 500
     await expect(send()).rejects.toMatchObject({ reason: 'failed' })
   })

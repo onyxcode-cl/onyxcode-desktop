@@ -474,7 +474,8 @@ export async function resolveRootSession(
 
 export class WakeEngineError extends Error {
   constructor(
-    readonly reason: 'not-found' | 'failed',
+    /** `rejected`: el motor no acepta el turno de origen; repetirlo daría lo mismo. */
+    readonly reason: 'not-found' | 'rejected' | 'failed',
     message: string
   ) {
     super(message)
@@ -985,7 +986,15 @@ export class ShellBgWake {
         const by = decides && it.n.turn ? `${it.owner} ${it.n.turn}` : ''
         groups.set(by, [...(groups.get(by) ?? []), it])
       }
-      for (const [by, items] of groups) await attempt(() => (by ? this.sendToTurn(b, items) : this.sendByHistory(b, items)))
+      for (const [by, items] of groups)
+        await attempt(async () => {
+          if (!by) return this.sendByHistory(b, items)
+          await this.sendToTurn(b, items).catch((e) => {
+            // No se puede acreditar de qué turno es: nota, sin despertar.
+            if (!(e instanceof WakeEngineError) || e.reason !== 'rejected') throw e
+            return this.noteAll(b, items, 'duda')
+          })
+        })
     })
     for (const e of failures) this.o.onError?.(e)
     if (b.items.length + b.lost.length === 0) return
@@ -1336,8 +1345,10 @@ export function createSdkWakeEngine(conn: { baseUrl: string; authorization: stri
       } catch (err) {
         throw new WakeEngineError('failed', err instanceof Error ? err.message : 'error')
       }
-      if (res.error)
-        throw new WakeEngineError(res.response?.status === 404 ? 'not-found' : 'failed', `engine ${res.response?.status ?? '?'}`)
+      if (res.error) {
+        const status = res.response?.status
+        throw new WakeEngineError(status === 404 ? 'not-found' : status === 400 ? 'rejected' : 'failed', `engine ${status ?? '?'}`)
+      }
       const data = rec(res.data)
       if (data?.estado === 'espera')
         return { state: 'wait', repeated: Array.isArray(data.repetidos) ? data.repetidos.filter((k) => typeof k === 'string') : [] }
