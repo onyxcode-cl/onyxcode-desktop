@@ -605,3 +605,35 @@ describe('samePath (git lista las copias con «/» en Windows)', () => {
     expect(samePath('/a/B', '/a/b', 'darwin')).toBe(false)
   })
 })
+
+describe('«solo gratis» bloqueado por el motor en una columna', () => {
+  it('queda en error sin reintento automático ni pausa de cuota; «Reintentar» conserva la marca', async () => {
+    const message = 'Lazunox no envió la solicitud: no pudo actualizar las tarifas y no sabe si este modelo sigue siendo gratuito.'
+    const { svc, engine } = mk({ a: { fail: { name: 'UnknownError', message } }, b: {} })
+    const id = randomUUID()
+    await svc.start({
+      id,
+      mode: 'chat',
+      prompt: 'hola',
+      models: [
+        { providerID: 'pa', modelID: 'a', freeOnly: true },
+        { providerID: 'pb', modelID: 'b' }
+      ]
+    })
+    await waitFor(() => allTerminal(svc, id))
+    const prompts = (): { modelID: string; freeOnly?: true }[] =>
+      engine.calls
+        .filter((c) => c.fn === 'prompt')
+        .map((c) => (c.args as { model: { modelID: string; freeOnly?: true } }).model)
+        .filter((m) => m.modelID === 'a')
+    // Más que la espera del reintento por cuota: no vuelve a salir solo.
+    await new Promise((r) => setTimeout(r, 200))
+    const m = (await svc.list())[0]
+    expect(m.columns[0]).toMatchObject({ state: 'error', retryAt: null, error: { kind: 'free-price', message } })
+    expect(m.pausedProviders).toEqual([])
+    expect(prompts()).toHaveLength(1)
+    await svc.retry(id, 0)
+    await waitFor(async () => prompts().length === 2)
+    expect(prompts().map((p) => p.freeOnly)).toEqual([true, true])
+  })
+})

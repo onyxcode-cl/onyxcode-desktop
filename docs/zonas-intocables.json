@@ -29,7 +29,7 @@
     "src/main/tasks/proxy-policy.ts": "af8f39d6172c0f187af542162ab790382f232d0ffc869d5d4cd567f2c1afa3f3",
     "src/main/tasks/proxy.ts": "f568b7cfd6c003d834f142efbfe0a3c0984126681d085b406c56db0b4c918f39",
     "src/main/tasks/sandbox-profile.ts": "ed04821ddff1b9c9897bc114e88b005303a5029aace4025b0a954ddd896665c2",
-    "src/main/tasks/sandbox.ts": "1a6b2a707221b997336fc210896316130ad72a6c2174c84d06ff1244b673a84e",
+    "src/main/tasks/sandbox.ts": "3de7c88b2170665e7b26e7c1f296b2f08b15efe45e5d6687d933fd1ab4ca2e22",
     "src/main/tasks/ui-path.ts": "3d27bc53fdd9cf8e8c7d975f7779de8126fa9b420837a6442126248a31900810",
     "src/main/tasks/win-context.ts": "bc77e5ad444bc40fc3113798cc71eb65955f239221acd1991f3117cc9653d485",
     "src/main/viewer/scheme.ts": "8e10c1e19aab2564b68886cde543e4a58a1f07f3444ffcc42617301ab00a9a1a",
@@ -422,6 +422,15 @@
         "src/main/viewer/scheme.ts",
         "src/main/viewer/session.ts"
       ],
+      "desaparecidos": []
+    },
+    {
+      "fecha": "2026-12-25",
+      "motivo": "El servidor aislado mantiene al día la copia del catálogo de tarifas (F8-B526); revisión independiente: aprobado con observaciones, corregidas las que afectan a la copia",
+      "cambiados": [
+        "src/main/tasks/sandbox.ts"
+      ],
+      "nuevos": [],
       "desaparecidos": []
     }
   ]

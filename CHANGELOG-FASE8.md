@@ -1,5 +1,14 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B526 — Una tarifa vencida no confirma que un modelo sea gratis
+
+- **Fallo:** si el catálogo de tarifas no se podía volver a descargar, «solo gratis» seguía aceptando la última tarifa conocida, sin límite de tiempo. El motor nuevo la acepta 60 minutos desde la última descarga buena; después renueva o no envía.
+- **Overdrive aislado:** la copia del catálogo se hacía una vez, al lanzar. Ahora sigue las descargas del motor principal mientras haya servidores aislados (cada 15 s, solo copia si cambió), conserva la hora de la descarga y se escribe con temporal + `rename`. La ruta se pasa aunque el archivo aún no exista. La carpeta sigue siendo de solo lectura para la tarea.
+- **Explicación:** el bloqueo tiene título y texto propios, en el idioma de la app, en Chat, Code, Overdrive, Comparar, Telegram y rutinas.
+- **Reintentar:** aparece en cualquier columna de Comparar con error y en los errores de Overdrive (con la confirmación de «Editar y reintentar», porque restaura archivos). En Code funciona también tras un `/comando` de ayudante, que antes no hacía nada. Conserva «solo gratis».
+- **Necesita el motor de `fix/tarifa-vencida-motor`.**
+- Pruebas: `models-cache.test.ts`, `sandbox-enlaces.real.test.ts`, `ai-errors.test.ts`, `compare/service.test.ts`, `CompareView.render.test.tsx`, `TaskConversation.free-retry.test.tsx`, `store.model-change.test.ts`, `actions.calidad-t2.test.ts`, `engine-link.free.test.ts`.
+
 ## F8-B525 — «Solo gratis» en Comparar, en el primer /comando y al compactar
 
 - **Comparar (Chat y Code):** al lanzar se perdía la restricción y las columnas de pago o sin tarifa conocida se enviaban. Ahora manda la elección del compositor al enviar, y vale para todas las columnas: primer envío, reintento automático, botón Reintentar y comparación reabierta. Una columna que pueda cobrar termina con un error claro, sin envío ni reintento.

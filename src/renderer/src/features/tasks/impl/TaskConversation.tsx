@@ -23,7 +23,7 @@ import { ConversationAnnouncer } from '../../../components/conversation/Conversa
 import { errorMessage } from '../../../lib/opencode'
 import { usePrimerVisible } from '../../../lib/latencia'
 import type { ConvError } from '../../../lib/session-reducer'
-import type { MessageEntry } from '../../../stores/sessions'
+import { useSessions, type MessageEntry } from '../../../stores/sessions'
 import { ActivityRow } from './ProgressPanel'
 import { compactTask, editAndRetry, undoFromMessage } from './actions'
 import { PermissionCard } from './PermissionPrompt'
@@ -547,6 +547,28 @@ export function TaskConversation({
   }, [goToPart])
 
   const onCompact = useMemo(() => (taskId ? () => compactTask(taskId) : undefined), [taskId])
+  // «Reintentar»: el mismo camino que «Editar y reintentar» con el texto original, así que pide la misma confirmación.
+  const lastAsk = allBlocks.findLast((b): b is Extract<Block, { kind: 'user' }> => b.kind === 'user' && !b.wake && !b.reminder && !!b.text)
+  const onRetry =
+    taskId && lastAsk && !busy && !compacting
+      ? async (): Promise<void> => {
+          const ok = await confirmDialog({
+            title: t('tasks.conv.editRetry'),
+            message: (
+              <>
+                {t('tasks.conv.editMsg.pre')}
+                <strong>{t('tasks.conv.editMsg.strong')}</strong>
+                {t('tasks.conv.editMsg.post')}
+                {lastAsk.files.length > 0 && ` ${t('tasks.conv.attachNote')}`}
+              </>
+            ),
+            confirmLabel: t('tasks.conv.undoRetry'),
+            danger: true
+          })
+          if (!ok) return
+          await editAndRetry(taskId, lastAsk.id, lastAsk.text).catch((err) => useSessions.getState().setError(taskId, errorMessage(err)))
+        }
+      : undefined
 
   return (
     <div hidden={compact} className="relative min-h-0 flex-1">
@@ -601,6 +623,7 @@ export function TaskConversation({
                     info={b.info}
                     abortedLabel={t('tasks.conv.stopped')}
                     parts={b.parts}
+                    onRetry={i === blocks.length - 1 ? onRetry : undefined}
                     onCompact={taskId && i === blocks.length - 1 && !busy ? onCompact : undefined}
                   />
                 )
@@ -637,7 +660,7 @@ export function TaskConversation({
             !compacting &&
             permissions.length === 0 &&
             (retrying ? <RetryNotice sessionId={retrySid!} /> : <WorkingCard entries={entries} />)}
-          {error && !errorAlreadyShown(entries, error) && <ErrorNotice error={error} onCompact={onCompact} />}
+          {error && !errorAlreadyShown(entries, error) && <ErrorNotice error={error} onRetry={onRetry} onCompact={onCompact} />}
           {!busy && !compacting && taskId && <ResultCard taskId={taskId} />}
           {footer}
         </div>

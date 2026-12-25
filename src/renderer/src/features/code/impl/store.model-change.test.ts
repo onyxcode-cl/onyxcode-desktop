@@ -111,6 +111,86 @@ describe('cambio de modelo pedido con palabras en Código', () => {
     expect(command).toHaveBeenCalledTimes(1)
     expect((command.mock.calls[0]![0] as Record<string, unknown>).$body_freeOnly).toBe(freeOnly ? true : undefined)
   })
+  it('«Reintentar» un /comando bloqueado como primer mensaje reenvía el texto expandido con la marca', async () => {
+    const { useProviders } = await import('../../../stores/providers')
+    const { useServer } = await import('../../../stores/server')
+    const catalog = [{ id: 'p', models: { old: { cost: { input: 0, output: 0 } } } }]
+    useProviders.setState({ providers: catalog as never })
+    const config = { providers: async () => ({ data: { providers: catalog } }) }
+    const session = {
+      ...useServer.getState().client!.session,
+      revert: async () => ({ data: makeSession('s1', D) }),
+      status: async () => ({ data: {} })
+    }
+    useServer.setState({ client: { session, config } as never })
+    useCode.setState({
+      model: { ...old, freeOnly: true },
+      variant: null,
+      messages: {
+        s1: [
+          {
+            info: userMessage('m1', 's1', { model: old }),
+            parts: [
+              textPart('p1', 'm1', 's1', 'Revisa el proyecto entero'),
+              { ...(textPart('p2', 'm1', 's1', '') as TextPart), synthetic: true, metadata: { lazunox_free_only: true } }
+            ]
+          }
+        ]
+      }
+    })
+    expect(await useCode.getState().retryLast()).toBe(true)
+    expect(command).not.toHaveBeenCalled()
+    expect(promptAsync.mock.calls[0][0]).toMatchObject({
+      model: old,
+      parts: [{ type: 'text', text: 'Revisa el proyecto entero', metadata: { lazunox_free_only: true } }]
+    })
+  })
+  it('«Reintentar» un /comando de ayudante bloqueado vuelve a encargarlo, con el modelo elegido ahora y la marca', async () => {
+    const encargo = { prompt: 'Revisa el proyecto entero', description: 'Revisión', agent: 'general', command: 'revisa' }
+    const { useProviders } = await import('../../../stores/providers')
+    const { useServer } = await import('../../../stores/server')
+    const catalog = [{ id: 'p', models: { old: { cost: { input: 0, output: 0 } } } }]
+    useProviders.setState({ providers: catalog as never })
+    const config = { providers: async () => ({ data: { providers: catalog } }) }
+    const session = {
+      ...useServer.getState().client!.session,
+      revert: async () => ({ data: makeSession('s1', D) }),
+      status: async () => ({ data: {} })
+    }
+    useServer.setState({ client: { session, config } as never })
+    useCode.setState({
+      model: { ...old, freeOnly: true },
+      variant: null,
+      messages: {
+        s1: [
+          {
+            info: userMessage('m1', 's1', { model: { providerID: 'p', modelID: 'vencido' } }),
+            parts: [
+              {
+                id: 'p1',
+                messageID: 'm1',
+                sessionID: 's1',
+                type: 'subtask',
+                ...encargo,
+                model: { providerID: 'p', modelID: 'vencido' }
+              } as never,
+              { ...(textPart('p2', 'm1', 's1', '') as TextPart), synthetic: true, metadata: { lazunox_free_only: true } }
+            ]
+          }
+        ]
+      }
+    })
+    expect(await useCode.getState().retryLast()).toBe(true)
+    expect(command).not.toHaveBeenCalled()
+    expect(promptAsync.mock.calls[0][0]).toMatchObject({
+      model: old,
+      parts: [
+        { type: 'subtask', ...encargo },
+        { type: 'text', synthetic: true, metadata: { lazunox_free_only: true } }
+      ]
+    })
+    expect((promptAsync.mock.calls[0]![0] as { parts: object[] }).parts[0]).not.toHaveProperty('model')
+  })
   it('un cambio de modelo del motor no retira «solo gratis»; la elección de la persona sí', () => {
     const asked = history()
       .slice(0, 1)

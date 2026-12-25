@@ -276,3 +276,36 @@ it.each([
   expect(error.detail).toBeNull()
   expect(JSON.stringify(error)).not.toMatch(/doom_loop|texto-repetido|specified a rule/)
 })
+
+describe('«solo gratis»: el envío bloqueado se explica y se puede reintentar', () => {
+  const unverified =
+    'Lazunox detuvo la solicitud antes de enviarla porque no pudo verificar que el modelo siga siendo gratuito. Elige otro modelo gratuito o selecciona uno de pago manualmente.'
+  const stale =
+    'Lazunox no envió la solicitud: no pudo actualizar las tarifas y no sabe si este modelo sigue siendo gratuito. Reintenta en un momento o selecciona otro modelo manualmente.'
+
+  it.each([
+    ['A', unverified, /could not verify/],
+    ['B', stale, /could not update prices/]
+  ])('mensaje %s del motor, en el idioma activo', (_, message, english) => {
+    const error = { name: 'UnknownError', data: { message } }
+    const before = getLang()
+    try {
+      setLang('es')
+      expect(friendlyError(error)).toMatchObject({ kind: 'free-price', message, action: 'retry', detail: null })
+      expect(friendlyError(message).title).toBe('No se envió: no se pudo confirmar que sea gratis')
+      setLang('en')
+      const f = friendlyError(error)
+      expect(f).toMatchObject({ kind: 'free-price', action: 'retry' })
+      expect(f.message).toMatch(english)
+      expect(friendlyError(f.message).kind).toBe('free-price')
+    } finally {
+      setLang(before)
+    }
+  })
+
+  it('la comprobación previa de la app y el nombre del error también se reconocen', () => {
+    expect(friendlyError(new Error(translate('es', 'errors.freePrice'))).kind).toBe('free-price')
+    expect(friendlyError(new Error(translate('en', 'errors.freePrice'))).kind).toBe('free-price')
+    expect(friendlyError({ name: 'ProviderCostNotFreeError', data: {} }).kind).toBe('free-price')
+  })
+})

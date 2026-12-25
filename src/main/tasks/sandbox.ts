@@ -28,6 +28,7 @@ import { engineContractEnv } from '@shared/engine-contract-env'
 import { getFreePort, waitForHealth } from '../util/net'
 import { killTree, trackPid, untrackPid } from '../opencode/pids'
 import { getOpencodeEnv } from './opencode-config'
+import { syncConfigModels } from './models-cache'
 import type { SandboxDenial, FolderAccessMode } from '@shared/ipc-tasks'
 import { IDENTITY_MAP, type PathMapWire } from '@shared/tasks-path-map'
 import { selectBackend, TasksSandboxNotReady, WinBackendUnavailable, type WinBackendProvider } from './backends'
@@ -293,6 +294,12 @@ export async function startTasksServer(folder: string, options: StartTasksServer
   timed('launch')
   const child = launched.child
   trackPid(child.pid, sandboxed ? 'tasks' : 'tasks-full')
+  if (sandboxed) {
+    // El motor aislado no baja el catálogo: su copia sigue las descargas del principal mientras viva (`close`: si ni siquiera arrancó).
+    const stopSync = syncConfigModels(ocEnv.OPENCODE_CONFIG_DIR)
+    child.once('exit', stopSync)
+    child.once('close', stopSync)
+  }
 
   const tail: string[] = []
   const log = (d: Buffer | string): void => {

@@ -5,10 +5,12 @@
  */
 
 import { t as tr } from './i18n'
+import { en } from './i18n/en'
 import { es } from './i18n/es'
 import { maskSecretPatterns } from './redact-patterns'
 
-export type FriendlyErrorKind = 'no-ai' | 'model-not-found' | 'auth' | 'network' | 'quota' | 'context' | 'unavailable' | 'unknown'
+export type FriendlyErrorKind =
+  'no-ai' | 'model-not-found' | 'auth' | 'network' | 'quota' | 'context' | 'unavailable' | 'free-price' | 'unknown'
 
 export type FriendlyErrorAction = 'connect' | 'retry' | 'compact'
 
@@ -186,6 +188,23 @@ export function humanizeSystemError(text: string): string | null {
   return hit ? tr(`errors.system.${hit.key}`) : null
 }
 
+/**
+ * «Solo gratis»: el motor (`ProviderCostNotFreeError`, que llega como `UnknownError` con texto en español) o la comprobación previa de
+ * la app no enviaron la solicitud. Se reconoce por nombre o frase para explicarlo en el idioma activo.
+ */
+const FREE_PRICE_ERRORS = [
+  { key: 'errors.freeGuard.stale', re: /no pudo actualizar las tarifas|could not update (?:the )?prices/i },
+  { key: 'errors.freeGuard.unverified', re: /ProviderCostNotFreeError|no pudo verificar que el modelo siga siendo gratuito/i },
+  { key: 'errors.freeGuard.unverified', re: /could not verify that the model is still free/i },
+  { key: 'errors.freePrice', re: new RegExp([es, en].map((d) => d['errors.freePrice'].split('.')[0]).join('|')) }
+] as const
+
+/** Explicación del bloqueo de «solo gratis» en el idioma activo, o `null` si el texto es de otro fallo. */
+export function freePriceMessage(text: string): string | null {
+  const hit = FREE_PRICE_ERRORS.find((e) => e.re.test(text))
+  return hit ? tr(hit.key) : null
+}
+
 /** Una sola línea, sin rastro de pila y sin prefijo `XxxError:` ⇒ es un mensaje propio, se muestra tal cual. */
 function isPlainMessage(text: string): boolean {
   const t = text.trim()
@@ -228,6 +247,8 @@ export function friendlyError(err: unknown, opts: FriendlyErrorOptions = {}): Fr
       action: 'connect'
     }
   }
+  const freePrice = freePriceMessage(text)
+  if (freePrice) return { kind: 'free-price', title: tr('errors.freeGuard.title'), message: freePrice, detail: null, action: 'retry' }
   const authFailure = (): FriendlyError => ({
     kind: 'auth',
     title: tr('errors.auth.title'),

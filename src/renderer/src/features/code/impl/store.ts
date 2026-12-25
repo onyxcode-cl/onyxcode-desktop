@@ -18,7 +18,7 @@ import {
   recuperarCompactaciones
 } from '../../../lib/compactacion'
 import { useServer } from '../../../stores/server'
-import type { Command, FilePart, Session, SessionStatus, TextPart } from '@opencode-ai/sdk/v2/client'
+import type { Command, FilePart, Session, SessionStatus, SubtaskPart, SubtaskPartInput, TextPart } from '@opencode-ai/sdk/v2/client'
 import { useProjectProfile } from '../../project-profile/store'
 import {
   isVerifying,
@@ -1367,7 +1367,9 @@ export const useCode = create<CodeState>((set, get) => {
     files: string[],
     attachments: Attachment[],
     /** Bloques de elemento ya armados (reintentar un mensaje que los llevaba): se reenvían tal cual. */
-    keptElementTexts: string[] = []
+    keptElementTexts: string[] = [],
+    /** Encargo a un ayudante que creó un `/comando` (reintentar): no tiene texto, el motor lo vuelve a ejecutar tal cual. */
+    keptSubtasks: SubtaskPartInput[] = []
   ): Promise<boolean> => {
     const { client, dir, sid, agent, variant } = target
     if (faseCompactacion(sid)) return false
@@ -1495,7 +1497,7 @@ export const useCode = create<CodeState>((set, get) => {
         // H1: un adjunto sin texto es un mensaje válido (solo partes `file`); no se manda un bloque de texto vacío.
         parts: freeRequestParts(
           sendModel,
-          [...(trimmed ? [{ type: 'text' as const, text: trimmed }] : []), ...fileParts, ...elementParts, ...attachParts],
+          [...(trimmed ? [{ type: 'text' as const, text: trimmed }] : []), ...fileParts, ...elementParts, ...attachParts, ...keptSubtasks],
           !!effort && !chosenVariant && !remote
         )
       })
@@ -2182,7 +2184,14 @@ export const useCode = create<CodeState>((set, get) => {
           .filter((p): p is FilePart => p.type === 'file')
           .map((p) => ({ id: p.id, name: p.filename ?? p.url, mime: p.mime, url: p.url }))
         const elementTexts = elementTextsOf(entry.parts)
-        if (!trimmed && attachments.length === 0 && elementTexts.length === 0) return false
+        const subtasks = entry.parts
+          .filter((p): p is SubtaskPart => p.type === 'subtask')
+          .map(({ prompt, description, agent, command, model }): SubtaskPartInput => {
+            // Con el modelo de la conversación, el reintento usa el de ahora: la persona pudo cambiarlo por el fallo.
+            const own = model && entry.info.role === 'user' && !sameModel(model, entry.info.model)
+            return { type: 'subtask', prompt, description, agent, command, ...(own ? { model } : {}) }
+          })
+        if (!trimmed && attachments.length === 0 && elementTexts.length === 0 && subtasks.length === 0) return false
         return await jumpQueue(sid, async (_joined, cut) => {
           if (get().runState[sid] && get().runState[sid] !== 'idle') {
             cut()
@@ -2207,7 +2216,7 @@ export const useCode = create<CodeState>((set, get) => {
             fsVersion: st.fsVersion + 1
           }))
           // Los bloques de elemento (texto sintético) también vuelven, o el modelo perdería el contexto de la página.
-          const ok = await doSend({ ...target, before }, trimmed, [], attachments, elementTexts)
+          const ok = await doSend({ ...target, before }, trimmed, [], attachments, elementTexts, subtasks)
           if (ok) {
             // El motor consolidó el revert al aceptar el prompt: se quita la marca para no ocultar el mensaje nuevo.
             set((st) => {

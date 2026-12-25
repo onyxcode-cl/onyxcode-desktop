@@ -75,6 +75,19 @@ describe('retryChat', () => {
     expect(useSessions.getState().messages['c1'].map((e) => e.info.id)).toEqual(['m1', 'm2'])
   })
 
+  it('tras un bloqueo de «solo gratis», el reenvío conserva la marca', async () => {
+    const { session, useServer, retryChat } = await setup()
+    const aiGate = await import('../../lib/ai-gate')
+    const model = { providerID: 'p', modelID: 'm', freeOnly: true as const }
+    vi.mocked(aiGate.currentAiGate).mockReturnValue({ effective: model, gate: { blocked: false } } as never)
+    const providers = vi.fn(async () => ({ data: { providers: [{ id: 'p', models: { m: { cost: { input: 0, output: 0 } } } }] } }))
+    useServer.setState({ client: { session, config: { providers } } as unknown as OpencodeClient })
+    expect(await retryChat('c1')).toBe(true)
+    expect(session.promptAsync.mock.calls[0][0]).toMatchObject({
+      parts: [{ type: 'text', text: 'segundo', metadata: { lazunox_free_only: true } }, { type: 'file' }]
+    })
+  })
+
   it('mantiene la conversación de origen aunque se abra otra mientras se espera revert', async () => {
     const { session, retryChat, useSessions, useChat } = await setup()
     const { setDraft, getDraft } = await import('../../stores/drafts')

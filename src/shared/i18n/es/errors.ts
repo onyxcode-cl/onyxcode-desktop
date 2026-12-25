@@ -1,5 +1,10 @@
 export const errors = {
   'errors.freePrice': 'No pudimos confirmar que este modelo siga siendo gratuito. Elige otro modelo gratuito o vuelve a intentarlo.',
+  'errors.freeGuard.title': 'No se envió: no se pudo confirmar que sea gratis',
+  'errors.freeGuard.unverified':
+    'Lazunox detuvo la solicitud antes de enviarla porque no pudo verificar que el modelo siga siendo gratuito. Elige otro modelo gratuito o selecciona uno de pago manualmente.',
+  'errors.freeGuard.stale':
+    'Lazunox no envió la solicitud: no pudo actualizar las tarifas y no sabe si este modelo sigue siendo gratuito. Reintenta en un momento o selecciona otro modelo manualmente.',
   'errors.noAi.title': 'Aún no conectaste ninguna IA',
   'errors.noAi.body':
     'Para enviar mensajes necesitas conectar una IA: usa el modelo gratuito o conecta tu suscripción o la clave de acceso de otro servicio. Solo toma un minuto.',

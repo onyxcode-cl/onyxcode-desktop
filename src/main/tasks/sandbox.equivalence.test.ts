@@ -63,6 +63,9 @@
  *
  * Actualización deliberada (tarea 09): caso etiquetado y mensajes opacos en cada deny de los dos lanzamientos Seatbelt.
  * Al retirar solo `(with message ...)`, todos los perfiles, permisos y filtros conservan su texto anterior.
+ *
+ * Actualización DELIBERADA (tarifa vencida): el diff son SOLO 2 líneas, `OPENCODE_MODELS_PATH` en el `env` de los dos lanzamientos con
+ * aislamiento: la ruta va aunque el catálogo principal aún no exista, para adoptarlo cuando llegue. Perfiles y permisos no cambian.
  */
 import { EventEmitter } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
@@ -174,6 +177,7 @@ vi.mock('./proxy', () => {
 
 import { seatbeltBackend } from './backends/seatbelt'
 import { appAuthFile } from '../opencode/data-dir'
+import { CATALOG_SYNC_MS } from './models-cache'
 import { buildSandboxProfile, seatbeltProfileText, startTasksServer, type StartTasksServerOptions } from './sandbox'
 
 const FIXTURE = join(__dirname, '__fixtures__', 'seatbelt-before.json')
@@ -424,6 +428,32 @@ describe.skipIf(!macOnly)('lanzamiento Seatbelt: equivalencia byte a byte con el
     finish?.()
     await stopping
     expect(stopped).toBe(true)
+  })
+
+  it('el catálogo de la config sigue al principal mientras el servidor vive y deja de hacerlo al pararlo', async () => {
+    reset()
+    const prevXdg = process.env.XDG_CACHE_HOME
+    process.env.XDG_CACHE_HOME = join(root, 'cache-principal')
+    const main = join(root, 'cache-principal', 'opencode', 'models.json')
+    mkdirSync(dirname(main), { recursive: true })
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    try {
+      const handle = await startTasksServer(join(root, 'work', 'proyecto'), {
+        isolation: { privateDir: join(rec.userData, 'tasks-sandbox', '0123456789abcdef'), userData: rec.userData }
+      })
+      const copy = (rec.spawns[0]!.opts.env as Record<string, string>).OPENCODE_MODELS_PATH!
+      expect(existsSync(copy)).toBe(false)
+      writeFileSync(main, '{"prov":{"models":{"m1":{}}}}')
+      vi.advanceTimersByTime(CATALOG_SYNC_MS)
+      expect(readFileSync(copy, 'utf8')).toBe('{"prov":{"models":{"m1":{}}}}')
+      expect(vi.getTimerCount()).toBe(1)
+      await handle.stop()
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+      if (prevXdg === undefined) delete process.env.XDG_CACHE_HOME
+      else process.env.XDG_CACHE_HOME = prevXdg
+    }
   })
 
   it('un error al recoger backend o callback no bloquea proxies ni exited', async () => {

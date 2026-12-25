@@ -24,6 +24,7 @@
  */
 import { isRoutineSession, markUnattended } from '../tasks/unattended'
 import { noteWork } from '../code/work-registry'
+import { freePriceMessage } from '@shared/ai-errors'
 import { getLang, t, type MsgKey } from '@shared/i18n'
 import { app, Notification, powerMonitor } from 'electron'
 import { EventEmitter } from 'node:events'
@@ -1227,7 +1228,10 @@ export class SchedulerService extends EventEmitter<SchedulerEvents> {
       const final = await this.waitForCompletion(client, ocDirectory, sessionID, sentAt, signal, () => !!record.error)
       if (record.error) throw new Error(record.error)
       if (!final) throw new Error(t('merr.routine.noReply'))
-      if (final.info.error) throw new Error(errMsg(final.info.error))
+      if (final.info.error) {
+        const message = errMsg(final.info.error)
+        throw new Error(freePriceMessage(message) ?? message)
+      }
       const rawText = extractText(final.parts)
       // Requisito de seguridad (no un detalle visual): el resumen nunca lleva los bloques crudos de
       // propuesta, en NINGÚN modo, los proponga o no la memoria aprendida — `record.summary` llega a
