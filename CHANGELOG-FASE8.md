@@ -9,7 +9,7 @@
 - **Sin el límite** se puede elegir cualquier modelo, como siempre.
 - **Overdrive aislado:** sigue sin red. Lee la copia de solo lectura del catálogo, que la app actualiza cada 15 s.
 - **Necesita el motor de `fix/catalogo-coherente-motor`** para los cambios en caliente. Con uno anterior la lista es la de su arranque.
-- Pruebas: `catalog-watch.test.ts`, `ModelPicker.shortcuts.test.tsx`, `ai-availability.test.ts`.
+- Pruebas: `catalog-watch.test.ts`, `ModelPicker.shortcuts.test.tsx`, `ai-availability.test.ts` y, con Electron, `selector-precio.e2e.ts`.
 
 ## F8-B526 — Una tarifa vencida no confirma que un modelo sea gratis
 
