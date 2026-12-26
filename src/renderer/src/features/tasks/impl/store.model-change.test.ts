@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { UserMessage } from '@opencode-ai/sdk/v2/client'
 import type { OcEvent } from '../../../lib/opencode'
 import type { MessageEntry } from '../../../stores/sessions'
@@ -185,7 +185,9 @@ describe('cambio de modelo pedido con palabras en Overdrive', () => {
     C.handleEvent(ev, D)
     expect(C.useTasks.getState().modelChanges.s1).toHaveLength(1)
   })
-  it.each([true, false])('al reabrir usa el último usuario (sintético: %s), aunque en memoria haya otra elección', async (synthetic) => {
+  it.each([true, false])('al reabrir manda el mensaje posterior a la elección (sintético: %s)', async (synthetic) => {
+    messages.mockResolvedValue({ data: history(synthetic).slice(0, 1) })
+    await A.openTask('s1')
     C.setTaskModel(old)
     messages.mockResolvedValue({ data: history(synthetic) })
     await A.openTask('s1')
@@ -252,6 +254,269 @@ describe('cambio de modelo pedido con palabras en Overdrive', () => {
     C.clearFolder()
     expect(C.useTasks.getState().taskModels).toEqual({})
     expect(C.useTasks.getState().modelChanges).toEqual({})
+  })
+})
+
+describe('modelo elegido sin enviar en Overdrive', () => {
+  const entry = (id: string, model = old, sid = 's1', parts: unknown[] = [textPart(`p-${id}`, id, sid, 'hola')]): MessageEntry => ({
+    info: userMessage(id, sid, { model }),
+    parts: parts as never
+  })
+  let log: Record<string, MessageEntry[]>
+  const sent = (): unknown => promptAsync.mock.calls.at(-1)?.[0]
+  const freeInSettings = (): void =>
+    prefs.setState((s) => ({ prefs: { ...s.prefs, modelsByMode: { ...s.prefs.modelsByMode, tasks: { ...old, freeOnly: true } } } }))
+  /** Ir a otra tarea y volver, como al pulsarlas en la lista. */
+  const goAndBack = async (): Promise<void> => {
+    await A.openTask('s2')
+    await A.openTask('s1')
+  }
+  beforeEach(async () => {
+    log = { s1: [entry('m1')], s2: [entry('n1', old, 's2')] }
+    messages.mockReset()
+    messages.mockImplementation(async (args) => ({ data: log[(args as { sessionID: string }).sessionID] ?? [] }))
+    await A.openTask('s1')
+    expect(C.currentTasksModel()).toEqual(old)
+  })
+
+  it('ir a otra tarea y volver lo conserva con su esfuerzo, y el siguiente envío lo usa sin tocar la vecina', async () => {
+    C.setTaskModel(next)
+    C.setTaskVariant('high')
+    await A.openTask('s2')
+    expect(C.currentTasksModel()).toEqual(old)
+    await A.sendToTask('para la vecina')
+    expect(sent()).toMatchObject({ sessionID: 's2', model: old })
+    S.getState().setStatus('s2', 'idle')
+    await A.openTask('s1')
+    expect(C.currentTasksModel()).toEqual(next)
+    expect(C.currentTasksVariant()).toBe('high')
+    await goAndBack()
+    await A.sendToTask('sigue')
+    expect(sent()).toMatchObject({ sessionID: 's1', model: next, variant: 'high' })
+  })
+  it('un esfuerzo elegido para el mismo modelo también se conserva', async () => {
+    C.setTaskVariant('high')
+    await goAndBack()
+    expect(C.currentTasksVariant()).toBe('high')
+  })
+  it('una vez enviado, el mensaje siguiente desde otro dispositivo vuelve a mandar', async () => {
+    C.setTaskModel(next)
+    log.s1 = [...log.s1, entry('m2', next)]
+    await goAndBack()
+    expect(C.currentTasksModel()).toEqual(next)
+    log.s1 = [...log.s1, entry('m3', old)]
+    await goAndBack()
+    expect(C.currentTasksModel()).toEqual(old)
+    // Ya usada: tampoco revive si el historial se acorta al rebobinar.
+    log.s1 = [entry('m1')]
+    await goAndBack()
+    expect(C.currentTasksModel()).toEqual(old)
+  })
+  it('un cambio de modelo del motor posterior sustituye la elección', async () => {
+    C.setTaskModel({ providerID: 'p', modelID: 'otro' })
+    apply()
+    expect(C.currentTasksModel()).toEqual(next)
+    log.s1 = [...log.s1, entry('m2', next, 's1', [{ ...textPart('p2', 'm2', 's1', 'del motor'), synthetic: true }])]
+    await goAndBack()
+    expect(C.currentTasksModel()).toEqual(next)
+  })
+  it.each(['selector', 'Ajustes'] as const)(
+    'un cambio de modelo del motor no quita «solo gratis» (%s), tampoco al reabrir',
+    async (from) => {
+      if (from === 'selector') C.setTaskModel({ ...old, freeOnly: true })
+      else freeInSettings()
+      apply()
+      expect(C.currentTasksModel()).toEqual({ ...next, freeOnly: true })
+      log.s1 = [...log.s1, entry('m2', next, 's1', [{ ...textPart('p2', 'm2', 's1', 'del motor'), synthetic: true }])]
+      await goAndBack()
+      expect(C.currentTasksModel()).toEqual({ ...next, freeOnly: true })
+      // La persona sí lo quita, eligiendo otra cosa.
+      C.setTaskModel(next)
+      await goAndBack()
+      expect(C.currentTasksModel()).toEqual(next)
+    }
+  )
+  it('si después envió sin ese límite (p. ej. desde el celular), un cambio de modelo del motor no lo recupera', async () => {
+    C.setTaskModel({ ...old, freeOnly: true })
+    S.setState((s) => ({ messages: { ...s.messages, s1: [entry('m1'), entry('m2')] } }))
+    apply()
+    expect(C.currentTasksModel()).toEqual(next)
+  })
+  it('«solo gratis» de Ajustes alcanza a las tareas que usan ese modelo, abiertas o no, y a ninguna otra', async () => {
+    log.s3 = [entry('o1', next, 's3')]
+    await A.openTask('s2')
+    await A.openTask('s3')
+    await A.openTask('s1')
+    freeInSettings()
+    expect(C.currentTasksModel()).toEqual({ ...old, freeOnly: true })
+    expect(C.taskSelection('s2')).toEqual({ model: { ...old, freeOnly: true }, variant: null })
+    expect(C.taskSelection('s3')).toEqual({ model: next, variant: null })
+    expect(C.taskSelection('desconocida')).toBeNull()
+  })
+  it('sin haber leído el historial no da la elección de otra tarea: espera, y si no se puede leer, lanza', async () => {
+    C.setTaskModel(next)
+    messages.mockRejectedValueOnce(new Error('sin conexión')).mockRejectedValueOnce(new Error('sin conexión'))
+    await A.openTask('s2')
+    await expect(C.readyTaskSelection('s2')).rejects.toThrow()
+    const limited = { metadata: { lazunox_free_only: true } }
+    log.s2 = [entry('n1', old, 's2', [{ ...textPart('p1', 'n1', 's2', 'hola'), ...limited }])]
+    expect(await C.readyTaskSelection('s2')).toEqual({ model: { ...old, freeOnly: true }, variant: null })
+    expect(C.currentTasksModel()).toEqual({ ...old, freeOnly: true })
+  })
+  describe('mensajes de usuario que escribe el motor (src/session/{compaction,prompt}.ts y tool/plan.ts)', () => {
+    const text = (id: string, over: object): unknown => ({ ...textPart(`p-${id}`, id, 's1', 'texto del motor'), ...over })
+    const marker = entry('m2', old, 's1', [{ id: 'c2', messageID: 'm2', sessionID: 's1', type: 'compaction', auto: true }])
+    const seguir = { synthetic: true, metadata: { compaction_continue: true, lazunox_compactacion: 'm2' } }
+    const aviso = { synthetic: true, metadata: { lazunoxSigue: true } }
+    it.each([
+      ['compactación manual', [marker]],
+      ['compactación automática con continuación', [marker, entry('m3', old, 's1', [text('m3', seguir)])]],
+      ['trabajo de fondo o tarea programada', [entry('m2', old, 's1', [text('m2', aviso)])]]
+    ])('%s con el modelo de antes: la elección sigue y se usa', async (_name, added) => {
+      C.setTaskModel(next)
+      log.s1 = [...log.s1, ...added]
+      await goAndBack()
+      expect(C.currentTasksModel()).toEqual(next)
+      await A.sendToTask('sigue')
+      expect(sent()).toMatchObject({ sessionID: 's1', model: next })
+    })
+    it('un cambio de modelo pedido con palabras manda aunque no llegara su evento, también si después compacta', async () => {
+      const otro = { providerID: 'p', modelID: 'otro' }
+      C.setTaskModel(otro)
+      log.s1 = [...log.s1, entry('m2', next, 's1', [text('m2', aviso)]), entry('m3', next, 's1', [text('m3', seguir)])]
+      await goAndBack()
+      expect(C.currentTasksModel()).toEqual(next)
+    })
+  })
+  it('elegido mientras carga el historial, no se pierde al volver', async () => {
+    let resolve!: (value: { data: MessageEntry[] }) => void
+    messages.mockImplementationOnce(() => new Promise((r) => (resolve = r)))
+    const opening = A.openTask('s1')
+    C.setTaskModel(next)
+    resolve({ data: [entry('m1'), entry('m2')] })
+    await opening
+    await goAndBack()
+    expect(C.currentTasksModel()).toEqual(next)
+  })
+  it('elegido con el historial sin poder leerse, no se pierde al volver', async () => {
+    S.setState({ messages: {}, loaded: {} })
+    messages.mockRejectedValueOnce(new Error('sin conexión'))
+    await A.openTask('s1')
+    C.setTaskModel(next)
+    await goAndBack()
+    expect(C.currentTasksModel()).toEqual(next)
+    log.s1 = [...log.s1, entry('m2', old)]
+    await goAndBack()
+    expect(C.currentTasksModel()).toEqual(old)
+  })
+  it('elegido mientras se prepara un envío, vale para el siguiente aunque ese mensaje llegue después', async () => {
+    let ready!: (value: unknown) => void
+    const { client } = C.useTasks.getState()
+    const providers = vi.fn(() => new Promise((r) => (ready = r)))
+    C.useTasks.setState({ taskModel: { ...old, freeOnly: true }, client: { ...client, config: { providers } } as never })
+    const { useProviders } = await import('../../../stores/providers')
+    const catalog = [{ id: 'p', models: { old: { cost: { input: 0, output: 0 } }, new: { cost: { input: 0, output: 0 } } } }]
+    useProviders.setState({ providers: catalog as never })
+    const sending = A.sendToTask('primero')
+    await vi.waitFor(() => expect(providers).toHaveBeenCalled())
+    C.setTaskModel(next)
+    ready({ data: { providers: catalog } })
+    await sending
+    expect(sent()).toMatchObject({ model: old })
+    S.getState().setStatus('s1', 'idle')
+    log.s1 = [...log.s1, entry('m2', old)]
+    await goAndBack()
+    expect(C.currentTasksModel()).toEqual(next)
+    // Se usa (m3) y luego llega otro desde otro dispositivo, todo por eventos.
+    log.s1 = [...log.s1, entry('m3', next), entry('m4', old)]
+    await goAndBack()
+    expect(C.currentTasksModel()).toEqual(old)
+  })
+  it('una tarea sin mensajes conserva la elección hasta el primero', async () => {
+    log.s1 = []
+    S.setState((s) => ({ messages: { ...s.messages, s1: [] } }))
+    C.setTaskModel(next)
+    await goAndBack()
+    expect(C.currentTasksModel()).toEqual(next)
+    log.s1 = [entry('m1', old)]
+    await goAndBack()
+    expect(C.currentTasksModel()).toEqual(old)
+  })
+  it('al reiniciar la app manda el historial', async () => {
+    C.setTaskModel(next)
+    C.setTaskVariant('high')
+    vi.resetModules()
+    const store = await import('./store')
+    const actions = await import('./actions')
+    const { client, conn } = C.useTasks.getState()
+    store.useTasks.setState({ folder: D, phase: 'ready', conn, client })
+    await actions.openTask('s1')
+    expect(store.currentTasksModel()).toEqual(old)
+    expect(store.currentTasksVariant()).toBeUndefined()
+  })
+
+  describe('con cada tarea en su carpeta', () => {
+    const bodies: { url: string; model?: unknown }[] = []
+    const realWindow = window
+    let net: { mockRestore(): void }
+    beforeEach(() => {
+      bodies.length = 0
+      const invoke = vi.fn(async (channel: string, req?: { folder?: string }) =>
+        channel === 'tasks:start'
+          ? {
+              ok: true,
+              data: {
+                folder: req!.folder,
+                directory: req!.folder,
+                pathMap: { kind: 'identity' },
+                baseUrl: `http://127.0.0.1:1${req!.folder}`,
+                authorization: 'prueba',
+                fullAccess: false,
+                sandboxed: false
+              }
+            }
+          : { ok: true, data: null }
+      )
+      vi.stubGlobal('window', { ...realWindow, api: { ...realWindow.api, tasks: { invoke, on: () => () => undefined } } })
+      // Motor simulado: ninguna petición sale del proceso.
+      net = vi.spyOn(globalThis, 'fetch').mockImplementation(async (req) => {
+        const input = req as Request
+        const { pathname } = new URL(input.url)
+        const sid = /session\/([^/]+)\/message$/.exec(pathname)?.[1]
+        if (pathname.endsWith('/event')) return new Promise(() => undefined)
+        if (pathname.endsWith('/prompt_async')) bodies.push({ url: pathname, ...((await input.json()) as object) })
+        const list = /\/(session|permission|question|todo)$/.test(pathname)
+        return Response.json(sid ? (log[sid] ?? []) : list ? [] : {})
+      })
+    })
+    afterEach(() => {
+      C.clearFolder()
+      vi.stubGlobal('window', realWindow)
+      net.mockRestore()
+    })
+    it.each(['otra carpeta', 'cerrarla'] as const)('volver a la suya (%s) conserva la elección hasta que se usa', async (via) => {
+      C.setTaskModel(next)
+      C.setTaskVariant('high')
+      if (via === 'cerrarla') C.clearFolder()
+      else {
+        await C.connectFolder('/work/otra', false)
+        await A.openTask('s2')
+        expect(C.useTasks.getState().taskModel).toEqual(old)
+      }
+      await C.connectFolder(D, false)
+      expect(C.useTasks.getState()).toMatchObject({ phase: 'ready', error: null })
+      const opening = A.openTask('s1')
+      expect(C.useTasks.getState()).toMatchObject({ taskModel: next, taskVariant: 'high' })
+      await opening
+      expect(C.useTasks.getState()).toMatchObject({ taskModel: next, taskVariant: 'high' })
+      await A.sendToTask('sigue')
+      expect(bodies).toEqual([expect.objectContaining({ url: expect.stringContaining('/s1/'), model: next, variant: 'high' })])
+      log.s1 = [...log.s1, entry('m2', old)]
+      await C.connectFolder('/work/otra', false)
+      await C.connectFolder(D, false)
+      await A.openTask('s1')
+      expect(C.useTasks.getState()).toMatchObject({ taskModel: old, taskVariant: null })
+    })
   })
 })
 

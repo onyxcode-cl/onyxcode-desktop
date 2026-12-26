@@ -40,6 +40,7 @@ import { t } from '@shared/i18n'
 import type { ModelRef } from '@shared/types'
 import { engineSelection, modelSelection, parseModelChanged, restoredSelection, sameModel } from '@shared/model-change'
 import { modelFallbackKey } from '@shared/model-fallback'
+import { lastUserID, unusedPick, withLimit } from '@shared/model-pick'
 import { currentAiGate } from '../../../lib/ai-gate'
 import { modelChangeAnchor, type ModelChangeNotice } from '../../../lib/model-change-notes'
 import { errorMessage, startEventStream, type OcEvent, type OpencodeClient } from '../../../lib/opencode'
@@ -50,7 +51,7 @@ import { rootOf } from '../../../lib/session-root'
 import { interruptSettledSessions, reconcileRunStatus, runStatusScope, unchangedSince } from '../../../lib/session-reducer'
 import { MAIN_SOURCE, useSessions } from '../../../stores/sessions'
 import { useSettings } from '../../../stores/settings'
-import { resolveModelForMode, setModeModel, useExtrasPrefs } from '../../settings/preferences'
+import { conversationModel, resolveModelForMode, setModeModel, useExtrasPrefs } from '../../settings/preferences'
 import { cw, onTasks } from '../bridge'
 import { useSandbox } from './sandbox-store'
 import { endedMidTurn, isArchivedSession, isHelperFile, isViewerExt, lastCreatedDocument } from './util'
@@ -817,6 +818,38 @@ export function clearUnseen(sessionID: string): void {
   })
 }
 
+/**
+ * Lo que la persona eligió en cada tarea y todavía no ha enviado. Vive fuera del estado porque cambiar de carpeta vacía `taskModels`.
+ * `since`: último mensaje que había al elegir (`null` = historial sin leer; lo fija la siguiente carga). `sending`: ver `unusedPick`.
+ */
+const unsentPicks = new Map<string, { selection: TaskModelSelection; since: string | null; sending: boolean }>()
+
+/** Elección sin enviar de la tarea recién cargada, o `null` si no hay o ya se usó. */
+function unsentPick(sessionID: string, pickedWhileLoading: boolean): TaskModelSelection | null {
+  const pick = unsentPicks.get(sessionID)
+  if (!pick) return null
+  const messages = useSessions.getState().messages[sessionID] ?? []
+  if (pick.since === null || pickedWhileLoading) pick.since = lastUserID(messages)
+  const selection = unusedPick(messages, pick.selection, pick.since, pick.sending)
+  if (selection) pick.selection = selection
+  else unsentPicks.delete(sessionID)
+  return selection
+}
+
+/** Aplica la elección de la persona a la tarea abierta, o a la siguiente si no hay ninguna. */
+function pickTaskSelection(selection: TaskModelSelection): void {
+  const { activeTaskId: id, sending } = useTasks.getState()
+  if (id) {
+    const { messages, loaded } = useSessions.getState()
+    unsentPicks.set(id, { selection, since: lastUserID(messages[id]) || (loaded[id] ? '' : null), sending })
+  }
+  useTasks.setState((s) => ({
+    taskModel: selection.model,
+    taskVariant: selection.variant,
+    ...(id ? { taskModels: { ...s.taskModels, [id]: selection } } : {})
+  }))
+}
+
 const taskEventListeners = new Set<(event: OcEvent, directory: string) => void>()
 
 /**
@@ -840,7 +873,14 @@ export function handleEvent(event: OcEvent, directory: string): void {
     if (!session || session.directory !== directory || sessionSource[change.sessionID] !== st.conn.baseUrl) return
     if (event.id && st.modelChanges[change.sessionID]?.some((c) => c.eventID === event.id)) return
     // Si el motor no incluye la variante, se descarta el esfuerzo del modelo anterior.
-    const selection = engineSelection(modelSelection({ model: change.nuevo }), useSessions.getState().messages[change.sessionID] ?? [])
+    const messages = useSessions.getState().messages[change.sessionID] ?? []
+    // «Solo gratis» elegido sin enviar o puesto en Ajustes para el modelo anterior. El ya enviado lo da el historial.
+    const limited = (unsentPick(change.sessionID, false)?.model ?? conversationModel(change.anterior, resolveModelForMode('tasks')))
+      .freeOnly
+    const selection = withLimit(engineSelection(modelSelection({ model: change.nuevo }), messages), limited)
+    // El motor manda sobre lo elegido sin enviar, y el límite sigue también al reabrir.
+    const pick = unsentPicks.get(change.sessionID)
+    if (pick || limited) unsentPicks.set(change.sessionID, { since: lastUserID(messages), sending: false, ...pick, selection })
     useTasks.setState((s) => ({
       taskModels: { ...s.taskModels, [change.sessionID]: selection },
       modelChanges: {
@@ -1046,7 +1086,8 @@ export async function connectFolder(folder: string, fullAccess = fullAccessFor(f
     folderSet: null,
     taskModel: null,
     taskVariant: null,
-    taskModels: {},
+    // Reabrir una tarea muestra y usa lo elegido sin esperar a su historial.
+    taskModels: Object.fromEntries([...unsentPicks].map(([id, pick]) => [id, pick.selection])),
     modelChanges: {},
     sideChat: null,
     viewerRequest: null
@@ -1410,6 +1451,7 @@ async function syncRunStatus(client: OpencodeClient, folder: string): Promise<vo
 export async function loadTask(sessionID: string, restoreModel = false): Promise<void> {
   const { client, folder, conn, taskModels } = useTasks.getState()
   const selectionAtLoad = taskModels[sessionID]
+  const pickAtLoad = unsentPicks.get(sessionID)
   if (!client || !folder) return
   const directory = sdkDirOf(conn, folder)
   const sessions = useSessions.getState()
@@ -1421,9 +1463,11 @@ export async function loadTask(sessionID: string, restoreModel = false): Promise
     await sessions.loadMessages(client, sessionID, directory)
     if (!current()) return
     const now = useTasks.getState()
+    const unsent = unsentPick(sessionID, unsentPicks.get(sessionID) !== pickAtLoad)
     // No restaurar un snapshot anterior sobre un evento/elección manual recibido durante la carga.
     if (!now.taskModels[sessionID] || (restoreModel && now.taskModels[sessionID] === selectionAtLoad)) {
-      const selection = taskModelOf(sessionID)
+      // Manda el historial, salvo sobre lo que la persona eligió después de su último mensaje.
+      const selection = unsent ?? taskModelOf(sessionID)
       if (selection)
         useTasks.setState((s) => ({
           taskModels: { ...s.taskModels, [sessionID]: selection },
@@ -1791,14 +1835,44 @@ export function taskModelOf(sessionID: string): TaskModelSelection | null {
   return m ? { model: { providerID: m.providerID, modelID: m.id }, variant: m.variant ?? null } : null
 }
 
-/** Modelo de la tarea: el elegido para ella o, si no hay, el configurado para el modo Tareas. */
+/**
+ * Elección vigente de una tarea, abierta o no: la que usa su siguiente mensaje, con el límite «solo gratis» de Ajustes si usa ese mismo
+ * modelo. `null` = ni elección ni historial.
+ */
+export function taskSelection(sessionID: string): TaskModelSelection | null {
+  const { activeTaskId, taskModel, taskVariant, taskModels } = useTasks.getState()
+  const own =
+    activeTaskId === sessionID && taskModel ? { model: taskModel, variant: taskVariant } : (taskModels[sessionID] ?? taskModelOf(sessionID))
+  return own && { ...own, model: conversationModel(own.model, resolveModelForMode('tasks')) }
+}
+
+/** ¿Se conoce ya la elección de la tarea? Falso recién abierta, hasta leer su historial. */
+export function taskSelectionKnown(sessionID: string): boolean {
+  const { activeTaskId, taskModel, taskModels } = useTasks.getState()
+  return !!taskModels[sessionID] || (activeTaskId === sessionID && !!taskModel) || !!useSessions.getState().loaded[sessionID]
+}
+
+/**
+ * `taskSelection` para enviar: si aún no se conoce, espera al historial. Sin él no se sabe qué modelo ni qué límite tenía, y usar el del
+ * modo sería usar lo elegido en otra tarea: lanza y no debe salir nada.
+ */
+export async function readyTaskSelection(sessionID: string): Promise<TaskModelSelection | null> {
+  if (!taskSelectionKnown(sessionID)) await loadTask(sessionID, true)
+  if (!taskSelectionKnown(sessionID)) throw new Error(t('tasks.act.serverNotReady'))
+  return taskSelection(sessionID)
+}
+
+/** Modelo de la tarea abierta o, si no se conoce o no hay ninguna, el configurado para el modo Tareas. */
 export function currentTasksModel(): ModelRef {
-  return useTasks.getState().taskModel ?? resolveModelForMode('tasks')
+  const { activeTaskId, taskModel } = useTasks.getState()
+  return (activeTaskId && taskSelection(activeTaskId)?.model) || conversationModel(taskModel, resolveModelForMode('tasks'))
 }
 
 /** Esfuerzo (variante) elegido para la tarea; undefined = el predeterminado del modelo. */
 export function currentTasksVariant(): string | undefined {
-  return useTasks.getState().taskVariant ?? undefined
+  const { activeTaskId, taskVariant } = useTasks.getState()
+  const own = activeTaskId ? taskSelection(activeTaskId) : null
+  return (own ? own.variant : taskVariant) ?? undefined
 }
 
 /**
@@ -1807,27 +1881,14 @@ export function currentTasksVariant(): string | undefined {
  */
 export function setTaskModel(m: ModelRef): void {
   if (deferTaskChangeFor(useTasks, () => setTaskModel(m), false, true)) return
-  const changed = !sameModel(currentTasksModel(), m)
-  useTasks.setState((s) => {
-    const variant = changed ? null : s.taskVariant
-    return {
-      taskModel: m,
-      taskVariant: variant,
-      ...(s.activeTaskId ? { taskModels: { ...s.taskModels, [s.activeTaskId]: { model: m, variant } } } : {})
-    }
-  })
+  pickTaskSelection({ model: m, variant: sameModel(currentTasksModel(), m) ? (currentTasksVariant() ?? null) : null })
   setModeModel('tasks', m)
 }
 
 export function setTaskVariant(v: string | null): void {
   if (deferTaskChangeFor(useTasks, () => setTaskVariant(v))) return
   const wanted = currentTasksModel()
-  const model = currentAiGate(wanted).effective ?? wanted
-  useTasks.setState((s) => ({
-    taskModel: model,
-    taskVariant: v,
-    ...(s.activeTaskId ? { taskModels: { ...s.taskModels, [s.activeTaskId]: { model, variant: v } } } : {})
-  }))
+  pickTaskSelection({ model: currentAiGate(wanted).effective ?? wanted, variant: v })
 }
 
 /** ¿La tarea está usando el Mac ahora? (Control total, corriendo y con una acción de hace < 15 s.) */

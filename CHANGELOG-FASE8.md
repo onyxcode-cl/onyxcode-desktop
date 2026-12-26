@@ -22,6 +22,15 @@
 - **Límites:** `freeOnly: false` necesita el motor de `fix/compactar-pago-explicito`; uno anterior lo acepta, pero sigue bloqueando y lo explica. La elección a mano no se recuerda tras reiniciar. Desmarcar la casilla en Ajustes no quita el límite de una conversación. Una compactación pausada sigue con el límite con que empezó. Con «Esperar a que termine», los mensajes en cola salen antes del cambio.
 - Pruebas: `features/compactar-solo-gratis.test.ts`.
 
+## F8-B530 — Overdrive conserva el modelo elegido al cambiar de tarea
+
+- **Fallo:** elegir otro modelo o esfuerzo en una tarea, abrir otra antes de enviar y volver reponía el anterior sin avisar. El siguiente mensaje salía con ese modelo. Pasaba igual si la otra tarea estaba en otra carpeta.
+- **Causa:** al reabrir se repone el modelo del último mensaje guardado, que es anterior a la elección. Además, cambiar de carpeta borraba las elecciones.
+- **Ahora** la elección se conserva hasta que se usa. Un mensaje posterior de la persona o un cambio de modelo del motor vuelve a mandar, así que lo hecho desde el celular se sigue viendo. Lo que el motor añade por su cuenta con el modelo de antes (compactar, continuar, un trabajo de fondo) no la quita. Al reiniciar la app manda el historial, como antes.
+- **«Solo gratis»** marcado en Ajustes alcanza también a las tareas ya abiertas que usan ese modelo, como en Code. Un cambio de modelo del motor ya no quita ese límite.
+- La regla vive en `src/shared/model-pick.ts`.
+- Pruebas: `model-pick.test.ts` y `tasks/impl/store.model-change.test.ts`.
+
 
 ## F8-B529 — Code no deshace el modelo recién elegido al resincronizar
 
