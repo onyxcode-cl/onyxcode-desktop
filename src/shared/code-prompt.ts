@@ -27,7 +27,10 @@ export function buildCodeSystemPrompt(i: CodePromptInput): string {
     memoryProject: on ? i.learnedProject : null,
     projectName: i.projectName
   })
-  const parts: string[] = ['Si el trabajo tiene 3 o más pasos, publica primero el plan con `todowrite` antes de ejecutar el trabajo.']
+  const parts: string[] = [
+    'Si el trabajo tiene 3 o más pasos, publica primero el plan con `todowrite` antes de ejecutar el trabajo.',
+    'Cuenta hitos independientes. Publica también la lista si la persona pide un plan. Leer, modificar y comprobar un mismo resultado cuentan como un paso. Tras compactar o recibir una corrección, retoma el plan vigente si corresponde. Verifica el resultado aunque no haya lista.'
+  ]
   if (ctx) parts.push(ctx)
   parts.push(
     on

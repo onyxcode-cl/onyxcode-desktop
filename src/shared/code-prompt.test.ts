@@ -2,6 +2,13 @@ import { describe, expect, it } from 'vitest'
 import { buildCodeSystemPrompt } from './code-prompt'
 
 describe('buildCodeSystemPrompt', () => {
+  it('cuenta los resultados independientes y conserva el plan al reanudar', () => {
+    const guia = buildCodeSystemPrompt({ learningEnabled: false })
+    expect(guia).toContain('Leer, modificar y comprobar un mismo resultado cuentan como un paso')
+    expect(guia).toContain('Tras compactar o recibir una corrección, retoma el plan vigente')
+    expect(guia).toContain('Verifica el resultado aunque no haya lista')
+    expect(guia).toContain('si la persona pide un plan')
+  })
   it('pide publicar primero todowrite en trabajos de 3 o más pasos, también sin memoria', () => {
     for (const learningEnabled of [true, false]) {
       expect(buildCodeSystemPrompt({ learningEnabled })).toContain(

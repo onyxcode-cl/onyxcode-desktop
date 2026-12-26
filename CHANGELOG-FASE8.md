@@ -1,5 +1,11 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B541 — Planificación por resultados en Code y Overdrive
+
+- Leer, modificar y comprobar un resultado forman un mismo paso. Se mantienen los planes explícitos y los trabajos de tres o más hitos. Una corrección o una compactación por sí sola no exige una lista nueva.
+- Se sigue comprobando el resultado aunque no se muestre un plan. Se conservan los permisos y las instrucciones personalizadas.
+- Pruebas en `src/shared/code-prompt.test.ts` y `src/main/tasks/agent-prompts.test.ts`.
+
 ## F8-B540 — Mantener el plan en el pedido que lo originó
 
 - Code y Overdrive comprueban a qué pedido pertenece cada actualización del plan. Si una verificación anterior termina tarde, su resultado ya no sustituye ni borra el plan del pedido actual.

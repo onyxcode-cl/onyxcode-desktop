@@ -14,6 +14,13 @@ const winDir = join(__dirname, '../../../resources/opencode/agents-win')
 const read = (n: string): string => readFileSync(join(n === 'computer.win' ? winDir : dir, `${n}.md`), 'utf8')
 
 describe('prompts de agente', () => {
+  it('cuenta los resultados independientes y conserva el plan al reanudar', () => {
+    const guia = read('tasks')
+    expect(guia).toContain('Leer, modificar y comprobar un mismo resultado cuentan como un paso')
+    expect(guia).toContain('Tras compactar o recibir una corrección, retoma el plan vigente')
+    expect(guia).toContain('Verifica el resultado aunque no haya lista')
+    expect(guia).toContain('si la persona pide un plan')
+  })
   it('Overdrive publica primero todowrite en trabajos de 3 o más pasos', () => {
     expect(read('tasks')).toContain('si el trabajo tiene 3 o más pasos, publica el plan con `todowrite` antes de ejecutar el trabajo.')
   })
