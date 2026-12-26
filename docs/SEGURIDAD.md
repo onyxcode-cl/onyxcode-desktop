@@ -179,6 +179,10 @@ La ventana de artifacts (documentos y presentaciones que escribe la IA) sigue **
 
 Detalle de los hallazgos en `AUDIT.md` §9; resumen del lote B en la documentación interna de proceso.
 
+**Guías de agentes en una reinstalación (F8-B536).** Con el mismo sello de versión, la app compara solo los
+nombres de agentes incluidos en el paquete y conserva los demás. Omite las carpetas de agentes enlazadas
+y los destinos que sean enlaces o archivos compartidos. Los plugins de permisos se siguen regenerando al iniciar.
+
 **Puerta del plan por sesión (F8-B535).** En Control total (`LAZUNOX_FULL_ACCESS=1`), el plugin
 `lazunox-plan-gate` (`src/main/tasks/opencode-config.ts`) mantiene la lista de herramientas de
 planificación `PLAN_GATE_ALLOWED_TOOLS` aunque falte `LAZUNOX_PLAN_GATE_URL`. Sin esa URL bloquea

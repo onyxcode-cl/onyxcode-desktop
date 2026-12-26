@@ -66,7 +66,8 @@ async function pause(): Promise<void> {
   await act(async () => pending.resolve(response('pausada')))
 }
 
-it.each(['Chat', 'Code', 'Overdrive'])('%s conserva el borrador y permite enviar solo tras la pausa', async (mode) => {
+it.each(['Chat', 'Code', 'Overdrive'])('%s recupera el foco y el borrador solo tras confirmar la pausa (F8-B537)', async (mode) => {
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true)
   page = mount(
     mode === 'Chat' ? (
       <ChatComposer autoFocusKey={id} busy onSend={send} showAttach />
@@ -87,6 +88,8 @@ it.each(['Chat', 'Code', 'Overdrive'])('%s conserva el borrador y permite enviar
   expect(send).not.toHaveBeenCalled()
   expect(sendTask).not.toHaveBeenCalled()
   await pause()
+  expect(document.activeElement).toBe(input())
+  expect(input().selectionStart).toBe(input().value.length)
   expect(input().disabled).toBe(false)
   expect(input().value).toBe('Primera versión')
   expect(page.q('[data-compaction] button')?.textContent).toBe('Reanudar')
@@ -97,6 +100,26 @@ it.each(['Chat', 'Code', 'Overdrive'])('%s conserva el borrador y permite enviar
     ...(mode === 'Overdrive' ? [] : mode === 'Chat' ? [[]] : [[], [], id])
   )
   expect(sendNow).not.toHaveBeenCalled()
+})
+
+it.each(['misma', 'otra'])('una pausa tardía respeta el foco de una confirmación en %s sesión (F8-B537)', async (destino) => {
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+  const editor = (key: string) => (
+    <>
+      <button data-confirmar="">Revisar permiso</button>
+      <ChatComposer autoFocusKey={key} busy onSend={send} />
+    </>
+  )
+  page = mount(editor(id))
+  await start()
+  const pending = Promise.withResolvers<Response>()
+  request.mockReturnValueOnce(pending.promise)
+  click(page.q('[data-compaction] button'))
+  if (destino === 'otra') page.rerender(editor('otra'))
+  const confirmar = page.q('button[data-confirmar]')!
+  act(() => confirmar.focus())
+  await act(async () => pending.resolve(response('pausada')))
+  expect(document.activeElement).toBe(confirmar)
 })
 
 it('mantiene el bloqueo sin ofrecer Pausar si el motor no confirma esa capacidad', () => {
@@ -195,6 +218,7 @@ it.each(['Chat', 'Code'])('%s no anuncia un resumen terminado al recibir el prim
 })
 
 it('la consulta lateral observa su propia sesión y conserva el texto si falla el envío', async () => {
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true)
   const sendSide = vi.spyOn(taskActions, 'sendSideChat').mockResolvedValue(false)
   useTasks.setState({ activeTaskId: 'raiz', sideChat: { taskId: 'raiz', sessionId: id } })
   page = mount(<SideChat />)
@@ -202,6 +226,8 @@ it('la consulta lateral observa su propia sesión y conserva el texto si falla e
   await start()
   expect(input().disabled).toBe(true)
   await pause()
+  expect(document.activeElement).toBe(input())
+  expect(input().selectionStart).toBe('Consultar'.length)
   await act(async () => pressKey(input(), 'Enter'))
   expect(sendSide).toHaveBeenCalledWith('Consultar')
   expect(input().value).toBe('Consultar')

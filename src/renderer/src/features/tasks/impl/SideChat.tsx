@@ -39,7 +39,7 @@ export function SideChat(): React.JSX.Element | null {
   const [error, setError] = useState<string | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const taRef = useRef<HTMLTextAreaElement>(null)
-  const { locked, paused, notice } = useComposerCompaction(sessionId, draft)
+  const { locked, paused, notice } = useComposerCompaction(sessionId, draft, taRef)
   const busy = sending || locked || (!paused && !!run && run !== 'idle')
 
   const messages = useMemo(() => {

@@ -50,7 +50,7 @@
 import { HIDDEN_SHELL_ENV } from './hidden-env'
 import { isUnifiedAppsEnabled } from '@shared/unified-bridge'
 import { app } from 'electron'
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { unpacked } from '../util/asar'
 import { opencodeDataHome } from '../opencode/data-dir'
@@ -309,8 +309,8 @@ export function syncDirRecursive(src: string, dest: string, opts?: { keep?: Read
 }
 
 /**
- * Copia los agentes y las skills del bundle a `userData/opencode-config/{agents,skills}` (sobrescribe
- * si cambió la versión de la app o en desarrollo) y regenera los plugins. Idempotente.
+ * Copia los agentes y las skills del bundle y regenera los plugins. Al reinstalar la misma versión
+ * también repara guías incluidas que falten o hayan cambiado. Idempotente por proceso.
  */
 export function prepareOpencodeConfigDir(): string {
   if (prepared) return prepared
@@ -333,19 +333,28 @@ export function prepareOpencodeConfigDir(): string {
   const bundled = getBundledOpencodeDir()
   const src = join(bundled, 'agents')
   const skillsSrc = join(bundled, 'skills')
-  const refresh = !app.isPackaged || stamp !== version || readdirSync(agentsDest).length === 0
-  if (refresh) {
-    try {
+  const refresh = !app.isPackaged || stamp !== version
+  try {
+    if (lstatSync(dest).isDirectory() && lstatSync(agentsDest).isDirectory()) {
       const names = readdirSync(src).filter((n) => n.endsWith('.md'))
-      // Quitar agentes que ya no existen en el bundle.
-      for (const old of readdirSync(agentsDest)) {
-        if (old.endsWith('.md') && !names.includes(old)) rmSync(join(agentsDest, old), { force: true })
+      if (refresh) {
+        for (const old of readdirSync(agentsDest)) {
+          if (old.endsWith('.md') && !names.includes(old)) rmSync(join(agentsDest, old), { force: true })
+        }
       }
-      for (const n of names) copyFileSync(join(src, n), join(agentsDest, n))
-      writeFileSync(stampPath, version, 'utf8')
-    } catch (err) {
-      console.error('[opencode-config] no se pudieron copiar los agentes:', err)
+      for (const n of names) {
+        const from = join(src, n)
+        const to = join(agentsDest, n)
+        const entry = lstatSync(to, { throwIfNoEntry: false })
+        if (entry && (!entry.isFile() || entry.nlink !== 1)) continue
+        // Dos compilaciones pueden compartir versión. Comparar solo las guías incluidas y evitar escrituras repetidas.
+        if (!refresh && entry && entry.size === lstatSync(from).size && readFileSync(from).equals(readFileSync(to))) continue
+        copyFileSync(from, to)
+      }
+      if (refresh) writeFileSync(stampPath, version, 'utf8')
     }
+  } catch (err) {
+    console.error('[opencode-config] no se pudieron copiar los agentes:', err)
   }
   // Skills: mismo criterio de refresco que los agentes (y también si faltan en el destino, p.ej.
   // al actualizar desde una versión sin skills con el mismo sello).

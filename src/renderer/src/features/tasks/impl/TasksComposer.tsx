@@ -76,7 +76,8 @@ export const TasksComposer = forwardRef<TasksComposerHandle, Props>(function Tas
   const elements = useTasks((s) => s.elements)
   const folder = useTasks((s) => s.folder)
   const activeTaskId = useTasks((s) => s.activeTaskId)
-  const { locked, paused, notice } = useComposerCompaction(activeTaskId, text)
+  const ref = useRef<HTMLTextAreaElement>(null)
+  const { locked, paused, notice } = useComposerCompaction(activeTaskId, text, ref)
   const busy = working && !paused
   const retrying = useSessions((s) => !!activeTaskId && s.status[activeTaskId] === 'retry')
   const saving = useTasks((s) => s.restoreSaving)
@@ -100,7 +101,6 @@ export const TasksComposer = forwardRef<TasksComposerHandle, Props>(function Tas
   const [attaching, setAttaching] = useState(false)
   const [noticeOpen, setNoticeOpen] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const ref = useRef<HTMLTextAreaElement>(null)
   const setText = (draft: string): void => useTasks.setState({ draft })
   /** Inserta texto dictado en la posición del cursor — mismo patrón que Chat/Code. */
   const insertDictated = (dictated: string): void => {

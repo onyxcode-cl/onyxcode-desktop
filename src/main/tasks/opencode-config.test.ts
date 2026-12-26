@@ -2,11 +2,24 @@
  * Agentes del bundle y refresco de `userData/opencode-config/agents/`: al cambiar de versión, el
  * agente antiguo (con el nombre anterior) debe BORRARSE (si no, OpenCode seguiría cargando un agente huérfano).
  */
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { LEGACY_AGENT_ID } from '../migrations/legacy-names'
+import { posixOnly } from '../../test/platform'
 
 let userData = ''
 let version = '0.2.2'
@@ -41,6 +54,65 @@ describe('agentes del bundle', () => {
 })
 
 describe('prepareOpencodeConfigDir: refresco por versión', () => {
+  it('al reinstalar la misma versión repara guías antiguas o ausentes y conserva las demás y las habilidades', async () => {
+    version = '1.9.2'
+    const { prepareOpencodeConfigDir, getBundledOpencodeDir, planGatePluginSource } = await import('./opencode-config')
+    const dest = join(userData, 'opencode-config')
+    const agents = join(dest, 'agents')
+    const bundle = join(getBundledOpencodeDir(), 'agents')
+    const actual = join(agents, 'chat.md')
+    mkdirSync(agents, { recursive: true })
+    mkdirSync(join(dest, 'skills'), { recursive: true })
+    writeFileSync(join(dest, '.lazunox-version'), version)
+    writeFileSync(join(agents, 'tasks.md'), 'guía anterior de la misma versión')
+    writeFileSync(join(agents, 'propia.md'), 'otra guía')
+    writeFileSync(join(dest, 'skills', 'personal.md'), 'habilidad propia')
+    writeFileSync(actual, readFileSync(join(bundle, 'chat.md')))
+    utimesSync(actual, 946684800, 946684800)
+    const fecha = statSync(actual).mtimeMs
+    expect(prepareOpencodeConfigDir()).toBe(dest)
+    for (const name of agentsOf(getBundledOpencodeDir())) {
+      expect(readFileSync(join(agents, name)).equals(readFileSync(join(bundle, name)))).toBe(true)
+    }
+    expect(statSync(actual).mtimeMs).toBe(fecha)
+    expect(readFileSync(join(agents, 'propia.md'), 'utf8')).toBe('otra guía')
+    expect(readFileSync(join(dest, 'skills', 'personal.md'), 'utf8')).toBe('habilidad propia')
+    expect(readFileSync(join(dest, 'plugins', 'lazunox-plan-gate.js'), 'utf8')).toBe(planGatePluginSource())
+  })
+
+  it('no escribe sobre archivos compartidos al reparar guías de la misma versión', async () => {
+    version = '1.9.2'
+    const dest = join(userData, 'opencode-config')
+    const agents = join(dest, 'agents')
+    mkdirSync(agents, { recursive: true })
+    writeFileSync(join(dest, '.lazunox-version'), version)
+    const original = join(userData, 'original.md')
+    writeFileSync(original, 'conservar')
+    linkSync(original, join(agents, 'chat.md'))
+    // Crear un symlink de archivo requiere privilegios especiales en Windows.
+    const otro = join(userData, 'otro.md')
+    writeFileSync(otro, 'sin cambios')
+    if (posixOnly) symlinkSync(otro, join(agents, 'computer.md'))
+    const { prepareOpencodeConfigDir } = await import('./opencode-config')
+    prepareOpencodeConfigDir()
+    expect(readFileSync(original, 'utf8')).toBe('conservar')
+    expect(readFileSync(otro, 'utf8')).toBe('sin cambios')
+    expect(existsSync(join(agents, 'tasks.md'))).toBe(true)
+  })
+
+  it('no repone agentes a través de una carpeta enlazada', async () => {
+    version = '1.9.2'
+    const dest = join(userData, 'opencode-config')
+    const otra = join(userData, 'otra')
+    mkdirSync(dest, { recursive: true })
+    mkdirSync(otra)
+    writeFileSync(join(dest, '.lazunox-version'), version)
+    symlinkSync(otra, join(dest, 'agents'), posixOnly ? 'dir' : 'junction')
+    const { prepareOpencodeConfigDir } = await import('./opencode-config')
+    prepareOpencodeConfigDir()
+    expect(readdirSync(otra)).toEqual([])
+  })
+
   it('borra agents/tasks.md heredado y deja los agentes del bundle', async () => {
     const dest = join(userData, 'opencode-config')
     mkdirSync(join(dest, 'agents'), { recursive: true })

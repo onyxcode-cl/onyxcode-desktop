@@ -128,7 +128,8 @@ export function ChatComposer({
   const max = useMobileMax(mobile)
   // F8-B32: el borrador vive por conversación en un almacén externo; sobrevive a cambiar de modo.
   const [text, setText] = useDraft(`chat:${autoFocusKey ?? 'new'}`, '')
-  const { locked, paused, notice } = useComposerCompaction(autoFocusKey, text)
+  const ref = useRef<HTMLTextAreaElement>(null)
+  const { locked, paused, notice } = useComposerCompaction(autoFocusKey, text, ref)
   const busy = working && !paused
   const [attachments, setAttachments] = useDraft(`chat-att:${autoFocusKey ?? 'new'}`, NO_ATTACHMENTS)
   const [unsent, setUnsent] = useDraft<Unsent[]>(`chat-unsent:${autoFocusKey ?? 'new'}`, NO_UNSENT)
@@ -154,7 +155,6 @@ export function ChatComposer({
   /** Nombres de documentos de oficina que main está convirtiendo a texto. */
   const [reading, setReading] = useState<string[]>([])
   const [dragging, setDragging] = useState(false)
-  const ref = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {

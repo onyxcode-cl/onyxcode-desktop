@@ -58,7 +58,10 @@ describe.skipIf(MODE === 'prod')('Compactación en el editor de Chat', () => {
       await pausa.click()
       await expectVisible(page.locator('[data-compaction="pausada"]'), 10_000)
       expect(await box.inputValue()).toBe('Conserva las columnas')
-      await box.fill(texto)
+      // Escribe sin volver a enfocar el editor. fill() ocultaría una pérdida de foco al pausar.
+      expect(await box.evaluate((el) => el.ownerDocument.activeElement === el)).toBe(true)
+      await page.keyboard.insertText(' y agrega el total')
+      expect(await box.inputValue()).toBe(texto)
       await captura('pausada')
       await box.press('Enter')
       await expectVisible(page.locator('[data-compaction="reanudando"]'), 10_000)

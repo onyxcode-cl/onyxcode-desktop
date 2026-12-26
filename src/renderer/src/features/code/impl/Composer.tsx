@@ -267,7 +267,7 @@ export function Composer({ busy: working, disabled }: { busy: boolean; disabled?
   const activeSessionID = useCode((s) => s.activeSessionID)
   const draftKey = `code:${directory ?? ''}:${activeSessionID ?? 'new'}`
   const [text, setText] = useDraft(draftKey, '')
-  const { locked, paused, notice } = useComposerCompaction(activeSessionID, text)
+  const { locked, paused, notice } = useComposerCompaction(activeSessionID, text, ref)
   const busy = working && !paused
   // Caja estrecha (panel abierto, ventana pequeña): el texto de ayuda largo no cabe en una línea y se cortaba a media
   // frase; se usa el corto (el del celular).

@@ -1,5 +1,16 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B537 — Escribir al pausar la compactación
+
+- Al pausar la compactación en Chat, Code, Overdrive o su consulta lateral, el cursor vuelve al final del borrador. Se conserva el foco de otra sesión, una confirmación o una ventana distinta.
+- `CompactionComposer.test.tsx` cubre los tres editores y una respuesta tardía. `pausa-compactacion.e2e.ts` comprueba la escritura en Chat sin un segundo clic.
+
+## F8-B536 — Guías de agentes al reinstalar la misma versión
+
+- Al preparar el perfil, Lazunox repone las guías incluidas que falten y actualiza las que cambiaron, incluso con el mismo número de versión.
+- La reparación conserva agentes adicionales y habilidades personales y omite las guías al día, los enlaces y los archivos compartidos.
+- Pruebas en `src/main/tasks/opencode-config.test.ts`.
+
 ## F8-B535 — Control total comprueba la aprobación vigente antes de cada acción
 
 - Si falta la URL para consultar el plan, Control total solo permite planificar. Los demás modos sin URL mantienen su comportamiento.
