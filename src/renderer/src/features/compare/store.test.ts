@@ -90,6 +90,21 @@ describe('reducción de eventos por sesión', () => {
     expect(out.status.ses_0).toBe('busy')
     expect(out.status.ses_1).toBe('idle')
   })
+  it('un frame de texto intercalado respeta las columnas y no altera el frame anterior', () => {
+    const b = createBuffers()
+    const initial = empty()
+    for (const sid of ['a', 'b', 'otra']) {
+      initial.messages[sid] = [{ info: assistantMessage('m' + sid, sid), parts: [textPart('p' + sid, 'm' + sid, sid, sid)] }]
+    }
+    const events = ['a', 'b', 'a', 'otra', 'b'].map(
+      (sid, i) => partDelta({ sessionID: sid, messageID: 'm' + sid, partID: 'p' + sid, delta: String(i) }, WT0).event
+    )
+    const { messages } = reduceColumnEvents(initial, events, b, (sid) => sid !== 'otra')
+    expect(messages.a[0].parts[0]).toMatchObject({ text: 'a02' })
+    expect(messages.b[0].parts[0]).toMatchObject({ text: 'b14' })
+    expect(messages.otra).toBe(initial.messages.otra)
+    expect(initial.messages.a[0].parts[0]).toMatchObject({ text: 'a' })
+  })
   it('sin eventos aceptados devuelve la misma referencia', () => {
     const s = empty()
     expect(reduceColumnEvents(s, [msgUpdated(assistantMessage('m', 'zzz'), '/x').event], createBuffers(), () => false)).toBe(s)

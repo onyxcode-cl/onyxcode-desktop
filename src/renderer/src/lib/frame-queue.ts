@@ -30,8 +30,12 @@ const defaultScheduler: FrameScheduler = (run) => {
     clearTimeout(timer)
     run()
   }
-  const timer = setTimeout(once, FRAME_FALLBACK_MS)
-  requestAnimationFrame(once)
+  const timer = setTimeout(() => {
+    // Minimizada, la ventana puede pasar horas sin ejecutar los frames pendientes.
+    if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame)
+    once()
+  }, FRAME_FALLBACK_MS)
+  const frame = requestAnimationFrame(once)
 }
 
 export interface FrameQueue<T> {

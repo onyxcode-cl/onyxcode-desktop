@@ -124,10 +124,11 @@ import {
   interruptRunningParts,
   interruptSettledSessions,
   reconcileRunStatus,
+  reduceDeltas,
   reduceEvent,
   unchangedSince,
   type ConvError,
-  type ConvSlice,
+  type TextDelta,
   type LoadTracker
 } from '../../../lib/session-reducer'
 import { nextSessionsLimit, SESSIONS_PAGE, sessionsMayHaveMore } from '../../../lib/session-paging'
@@ -695,20 +696,16 @@ export const useCode = create<CodeState>((set, get) => {
    * solo `set`. Cualquier otro evento, `loadMessages`, `deleteSession` y el desalojo vacían la cola ANTES de actuar
    * (mismo orden relativo que aplicando uno a uno). El dedupe por `event.id` y la guarda `known` se aplican al encolar.
    */
-  const deltaQueue = createFrameQueue<OcEvent>((events) => {
+  const deltaQueue = createFrameQueue<TextDelta>((events) => {
     const cur = get()
-    let slice: ConvSlice = { messages: cur.messages, status: cur.runState, errors: cur.errors, sessions: cur.sessions }
-    for (const ev of events) slice = reduceEvent(slice, ev, buffers, { accept: known, dedupe: false }).slice
-    if (slice.messages === cur.messages) return
-    set({ messages: slice.messages })
-    // Un delta no crea claves en `messages`, pero se mantiene la misma comprobación que el resto de eventos.
-    for (const ev of events) {
-      const sid = messageEventSessionID(ev)
-      if (sid && !(sid in cur.messages)) {
-        scheduleEvict()
-        break
-      }
-    }
+    const messages = reduceDeltas(
+      cur.messages,
+      events,
+      (event) => event,
+      () => buffers,
+      known
+    )
+    if (messages !== cur.messages) set({ messages })
   })
   flushDeltas = deltaQueue.flush
 

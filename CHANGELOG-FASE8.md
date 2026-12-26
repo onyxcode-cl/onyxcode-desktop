@@ -1,5 +1,12 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B533 — Menos trabajo al recibir texto en conversaciones largas
+
+- Chat, Code, Overdrive y las columnas de Comparar actualizan cada lista de mensajes una sola vez por lote. Cuando llega texto para la última respuesta, el cliente la localiza directamente, sin buscarla desde el inicio del historial.
+- Se mantiene el primer fotograma y se conserva el orden de los fragmentos aunque se recargue el historial, llegue un error o se interrumpa la respuesta.
+- Al minimizar la ventana, el vaciado de respaldo cancela los fotogramas pendientes para que no se acumulen hasta volver.
+- Pruebas en `src/test/deltas.batch.test.ts`, `src/renderer/src/lib/frame-queue.test.ts` y `src/renderer/src/features/compare/store.test.ts`.
+
 ## F8-B532 — «Solo gratis» en Overdrive no decide con una tarifa atrasada
 
 - **Fallo:** cuando un modelo gratuito pasaba a cobrar, una tarea aislada de Overdrive podía seguir usándolo hasta 15 s con «Usar solo si sigue gratis» marcado, y esas llamadas se cobraban. Chat y Code no: leen el catálogo original.

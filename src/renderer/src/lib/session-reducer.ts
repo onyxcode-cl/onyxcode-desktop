@@ -241,6 +241,57 @@ function applyOrphanDeltas(b: Buffers, part: Part): Part {
   return next
 }
 
+export type TextDelta = Extract<OcEvent, { type: 'message.part.delta' }>
+
+/**
+ * Un lote no agrega ni quita mensajes o partes. Podemos copiar cada lista una sola vez, al escribir
+ * sobre ella por primera vez. Los fragmentos siguen llegando por separado y en orden al registro
+ * de carga y de huérfanos: appendWithoutOverlap necesita sus fronteras originales.
+ */
+export function reduceDeltas<T>(
+  base: ConvSlice['messages'],
+  items: readonly T[],
+  eventOf: (item: T) => TextDelta,
+  buffersFor: (item: T) => Buffers,
+  accept?: (sessionID: string) => boolean
+): ConvSlice['messages'] {
+  let messages = base
+  for (const item of items) {
+    const { sessionID, messageID, partID, field, delta } = eventOf(item).properties
+    if (accept && !accept(sessionID)) continue
+    const b = buffersFor(item)
+    const tracker = b.loading.get(sessionID)
+    if (tracker) {
+      const key = `${partID}\u0000${field}`
+      const chunks = tracker.deltas.get(key) ?? []
+      chunks.push(delta)
+      tracker.deltas.set(key, chunks)
+    }
+    // En el caso habitual la respuesta está al final, incluso en sesiones muy largas.
+    const list = messages[sessionID]
+    const last = (list?.length ?? 0) - 1
+    const i = list?.[last]?.info.id === messageID ? last : (list?.findIndex((m) => m.info.id === messageID) ?? -1)
+    const entry = list?.[i]
+    const j = entry?.parts.findIndex((p) => p.id === partID) ?? -1
+    if (j < 0) {
+      const key = `${partID}\u0000${field}`
+      const chunks = b.orphanDeltas.get(key) ?? []
+      chunks.push(delta)
+      addOrphan(b.orphanDeltas, b.orphanAt.deltas, key, chunks, b.now())
+      continue
+    }
+    const part = entry.parts[j]
+    const current = (part as unknown as Record<string, unknown>)[field]
+    if (current !== undefined && typeof current !== 'string') continue
+    if (messages === base) messages = { ...base }
+    if (list === base[sessionID]) messages[sessionID] = list.slice()
+    const next = messages[sessionID]
+    if (entry === base[sessionID][i]) next[i] = { ...entry, parts: entry.parts.slice() }
+    next[i].parts[j] = { ...part, [field]: (current ?? '') + delta } as Part
+  }
+  return messages
+}
+
 /**
  * Aplica un evento `session.status|idle|error` o `message.*` sobre `slice`. Devuelve la MISMA
  * referencia de `slice` si no hubo cambio. Los demás eventos (session.created/updated/deleted,
@@ -373,30 +424,14 @@ export function reduceEvent(slice: ConvSlice, ev: OcEvent, b: Buffers, opt: Redu
       return out ? { slice: out, effects: [] } : none
     }
     case 'message.part.delta': {
-      const { sessionID, messageID, partID, field, delta } = ev.properties
-      if (!opt.accept(sessionID)) return none
-      track(sessionID, (t) => {
-        const key = `${partID}\u0000${field}`
-        const chunks = t.deltas.get(key) ?? []
-        chunks.push(delta)
-        t.deltas.set(key, chunks)
-      })
-      const exists = slice.messages[sessionID]?.find((m) => m.info.id === messageID)?.parts.some((p) => p.id === partID)
-      if (!exists) {
-        // Parte (o mensaje) aún desconocida: guardar el delta hasta que llegue su part.updated (F6-B2).
-        const key = `${partID}\u0000${field}`
-        addOrphan(b.orphanDeltas, b.orphanAt.deltas, key, [...(b.orphanDeltas.get(key) ?? []), delta], b.now())
-        return none
-      }
-      const out = updatePart(slice, sessionID, messageID, (parts) =>
-        parts.map((p) => {
-          if (p.id !== partID) return p
-          const current = (p as unknown as Record<string, unknown>)[field]
-          if (current !== undefined && typeof current !== 'string') return p
-          return { ...p, [field]: (current ?? '') + delta } as Part
-        })
+      const messages = reduceDeltas(
+        slice.messages,
+        [ev],
+        (delta) => delta,
+        () => b,
+        opt.accept
       )
-      return out ? { slice: out, effects: [] } : none
+      return messages === slice.messages ? none : { slice: { ...slice, messages }, effects: [] }
     }
     default:
       return none

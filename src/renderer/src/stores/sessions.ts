@@ -35,6 +35,7 @@ import {
   mergeSnapshot,
   pickEvictions,
   pinClosure,
+  reduceDeltas,
   reduceEvent,
   selectSessionsForDirectory as selectSessionsPure,
   upsertSorted,
@@ -42,7 +43,8 @@ import {
   type ConvError,
   type ConvSlice,
   type LoadTracker,
-  type MessageEntry
+  type MessageEntry,
+  type TextDelta
 } from '../lib/session-reducer'
 import { noteRetryStatus } from '../lib/retry-info'
 
@@ -176,14 +178,15 @@ function forgetInBuffers(sessionID: string): void {
  * `set`. Cualquier otro evento, `loadMessages`, `removeSession` y el desalojo vacían la cola ANTES de actuar, así el
  * orden relativo con el resto de eventos es el mismo que aplicando uno a uno. El dedupe se hizo al encolar.
  */
-const deltaQueue = createFrameQueue<{ event: OcEvent; source: string }>((items) => {
+const deltaQueue = createFrameQueue<{ event: TextDelta; source: string }>((items) => {
   const cur = useSessions.getState()
-  let slice: ConvSlice = cur
-  for (const { event, source } of items) {
-    noteRetryStatus(event as never)
-    slice = reduceEvent(slice, event, buffersFor(source), { accept: () => true, dedupe: false }).slice
-  }
-  if (slice !== cur) useSessions.setState(slicePatch(cur, slice))
+  const messages = reduceDeltas(
+    cur.messages,
+    items,
+    (item) => item.event,
+    (item) => buffersFor(item.source)
+  )
+  if (messages !== cur.messages) useSessions.setState({ messages })
 })
 
 /** Aplica ya los deltas encolados (uso interno y de tests). */

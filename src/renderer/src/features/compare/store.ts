@@ -39,6 +39,7 @@ import {
   messageEventSessionID,
   markSeen,
   reconcilePending,
+  reduceDeltas,
   reduceEvent,
   type Buffers,
   type ConvSlice
@@ -151,6 +152,17 @@ export function reduceColumnEvents(
   buffers: Buffers,
   accept: (sessionID: string) => boolean
 ): ConvSlice {
+  // Si el frame mezcla cambios de estado y texto, el orden manda sobre la agrupación.
+  if (events.every((ev) => ev.type === 'message.part.delta')) {
+    const messages = reduceDeltas(
+      slice.messages,
+      events,
+      (ev) => ev,
+      () => buffers,
+      accept
+    )
+    return messages === slice.messages ? slice : { ...slice, messages }
+  }
   let cur = slice
   for (const ev of events) cur = reduceEvent(cur, ev, buffers, { accept, dedupe: false }).slice
   return cur

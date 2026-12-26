@@ -279,6 +279,22 @@ describe('cola de deltas por frame', () => {
     expect(text(m)).toBe('a')
   })
 
+  it.each(['UnknownError', 'MessageAbortedError'] as const)('conserva el último texto antes de %s, una sola vez', async (name) => {
+    const { frames, m } = await setup()
+    const api = m.useSessions.getState()
+    api.applyEvent(d('primero').event)
+    frames.frame()
+    expect(text(m)).toBe('primero')
+    api.applyEvent(d(' y').event)
+    api.applyEvent(d(' último').event)
+    const error = { name, data: { message: 'Interrupción' } }
+    api.applyEvent({ id: 'err', type: 'session.error', properties: { sessionID: S, error } })
+    expect(text(m)).toBe('primero y último')
+    expect(m.useSessions.getState().errors[S]).toEqual(name === 'MessageAbortedError' ? undefined : error)
+    frames.frame()
+    expect(text(m)).toBe('primero y último')
+  })
+
   it('loadMessages vacía la cola antes de fusionar y no duplica lo que el snapshot ya trae', async () => {
     const { frames, m } = await setup()
     const api = m.useSessions.getState()
@@ -303,5 +319,40 @@ describe('cola de deltas por frame', () => {
     api.removeSession(S)
     frames.frame()
     expect(m.useSessions.getState().messages[S]).toBeUndefined()
+  })
+})
+
+describe('coste de la entrega de texto', () => {
+  it('el primer frame de una respuesta a un historial largo no recorre mensajes anteriores por fragmento', async () => {
+    const frames = await manualFrames()
+    const { useSessions } = await import('../renderer/src/stores/sessions')
+    const sid = 'ses_tail'
+    const info = assistantMessage('msg_tail', sid, { parentID: 'x' })
+    const parts = [textPart('prt_tail', info.id, sid, 'inicio ')]
+    let lecturas = 0
+    const antigua = userMessage('msg_anterior', sid)
+    const entrada = {
+      get info() {
+        lecturas++
+        return antigua
+      },
+      parts: []
+    }
+    const original = [entrada, { info, parts }]
+    useSessions.setState({ messages: { [sid]: original } })
+    const api = useSessions.getState()
+    const push = (delta: string): void =>
+      api.applyEvent(partDelta({ sessionID: sid, messageID: info.id, partID: parts[0].id, delta }, D).event)
+    for (let i = 0; i < 50; i++) push('ñ')
+    frames.frame()
+    expect(lecturas).toBe(0)
+    const primero = useSessions.getState().messages[sid]
+    expect(primero[0]).toBe(entrada)
+    expect(primero[1].parts[0]).toMatchObject({ text: 'inicio ' + 'ñ'.repeat(50) })
+    push(' fin')
+    api.applyEvent(statusIdle(sid, D).event)
+    expect(parts[0]).toMatchObject({ text: 'inicio ' })
+    expect(primero[1].parts[0]).toMatchObject({ text: 'inicio ' + 'ñ'.repeat(50) })
+    expect(useSessions.getState().messages[sid][1].parts[0]).toMatchObject({ text: 'inicio ' + 'ñ'.repeat(50) + ' fin' })
   })
 })
