@@ -1,12 +1,5 @@
 # Fase 8 — Onboarding y distribución
 
-## F8-B534 — Coordinación del plan y la verificación en Code y Overdrive
-
-- En trabajos de tres o más pasos, la guía pide incluir el plan antes de la primera acción en el mismo mensaje cuando ambos sean independientes. Las acciones que requieren aprobación siguen esperando la decisión de la persona.
-- Al retomar, el asistente conserva la lista y la actualiza si cambia el alcance. Comprueba el resultado antes de cerrar cada paso. Ante un fallo repetido, cambia de mecanismo dentro de los permisos concedidos.
-- Overdrive reúne las reglas repetidas sobre herramientas, fallos, archivos auxiliares, copias, marcadores y límites del navegador. Se mantienen los permisos y la aprobación previa en Control del equipo.
-- Las pruebas de `agent-prompts.test.ts` y `code-prompt.test.ts` comprueban las instrucciones. El número de llamadas depende del modelo y del trabajo.
-
 ## F8-B533 — Menos trabajo al recibir texto en conversaciones largas
 
 - Chat, Code, Overdrive y las columnas de Comparar actualizan cada lista de mensajes una sola vez por lote. Cuando llega texto para la última respuesta, el cliente la localiza directamente, sin buscarla desde el inicio del historial.

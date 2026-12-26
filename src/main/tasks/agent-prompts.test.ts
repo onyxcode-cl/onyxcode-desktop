@@ -17,23 +17,6 @@ describe('prompts de agente', () => {
   it('Overdrive publica primero todowrite en trabajos de 3 o más pasos', () => {
     expect(read('tasks')).toContain('si el trabajo tiene 3 o más pasos, publica el plan con `todowrite` antes de ejecutar el trabajo.')
   })
-  it('Overdrive agrupa solo pasos independientes y conserva el plan al retomar o cambiar el alcance (F8-B534)', () => {
-    const tasks = read('tasks').replace(/\s+/g, ' ')
-    expect(tasks).toContain('Agrupa solo llamadas independientes.')
-    expect(tasks).toContain('Si la primera acción es independiente del plan, ponla detrás de él en el mismo mensaje.')
-    expect(tasks).toContain('Espera las aprobaciones necesarias.')
-    expect(tasks).toContain('Al retomar, conserva la lista vigente. Si cambia el alcance, añade, reordena o marca `cancelled` con motivo.')
-    expect(tasks).toContain('Actualiza el plan junto con la primera acción pendiente si son independientes.')
-  })
-
-  it('Overdrive mantiene abierto el paso hasta comprobarlo y cambia de vía ante cualquier fallo repetido (F8-B534)', () => {
-    const tasks = read('tasks').replace(/\s+/g, ' ')
-    expect(tasks).toContain('Antes de marcar `completed`, comprueba el resultado y revísalo. Si falla, deja el paso abierto.')
-    expect(tasks).toContain('Nunca lo cierres en el mismo mensaje que la acción o la comprobación de la que depende.')
-    expect(tasks).toContain('Si se repite cualquier fallo, cambia de mecanismo dentro de los permisos concedidos.')
-    expect(tasks).not.toContain('`verificar`')
-  })
-
   it.each(['chat', 'tasks', 'computer'])('%s.md tiene cabecera con descripción y modo primary', (n) => {
     const s = read(n)
     expect(s.startsWith('---\n')).toBe(true)
