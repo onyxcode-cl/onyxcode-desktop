@@ -43,7 +43,7 @@ export function doneWarning(args: {
   /** `undefined` = aún no se cargaron los entregables (no se juzga). */
   files: Array<{ path: string; relPath: string }> | undefined
 }): DoneWarning {
-  const todos = turnTodos(args.entries, args.update) ?? args.storeTodos
+  const todos = turnTodos(args.entries, args.update, args.storeTodos) ?? []
   const left = todos.filter((t) => t.status === 'pending' || t.status === 'in_progress').length
   if (left > 0) return { kind: 'plan', left }
   if (!args.files) return null

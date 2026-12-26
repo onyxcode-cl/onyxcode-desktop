@@ -41,6 +41,7 @@ import { t } from '@shared/i18n'
 import type { ModelRef } from '@shared/types'
 import { engineSelection, modelSelection, parseModelChanged, restoredSelection, sameModel } from '@shared/model-change'
 import { modelFallbackKey } from '@shared/model-fallback'
+import { matchesTodoTurn } from '../../../lib/conversation/parts'
 import { lastUserID, unusedPick, withLimit } from '@shared/model-pick'
 import { currentAiGate } from '../../../lib/ai-gate'
 import { modelChangeAnchor, type ModelChangeNotice } from '../../../lib/model-change-notes'
@@ -935,7 +936,9 @@ export function handleEvent(event: OcEvent, directory: string): void {
   switch (event.type) {
     case 'todo.updated': {
       const { sessionID, todos } = event.properties
-      const update = todoUpdate(useSessions.getState().messages[sessionID] ?? [], todos)
+      const messages = useSessions.getState().messages[sessionID] ?? []
+      if (!matchesTodoTurn(event.properties, messages)) return
+      const update = todoUpdate(messages, todos, 'turno' in event.properties)
       useTasks.setState((s) => ({
         todos: { ...s.todos, [sessionID]: todos },
         todoUpdates: { ...s.todoUpdates, [sessionID]: update }

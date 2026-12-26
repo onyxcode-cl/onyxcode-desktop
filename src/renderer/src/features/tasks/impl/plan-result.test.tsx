@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import type { ToolPart } from '@opencode-ai/sdk/v2/client'
-import { assistantMessage, makeSession, toolPart, userMessage } from '../../../../../test/fixtures/events'
+import { assistantMessage, makeSession, textPart, toolPart, userMessage } from '../../../../../test/fixtures/events'
 import { ChatToolCall } from '../../chat/ChatToolCall'
 import { ToolRow } from '../../code/impl/ToolCard'
 import { useCode } from '../../code/impl/store'
@@ -130,5 +130,133 @@ describe('Plan devuelto por el motor', () => {
     useCode.setState({ directory, sessions: { s: makeSession('s', directory) }, sessionProject: { s: directory }, todos: {} })
     await useCode.getState().selectSession('s')
     expect(useCode.getState().todos.s).toEqual(actual)
+  })
+})
+
+describe('Eventos del plan entre pedidos de la misma sesión', () => {
+  const directory = '/project'
+  const messages = [
+    ...entries(plan({ todos: requested })),
+    { info: userMessage('m3', 's'), parts: [] },
+    { info: assistantMessage('m4', 's', { parentID: 'm3' }), parts: [{ ...failed, id: 'p4', messageID: 'm4' }] }
+  ]
+  function start() {
+    useSessions.setState({ messages: { s: messages }, loaded: { s: true } })
+    useTasks.setState({ folder: directory, conn: { folder: directory, baseUrl: 'http://tasks.test' } as never, todos: {}, todoUpdates: {} })
+    useCode.setState({
+      directory,
+      sessions: { s: makeSession('s', directory) },
+      sessionProject: { s: directory },
+      messages: { s: messages },
+      todos: {}
+    })
+  }
+  function emit(id: string, todos: typeof actual, turno?: unknown) {
+    const properties = { sessionID: 's', todos, ...(turno === undefined ? {} : { turno }) }
+    const event = { type: 'todo.updated' as const, id, properties }
+    handleEvent(event, directory)
+    useCode.getState().applyEvent(event, directory)
+  }
+
+  it('un pedido recién llegado no hereda la publicación tardía de la herramienta anterior', () => {
+    start()
+    const sinPlan = messages.slice(0, -1)
+    useSessions.setState({ messages: { s: sinPlan } })
+    useCode.setState({ messages: { s: sinPlan } })
+    emit('tarde', requested, 'm1')
+    expect(workProgress(sinPlan, useTasks.getState().todoUpdates.s).total).toBe(0)
+    expect(useCode.getState().todos.s).toBeUndefined()
+    emit('actual', actual, 'm3')
+    expect(workProgress(sinPlan, useTasks.getState().todoUpdates.s).done).toBe(1)
+  })
+
+  it.each([
+    ['lista', requested],
+    ['retirada', []]
+  ] as const)('una actualización tardía de otro turno no sustituye el plan actual (%s)', (nombre, lista) => {
+    start()
+    emit('actual-' + nombre, actual, 'm3')
+    emit('anterior-' + nombre, [...lista], 'm1')
+    const tasks = useTasks.getState()
+    expect(turnTodos(messages, tasks.todoUpdates.s)).toEqual(actual)
+    expect(tasks.todos.s).toEqual(actual)
+    expect(useCode.getState().todos.s).toEqual(actual)
+    expect(doneWarning({ entries: messages, storeTodos: tasks.todos.s!, update: tasks.todoUpdates.s, files: [] })).toEqual({
+      kind: 'plan',
+      left: 1
+    })
+  })
+
+  it('un respaldo que pertenece al pedido anterior no añade avisos al cerrar el nuevo sin plan', () => {
+    start()
+    useSessions.setState({ messages: { s: messages.slice(0, 2) } })
+    emit('provisional', actual, 'm1')
+    const sinPlan = messages.slice(0, -1)
+    useSessions.setState({ messages: { s: sinPlan } })
+    emit('resultado-tardio', actual, 'm1')
+    const tasks = useTasks.getState()
+    expect(turnTodos(sinPlan, tasks.todoUpdates.s)).toEqual([])
+    expect(doneWarning({ entries: sinPlan, update: tasks.todoUpdates.s, storeTodos: tasks.todos.s!, files: [] })).toBeNull()
+  })
+
+  it('se puede retirar el plan del turno y se conservan los eventos de versiones sin identidad', () => {
+    start()
+    emit('antiguo', requested)
+    expect(turnTodos(messages, useTasks.getState().todoUpdates.s)).toEqual(requested)
+    emit('vaciar', [], 'm3')
+    emit('inesperado', requested, 3)
+    expect(turnTodos(messages, useTasks.getState().todoUpdates.s)).toEqual([])
+    expect(useCode.getState().todos.s).toEqual([])
+  })
+
+  it('la continuación sintética tras compactar no empieza otro plan', () => {
+    start()
+    emit('actual-pre', actual, 'm3')
+    const continuation = [
+      ...messages,
+      { info: userMessage('m5', 's'), parts: [{ type: 'compaction' as const, id: 'p5', sessionID: 's', messageID: 'm5', auto: true }] },
+      {
+        info: userMessage('m6', 's'),
+        parts: [
+          textPart('p6', 'm6', 's', 'Continuar', { synthetic: true, metadata: { lazunox_compactacion: 'm5', compaction_continue: true } })
+        ]
+      }
+    ]
+    useSessions.setState({ messages: { s: continuation } })
+    useCode.setState({ messages: { s: continuation } })
+    expect(workProgress(continuation, useTasks.getState().todoUpdates.s).done).toBe(1)
+    emit('automatico', requested, 'm6')
+    expect(workProgress(continuation, useTasks.getState().todoUpdates.s).done).toBe(2)
+    emit('desde-original', actual, 'm3')
+    expect(useCode.getState().todos.s).toEqual(actual)
+    expect(turnTodos(continuation, useTasks.getState().todoUpdates.s)).toEqual(actual)
+    emit('tarde-comp', [], 'm1')
+    expect(turnTodos(continuation, useTasks.getState().todoUpdates.s)).toEqual(actual)
+  })
+
+  it('en frío el único plan del historial corresponde a un pedido anterior', () => {
+    const sinPlan = messages.slice(0, -1)
+    expect(doneWarning({ entries: sinPlan, storeTodos: actual, files: [] })).toBeNull()
+    expect(doneWarning({ entries: sinPlan.slice(-1), storeTodos: actual, files: [] })).toEqual({ kind: 'plan', left: 1 })
+  })
+
+  it('al reconectar, un evento del turno anterior no descarta la carga del plan vigente', async () => {
+    start()
+    let carga = 0
+    const session = {
+      messages: async () => ({ data: messages }),
+      todo: async () => {
+        emit('durante-carga-' + ++carga, requested, 'm1')
+        return { data: actual }
+      },
+      status: async () => ({ data: {} })
+    }
+    useTasks.setState({ client: { session } as never })
+    useServer.setState({ client: { session } as never })
+    await loadTask('s')
+    await useCode.getState().selectSession('s')
+    expect(useTasks.getState().todos.s).toEqual(actual)
+    expect(useCode.getState().todos.s).toEqual(actual)
+    expect(turnTodos(messages, useTasks.getState().todoUpdates.s)).toEqual(actual)
   })
 })

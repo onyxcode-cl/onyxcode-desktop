@@ -1,7 +1,7 @@
 /** Avance de una tarea en curso, calculado SOLO del turno actual (desde el último mensaje del usuario): qué hace el agente, el plan y los contadores reales. */
 import type { Todo, ToolPart } from '@opencode-ai/sdk/v2/client'
 import type { MessageEntry } from '../../../lib/session-reducer'
-import { todoResult } from '../../../lib/conversation/parts'
+import { planTurnStart, todoResult } from '../../../lib/conversation/parts'
 import { plainBash } from './plain-bash'
 import { stepKind } from './tool-look'
 
@@ -41,13 +41,15 @@ export const MAX_PARTIAL = 0.8
 
 /** Entradas del turno actual: desde el último mensaje del usuario (si no hay ninguno, todas). */
 export function turnEntries(entries: MessageEntry[]): MessageEntry[] {
-  for (let i = entries.length - 1; i >= 0; i--) if (entries[i]!.info.role === 'user') return entries.slice(i)
-  return entries
+  const start = planTurnStart(entries)
+  return start > 0 ? entries.slice(start) : entries
 }
 
 /** El evento del servidor solo prevalece sobre el plan que ya se veía cuando llegó. */
 export interface TodoUpdate {
   userID: string
+  /** El motor identificó el pedido. El respaldo de sesión no puede trasladarlo a otro. */
+  scoped: boolean
   after: string | undefined
   todos: Todo[]
 }
@@ -65,19 +67,23 @@ function latestPlan(turn: MessageEntry[]) {
   return null
 }
 
-export function todoUpdate(entries: MessageEntry[], todos: Todo[]): TodoUpdate | undefined {
+export function todoUpdate(entries: MessageEntry[], todos: Todo[], scoped = false): TodoUpdate | undefined {
   const turn = turnEntries(entries)
   const user = turn[0]?.info
   if (user?.role !== 'user') return
-  return { userID: user.id, after: latestPlan(turn)?.id, todos }
+  return { userID: user.id, scoped, after: latestPlan(turn)?.id, todos }
 }
 
-/** null si no hubo plan del turno. Una lista vacía es una retirada explícita. */
-export function turnTodos(entries: MessageEntry[], update?: TodoUpdate): Todo[] | null {
+/** null permite recurrir al respaldo antiguo. [] oculta una lista retirada o de otro pedido conocido. */
+export function turnTodos(entries: MessageEntry[], update?: TodoUpdate, saved: Todo[] | null = null): Todo[] | null {
   const turn = turnEntries(entries)
   const plan = latestPlan(turn)
   if (update && turn[0]?.info.id === update.userID && update.after === plan?.id) return update.todos
-  return plan?.todos ?? null
+  if (plan) return plan.todos
+  if (update?.scoped && turn[0]?.info.role === 'user' && turn[0].info.id !== update.userID) return []
+  // En frío el respaldo solo conoce la sesión. Si el único plan del historial era de otro pedido, no lo trasladamos.
+  if (saved?.length && turn.length < entries.length && latestPlan(entries)) return []
+  return saved
 }
 
 /** Curva decreciente: cada herramienta aporta menos que la anterior y nunca pasa del tope. */

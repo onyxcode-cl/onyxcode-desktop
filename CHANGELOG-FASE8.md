@@ -1,5 +1,12 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B540 — Mantener el plan en el pedido que lo originó
+
+- Code y Overdrive comprueban a qué pedido pertenece cada actualización del plan. Si una verificación anterior termina tarde, su resultado ya no sustituye ni borra el plan del pedido actual.
+- Overdrive conserva los pasos al continuar tras una compactación automática. Al reabrir una conversación evita mostrar avisos de tareas pendientes si el historial identifica el plan de un pedido anterior.
+- Se mantiene la compatibilidad con eventos de motores anteriores sin identificador de turno. La lista de sesión de Code se conserva.
+- Pruebas en `src/renderer/src/features/tasks/impl/plan-result.test.tsx` para entrega tardía, retirada, carga de la sesión, compatibilidad y continuación automática.
+
 ## F8-B539 — Captura según el alcance autorizado en Mac y Windows
 
 - El agente busca primero los controles accesibles. En el modo de aplicaciones, la guía le indica cómo ver solo la ventana autorizada. En control del equipo permite consultar la pantalla cuando haga falta y el plan esté aprobado.

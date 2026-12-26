@@ -7,6 +7,7 @@
 import { useRejectionNotices, rejectedPermissionDetail } from '../../../stores/rejection-notices'
 import { create } from 'zustand'
 import { engineSelection, modelSelection, parseModelChanged, restoredSelection, sameModel, type ModelSelection } from '@shared/model-change'
+import { matchesTodoTurn } from '../../../lib/conversation/parts'
 import { lastUserID, unusedPick, withLimit } from '@shared/model-pick'
 import { modelChangeAnchor, type ModelChangeNotice } from '../../../lib/model-change-notes'
 import { deferWorkingChange } from '../../../lib/working-change'
@@ -3214,7 +3215,7 @@ export const useCode = create<CodeState>((set, get) => {
         }
         case 'todo.updated': {
           const { sessionID, todos } = event.properties
-          if (!known(sessionID)) return
+          if (!known(sessionID) || !matchesTodoTurn(event.properties, get().messages[sessionID])) return
           set((s) => ({ todos: { ...s.todos, [sessionID]: todos } }))
           break
         }
