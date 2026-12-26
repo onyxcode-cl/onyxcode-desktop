@@ -9,6 +9,19 @@ describe('buildCodeSystemPrompt', () => {
       )
     }
   })
+  it.each([true, false])('agrupa acciones independientes y comprueba antes del cierre con memoria %s (F8-B534)', (learningEnabled) => {
+    const s = buildCodeSystemPrompt({ learningEnabled })
+    expect(s).toContain('Agrupa solo llamadas independientes.')
+    expect(s).toContain('Si la primera acción es independiente del plan, ponla detrás de él en el mismo mensaje.')
+    expect(s).toContain('Espera las aprobaciones necesarias.')
+    expect(s).toContain('Al retomar, conserva la lista vigente. Si cambia el alcance, añade, reordena o marca `cancelled` con motivo.')
+    expect(s).toContain('Actualiza el plan junto con la primera acción pendiente si son independientes.')
+    expect(s).toContain('Antes de marcar `completed`, comprueba el resultado y revísalo. Si falla, deja el paso abierto.')
+    expect(s).toContain('Nunca lo cierres en el mismo mensaje que la acción o la comprobación de la que depende.')
+    expect(s).toContain('Si se repite cualquier fallo, cambia de mecanismo dentro de los permisos concedidos.')
+    expect(s).not.toContain('`verificar`')
+  })
+
   it('learningEnabled: false → aviso de apagado, sin memoria aprendida aunque haya contenido', () => {
     const s = buildCodeSystemPrompt({ learningEnabled: false, learnedUser: 'ya aprobado' })
     expect(s).toContain('desactivado')

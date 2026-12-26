@@ -27,7 +27,16 @@ export function buildCodeSystemPrompt(i: CodePromptInput): string {
     memoryProject: on ? i.learnedProject : null,
     projectName: i.projectName
   })
-  const parts: string[] = ['Si el trabajo tiene 3 o más pasos, publica primero el plan con `todowrite` antes de ejecutar el trabajo.']
+  const parts: string[] = [
+    'Si el trabajo tiene 3 o más pasos, publica primero el plan con `todowrite` antes de ejecutar el trabajo. ' +
+      'Agrupa solo llamadas independientes. Si la primera acción es independiente del plan, ponla detrás de él en el mismo mensaje. ' +
+      'Espera las aprobaciones necesarias. Al retomar, conserva la lista vigente. ' +
+      'Si cambia el alcance, añade, reordena o marca `cancelled` con motivo. ' +
+      'Actualiza el plan junto con la primera acción pendiente si son independientes. ' +
+      'Antes de marcar `completed`, comprueba el resultado y revísalo. Si falla, deja el paso abierto. ' +
+      'Nunca lo cierres en el mismo mensaje que la acción o la comprobación de la que depende. ' +
+      'Si se repite cualquier fallo, cambia de mecanismo dentro de los permisos concedidos.'
+  ]
   if (ctx) parts.push(ctx)
   parts.push(
     on
