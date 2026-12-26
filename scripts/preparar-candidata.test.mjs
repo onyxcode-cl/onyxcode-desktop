@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { fetchOpencode, PIN_MARKER, readPin } from './fetch-opencode.mjs'
+import { packageWinLocal } from './fork-motor/candidata-win.mjs'
 import { prepareCandidate } from './fork-motor/preparar-candidata.mjs'
 import { stageMotorApp } from './stage-motor-app.mjs'
 import { STAGING_DIR, checkBundleDir } from './wsl-bundle-lib.mjs'
@@ -132,5 +134,93 @@ test('la validación del ZIP y de las arquitecturas precede al reemplazo del mot
     assert.deepEqual(readPin(pinPath), base)
     assert.ok(!existsSync(join(binDir, PIN_MARKER)))
     assert.ok(!existsSync(join(opts.project, STAGING_DIR)))
+  }
+})
+
+// En estas pruebas no se llama a npm, al empaquetador ni a la red. El motor y WSL son los binarios ficticios del fixture.
+function windowsFixture(t, change) {
+  const { opts, original, base, pinPath, binDir } = fixture(t, 'win32-x64')
+  const calls = []
+  const run = (...args) => {
+    calls.push(args)
+    if (args[2] === 'verify:release') assert.deepEqual(readPin(pinPath), base)
+    if (args[0] !== 'node_modules/electron-builder/cli.js') return
+    const app = join(opts.project, 'dist-local/win-unpacked')
+    const res = join(app, 'resources')
+    mkdirSync(join(res, 'wsl'), { recursive: true })
+    writeFileSync(join(app, 'Lazunox.exe'), 'app')
+    cpSync(binDir, join(res, 'opencode'), { recursive: true })
+    cpSync(pinPath, join(res, 'wsl/pin.json'))
+    cpSync(join(opts.project, STAGING_DIR), join(res, 'wsl/images'), { recursive: true })
+    change?.(res)
+  }
+  return { args: { ...opts, npm: 'npm-cli.js', run }, calls, original, base, pinPath }
+}
+
+test('la revisión Windows verifica primero la identidad y solo genera una carpeta local', async (t) => {
+  const { args, calls, original, base, pinPath } = windowsFixture(t)
+  assert.equal(await packageWinLocal(args), join(args.project, 'dist-local/win-unpacked'))
+  assert.deepEqual(calls, [
+    ['npm-cli.js', 'run', 'verify:release'],
+    ['scripts/check-node-modules.mjs'],
+    ['npm-cli.js', 'run', 'fetch:ripgrep'],
+    ['npm-cli.js', 'run', 'fetch:python', '--', '--if-missing'],
+    ['npm-cli.js', 'run', 'build'],
+    ['scripts/check-win-bundle.mjs', '--config-only'],
+    [
+      'node_modules/electron-builder/cli.js',
+      '--win',
+      'dir',
+      '--x64',
+      '--publish',
+      'never',
+      '--config.directories.output=dist-local',
+      '--config.electronDist=node_modules/electron/dist'
+    ]
+  ])
+  assert.deepEqual(readPin(original), base)
+  assert.equal(readPin(pinPath).localCandidate.manifestSha256, args.sha256)
+  await assert.rejects(packageWinLocal(args), /copia limpia/)
+})
+
+test('la revisión Windows se detiene antes de preparar si fallan los controles de producción', async (t) => {
+  const { args, calls, base, pinPath } = windowsFixture(t)
+  await assert.rejects(packageWinLocal({ ...args, platform: 'darwin-arm64' }), /Windows x64/)
+  await assert.rejects(
+    packageWinLocal({
+      ...args,
+      run: () => {
+        throw Error('verify:release FALLÓ')
+      }
+    }),
+    /verify:release FALLÓ/
+  )
+  assert.deepEqual(readPin(pinPath), base)
+  writeFileSync(join(args.project, '.git'), 'gitdir: worktree')
+  await assert.rejects(packageWinLocal(args), /copia limpia/)
+  assert.deepEqual(calls, [])
+})
+
+test('una candidata alterada dentro de la carpeta Windows falla aunque responda con la versión prevista', async (t) => {
+  for (const [file, reason] of [
+    ['opencode/opencode.exe', /motor esperado/],
+    ['wsl/pin.json', /pin de WSL/],
+    ['wsl/images/opencode-linux-x64.tar.gz', /Imágenes WSL/],
+    ['wsl/images/lazunox-rootfs-2026.11.12-x64.tar.gz', /Imágenes WSL/]
+  ]) {
+    const { args } = windowsFixture(t, (res) => writeFileSync(join(res, file), 'alterado'))
+    await assert.rejects(packageWinLocal(args), reason)
+  }
+})
+
+test('el comando local no reenvía opciones para publicar o cambiar de destino', () => {
+  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  assert.equal(pkg.scripts['package:win:local'], 'node scripts/fork-motor/candidata-win.mjs')
+  const cli = fileURLToPath(new URL('./fork-motor/candidata-win.mjs', import.meta.url))
+  for (const arg of ['--publish', '--win', '--config.directories.output']) {
+    assert.throws(
+      () => execFileSync(process.execPath, [cli, arg, 'siempre'], { timeout: 10000, stdio: 'pipe' }),
+      /ERR_PARSE_ARGS_UNKNOWN_OPTION/
+    )
   }
 })

@@ -38,12 +38,13 @@ node scripts/fork-motor/preparar-candidata.mjs --project . --from /ruta/motor --
 npm run package:mac:local
 ```
 
-En **Windows x64** incluye la imagen base de WSL fijada en la app. El motor Linux se toma del mismo directorio que el de Windows.
+En **Windows x64**, empieza con la copia desechable limpia, el pin público intacto y el ayudante de Windows ya compilado. Incluye la imagen base de WSL fijada en la app. El motor Linux se toma del mismo directorio que el de Windows.
 
 ```powershell
-node scripts/fork-motor/preparar-candidata.mjs --project . --from C:\motor --sha256 HUELLA_DEL_MANIFIESTO --rootfs C:\staging\lazunox-rootfs-2026.11.12-x64.tar.gz
-npm run package:win -- --publish never
+npm run package:win:local -- --from C:\motor --sha256 HUELLA_DEL_MANIFIESTO --rootfs C:\staging\lazunox-rootfs-2026.11.12-x64.tar.gz
 ```
+
+El comando comprueba la identidad de la copia con `verify:release` antes de preparar la candidata. Luego verifica el motor, genera únicamente `dist-local\win-unpacked` y comprueba el ejecutable de Windows, el pin y las dos imágenes de WSL dentro de la carpeta. Para ensayar, usa esa carpeta solo si el comando termina correctamente. El instalador de distribución requiere el flujo normal y el pin de una publicación verificada.
 
 Sustituye las rutas y la huella. Si falla la preparación, detente y crea otra copia. El script verifica el manifiesto, los archivos que necesita para la plataforma y la versión del ejecutable sin descargar el motor. El empaquetado puede requerir otras dependencias. El pin de la copia lleva `localCandidate` y `verify:release` lo rechaza. Descarta la copia después de probar y vuelve al árbol de desarrollo para el flujo normal.
 
