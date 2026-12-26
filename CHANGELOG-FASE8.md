@@ -19,9 +19,11 @@
 - **Ahora** todo eso usa la elección vigente de cada conversación, la misma que el siguiente mensaje. Con «Solo gratis», si la tarifa ya no es cero o no se puede verificar, no sale nada y se explica. Sin el límite se compacta como siempre, también con un modelo de pago.
 - **Code lee el historial antes** de enviar o compactar si aún no lo tiene. Si no puede, no envía y muestra el motivo.
 - **Quitar el límite:** si la persona elige a mano un modelo sin él después de un turno «Solo gratis», la compactación lleva `freeOnly: false`. Sin esa elección el campo no viaja y el motor conserva el límite. El celular solo puede añadirlo.
-- **También en Code:** bifurcar conserva el modelo y el esfuerzo elegidos sin enviar, el modelo del paso elegido en una conversación nueva no pasa a la siguiente, y conectar una cuenta no cambia lo elegido en la abierta.
+- **Una sola regla** (`shared/model-pick.ts`, F8-B530) dice en Code, en Overdrive y al compactar cuándo una elección ya se usó. Lo que añade el motor (compactar, continuar, una tarea programada) no la descarta.
+- **Overdrive** espera al historial de la tarea antes de enviar, compactar, continuarla o preguntar aparte. Si no se puede leer, no sale nada.
+- **También en Code:** con modelos propios de Planear y Hacer, el elegido sin enviar sigue al ir a otra conversación y volver; bifurcar conserva el modelo y el esfuerzo elegidos sin enviar, el modelo del paso elegido en una conversación nueva no pasa a la siguiente, y conectar una cuenta no cambia lo elegido en la abierta.
 - **Límites:** `freeOnly: false` necesita el motor de `fix/compactar-pago-explicito`; uno anterior lo acepta, pero sigue bloqueando y lo explica. La elección a mano no se recuerda tras reiniciar. Desmarcar la casilla en Ajustes no quita el límite de una conversación. Una compactación pausada sigue con el límite con que empezó. Con «Esperar a que termine», los mensajes en cola salen antes del cambio.
-- Pruebas: `features/compactar-solo-gratis.test.ts`.
+- Pruebas: `features/compactar-solo-gratis.test.ts`, `store.model-change.test.ts`.
 
 ## F8-B530 — Overdrive conserva el modelo elegido al cambiar de tarea
 

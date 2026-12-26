@@ -52,27 +52,6 @@ export function compactLimitBody(model: Partial<ModelRef> | null | undefined, ex
   return freeOnly === undefined ? {} : { $body_freeOnly: freeOnly }
 }
 
-interface LimitMessage {
-  info: { id: string; role: string }
-  parts: readonly { type: string; synthetic?: boolean; metadata?: unknown }[]
-}
-
-/**
- * Último mensaje que decide el límite para el motor: el de la persona, o uno del motor o de la app con la marca. No cuentan una continuación,
- * un aviso ni una compactación sin ella.
- */
-export function lastLimitMessage(messages: readonly LimitMessage[] | undefined): string | null {
-  const decides = ({ info, parts }: LimitMessage): boolean =>
-    info.role === 'user' &&
-    (parts.length === 0 ||
-      parts.some(
-        (p) =>
-          (p.type !== 'compaction' && (p.type !== 'text' || !p.synthetic)) ||
-          (p.metadata as Record<string, unknown> | undefined)?.lazunox_free_only === true
-      ))
-  return messages?.findLast(decides)?.info.id ?? null
-}
-
 type PromptPart = TextPartInput | FilePartInput | AgentPartInput | SubtaskPartInput
 
 /**

@@ -328,6 +328,39 @@ describe('cambio de modelo pedido con palabras en Código', () => {
     expect(useCode.getState().model).toMatchObject(next)
   })
 
+  it.each([
+    ['una continuación tras compactar', { compaction_continue: true, lazunox_compactacion: 'm3' }],
+    ['una tarea programada', { lazunoxSigue: true }]
+  ])('%s con el modelo de antes no descarta el modelo elegido; un cambio pedido con palabras sí', async (_name, metadata) => {
+    const engine = (id: string, model: typeof old) => ({
+      info: userMessage(id, 's1', { model }),
+      parts: [{ ...textPart(`p-${id}`, id, 's1', 'del motor'), synthetic: true, metadata } as never]
+    })
+    const otro = { providerID: 'p', modelID: 'otro' }
+    messages.mockImplementation(async () => ({ data: history(false) }))
+    await useCode.getState().selectSession('s1')
+    useCode.getState().setModel(otro)
+    messages.mockImplementation(async () => ({ data: [...history(false), engine('m4', next)] }))
+    await useCode.getState().selectSession('s2')
+    await useCode.getState().selectSession('s1')
+    expect(useCode.getState().model).toMatchObject(otro)
+    messages.mockImplementation(async () => ({ data: [...history(false), engine('m4', next), engine('m5', old)] }))
+    await useCode.getState().selectSession('s1')
+    expect(useCode.getState().model).toMatchObject(old)
+  })
+  it('un cambio de modelo del motor no quita «solo gratis» elegido sin enviar, tampoco al reabrir', async () => {
+    const free = { ...old, freeOnly: true as const }
+    messages.mockImplementation(async () => ({ data: history(false).slice(0, 1) }))
+    await useCode.getState().selectSession('s1')
+    useCode.getState().setModel(free)
+    apply()
+    expect(useCode.getState().model).toEqual({ ...next, freeOnly: true })
+    messages.mockImplementation(async () => ({ data: history(true) }))
+    await useCode.getState().selectSession('s2')
+    await useCode.getState().selectSession('s1')
+    expect(useCode.getState().model).toEqual({ ...next, freeOnly: true })
+  })
+
   it('al reabrir sustituye una elección antigua en memoria por el último usuario del motor', async () => {
     useCode.getState().setModel(old, false)
     await useCode.getState().selectSession('s2')

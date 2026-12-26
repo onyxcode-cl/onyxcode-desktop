@@ -6,7 +6,8 @@
  */
 import { useRejectionNotices, rejectedPermissionDetail } from '../../../stores/rejection-notices'
 import { create } from 'zustand'
-import { engineSelection, modelSelection, parseModelChanged, restoredSelection, sameModel } from '@shared/model-change'
+import { engineSelection, modelSelection, parseModelChanged, restoredSelection, sameModel, type ModelSelection } from '@shared/model-change'
+import { lastUserID, unusedPick, withLimit } from '@shared/model-pick'
 import { modelChangeAnchor, type ModelChangeNotice } from '../../../lib/model-change-notes'
 import { deferWorkingChange } from '../../../lib/working-change'
 import { latenciaAdmision, latenciaEnvio } from '../../../lib/latencia'
@@ -86,7 +87,7 @@ import {
 import { mergeTurns, noticeFromResult, noticeFromUndo, type RewindNotice } from './rewind-logic'
 import { compactBlockReason, postSummarize, type CompactBlockReason } from '@shared/compaction'
 import type { ModelRef } from '@shared/types'
-import { FREE_ONLY_BODY, compactLimit, compactLimitBody, freeRequestParts, lastLimitMessage, verifyFreeRequest } from '@shared/free-request'
+import { FREE_ONLY_BODY, compactLimit, compactLimitBody, freeRequestParts, verifyFreeRequest } from '@shared/free-request'
 import { chooseRoleModel, withRoleModel, type PlanExecModels, type PlanExecRole } from '@shared/plan-exec-models'
 import { currentAiGate } from '../../../lib/ai-gate'
 import { catalogModel, useProviders } from '../../../stores/providers'
@@ -253,12 +254,12 @@ function toRunState(s: SessionStatus): RunState {
   return s.type === 'busy' || s.type === 'retry' ? s.type : 'idle'
 }
 
-/** `unusedSince`: último mensaje que había cuando la persona lo eligió. Mientras no llegue otro, la elección está sin usar. */
+/** `unusedSince`: último mensaje que había cuando la persona lo eligió. `unusedPick` dice qué queda de ella. */
 interface SessionModel {
   model: ModelRef
   variant: string | null
   requested: boolean
-  unusedSince?: string | null
+  unusedSince?: string
 }
 
 export interface CodeState {
@@ -643,15 +644,7 @@ function withoutKey<V>(rec: Record<string, V>, key: string): Record<string, V> {
   return out
 }
 
-/** Último mensaje de la persona (`null` = ninguno). */
-const lastUserID = (messages: readonly CodeMessage[] | undefined): string | null =>
-  messages?.findLast((m) => m.info.role === 'user')?.info.id ?? null
-
-/** ¿Eligió la persona «solo gratis» y desde entonces no hay otro pedido suyo? Lo que añada el motor no lo quita. */
-const unsentLimit = (own: SessionModel | undefined, messages: readonly CodeMessage[] | undefined): boolean =>
-  !!own?.model.freeOnly && own.unusedSince !== undefined && (lastLimitMessage(messages) ?? '') <= (own.unusedSince ?? '')
-
-const limitPlace = (s: CodeState, id: string | null) => ({ id, last: id ? lastLimitMessage(s.messages[id]) : null })
+const limitPlace = (s: CodeState, id: string | null) => ({ id, messages: id ? s.messages[id] : undefined })
 
 /** La sesión y el paso actual mandan también en comandos y ayudas de Code. */
 export function codeSendModel(state: CodeState, sid = state.activeSessionID, agent = state.agent, model = state.model) {
@@ -820,6 +813,8 @@ export const useCode = create<CodeState>((set, get) => {
   const inflightLoads = new Map<string, Promise<void>>()
   /** Abiertas sin que se haya podido leer su historial: la carga sigue en curso o falló. */
   const unread = new Set<string>()
+  /** Modelo de un paso elegido en una conversación: qué modelo y tras qué mensaje, para saber si ya se usó (`unusedPick`). */
+  const rolePicks = new Map<string, { selection: ModelSelection; since: string }>()
 
   const loadMessages = (sessionID: string, restoreModel = false): Promise<void> => {
     const client = getClient()
@@ -854,11 +849,15 @@ export const useCode = create<CodeState>((set, get) => {
           // Al reabrir manda el historial; una elección/evento recibido DURANTE la carga gana al snapshot anterior.
           // Tampoco pisa lo que la persona eligió y todavía no ha usado: ese mensaje es de antes de elegirlo.
           const own = s.sessionModels[sessionID]
-          const unused = own?.unusedSince !== undefined && own.unusedSince === lastUserID(merged)
-          const last = !own || (restoreModel && own === selectionAtLoad && !unused) ? restoredSelection(merged) : null
-          const restored = last && unsentLimit(own, merged) ? { ...last, model: { ...last.model, freeOnly: true as const } } : last
-          // Reabrir debe mostrar y usar el último modelo del motor, también con ajustes de Planear/Hacer.
-          const selection = restored ? { ...restored, requested: true } : undefined
+          const since = own?.unusedSince
+          const unused = own && since !== undefined ? unusedPick(merged, own, since) : null
+          const restored = !own || (restoreModel && own === selectionAtLoad) ? (unused ?? restoredSelection(merged)) : null
+          // Reabrir debe mostrar y usar el último modelo del motor, también con ajustes de Planear/Hacer. Salvo que la persona haya elegido el
+          // de un paso y aún no lo haya usado: sigue siendo lo siguiente que sale.
+          const step = rolePicks.get(sessionID)
+          const stepUnused = !!step && unusedPick(merged, step.selection, step.since) === step.selection
+          const selection =
+            restored && restored !== own ? { ...restored, requested: !stepUnused, ...(unused ? { unusedSince: since } : {}) } : undefined
           // Sesión que SE SABE ociosa: lo «en curso» que traiga la base del motor es un fantasma (reinicio del motor).
           return {
             ...(selection
@@ -2647,6 +2646,8 @@ export const useCode = create<CodeState>((set, get) => {
     setRoleModel: (role, model) => {
       if (deferCodeChange(() => get().setRoleModel(role, model))) return
       const key = get().activeSessionID ?? ''
+      if (key && model) rolePicks.set(key, { selection: { model, variant: null }, since: lastUserID(get().messages[key]) })
+      else rolePicks.delete(key)
       set((s) => ({ roleModels: { ...s.roleModels, [key]: withRoleModel(s.roleModels[key], role, model) } }))
     },
     dismissRoleNotice: (sessionID) =>
@@ -2860,7 +2861,7 @@ export const useCode = create<CodeState>((set, get) => {
         const dir = sessionDirectory(get(), sessionID) ?? undefined
         const from = get()
         const own = from.sessionModels[sessionID]
-        const unused = own?.unusedSince !== undefined && own.unusedSince === lastUserID(from.messages[sessionID])
+        const unused = own?.unusedSince !== undefined && !!unusedPick(from.messages[sessionID] ?? [], own, own.unusedSince)
         const shown = sessionID === from.activeSessionID ? from : own
         const forked = sdkData(await client.session.fork({ sessionID, directory: dir, messageID }))
         const targetDir = dir ?? get().directory
@@ -3070,19 +3071,16 @@ export const useCode = create<CodeState>((set, get) => {
         const project = state.sessionProject[change.sessionID]
         // No adoptar sesiones desconocidas ni aceptar el id de otra carpeta/servidor.
         if (!project || !(sameDir(project, eventDir) || sameDir(state.sessions[change.sessionID]?.directory ?? '', eventDir))) return
-        const engine = engineSelection(modelSelection({ model: change.nuevo }), state.messages[change.sessionID] ?? [])
-        // Cambiar de modelo no quita un «solo gratis» sin enviar: elegido aquí, o puesto en Ajustes para el modelo que se usaba.
-        const messages = state.messages[change.sessionID]
         const own = state.sessionModels[change.sessionID]
-        const shown = state.activeSessionID === change.sessionID ? state.model : own?.model
-        const unsent = unsentLimit(own, messages)
-        const inSettings = !!shown && !shown.freeOnly && !!conversationModel(shown, resolveModelForMode('code')).freeOnly
+        const messages = state.messages[change.sessionID] ?? []
+        const picked = own?.unusedSince !== undefined ? unusedPick(messages, own, own.unusedSince) : null
+        // «Solo gratis» elegido sin enviar o puesto en Ajustes para el modelo anterior. El ya enviado lo da el historial.
+        const limited = (picked?.model ?? conversationModel(change.anterior, resolveModelForMode('code'))).freeOnly
+        const since = picked ? own?.unusedSince : limited ? lastUserID(messages) : undefined
         const selection = {
-          ...engine,
-          ...(unsent || inSettings
-            ? { model: { ...engine.model, freeOnly: true as const }, unusedSince: unsent ? own?.unusedSince : lastUserID(messages) }
-            : {}),
-          requested: true
+          ...withLimit(engineSelection(modelSelection({ model: change.nuevo }), messages), limited),
+          requested: true,
+          ...(since === undefined ? {} : { unusedSince: since })
         }
         set((s) => ({
           sessionModels: { ...s.sessionModels, [change.sessionID]: selection },

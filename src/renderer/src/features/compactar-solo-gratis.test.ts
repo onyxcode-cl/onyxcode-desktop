@@ -484,6 +484,29 @@ describe('Code: la elección es de cada conversación', () => {
     await mode.send()
     expect(prompts()).toEqual([model])
   })
+  it.each([
+    ['build', 'exec'],
+    ['plan', 'plan']
+  ] as const)('con modelos propios de Planear y Hacer, el elegido sin enviar en %s sigue al ir a otra y volver', async (agent, role) => {
+    await useExtrasPrefs.getState().update({ planExecModels: { plan: free(C), exec: C } })
+    // Empezada aquí con el modelo del paso: el selector cambia el del paso, no el de la conversación.
+    history.mockImplementation(async (a) => ({ data: turn((a as { sessionID: string }).sessionID, C) }))
+    useCode.setState((s) => ({ sessionModels: { s1: { ...s.sessionModels.s1, requested: false, unusedSince: undefined } }, agent }))
+    useCode.getState().setRoleModel(role, B)
+    await useCode.getState().selectSession('s2')
+    await useCode.getState().selectSession('s1')
+    useCode.setState({ agent })
+    await mode.send()
+    expect(prompts()).toEqual([B])
+    // Ya usado, vuelve a mandar el historial.
+    history.mockImplementation(async (a) => {
+      const { sessionID } = a as { sessionID: string }
+      return { data: [...turn(sessionID, B, 'n1'), ...turn(sessionID, M, 'n2')] }
+    })
+    await useCode.getState().selectSession('s2')
+    await useCode.getState().selectSession('s1')
+    expect(useCode.getState().sessionModels.s1).toMatchObject({ model: M, requested: true })
+  })
   it('el modelo del paso elegido en una conversación nueva no pasa a la siguiente', async () => {
     await useCode.getState().selectSession(null)
     useCode.setState({ model: M })
