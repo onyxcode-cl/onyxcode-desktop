@@ -381,9 +381,10 @@ export function ProgressPanel({ sessionID, busy }: { sessionID: string | null; b
   const files = useTasks((s) => (sessionID ? (s.deliverables[sessionID] ?? EMPTY_FILES) : EMPTY_FILES))
   const entries = useSessions((s) => (sessionID ? (s.messages[sessionID] ?? EMPTY_ENTRIES) : EMPTY_ENTRIES))
   // El plan es el del turno actual: en curso, un plan de una petición anterior no cuenta (el guardado solo se usa en reposo).
-  const turnPlan = useMemo(() => turnTodos(entries), [entries])
+  const update = useTasks((s) => (sessionID ? s.todoUpdates[sessionID] : undefined))
+  const turnPlan = useMemo(() => turnTodos(entries, update), [entries, update])
   const todos = turnPlan ?? (busy ? EMPTY_TODOS : storeTodos)
-  const work = useMemo(() => workProgress(entries), [entries])
+  const work = useMemo(() => workProgress(entries, update), [entries, update])
   const groups = useMemo(() => groupActivityBySteps(entries), [entries])
   const toolCount = groups.reduce((n, g) => n + g.tools.length, 0)
   const context = useMemo(() => buildContext(entries), [entries])

@@ -22,6 +22,7 @@
 import { execFile as nodeExecFile, type ChildProcess } from 'node:child_process'
 import { copyFileSync, existsSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { WIN_CONSENT_MISSING_MARK } from '../../shared/unified-bridge'
+import { controlInstructions } from './mcp-platform'
 import type {
   AppRef,
   HelperResult,
@@ -969,8 +970,7 @@ export function createWin32Backend(host: PlatformHost, overrides: Partial<Win32D
       return new Set(apps.filter((a) => !isSelf({ bundleId: a.key, name: a.name })).map((a) => a.key))
     },
     text: {
-      instructions:
-        'Controla el PC con Windows del usuario. Empieza siempre con screenshot; las coordenadas son píxeles de la última captura.',
+      instructions: controlInstructions('PC con Windows'),
       toolDescriptions: {
         key:
           'Pulsa una tecla o combinación, p.ej. "enter", "ctrl+c", "ctrl+shift+t", "escape", "tab", "up", "f5". En Windows usa ctrl ' +

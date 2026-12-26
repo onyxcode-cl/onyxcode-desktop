@@ -1,5 +1,17 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B539 — Captura según el alcance autorizado en Mac y Windows
+
+- El agente busca primero los controles accesibles. En el modo de aplicaciones, la guía le indica cómo ver solo la ventana autorizada. En control del equipo permite consultar la pantalla cuando haga falta y el plan esté aprobado.
+- Se mantienen las herramientas y la comprobación de permisos de cada acción.
+- Pruebas en `src/main/computer/mcp-instructions.test.ts` y en el contrato de inicialización de macOS.
+
+## F8-B538 — Mostrar el resultado del plan después de verificar
+
+- Chat, Code y Overdrive muestran los pasos que el motor confirmó. Una verificación fallida deja visibles los pasos pendientes, aunque el agente los haya solicitado como terminados.
+- La tarjeta fija de Code y el progreso de Overdrive conservan las actualizaciones que llegan durante la carga. Overdrive asocia cada actualización a la sesión y al turno en pantalla y respeta el retiro de una lista.
+- Pruebas en `src/renderer/src/features/tasks/impl/plan-result.test.tsx`.
+
 ## F8-B537 — Escribir al pausar la compactación
 
 - Al pausar la compactación en Chat, Code, Overdrive o su consulta lateral, el cursor vuelve al final del borrador. Se conserva el foco de otra sesión, una confirmación o una ventana distinta.

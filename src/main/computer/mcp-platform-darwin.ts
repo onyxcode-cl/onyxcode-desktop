@@ -8,6 +8,7 @@ import { execFile as nodeExecFile, type ChildProcess } from 'node:child_process'
 import { existsSync, lstatSync, readdirSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
+import { controlInstructions } from './mcp-platform'
 import type {
   AppRef,
   CaptureRequest,
@@ -809,7 +810,7 @@ export function createDarwinBackend(host: PlatformHost, overrides: Partial<Darwi
       return new Set(apps.map((a) => a.bundleId).filter((b): b is string => !!b && !cfg.neverExclude.has(b) && !/lazunox/i.test(b)))
     },
     text: {
-      instructions: 'Controla el Mac del usuario. Empieza siempre con screenshot; las coordenadas son píxeles de la última captura.',
+      instructions: controlInstructions('Mac'),
       toolDescriptions: {},
       appNotFound: (name) =>
         `No se pudo identificar la app "${name}". Usa el nombre tal como aparece en /Applications (sin ".app") o su bundle id.`,

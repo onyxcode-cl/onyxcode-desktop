@@ -613,7 +613,8 @@ function TasksWorkspaceContent(): React.JSX.Element {
     !pendingForTask.length &&
     !pendingQuestionsForTask.length
   const control = useControlNote(activeId, canInstruct && !taskError)
-  const progress = useMemo(() => (control.compact ? workProgress(entries) : null), [control.compact, entries])
+  const update = useTasks((s) => (activeId ? s.todoUpdates[activeId] : undefined))
+  const progress = useMemo(() => (control.compact ? workProgress(entries, update) : null), [control.compact, entries, update])
   const [receipt, setReceipt] = useState<{ id: string; text: string } | null>(null)
   useEffect(() => {
     if (!controlChat || receipt?.id !== activeId) setReceipt(null)
@@ -637,12 +638,12 @@ function TasksWorkspaceContent(): React.JSX.Element {
   const filesForWarn = useTasks((s) => (activeId ? s.deliverables[activeId] : undefined))
   const doneWarn = useMemo(() => {
     if (status !== 'done') return undefined
-    const w = doneWarning({ entries, storeTodos: storeTodosForWarn ?? [], files: filesForWarn })
+    const w = doneWarning({ entries, update, storeTodos: storeTodosForWarn ?? [], files: filesForWarn })
     if (!w) return undefined
     return w.kind === 'plan'
       ? tNow('tasks.ws.warnPlan', { n: w.left })
       : tNow('tasks.ws.warnDeliverable', { types: w.types.map((x) => `.${x}`).join(', ') })
-  }, [status, entries, storeTodosForWarn, filesForWarn])
+  }, [status, entries, update, storeTodosForWarn, filesForWarn])
 
   // La Consulta lateral pertenece a una tarea: al cambiar de tarea se cierra.
   useEffect(() => {

@@ -35,7 +35,7 @@ import {
   Wrench,
   XCircle
 } from 'lucide-react'
-import { parseTodos } from '../../../lib/conversation/parts'
+import { todoResult } from '../../../lib/conversation/parts'
 import { DiffView, diffStats, makePatch } from './DiffView'
 import { ADD_TEXT, DEL_TEXT } from './ui'
 
@@ -512,8 +512,7 @@ function ToolRowBody({ part, root }: { part: ToolPart; root: string | null }): R
       )
     }
     case 'todo': {
-      const fromInput = parseTodos(input.todos) ?? []
-      const todos = fromInput.length ? fromInput : (parseTodos(meta.todos) ?? [])
+      const todos = todoResult(state) ?? []
       const done = todos.filter((todo) => todo.status === 'completed').length
       return (
         <Row

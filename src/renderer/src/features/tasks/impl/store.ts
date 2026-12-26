@@ -1,3 +1,4 @@
+import { todoUpdate, type TodoUpdate } from './work-progress'
 import { useRejectionNotices } from '../../../stores/rejection-notices'
 import { deferTaskChangeFor } from './task-change'
 /**
@@ -98,6 +99,7 @@ interface TasksState {
   /** Carpeta elegida pendiente de confirmación ("¿Permitir Tareas en…?"). */
   pendingApproval: string | null
   todos: Record<string, Todo[]>
+  todoUpdates: Record<string, TodoUpdate | undefined>
   permissions: Record<string, PermissionRequest>
   /** Preguntas estructuradas pendientes (herramienta `question`), por id de solicitud. */
   questions: Record<string, QuestionRequest>
@@ -286,6 +288,7 @@ export const useTasks = create<TasksState>((set) => ({
   returnTask: null,
   pendingApproval: null,
   todos: {},
+  todoUpdates: {},
   permissions: {},
   questions: {},
   deliverables: {},
@@ -930,9 +933,15 @@ export function handleEvent(event: OcEvent, directory: string): void {
     notifyTask(id, 'question', t(sub ? 'tasks.notify.questionSub' : 'tasks.notify.question'), taskTitle(id))
   }
   switch (event.type) {
-    case 'todo.updated':
-      useTasks.setState((s) => ({ todos: { ...s.todos, [event.properties.sessionID]: event.properties.todos } }))
+    case 'todo.updated': {
+      const { sessionID, todos } = event.properties
+      const update = todoUpdate(useSessions.getState().messages[sessionID] ?? [], todos)
+      useTasks.setState((s) => ({
+        todos: { ...s.todos, [sessionID]: todos },
+        todoUpdates: { ...s.todoUpdates, [sessionID]: update }
+      }))
       break
+    }
     case 'permission.asked':
       useTasks.setState((s) => ({ permissions: { ...s.permissions, [event.properties.id]: event.properties } }))
       maybeAutoConsider(event.properties)
@@ -1071,6 +1080,7 @@ export async function connectFolder(folder: string, fullAccess = fullAccessFor(f
     autoPending: {},
     autoNotes: {},
     todos: {},
+    todoUpdates: {},
     permissions: {},
     questions: {},
     deliverables: {},
@@ -1235,6 +1245,7 @@ export function clearFolder(): void {
     computerChecking: false,
     lastAction: null,
     todos: {},
+    todoUpdates: {},
     permissions: {},
     questions: {},
     deliverables: {},
@@ -1474,9 +1485,18 @@ export async function loadTask(sessionID: string, restoreModel = false): Promise
           ...(s.activeTaskId === sessionID ? { taskModel: selection.model, taskVariant: selection.variant } : {})
         }))
     }
-    const todos = await client.session.todo({ sessionID, directory })
+    const previousTodos = useTasks.getState().todos[sessionID]
+    const { data: todos } = await client.session.todo({ sessionID, directory })
     if (!current()) return
-    if (todos.data) useTasks.setState((s) => ({ todos: { ...s.todos, [sessionID]: todos.data ?? [] } }))
+    // Un evento recibido durante la consulta ya es más reciente que el snapshot solicitado.
+    if (todos && useTasks.getState().todos[sessionID] === previousTodos)
+      useTasks.setState((s) => {
+        const update = s.todoUpdates[sessionID]
+        return {
+          todos: { ...s.todos, [sessionID]: todos },
+          todoUpdates: update ? { ...s.todoUpdates, [sessionID]: { ...update, todos } } : s.todoUpdates
+        }
+      })
     const status = await client.session.status({ directory })
     if (!current()) return
     const st = status.data?.[sessionID]

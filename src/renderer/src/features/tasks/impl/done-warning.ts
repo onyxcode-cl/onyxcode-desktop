@@ -6,7 +6,7 @@
 import type { Todo } from '@opencode-ai/sdk/v2/client'
 import type { MessageEntry } from '../../../stores/sessions'
 import { extOf, isHelperFile, isVisibleText } from './util'
-import { turnEntries, turnTodos } from './work-progress'
+import { turnEntries, turnTodos, type TodoUpdate } from './work-progress'
 
 export type DoneWarning = { kind: 'plan'; left: number } | { kind: 'deliverable'; types: string[] } | null
 
@@ -39,10 +39,11 @@ export function requestedTypes(text: string): string[] {
 export function doneWarning(args: {
   entries: MessageEntry[]
   storeTodos: Todo[]
+  update?: TodoUpdate
   /** `undefined` = aún no se cargaron los entregables (no se juzga). */
   files: Array<{ path: string; relPath: string }> | undefined
 }): DoneWarning {
-  const todos = turnTodos(args.entries) ?? args.storeTodos
+  const todos = turnTodos(args.entries, args.update) ?? args.storeTodos
   const left = todos.filter((t) => t.status === 'pending' || t.status === 'in_progress').length
   if (left > 0) return { kind: 'plan', left }
   if (!args.files) return null

@@ -869,8 +869,9 @@ export const useCode = create<CodeState>((set, get) => {
         unread.delete(sessionID)
         retryPendingPermissions(dir, sessionID)
         scheduleEvict()
+        const previousTodos = get().todos[sessionID]
         const todo = await client.session.todo({ sessionID, directory: dir }).catch(() => null)
-        if (todo?.data && !dropped()) {
+        if (todo?.data && !dropped() && get().todos[sessionID] === previousTodos) {
           const todos = todo.data
           set((s) => ({ todos: { ...s.todos, [sessionID]: todos } }))
         }
