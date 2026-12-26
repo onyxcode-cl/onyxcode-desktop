@@ -26,7 +26,11 @@ const revert = vi.fn(async (_p: unknown) => ({}))
 
 beforeEach(() => {
   useLang.setState({ lang: 'es' })
-  ;(window as unknown as { api: unknown }).api = { on: () => () => undefined, invoke: async () => [] }
+  const tasks = {
+    on: () => () => undefined,
+    invoke: async (channel: string) => (channel === 'tasks:catalog:confirm' ? { ok: true, data: true } : { ok: false, error: channel })
+  }
+  ;(window as unknown as { api: unknown }).api = { on: () => () => undefined, invoke: async () => [], tasks }
   const catalog = [{ id: 'p', models: { m: { cost: { input: 0, output: 0 } } } }]
   useProviders.setState({ loaded: true, providers: catalog as never })
   useTasks.setState({

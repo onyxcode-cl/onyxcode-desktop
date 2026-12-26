@@ -25,6 +25,7 @@ async function setup(fullAccess = true) {
       expect(req).toEqual({ sessionId: sid, layout: 'check' })
       return { ok: true, data: await check() }
     }
+    if (channel === 'tasks:catalog:confirm') return { ok: true, data: true }
     return { ok: true, data: channel === 'computer:state' ? { stopped: false } : null }
   })
   ;(window as unknown as { api: unknown }).api = { tasks: { invoke, on: () => () => undefined } }

@@ -535,3 +535,72 @@ describe('Code: la elección es de cada conversación', () => {
     })
   })
 })
+
+describe('Overdrive aislado: con «Solo gratis» se confirma antes la copia del catálogo (F8-B532)', () => {
+  let mode: Mode
+  let actions: typeof import('./tasks/impl/actions')
+  const confirm = vi.fn(async (): Promise<unknown> => true)
+  const invoke = vi.fn(async (channel: string) => {
+    if (channel === 'tasks:catalog:confirm') return { ok: true, data: await confirm() }
+    return channel === 'tasks:auto:set' ? { ok: true, data: null } : { ok: false, error: `sin ${channel}` }
+  })
+  beforeEach(async () => {
+    confirm.mockReset().mockResolvedValue(true)
+    vi.stubGlobal('window', { ...window, api: { ...window.api, tasks: { invoke, on: () => () => undefined } } })
+    mode = await overdrive()
+    actions = await import('./tasks/impl/actions')
+    await mode.open(M)
+    const { useTasks } = await import('./tasks/impl/store')
+    useTasks.setState((s) => ({ conn: { ...s.conn!, sandboxed: true } }))
+  })
+  const paths = {
+    Enviar: () => actions.sendToTask('sigue'),
+    Compactar: () => actions.compactTask('s1'),
+    'Continuar en una tarea nueva': () => actions.continueInNewTask('s1'),
+    'Editar y reintentar': () => actions.editAndRetry('s1', 'm-s1', 'otra vez'),
+    'Consulta lateral': () => {
+      actions.openSideChat('s1')
+      return actions.sendSideChat('¿qué hiciste?')
+    }
+  }
+  const out = (): unknown[] => [...prompts(), ...sent()]
+  /** El error que recibe quien lo pidió (el compositor lo muestra) o el que queda en la conversación. */
+  const run = async (name: keyof typeof paths): Promise<string> => {
+    const thrown = await Promise.resolve(paths[name]()).then(
+      () => null,
+      (err: unknown) => err
+    )
+    const seen = thrown ?? useSessions.getState().errors.s1
+    return seen instanceof Error ? seen.message : JSON.stringify(seen ?? null)
+  }
+  describe.each(Object.keys(paths) as (keyof typeof paths)[])('%s', (name) => {
+    it('si no se confirma, o main no contesta, no sale nada y se ve el motivo', async () => {
+      const { t } = await import('@shared/i18n')
+      mode.pick(free(M))
+      confirm.mockResolvedValue(false)
+      expect(await run(name)).toContain(t('errors.freePrice'))
+      confirm.mockRejectedValue(new Error('sin respuesta'))
+      expect(await run(name)).toContain(t('errors.freePrice'))
+      expect(out()).toEqual([])
+    })
+    it('la tarifa se pregunta después de confirmar: si la copia nueva cobra, no sale', async () => {
+      mode.pick(free(M))
+      confirm.mockImplementation(async () => (price(1, false), true))
+      await run(name)
+      expect(confirm).toHaveBeenCalled()
+      expect(out()).toEqual([])
+    })
+    it('confirmada y gratis, sale con el límite', async () => {
+      mode.pick(free(M))
+      await run(name)
+      expect(out()).toEqual([free(M)])
+    })
+    it('un modelo de pago elegido a mano sale igual, sin confirmar nada', async () => {
+      mode.pick(B)
+      confirm.mockResolvedValue(false)
+      await run(name)
+      expect(out()).toEqual([name === 'Compactar' ? noLimit(B) : B])
+      expect(confirm).not.toHaveBeenCalled()
+    })
+  })
+})

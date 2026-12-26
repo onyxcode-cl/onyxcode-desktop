@@ -9,7 +9,8 @@
 - **Rutinas de Overdrive:** tenían el mismo hueco. Confirman la copia antes de mirar la tarifa y otra vez justo antes de enviar.
 - **Sin cambios** para quien elige un modelo de pago sin el límite, en la red ni en lo que la tarea puede leer o escribir: la copia es la misma, de solo lectura.
 - **Desbloqueo más rápido:** si un modelo volvía a ser gratis, la caja de escribir podía tardar hasta un minuto en habilitarse, porque la ventana solo preguntaba cada minuto. Ahora la app le avisa cuando cambia el archivo del catálogo (`opencode:catalog`). Volver a la ventana y la consulta de cada minuto siguen como respaldo; el celular no recibe este aviso.
-- Pruebas: `models-cache.test.ts`, `free-price.test.ts`, `sandbox.equivalence.test.ts`, `catalog-watch.test.ts`, `service.unattended.test.ts`.
+- **Todos los envíos con el límite** pasan por ahí: enviar, la nota, compactar, continuar en una tarea nueva, editar y reintentar y la consulta lateral.
+- Pruebas: `models-cache.test.ts`, `free-price.test.ts`, `compactar-solo-gratis.test.ts`, `sandbox.equivalence.test.ts`, `catalog-watch.test.ts`, `service.unattended.test.ts`.
 
 ## F8-B531 — «Compactar» usa lo elegido en la conversación, con su límite
 

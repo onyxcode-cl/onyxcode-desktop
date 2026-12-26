@@ -1,3 +1,4 @@
+import { verifyTaskFree } from './free-price'
 import { deferTaskChange } from './working-change'
 import { faseCompactacion, iniciarCompactacion, prepararEnvioCompactado } from '../../../lib/compactacion'
 /** Acciones del modo Tareas (carpetas, tareas, permisos). */
@@ -20,7 +21,7 @@ import type { ModelRef } from '@shared/types'
 import { sameModel, turnVariant } from '@shared/model-change'
 import type { ApprovalMode } from '@shared/approval-mode'
 import { confirmDialog } from '../../../components/ConfirmDialog'
-import { compactLimitBody, freeRequestParts, lastLimitMessage, verifyFreeRequest } from '@shared/free-request'
+import { compactLimitBody, freeRequestParts, lastLimitMessage } from '@shared/free-request'
 import { currentAiGate } from '../../../lib/ai-gate'
 import { latenciaAdmision, latenciaEnvio } from '../../../lib/latencia'
 import type { VideoReminderRequest } from '../../../lib/video-reminder'
@@ -1024,7 +1025,7 @@ async function sendToTaskNow(
   const catalogo = connection?.sandboxed && !fullAccess ? { client: useServer.getState().client } : { client, directory }
   if (instruction) {
     if (!sessionID || !composer) return false
-    if (useModel.freeOnly) await verifyFreeRequest(client, directory, useModel)
+    if (useModel.freeOnly) await verifyTaskFree(connection, client, directory, useModel)
     // En retry el motor cancelaría la espera. Confirmar el estado aunque aún no haya llegado el evento.
     const run = await client.session.status({ directory })
     if (run.error || run.data?.[sessionID]?.type !== 'busy' || !current()) return false
@@ -1080,7 +1081,7 @@ async function sendToTaskNow(
     if (fullAccess) useTasks.setState({ lastAction: null })
     // El punto se guarda en la carpeta capturada, antes de que el agente cambie archivos.
     await saveRestorePoint(folder, sessionID, reminder ? t('tasks.videoReminder.restoreLabel') : rawText.slice(0, 80))
-    if (useModel.freeOnly) await verifyFreeRequest(client, directory, useModel)
+    if (useModel.freeOnly) await verifyTaskFree(connection, client, directory, useModel)
     if (!current() || faseCompactacion(sessionID)) return false
     assertTaskFallbackCurrent(connection)
     sessions.touchSession(sessionID)
@@ -1742,7 +1743,7 @@ export async function compactTask(taskId: string): Promise<void> {
     const mode = resolveModelForMode('tasks')
     // Sin elección conocida decide el motor, salvo que haya un límite que respetar.
     const m = taskChoice(taskId)?.model ?? (mode.freeOnly ? mode : undefined)
-    if (m?.freeOnly) await verifyFreeRequest(client, sdkDir(folder), m)
+    if (m?.freeOnly) await verifyTaskFree(target.connection, client, sdkDir(folder), m)
     if (!sameTaskConnection(target)) throw new Error(t('tasks.act.serverNotReady'))
     assertTaskFallbackCurrent(target.connection)
     const res = await client.session.summarize({
@@ -1847,7 +1848,7 @@ export async function sendSideChat(text: string): Promise<boolean> {
   const model = withModeLimit(currentTasksModel())
   const variant = currentTasksVariant()
   if (model.freeOnly) {
-    await verifyFreeRequest(client, directory, model)
+    await verifyTaskFree(target.connection, client, directory, model)
     if (!current() || faseCompactacion(sessionID)) return false
   }
   assertTaskFallbackCurrent(target.connection)

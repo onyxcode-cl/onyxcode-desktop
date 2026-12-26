@@ -84,7 +84,7 @@ async function setup(o: Opts = {}) {
         if (channel === 'computer:state')
           return { ok: true, data: { stopped: o.controlStopped === true, stoppedAt: o.controlStopped ? 1 : null } }
         if (channel === 'tasks:restore:create') return { ok: true, data: { status: 'ok', id: 'pt1' } }
-        return { ok: true, data: null }
+        return { ok: true, data: channel === 'tasks:catalog:confirm' ? true : null }
       }),
       on: vi.fn(() => () => undefined)
     }
