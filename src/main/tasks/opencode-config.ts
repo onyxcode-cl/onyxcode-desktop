@@ -36,8 +36,8 @@
  * (p. ej. `ls /Applications`, `open -a Discord`) antes de que el usuario viera la tarjeta del plan.
  * Este plugin cierra ese hueco con `tool.execute.before`, consultando el mismo `/plan-status` que
  * el MCP (`LAZUNOX_PLAN_GATE_URL`, oculto a bash por `lazunox-env.js`), con el mismo fail-closed: si no
- * se puede verificar, se deniega. Solo se activa cuando la variable está presente (servidores de
- * acceso total); en el sandbox y en el sidecar principal no hace nada.
+ * se puede verificar, se deniega. En Control total sin URL solo permite planificar.
+ * En el sandbox y en el sidecar principal sin URL no registra el gancho.
  *
  * La aprobación es POR SESIÓN (tarea): la consulta lleva `?session=<sessionID>` y dura toda la
  * tarea (varios turnos y seguimientos) hasta "Revocar", Detener o archivar/borrar la tarea. Además,
@@ -110,9 +110,8 @@ export default {
 /**
  * Plugin `tool.execute.before`: bloquea, del lado del servidor, toda herramienta que no sea de
  * solo-planificación hasta que `GET <LAZUNOX_PLAN_GATE_URL>/plan-status?session=<id>` confirme
- * `{ approved: true }`. Se aplica a TODA sesión del servidor con la variable (también las sesiones
- * hijas de `task` y cualquier agente que no sea `computer`). Sin la variable de entorno (sandbox /
- * sidecar principal), es un no-op. Ya no se distingue el agente: el atajo anterior
+ * `{ approved: true }`. Se aplica a TODA sesión del servidor con URL o Control total (también las
+ * hijas de `task` y cualquier agente que no sea `computer`). Ya no se distingue el agente: el atajo anterior
  * (`agentBySession.get(...) !== 'computer' → return`) dejaba sin puerta a las hijas.
  *
  * HERENCIA DEL PLAN (subagentes, motor 1.19): una hija de `task` nunca tiene plan aprobado propio
@@ -124,7 +123,7 @@ export default {
  *  - ciclo en la cadena → denegar; cadena de más de MAX_DEPTH niveles → denegar;
  *  - la aprobación que cuenta es SOLO la de la raíz: una hija «aprobada» por sí misma (p. ej. tras una
  *    tarjeta de `computer_request_access` de la hija) NO abre nada si la raíz no está aprobada;
- *  - raíz revocada → todas las hijas vuelven a quedar bloqueadas (la caché de estado dura 250 ms).
+ *  - raíz revocada → la siguiente acción queda bloqueada también para las hijas.
  * Solo si el cliente del plugin no ofrece `session.get` (versión del motor sin esa API) se cae al
  * comportamiento anterior: se consulta la sesión que llama, sin herencia (una hija queda bloqueada).
  * NO se toca la inyección de `lazunox_session` de `computer_*`: sigue siendo la sesión que llama, así
@@ -137,7 +136,6 @@ export function planGatePluginSource(): string {
 // apruebe el plan de esa sesion. Ver src/main/tasks/opencode-config.ts para el contexto completo.
 const GATE_URL = process.env.LAZUNOX_PLAN_GATE_URL || ''
 const ALLOWED = new Set(${JSON.stringify(PLAN_GATE_ALLOWED_TOOLS)})
-const CACHE_MS = 250
 const MAX_DEPTH = ${PLAN_GATE_MAX_DEPTH}
 const PARENT_CACHE_MAX = 1000
 const DENY_MSG =
@@ -150,10 +148,9 @@ const DENY_MSG =
 export default {
   id: 'lazunox-plan-gate',
   server: async (pluginInput) => {
-    if (!GATE_URL) return {}
+    if (!GATE_URL && process.env.LAZUNOX_FULL_ACCESS !== '1') return {}
     const client = pluginInput && pluginInput.client
     const canResolve = !!(client && client.session && typeof client.session.get === 'function')
-    const cache = new Map()
     // sessionID -> parentID ('' = es raíz). El parentID de una sesión no cambia: solo se guardan aciertos.
     const parents = new Map()
     const getSession = async (id) => {
@@ -195,22 +192,15 @@ export default {
     const isApproved = async (sessionID) => {
       const root = await rootOf(sessionID)
       if (!root) return false
-      const key = root
-      const now = Date.now()
-      const hit = cache.get(key)
-      if (hit && now - hit.at < CACHE_MS) return hit.ok
-      let ok = false
+      // Cada acción requiere una respuesta actual, incluso dentro del mismo lote.
       try {
-        const r = await fetch(GATE_URL + '/plan-status?session=' + encodeURIComponent(root), { signal: AbortSignal.timeout(1500) })
-        if (r.ok) {
-          const j = await r.json()
-          ok = j && j.approved === true
-        }
+        const r = await fetch(GATE_URL + '/plan-status?session=' + encodeURIComponent(root), {
+          signal: AbortSignal.timeout(1500), cache: 'no-store', redirect: 'error'
+        })
+        return r.ok && (await r.json())?.approved === true
       } catch {
-        ok = false // fail-closed: si no se puede verificar el estado, se deniega
+        return false
       }
-      cache.set(key, { at: now, ok })
-      return ok
     }
     return {
       'tool.execute.before': async (input, output) => {
@@ -224,6 +214,7 @@ export default {
         // herramienta task y cualquier otro agente); una hija hereda SOLO la aprobacion de su raiz
         // (ver rootOf) y una sesion que no se puede resolver queda bloqueada (fail-closed).
         if (ALLOWED.has(input.tool)) return
+        if (!GATE_URL) throw new Error('No se puede comprobar el plan aprobado de Control total. Solo se permite planificar.')
         if (await isApproved(input.sessionID)) return
         throw new Error(DENY_MSG)
       }

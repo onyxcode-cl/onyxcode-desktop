@@ -179,14 +179,16 @@ La ventana de artifacts (documentos y presentaciones que escribe la IA) sigue **
 
 Detalle de los hallazgos en `AUDIT.md` §9; resumen del lote B en la documentación interna de proceso.
 
-**Puerta del plan por sesión.** El plugin `lazunox-plan-gate` (`src/main/tasks/opencode-config.ts`)
-se aplica a **toda** sesión del servidor de Control total, con clave en su propio `sessionID`: las
-sesiones hijas de `task` y cualquier agente distinto de `computer` quedan bloqueadas (fail-closed)
-hasta que el usuario apruebe el plan de esa sesión; solo pasan las herramientas de planificar
-(`computer_request_access`, `todowrite`, `todoread`, `question`, `read`, `glob`, `grep`, `list`).
-`computer.md` tiene `task: deny`. La aprobación dura toda la tarea hasta «Revocar», Detener o
-archivar/borrar. En el sandbox y en el sidecar principal el plugin no hace nada (sin
-`LAZUNOX_PLAN_GATE_URL`).
+**Puerta del plan por sesión (F8-B535).** En Control total (`LAZUNOX_FULL_ACCESS=1`), el plugin
+`lazunox-plan-gate` (`src/main/tasks/opencode-config.ts`) mantiene la lista de herramientas de
+planificación `PLAN_GATE_ALLOWED_TOOLS` aunque falte `LAZUNOX_PLAN_GATE_URL`. Sin esa URL bloquea
+las acciones de cualquier sesión. Fuera de Control total, si falta la URL, el plugin sigue inactivo.
+
+Con URL, cada acción requiere una consulta nueva a `/plan-status` para la sesión raíz. Solo la respuesta
+HTTP satisfactoria con `approved: true` permite actuar. Una redirección, un error o una respuesta inválida
+impiden la acción. El plugin conserva únicamente el parentesco entre sesiones. Al revocar, la siguiente
+acción vuelve a consultar el estado, aunque retroceda el reloj. El MCP de control sigue comprobando
+la sesión de quien llama. Las pruebas de `plan-gate.inheritance.test.ts` simulan el motor y el servicio de aprobación.
 
 **Carpetas de trabajo** (`sandbox-profile.ts`, `folder-policy.ts`, `manager.ts`).
 
@@ -2359,7 +2361,7 @@ Contexto: la prueba real con el binario 1.19 (`docs/PRUEBA-CODE-MODE-Y-SEGUNDO-P
 
 1. _Estática_: `tasks.md` puede lanzar `lazunox-helper` y, desde F8-B328 en el sandbox, `lazunox-worker` (`task` con lista blanca, no `allow`); `computer.md` mantiene `task: deny`; `chat.md` `'*': deny`. `lazunox-helper` es un subagente de solo lectura (`read` con las excepciones de `.env` de los agentes integrados, `glob`, `grep`, `list`; todo lo demás `deny`, sin `task`). `general` y `explore` quedan fuera de Chat, Overdrive y Control total.
 2. _Dinámica_ (`tool.execute.before` sobre `task`, en TODOS los servidores, también Code): se calcula el permiso efectivo del padre (agente + `session.permission`) y el de la hija (agente + lo que el motor le añade) y se **bloquea** el `task` si la hija tendría más libertad que el padre (`deny` < `ask` < `allow`) en alguna herramienta o patrón de las reglas de ambos o de una lista fija (`bash`, `edit`, `write`, web, `task`, `external_directory`, `computer_*`, `browser_*`, `*`…). Fail-closed: cliente del plugin sin API, agente o sesión desconocidos o error del motor = bloquear.
-3. _Plan-gate_ (zona intocable, `opencode-config.ts`): una hija hereda SOLO la aprobación de su **raíz**, resuelta por `parentID` con `client.session.get` (la hace el plugin; `/plan-status` y `service.ts` no cambian). Sesión desconocida, ciclo, más de 6 niveles o error = denegar; una hija aprobada por sí misma o una raíz ajena no abren nada; revocar la raíz bloquea a las hijas (caché de 250 ms). `lazunox_session` de `computer_*` sigue siendo la sesión que llama: el MCP del Mac exige la aprobación propia de cada sesión.
+3. _Plan-gate_ (zona intocable, `opencode-config.ts`). Una hija hereda solo la aprobación de su **raíz**, resuelta por `parentID` con `client.session.get`. El plugin deniega la acción si la sesión es desconocida, hay un ciclo, se superan 6 niveles o se produce un error. Una aprobación propia de la hija o de otra raíz no basta. Revocar la raíz bloquea la siguiente acción de las hijas (F8-B535). El MCP del Mac exige la aprobación propia de la sesión que llama mediante `lazunox_session` de `computer_*`.
 4. _Code Mode_: el plugin escucha `permission.asked`/`permission.replied` (el gancho `permission.ask` que lista la documentación del motor **no existe** en 1.19). Un `reject` sobre una petición de una llamada interna de un `execute` en curso marca ese `execute` como revocado, bloquea sus llamadas internas siguientes (`callID` `<execute>/<n>`) y aborta la sesión, como ocurre tras un rechazo fuera de Code Mode.
 5. _Modo automático_ (`auto-approver.ts`): nunca aprueba solo una petición cuyo `sessionID` no sea la raíz (hija, nieta o raíz irresoluble), ni en el sondeo, ni en `considerOne`, ni el «Solo ver» de apps. `task` y el resto de `NEVER_ALONE_PERMISSIONS` no cambian.
 

@@ -1,5 +1,11 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B535 — Control total comprueba la aprobación vigente antes de cada acción
+
+- Si falta la URL para consultar el plan, Control total solo permite planificar. Los demás modos sin URL mantienen su comportamiento.
+- La puerta consulta la aprobación de la sesión raíz en cada acción. Una revocación o un error de consulta bloquean la siguiente acción, incluso si el reloj retrocede.
+- `plan-gate.inheritance.test.ts` verifica estos casos con el plugin generado y servicios simulados.
+
 ## F8-B533 — Menos trabajo al recibir texto en conversaciones largas
 
 - Chat, Code, Overdrive y las columnas de Comparar actualizan cada lista de mensajes una sola vez por lote. Cuando llega texto para la última respuesta, el cliente la localiza directamente, sin buscarla desde el inicio del historial.
