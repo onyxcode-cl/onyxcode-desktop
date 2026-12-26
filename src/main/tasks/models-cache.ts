@@ -145,6 +145,31 @@ function onMainCatalog(look: () => void, everyMs: number, mainCacheDir: string):
   }
 }
 
+/** Respaldo del aviso a la ventana, que además consulta por su cuenta al volver a ella y cada minuto. */
+export const CATALOG_NOTICE_MS = 15_000
+
+/** Llama a `onChange` una vez por cada versión nueva del catálogo del motor principal. Devuelve la función que lo detiene. */
+export function followMainCatalog(onChange: () => void, mainCacheDir: string = mainOpencodeCacheDir()): () => void {
+  const version = (): number | undefined => {
+    try {
+      return lstatSync(join(mainCacheDir, 'models.json'), { throwIfNoEntry: false })?.mtimeMs
+    } catch {
+      return undefined
+    }
+  }
+  let seen = version()
+  return onMainCatalog(
+    () => {
+      const now = version()
+      if (now === undefined || now === seen) return
+      seen = now
+      onChange()
+    },
+    CATALOG_NOTICE_MS,
+    mainCacheDir
+  )
+}
+
 const synced = new Map<string, { servers: number; stop: () => void }>()
 
 /**

@@ -201,6 +201,8 @@ export interface IpcInvokeContract {
 export interface IpcEventContract {
   'opencode:status': ServerStatus
   'opencode:connection': OpencodeConnection
+  /** Cambió el archivo del catálogo de modelos que lee el motor (precios y disponibilidad). */
+  'opencode:catalog': null
   'settings:changed': Settings
   /** Clic en una notificación (o "abrir" desde el Dock): el renderer cambia de modo y selecciona. */
   'app:openTarget': NotifyTarget
@@ -289,6 +291,7 @@ export const IPC_INVOKE_CHANNELS = [
 export const IPC_EVENT_CHANNELS = [
   'opencode:status',
   'opencode:connection',
+  'opencode:catalog',
   'settings:changed',
   'app:openTarget',
   'app:updateState',

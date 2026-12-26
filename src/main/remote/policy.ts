@@ -803,6 +803,7 @@ export type EventPolicy = 'allow' | 'sanitize' | 'deny'
 export const CELULAR_EVENTS: Record<string, EventPolicy> = {
   'opencode:status': 'allow',
   'opencode:connection': 'sanitize', // `baseUrl`/`authorization` reescritos por el puente
+  'opencode:catalog': 'deny', // el celular no sondea precios: relee al volver o al abrir el selector
   'settings:changed': 'sanitize', // sin `opencodeBin` ni carpetas fuera del ámbito
   'app:openTarget': 'deny',
   'app:updateState': 'allow',

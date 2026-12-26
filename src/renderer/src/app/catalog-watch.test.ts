@@ -7,7 +7,12 @@ import type { OpencodeClient } from '../lib/opencode'
 import { useProviders } from '../stores/providers'
 import { useServer } from '../stores/server'
 
-const bus = vi.hoisted(() => ({ event: new Set<(e: { type: string }) => void>(), reconnect: new Set<() => void>(), remote: false }))
+const bus = vi.hoisted(() => ({
+  event: new Set<(e: { type: string }) => void>(),
+  reconnect: new Set<() => void>(),
+  file: new Set<() => void>(),
+  remote: false
+}))
 vi.mock('../stores/server', async () => {
   const { create } = await import('zustand')
   return {
@@ -16,6 +21,9 @@ vi.mock('../stores/server', async () => {
     onStreamReconnect: (l: () => void) => (bus.reconnect.add(l), () => bus.reconnect.delete(l))
   }
 })
+vi.mock('../lib/api', () => ({
+  api: { on: (ch: string, l: () => void) => (ch === 'opencode:catalog' && bus.file.add(l), () => bus.file.delete(l)) }
+}))
 vi.mock('../lib/platform', async (original) => ({ ...(await original<object>()), isRemoteSurface: () => bus.remote }))
 import { CATALOG_POLL_MS, watchCatalog } from './catalog-watch'
 
@@ -43,7 +51,7 @@ beforeEach(async () => {
 })
 afterEach(() => {
   stop()
-  expect(bus.event.size + bus.reconnect.size).toBe(0)
+  expect(bus.event.size + bus.reconnect.size + bus.file.size).toBe(0)
   vi.useRealTimers()
 })
 
@@ -99,6 +107,18 @@ describe('la lista de modelos sigue al motor', () => {
     await flush()
     expect(cost().input).toBe(5)
     expect(useProviders.getState().error).toBeNull()
+  })
+
+  it('un cambio del archivo del catálogo se consulta al momento; el celular no lo escucha', async () => {
+    providersCall.mockResolvedValue(answer(3))
+    for (const l of bus.file) l()
+    await flush()
+    expect(cost().input).toBe(3)
+    expect(providersCall).toHaveBeenCalledTimes(1)
+    stop()
+    bus.remote = true
+    stop = watchCatalog()
+    expect(bus.file.size).toBe(0)
   })
 
   it('la respuesta de un motor anterior no pisa la del actual', async () => {

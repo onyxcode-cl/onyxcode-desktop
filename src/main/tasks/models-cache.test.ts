@@ -15,7 +15,15 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { posixOnly } from '../../test/platform'
-import { CATALOG_SYNC_MS, CONFIG_CATALOG_DIR, confirmConfigModels, seedConfigModels, syncConfigModels } from './models-cache'
+import {
+  CATALOG_NOTICE_MS,
+  CATALOG_SYNC_MS,
+  CONFIG_CATALOG_DIR,
+  confirmConfigModels,
+  followMainCatalog,
+  seedConfigModels,
+  syncConfigModels
+} from './models-cache'
 
 const roots: string[] = []
 afterAll(() => roots.forEach((r) => rmSync(r, { recursive: true, force: true })))
@@ -299,6 +307,38 @@ describe('syncConfigModels: la copia sigue al principal mientras haya servidores
       expect(s.text()).not.toBe(CATALOG(1))
     } finally {
       stop()
+    }
+  })
+})
+
+describe('followMainCatalog: aviso para la ventana', () => {
+  it('uno por versión nueva y ninguno sin cambios ni tras soltarlo; si la carpeta aún no existe, basta el respaldo', () => {
+    vi.useFakeTimers()
+    try {
+      const s = setup()
+      s.download(CATALOG(1), DOWNLOADED)
+      const changed = vi.fn()
+      const stop = followMainCatalog(changed, s.main)
+      vi.advanceTimersByTime(CATALOG_NOTICE_MS * 2)
+      expect(changed).not.toHaveBeenCalled()
+      s.download(CATALOG(2), DOWNLOADED + MIN)
+      vi.advanceTimersByTime(CATALOG_NOTICE_MS * 3)
+      expect(changed).toHaveBeenCalledTimes(1)
+      stop()
+      s.download(CATALOG(3), DOWNLOADED + 2 * MIN)
+      vi.advanceTimersByTime(CATALOG_NOTICE_MS * 2)
+      expect(changed).toHaveBeenCalledTimes(1)
+
+      const missing = join(s.main, 'aun-no')
+      const stopMissing = followMainCatalog(changed, missing)
+      mkdirSync(missing)
+      s.write(join(missing, 'models.json'), CATALOG(1), DOWNLOADED)
+      vi.advanceTimersByTime(CATALOG_NOTICE_MS)
+      expect(changed).toHaveBeenCalledTimes(2)
+      stopMissing()
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
     }
   })
 })
