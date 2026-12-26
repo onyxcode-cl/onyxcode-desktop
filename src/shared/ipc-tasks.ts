@@ -1158,6 +1158,10 @@ export interface TasksInvokeContract {
    * `fullAccess: true` ⇒ servidor aparte SIN sandbox, con el agente `computer` y el MCP de control del Mac.
    */
   'tasks:start': { req: { folder: string; fullAccess?: boolean }; res: TasksConnection }
+  /**
+   * Pone al día la copia del catálogo que leen los motores aislados. `false`: no se pudo confirmar, un envío con «Solo gratis» no debe salir.
+   */
+  'tasks:catalog:confirm': { req: void; res: boolean }
   /** Trabajos del servidor ya vivo de esta carpeta y modo. main decide la conexión y la ruta SDK. */
   'tasks:jobs:list': { req: { folder: string; fullAccess?: boolean; sessionID: string }; res: EngineJobsResult }
   'tasks:jobs:stop': { req: { folder: string; fullAccess?: boolean; sessionID: string; jobId: string }; res: { ok: boolean } }
@@ -1636,6 +1640,7 @@ export const TASKS_INVOKE_CHANNELS = [
   'tasks:chatIndex:remove',
   'tasks:removeFolder',
   'tasks:start',
+  'tasks:catalog:confirm',
   'tasks:jobs:list',
   'tasks:jobs:stop',
   'tasks:jobs:resume',

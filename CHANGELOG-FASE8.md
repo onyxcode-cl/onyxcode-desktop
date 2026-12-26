@@ -1,5 +1,14 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B532 — «Solo gratis» en Overdrive no decide con una tarifa atrasada
+
+- **Fallo:** cuando un modelo gratuito pasaba a cobrar, una tarea aislada de Overdrive podía seguir usándolo hasta 15 s con «Usar solo si sigue gratis» marcado, y esas llamadas se cobraban. Chat y Code no: leen el catálogo original.
+- **Causa:** el motor aislado decide con una copia del catálogo que la app renovaba cada 15 s.
+- **Ahora** la app pone la copia al día y lo confirma antes de cada envío y de cada compactación con el límite (`tasks:catalog:confirm`, `verifyTaskFree`). Si no puede confirmarlo, no envía y lo explica.
+- **Tarea en curso:** el motor vuelve a mirar la copia en cada llamada al modelo. La copia se renueva en cuanto cambia el original, y cada 2 s donde el sistema no avise. Queda ese margen: una llamada que empiece justo entonces, o que ya estuviera en marcha, sale con la tarifa anterior.
+- **Sin cambios** para quien elige un modelo de pago sin el límite, en la red ni en lo que la tarea puede leer o escribir: la copia es la misma, de solo lectura.
+- Pruebas: `models-cache.test.ts`, `free-price.test.ts`, `sandbox.equivalence.test.ts`.
+
 ## F8-B531 — «Compactar» usa lo elegido en la conversación, con su límite
 
 - **Fallo en Overdrive:** «Compactar», «Continuar en una tarea nueva», «Editar y reintentar» y la consulta lateral partían del último mensaje o no miraban Ajustes. Con «Solo gratis» recién marcado y un modelo que ya cobraba, la petición salía sin el límite. Un modelo elegido sin enviar tampoco contaba al compactar.
@@ -10,6 +19,7 @@
 - **También en Code:** bifurcar conserva el modelo y el esfuerzo elegidos sin enviar, el modelo del paso elegido en una conversación nueva no pasa a la siguiente, y conectar una cuenta no cambia lo elegido en la abierta.
 - **Límites:** `freeOnly: false` necesita el motor de `fix/compactar-pago-explicito`; uno anterior lo acepta, pero sigue bloqueando y lo explica. La elección a mano no se recuerda tras reiniciar. Desmarcar la casilla en Ajustes no quita el límite de una conversación. Una compactación pausada sigue con el límite con que empezó. Con «Esperar a que termine», los mensajes en cola salen antes del cambio.
 - Pruebas: `features/compactar-solo-gratis.test.ts`.
+
 
 ## F8-B529 — Code no deshace el modelo recién elegido al resincronizar
 

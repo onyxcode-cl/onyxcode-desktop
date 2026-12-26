@@ -15,12 +15,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { posixOnly } from '../../test/platform'
-import { CATALOG_SYNC_MS, CONFIG_CATALOG_DIR, seedConfigModels, syncConfigModels } from './models-cache'
+import { CATALOG_SYNC_MS, CONFIG_CATALOG_DIR, confirmConfigModels, seedConfigModels, syncConfigModels } from './models-cache'
 
 const roots: string[] = []
 afterAll(() => roots.forEach((r) => rmSync(r, { recursive: true, force: true })))
 
 const MIN = 60_000
+const realTimeout = setTimeout
 /** Hora de la descarga buena, con fracciones de milisegundo como las que da el sistema. */
 const DOWNLOADED = Date.UTC(2026, 11, 25, 10, 0, 0) + 123.456
 
@@ -161,6 +162,48 @@ describe('seedConfigModels (backends WSL y Seatbelt)', () => {
   })
 })
 
+describe('confirmConfigModels: la copia al día antes de enviar con «Solo gratis»', () => {
+  it('copia lo que falte y lo confirma; ya al día, no reescribe', async () => {
+    const s = setup()
+    s.download(CATALOG(1), DOWNLOADED)
+    expect(await confirmConfigModels(s.cfg, s.main)).toBe(true)
+    s.download(CATALOG(2), DOWNLOADED + MIN)
+    expect(await confirmConfigModels(s.cfg, s.main)).toBe(true)
+    expect(s.text()).toBe(CATALOG(2))
+    const { ino } = statSync(s.dest)
+    expect(await confirmConfigModels(s.cfg, s.main)).toBe(true)
+    expect(statSync(s.dest).ino).toBe(ino)
+  })
+  it('no confirma con el original dañado, desaparecido o imposible de copiar: la copia que queda puede ser vieja', async () => {
+    const s = setup()
+    s.download(CATALOG(1), DOWNLOADED)
+    seedConfigModels(s.cfg, s.main)
+    s.download('{}', DOWNLOADED + MIN)
+    expect(await confirmConfigModels(s.cfg, s.main)).toBe(false)
+    rmSync(join(s.main, 'models.json'))
+    expect(await confirmConfigModels(s.cfg, s.main)).toBe(false)
+    expect(s.text()).toBe(CATALOG(1))
+
+    const blocked = setup()
+    blocked.download(CATALOG(1), DOWNLOADED)
+    writeFileSync(join(blocked.cfg, CONFIG_CATALOG_DIR), 'es un archivo, no una carpeta')
+    expect(await confirmConfigModels(blocked.cfg, blocked.main)).toBe(false)
+  })
+  it('sin original ni copia no hay nada atrasado: decide el motor con su catálogo incluido', async () => {
+    const s = setup()
+    expect(await confirmConfigModels(s.cfg, s.main)).toBe(true)
+    expect(existsSync(s.dest)).toBe(false)
+  })
+  it('un original a medio escribir se reintenta', async () => {
+    const s = setup()
+    s.download('{"v":2,"mod', DOWNLOADED)
+    const done = confirmConfigModels(s.cfg, s.main)
+    s.download(CATALOG(2), DOWNLOADED + MIN)
+    expect(await done).toBe(true)
+    expect(s.text()).toBe(CATALOG(2))
+  })
+})
+
 describe('syncConfigModels: la copia sigue al principal mientras haya servidores vivos', () => {
   beforeEach(() => {
     vi.useFakeTimers()
@@ -225,5 +268,37 @@ describe('syncConfigModels: la copia sigue al principal mientras haya servidores
     syncConfigModels(setup().cfg)()
     expect(unref).toHaveBeenCalledOnce()
     spy.mockRestore()
+  })
+
+  it('si una copia falla, el respaldo la repite aunque el original no vuelva a cambiar', () => {
+    const s = setup()
+    const blocker = join(s.cfg, CONFIG_CATALOG_DIR)
+    writeFileSync(blocker, 'es un archivo, no una carpeta')
+    const stop = syncConfigModels(s.cfg, s.main)
+    s.download(CATALOG(1), Date.now())
+    vi.advanceTimersByTime(CATALOG_SYNC_MS)
+    rmSync(blocker)
+    vi.advanceTimersByTime(CATALOG_SYNC_MS)
+    expect(s.text()).toBe(CATALOG(1))
+    stop()
+  })
+
+  it('el aviso del sistema basta: la copia cambia sin que avance el respaldo', async () => {
+    // El respaldo queda en el reloj simulado, parado: solo puede copiar la vigilancia.
+    const s = setup()
+    s.download(CATALOG(1), Date.now())
+    seedConfigModels(s.cfg, s.main)
+    const stop = syncConfigModels(s.cfg, s.main)
+    const until = performance.now() + 4000
+    try {
+      // Se reescribe en cada intento: macOS puede perder un cambio hecho justo al empezar a vigilar (en la app lo recoge el respaldo).
+      for (let v = 2; s.text() === CATALOG(1) && performance.now() < until; v++) {
+        s.download(CATALOG(v), Date.now() + v * MIN)
+        await new Promise((r) => realTimeout(r, 200))
+      }
+      expect(s.text()).not.toBe(CATALOG(1))
+    } finally {
+      stop()
+    }
   })
 })

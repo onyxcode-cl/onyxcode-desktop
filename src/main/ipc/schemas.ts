@@ -970,6 +970,7 @@ const TASKS_SCHEMAS: { [C in TasksInvokeChannel]: Validator<TasksRequest<C>> } =
   'tasks:chatIndex:remove': obj({ folder: absPath, sessionId: optional(sessionId) }),
   'tasks:removeFolder': folderReq,
   'tasks:start': obj({ folder: absPath, fullAccess: optional(bool) }),
+  'tasks:catalog:confirm': none,
   'tasks:jobs:list': obj({
     folder: absPath,
     fullAccess: optional(bool),

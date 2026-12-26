@@ -21,7 +21,9 @@ import { importFilesInto, previewFile } from '../tasks/files'
 import { prepareChatOffice } from '../tasks/chat-office'
 import { attachDroppedFile } from '../tasks/dropped-file'
 import { reviewFile } from '../tasks/review-file'
+import { confirmConfigModels } from '../tasks/models-cache'
 import { assertSafeToOpen } from '../tasks/open-policy'
+import { getOpencodeConfigDir } from '../tasks/opencode-config'
 import { TasksProjectsStore, deleteMemory, getMemory, saveMemory } from '../tasks/projects'
 import { acceptLearnedMemory, clearLearnedMemory, getLearnedMemory, removeLearnedMemoryEntry } from '../tasks/learned-memory'
 import { approvedSkillNames, removeSkill, trustSkill, writeApprovedSkill } from '../tasks/learned-skills'
@@ -198,6 +200,7 @@ export function registerTasksHandlers(ipcMain: IpcMain, getWindow: () => Browser
   handle('tasks:chatIndex:remove', ({ folder, sessionId }) => tasks.removeChatIndex(folder, sessionId))
   handle('tasks:removeFolder', ({ folder }) => tasks.removeFolder(folder))
   handle('tasks:start', ({ folder, fullAccess }) => tasks.start(folder, fullAccess === true))
+  handle('tasks:catalog:confirm', () => confirmConfigModels(getOpencodeConfigDir()))
   handle('tasks:grantFullAccess', ({ folder }) => tasks.grantFullAccess(folder))
   handle('tasks:revokeFullAccess', ({ folder }) => tasks.revokeFullAccess(folder))
   handle('tasks:fullAccess:state', () => tasks.fullAccessState())

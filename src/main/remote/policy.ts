@@ -363,6 +363,7 @@ export const CELULAR_POLICY: Record<string, IpcSpec> = {
   'tasks:chatIndex:remove': 'X',
   'tasks:removeFolder': scoped('M', 'folder'),
   'tasks:start': (p, ctx) => (!inDirs(p.folder, scopeIpc(ctx)) ? deny('out-of-scope') : p.fullAccess === true ? 'D' : 'M'),
+  'tasks:catalog:confirm': 'R', // sin datos: solo dice si la copia del catálogo público está al día
   'tasks:grantFullAccess': scoped('D', 'folder'),
   'tasks:revokeFullAccess': scoped('M', 'folder'),
   'tasks:fullAccess:state': 'R',
