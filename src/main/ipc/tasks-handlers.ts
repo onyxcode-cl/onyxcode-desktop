@@ -136,6 +136,7 @@ export function registerTasksHandlers(ipcMain: IpcMain, getWindow: () => Browser
     getMainConnection: deps.getMainConnection,
     declareTrust: (d) => engineTrust.declare(d),
     chatDirectory: deps.chatDirectory,
+    confirmCatalog: () => confirmConfigModels(getOpencodeConfigDir()),
     tasks,
     projects,
     getSettings: () => settingsStore.get(),

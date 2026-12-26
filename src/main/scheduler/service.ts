@@ -132,6 +132,8 @@ export interface SchedulerDeps {
   declareTrust?: (directory: string) => Promise<unknown>
   /** Directorio del modo Chat (userData/chat-workspace). */
   chatDirectory: string
+  /** Pone al día la copia del catálogo que leen los motores aislados (`confirmConfigModels`). Sin ella, una rutina con «solo gratis» no se envía. */
+  confirmCatalog?: () => Promise<boolean>
   tasks: RoutineTasksPort
   /** false = esta plataforma no tiene modo Tareas: guardar o ejecutar una rutina en modo Tareas se rechaza (por defecto true). */
   tasksSupported?: boolean
@@ -1058,6 +1060,14 @@ export class SchedulerService extends EventEmitter<SchedulerEvents> {
     })
     const agent = fullAccess ? COMPUTER_AGENT_ID : r.mode === 'code' ? (this.deps.codeAgent ?? AGENT_BY_MODE.code) : AGENT_BY_MODE[r.mode]
 
+    // El motor aislado decide la tarifa con una copia del catálogo: al día y confirmada antes de mirarla y otra vez justo antes de enviar.
+    const confirmFree = async (): Promise<void> => {
+      if (!isTasks || fullAccess || !r.model.freeOnly) return
+      if ((await this.deps.confirmCatalog?.()) !== true) throw new Error(t('errors.freePrice'))
+      signal.throwIfAborted()
+    }
+    await confirmFree()
+
     // Consultar el catálogo antes de comprobar la raíz. Puede tardar y todavía no somos
     // propietarios de ningún turno ni de las decisiones de una conversación anterior.
     const provs = await (async () => {
@@ -1213,6 +1223,7 @@ export class SchedulerService extends EventEmitter<SchedulerEvents> {
         unattended: true,
         lang: getLang()
       })
+      await confirmFree()
       noteWork(ocDirectory)
       const res = await client.session.promptAsync({
         sessionID,

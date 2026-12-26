@@ -81,8 +81,9 @@ function makeTasksPort(): RoutineTasksPort {
   }
 }
 
-function makeService(learningEnabled: boolean): SchedulerService {
+function makeService(learningEnabled: boolean, confirmCatalog = async (): Promise<boolean> => true): SchedulerService {
   return new SchedulerService({
+    confirmCatalog,
     getMainConnection: () => Promise.reject(new Error('sin servidor')),
     chatDirectory: state.dir,
     tasks: makeTasksPort(),
@@ -229,6 +230,46 @@ describe('rutina sin nadie mirando', () => {
     )
     expect(unattendedFor(projectDir)).toBeNull()
   })
+
+  describe('la tarifa se decide con la copia del catálogo al día', () => {
+    const ids = { providerID: 'opencode', modelID: 'alternativa' }
+    /** El motor aislado contesta con su copia, atrasada (gratis) hasta que main la confirma. */
+    const isolated = () => {
+      let copy = 0
+      fakeClient.config.providers.mockImplementation(async () => ({
+        data: { providers: [{ id: ids.providerID, source: 'custom', models: { alternativa: { cost: { input: copy, output: copy } } } }] }
+      }))
+      return vi.fn(async () => ((copy = 1), true))
+    }
+    const run = (confirm: () => Promise<boolean>, model: ScheduledRoutine['model']) =>
+      perform(makeService(false, confirm), routine({ model }), record(), new AbortController().signal)
+    afterEach(() => fakeClient.config.providers.mockReset())
+
+    it('«solo gratis» con un modelo que ya es de pago: ni crea la sesión ni envía, y lo explica', async () => {
+      await expect(run(isolated(), { ...ids, freeOnly: true })).rejects.toThrow(t('errors.freePrice'))
+      expect(fakeClient.session.create).not.toHaveBeenCalled()
+      expect(fakeClient.session.promptAsync).not.toHaveBeenCalled()
+    })
+    it('si la copia no se puede confirmar, al empezar o justo antes de enviar, tampoco envía', async () => {
+      isolated()
+      await expect(run(async () => false, { ...ids, freeOnly: true })).rejects.toThrow(t('errors.freePrice'))
+      const later = vi.fn(async () => false).mockResolvedValueOnce(true)
+      await expect(run(later, { ...ids, freeOnly: true })).rejects.toThrow(t('errors.freePrice'))
+      expect(later).toHaveBeenCalledTimes(2)
+      expect(fakeClient.session.promptAsync).not.toHaveBeenCalled()
+    })
+    it('con pago explícito nada cambia: envía sin confirmar ni marcar el límite', async () => {
+      isolated()
+      const confirm = vi.fn(async () => false)
+      fakeClient.session.promptAsync.mockRejectedValueOnce(new Error('Fin de prueba'))
+      await expect(run(confirm, ids)).rejects.toThrow('Fin de prueba')
+      expect(confirm).not.toHaveBeenCalled()
+      expect(fakeClient.session.promptAsync).toHaveBeenCalledWith(
+        expect.objectContaining({ model: ids, parts: [{ type: 'text', text: expect.any(String) }] })
+      )
+    })
+  })
+
   it('durante la ejecución la carpeta está desatendida y lo negado se anota; después ya no', async () => {
     let during: boolean | null = null
     const sentAt = Date.now()
