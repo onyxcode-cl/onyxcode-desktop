@@ -48,6 +48,13 @@ describe('unusedPick', () => {
     expect(unusedPick(messages, pick, 'm1')).toEqual({ model: B, variant: null })
     expect(unusedPick(messages, free, 'm1')).toEqual({ model: { ...B, freeOnly: true }, variant: null })
   })
+  it('compactar con lo elegido lo conserva, también si después se reenvía el pedido con el modelo de antes', () => {
+    const own = user('m2', pick.model, { type: 'compaction' })
+    const again = user('m3', A, engine({ lazunox_reenvio: 'm2', lazunox_compactacion: 'm2' }), said)
+    expect(unusedPick([first, own], pick, 'm1')).toBe(pick)
+    expect(unusedPick([first, own, again], pick, 'm1')).toBe(pick)
+    expect(unusedPick([first, own, user('m3', B, engine({ lazunoxSigue: true }))], pick, 'm1')).toEqual({ model: B, variant: null })
+  })
   it('lo anterior a la elección no cuenta, tampoco si el último mensaje se deshizo', () => {
     expect(unusedPick([first, user('m2', B, engine())], pick, 'm2')).toBe(pick)
     expect(unusedPick([first], pick, 'm2')).toBe(pick)

@@ -44,8 +44,10 @@ export function unusedPick<T extends ModelSelection>(
     if (info.role !== 'user') continue
     const model = (info as { model?: ModelRef }).model
     if (info.id > since) {
-      if (automatic(parts)) changed ||= !!previous && !!model && !sameModel(previous, model)
-      else if (pending) pending = false
+      if (automatic(parts)) {
+        if (model && sameModel(pick.model, model)) continue // compactar con lo elegido no lo gasta
+        changed ||= !!previous && !!model && !sameModel(previous, model)
+      } else if (pending) pending = false
       else return null
     }
     previous = model ?? previous
