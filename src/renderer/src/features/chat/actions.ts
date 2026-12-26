@@ -45,8 +45,8 @@ import { registerVideoReminderMode } from '../../lib/video-reminder'
 import { sameModel } from '@shared/model-change'
 import { rootOf } from '../../lib/session-root'
 import { MAIN_SOURCE, useSessions, type MessageEntry } from '../../stores/sessions'
-import { FREE_ONLY_BODY, freeRequestParts, verifyFreeRequest } from '@shared/free-request'
-import { adoptFreeModel, setModeModel, resolveModelForMode } from '../settings/preferences'
+import { compactLimitBody, freeRequestParts, lastLimitMessage, verifyFreeRequest } from '@shared/free-request'
+import { adoptFreeModel, chosenWithoutLimit, resolveModelForMode, setModeModel, trackModelPicks } from '../settings/preferences'
 import { isArchivedSession } from '../tasks/impl/util'
 import { useChat, type ChatPendingQuestion } from './store'
 import { clearConversationInstructions, getConversationInstructions } from './conversation-instructions'
@@ -642,6 +642,9 @@ export async function retryChat(sessionID: string): Promise<boolean> {
   return id ? resendFromMessage(sessionID, id) : false
 }
 
+const limitPlace = (id: string | null) => ({ id, last: id ? lastLimitMessage(useSessions.getState().messages[id]) : null })
+trackModelPicks('chat', () => limitPlace(useChat.getState().activeSessionId))
+
 /** «Compactar» (error de contexto): resume la conversación con `session.summarize`, como Code. */
 export async function compactChat(sessionID: string): Promise<void> {
   if (faseCompactacion(sessionID)) return
@@ -662,7 +665,7 @@ export async function compactChat(sessionID: string): Promise<void> {
       directory,
       providerID: model?.providerID,
       modelID: model?.modelID,
-      ...(wanted.freeOnly ? FREE_ONLY_BODY : {})
+      ...compactLimitBody(wanted.freeOnly ? wanted : model, chosenWithoutLimit('chat', limitPlace(sessionID), model))
     })
     const err = (res as { error?: unknown }).error
     if (err) throw err

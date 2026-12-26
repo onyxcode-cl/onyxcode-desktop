@@ -20,7 +20,7 @@ import type { ModelRef } from '@shared/types'
 import { sameModel, turnVariant } from '@shared/model-change'
 import type { ApprovalMode } from '@shared/approval-mode'
 import { confirmDialog } from '../../../components/ConfirmDialog'
-import { FREE_ONLY_BODY, freeRequestParts, verifyFreeRequest } from '@shared/free-request'
+import { compactLimitBody, freeRequestParts, lastLimitMessage, verifyFreeRequest } from '@shared/free-request'
 import { currentAiGate } from '../../../lib/ai-gate'
 import { latenciaAdmision, latenciaEnvio } from '../../../lib/latencia'
 import type { VideoReminderRequest } from '../../../lib/video-reminder'
@@ -29,7 +29,7 @@ import { useServer } from '../../../stores/server'
 import { useSessions } from '../../../stores/sessions'
 import { isChildRequest, liveBackgroundChildIds } from '../../code/impl/child-sessions'
 import { useSettings } from '../../../stores/settings'
-import { resolveModelForMode } from '../../settings/preferences'
+import { chosenWithoutLimit, conversationModel, resolveModelForMode, trackModelPicks } from '../../settings/preferences'
 import { useUi } from '../../../stores/ui'
 import { catalogModel } from '../../../stores/providers'
 import { cw, hasTasksBridge } from '../bridge'
@@ -942,6 +942,22 @@ type TaskReminderSend = {
   metadata: Record<string, unknown>
 }
 
+/** «Solo gratis» activado en Ajustes también alcanza a las tareas abiertas que usan ese mismo modelo. */
+const withModeLimit = (model: ModelRef): ModelRef => conversationModel(model, resolveModelForMode('tasks'))
+
+/** Elección vigente de una tarea, abierta o no, con su límite: la que usa el siguiente envío. `null` = ni elección ni historial. */
+function taskChoice(taskId: string): ReturnType<typeof taskModelOf> {
+  const { activeTaskId, taskModel, taskModels, taskVariant } = useTasks.getState()
+  const history = taskModelOf(taskId)
+  const own =
+    taskId !== activeTaskId
+      ? (taskModels[taskId] ?? history)
+      : taskModel || history
+        ? { model: currentTasksModel(), variant: taskVariant }
+        : null
+  return own && { ...own, model: withModeLimit(own.model) }
+}
+
 async function sendToTaskNow(
   rawText: string,
   target: ReturnType<typeof taskDestination>,
@@ -956,6 +972,7 @@ async function sendToTaskNow(
   if (instruction && !current()) return false
   if (needsTaskFallbackRefresh(target.connection) && (!(await refreshTaskDestination(target)) || !current())) return false
   const { client, folder, connection, directory } = target
+  wanted = withModeLimit(wanted)
   const aiGate = currentAiGate(wanted)
   if (aiGate.unavailable)
     throw new Error(wanted.freeOnly ? t('errors.freePrice') : t('chat.modelUnavailable.send', { model: wanted.modelID }))
@@ -1707,6 +1724,9 @@ export async function editAndRetry(taskId: string, userMessageId: string, text: 
   }
 }
 
+const limitPlace = (id: string | null) => ({ id, last: id ? lastLimitMessage(useSessions.getState().messages[id]) : null })
+trackModelPicks('tasks', () => limitPlace(useTasks.getState().activeTaskId))
+
 /** «Compactar» (error de contexto): resume la conversación de la tarea con `session.summarize`, como Code. */
 export async function compactTask(taskId: string): Promise<void> {
   if (faseCompactacion(taskId)) return
@@ -1719,9 +1739,9 @@ export async function compactTask(taskId: string): Promise<void> {
     if (needsTaskFallbackRefresh(target.connection) && !(await refreshTaskDestination(target)))
       throw new Error(t('tasks.act.serverNotReady'))
     const { client, folder } = target
-    const selected = taskModelOf(taskId)?.model
-    const fallback = selected ?? currentTasksModel()
-    const m = fallback.freeOnly ? fallback : selected
+    const mode = resolveModelForMode('tasks')
+    // Sin elección conocida decide el motor, salvo que haya un límite que respetar.
+    const m = taskChoice(taskId)?.model ?? (mode.freeOnly ? mode : undefined)
     if (m?.freeOnly) await verifyFreeRequest(client, sdkDir(folder), m)
     if (!sameTaskConnection(target)) throw new Error(t('tasks.act.serverNotReady'))
     assertTaskFallbackCurrent(target.connection)
@@ -1730,7 +1750,7 @@ export async function compactTask(taskId: string): Promise<void> {
       directory: sdkDir(folder),
       providerID: m?.providerID,
       modelID: m?.modelID,
-      ...(m?.freeOnly ? FREE_ONLY_BODY : {})
+      ...compactLimitBody(m, chosenWithoutLimit('tasks', limitPlace(taskId), m))
     })
     const err = (res as { error?: unknown }).error
     if (err) throw err
@@ -1748,12 +1768,12 @@ async function ensureEntries(taskId: string): Promise<import('../../../stores/se
   return useSessions.getState().messages[taskId] ?? []
 }
 
-/** «Continuar en una tarea nueva»: nueva tarea (mismo modelo) con el encargo original y lo último concluido. */
+/** «Continuar en una tarea nueva»: nueva tarea (mismo modelo y límite) con el encargo original y lo último concluido. */
 export async function continueInNewTask(taskId: string): Promise<void> {
   const entries = await ensureEntries(taskId)
   const title = useSessions.getState().sessions[taskId]?.title ?? ''
   const prompt = buildContinuationPrompt(title, entries)
-  const m = taskModelOf(taskId)
+  const m = taskChoice(taskId)
   newTask()
   if (m) useTasks.setState({ taskModel: m.model, taskVariant: m.variant })
   await sendToTask(prompt)
@@ -1824,7 +1844,7 @@ export async function sendSideChat(text: string): Promise<boolean> {
   const entries = await ensureEntries(side.taskId)
   if (!current() || faseCompactacion(sessionID)) return false
   const title = useSessions.getState().sessions[side.taskId]?.title ?? ''
-  const model = currentTasksModel()
+  const model = withModeLimit(currentTasksModel())
   const variant = currentTasksVariant()
   if (model.freeOnly) {
     await verifyFreeRequest(client, directory, model)

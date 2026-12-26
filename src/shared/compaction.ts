@@ -123,7 +123,8 @@ export async function postSummarize(
     providerID: string
     modelID: string
     upTo?: string
-    freeOnly?: true
+    /** `false` = la persona eligió este modelo sin el límite; sin el campo, el motor conserva el de la conversación. */
+    freeOnly?: boolean
     directory?: string
     enCurso?: () => boolean
   },
@@ -144,7 +145,7 @@ export async function postSummarize(
         providerID: req.providerID,
         modelID: req.modelID,
         ...(req.upTo ? { upTo: req.upTo } : {}),
-        ...(req.freeOnly ? { freeOnly: true } : {})
+        ...(req.freeOnly === undefined ? {} : { freeOnly: req.freeOnly })
       }),
       signal: controller.signal
     })

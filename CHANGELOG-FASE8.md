@@ -1,5 +1,16 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B531 — «Compactar» usa lo elegido en la conversación, con su límite
+
+- **Fallo en Overdrive:** «Compactar», «Continuar en una tarea nueva», «Editar y reintentar» y la consulta lateral partían del último mensaje o no miraban Ajustes. Con «Solo gratis» recién marcado y un modelo que ya cobraba, la petición salía sin el límite. Un modelo elegido sin enviar tampoco contaba al compactar.
+- **Fallo en Code:** compactar no usaba el modelo propio de Planear/Hacer. Tras elegir otro en Ajustes se veía uno y salía otro. Escribir o compactar antes de que cargara el historial usaba el modelo de la conversación anterior, sin el límite de esta. Un cambio de modelo hecho por el motor quitaba un «Solo gratis» aún sin enviar.
+- **Ahora** todo eso usa la elección vigente de cada conversación, la misma que el siguiente mensaje. Con «Solo gratis», si la tarifa ya no es cero o no se puede verificar, no sale nada y se explica. Sin el límite se compacta como siempre, también con un modelo de pago.
+- **Code lee el historial antes** de enviar o compactar si aún no lo tiene. Si no puede, no envía y muestra el motivo.
+- **Quitar el límite:** si la persona elige a mano un modelo sin él después de un turno «Solo gratis», la compactación lleva `freeOnly: false`. Sin esa elección el campo no viaja y el motor conserva el límite. El celular solo puede añadirlo.
+- **También en Code:** bifurcar conserva el modelo y el esfuerzo elegidos sin enviar, el modelo del paso elegido en una conversación nueva no pasa a la siguiente, y conectar una cuenta no cambia lo elegido en la abierta.
+- **Límites:** `freeOnly: false` necesita el motor de `fix/compactar-pago-explicito`; uno anterior lo acepta, pero sigue bloqueando y lo explica. La elección a mano no se recuerda tras reiniciar. Desmarcar la casilla en Ajustes no quita el límite de una conversación. Una compactación pausada sigue con el límite con que empezó. Con «Esperar a que termine», los mensajes en cola salen antes del cambio.
+- Pruebas: `features/compactar-solo-gratis.test.ts`.
+
 ## F8-B529 — Code no deshace el modelo recién elegido al resincronizar
 
 - **Fallo:** al elegir otro modelo en una conversación con mensajes, Code podía volver solo al anterior antes de enviar. Pasaba si la app recargaba la conversación en ese momento, por ejemplo cuando el motor avisa de precios nuevos. El cambio era silencioso y podía ir de uno gratis a uno de pago.

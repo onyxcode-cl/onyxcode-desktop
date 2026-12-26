@@ -86,12 +86,19 @@ import {
 import { mergeTurns, noticeFromResult, noticeFromUndo, type RewindNotice } from './rewind-logic'
 import { compactBlockReason, postSummarize, type CompactBlockReason } from '@shared/compaction'
 import type { ModelRef } from '@shared/types'
-import { FREE_ONLY_BODY, freeRequestParts, verifyFreeRequest } from '@shared/free-request'
+import { FREE_ONLY_BODY, compactLimit, compactLimitBody, freeRequestParts, lastLimitMessage, verifyFreeRequest } from '@shared/free-request'
 import { chooseRoleModel, withRoleModel, type PlanExecModels, type PlanExecRole } from '@shared/plan-exec-models'
 import { currentAiGate } from '../../../lib/ai-gate'
 import { catalogModel, useProviders } from '../../../stores/providers'
 import { useSettings } from '../../../stores/settings'
-import { conversationModel, resolveModelForMode, setModeModel, useExtrasPrefs } from '../../settings/preferences'
+import {
+  chosenWithoutLimit,
+  conversationModel,
+  resolveModelForMode,
+  setModeModel,
+  trackModelPicks,
+  useExtrasPrefs
+} from '../../settings/preferences'
 import { readCodeLearnedMemory, useCodeLearnedMemory } from './learned-memory-store'
 import { hasTasksBridge } from '../../tasks/bridge'
 import { sendNotification } from '../../../lib/notify'
@@ -640,10 +647,18 @@ function withoutKey<V>(rec: Record<string, V>, key: string): Record<string, V> {
 const lastUserID = (messages: readonly CodeMessage[] | undefined): string | null =>
   messages?.findLast((m) => m.info.role === 'user')?.info.id ?? null
 
+/** ¿Eligió la persona «solo gratis» y desde entonces no hay otro pedido suyo? Lo que añada el motor no lo quita. */
+const unsentLimit = (own: SessionModel | undefined, messages: readonly CodeMessage[] | undefined): boolean =>
+  !!own?.model.freeOnly && own.unusedSince !== undefined && (lastLimitMessage(messages) ?? '') <= (own.unusedSince ?? '')
+
+const limitPlace = (s: CodeState, id: string | null) => ({ id, last: id ? lastLimitMessage(s.messages[id]) : null })
+
 /** La sesión y el paso actual mandan también en comandos y ayudas de Code. */
 export function codeSendModel(state: CodeState, sid = state.activeSessionID, agent = state.agent, model = state.model) {
   const selection = sid ? state.sessionModels[sid] : undefined
-  const conversation = conversationModel(selection?.model ?? model, resolveModelForMode('code'))
+  // En la conversación abierta manda el modelo que muestra el selector (`null` = el del modo).
+  const own = sid === state.activeSessionID ? model : (selection?.model ?? model)
+  const conversation = conversationModel(own, resolveModelForMode('code'))
   const choice = chooseRoleModel({
     agent,
     config: selection?.requested ? undefined : useExtrasPrefs.getState().prefs.planExecModels,
@@ -803,6 +818,8 @@ export const useCode = create<CodeState>((set, get) => {
 
   /** Cargas de `loadMessages` en vuelo por sesión (F7-B11): una segunda llamada reutiliza la promesa. */
   const inflightLoads = new Map<string, Promise<void>>()
+  /** Abiertas sin que se haya podido leer su historial: la carga sigue en curso o falló. */
+  const unread = new Set<string>()
 
   const loadMessages = (sessionID: string, restoreModel = false): Promise<void> => {
     const client = getClient()
@@ -816,6 +833,7 @@ export const useCode = create<CodeState>((set, get) => {
       return running
     }
     const selectionAtLoad = get().sessionModels[sessionID]
+    unread.add(sessionID)
     const p: Promise<void> = (async () => {
       lastAccess.set(sessionID, ++accessTick) // cargar es acceder
       deltaQueue.flush() // los deltas anteriores a la carga no deben registrarse en el tracker
@@ -837,7 +855,8 @@ export const useCode = create<CodeState>((set, get) => {
           // Tampoco pisa lo que la persona eligió y todavía no ha usado: ese mensaje es de antes de elegirlo.
           const own = s.sessionModels[sessionID]
           const unused = own?.unusedSince !== undefined && own.unusedSince === lastUserID(merged)
-          const restored = !own || (restoreModel && own === selectionAtLoad && !unused) ? restoredSelection(merged) : null
+          const last = !own || (restoreModel && own === selectionAtLoad && !unused) ? restoredSelection(merged) : null
+          const restored = last && unsentLimit(own, merged) ? { ...last, model: { ...last.model, freeOnly: true as const } } : last
           // Reabrir debe mostrar y usar el último modelo del motor, también con ajustes de Planear/Hacer.
           const selection = restored ? { ...restored, requested: true } : undefined
           // Sesión que SE SABE ociosa: lo «en curso» que traiga la base del motor es un fantasma (reinicio del motor).
@@ -851,6 +870,7 @@ export const useCode = create<CodeState>((set, get) => {
             messages: { ...s.messages, [sessionID]: s.runState[sessionID] === 'idle' ? (interruptRunningParts(merged) ?? merged) : merged }
           }
         })
+        unread.delete(sessionID)
         retryPendingPermissions(dir, sessionID)
         scheduleEvict()
         const todo = await client.session.todo({ sessionID, directory: dir }).catch(() => null)
@@ -1243,9 +1263,17 @@ export const useCode = create<CodeState>((set, get) => {
     }
     return false
   }
+  /** Sin su historial no se sabe con qué modelo ni con qué límite sigue: se lee antes. Falso si no se pudo (`loadMessages` deja el motivo). */
+  const modelKnown = async (sid: string): Promise<boolean> => {
+    if (modelPending(sid) && linkedDir(sid) && unread.has(sid)) await loadMessages(sid, true)
+    return !modelPending(sid) || !unread.has(sid)
+  }
+  const modelPending = (sid: string): boolean => !get().sessionModels[sid] && !(sid === get().activeSessionID && get().model)
+
   /** Destino de `from` o, si no hay conversación, de una nueva con lo elegido en el momento de pedirlo. */
   const sendTargetOf = async (from: string | null): Promise<SendTarget | null> => {
     if (from) {
+      if (getClient() && !(await modelKnown(from))) return null
       // Un destino soltado no se sustituye por la carpeta a la vista: no se hace nada y quien lo pidió conserva el mensaje.
       const target = linkedDir(from) ? captureSend(from) : null
       if (!target && linkedDir(from)) requireClient() // lanza con el motivo
@@ -1670,8 +1698,13 @@ export const useCode = create<CodeState>((set, get) => {
     }
   }
 
-  const modelToCompact = (sid: string): ModelRef =>
-    conversationModel(get().sessionModels[sid]?.model ?? (sid === get().activeSessionID ? get().model : null), resolveModelForMode('code'))
+  /** El del siguiente envío de esa conversación, con su límite. Si no está disponible se manda el elegido y el motor lo explica. */
+  const modelToCompact = (sid: string): ModelRef => {
+    const s = get()
+    const active = sid === s.activeSessionID
+    const { choice, effective } = codeSendModel(s, sid, active ? s.agent : sessionAgent(s, sid), active ? s.model : null)
+    return effective ?? choice.model
+  }
 
   // Solo un envío explícito puede reanudar. El idle del resumen no debe sacar otro mensaje en paralelo.
   const sendAfterCompaction = async (sid: string, text: string, files: string[], attachments: Attachment[]): Promise<boolean> => {
@@ -1957,6 +1990,8 @@ export const useCode = create<CodeState>((set, get) => {
         set((s) => ({
           sessionPermissionModes,
           ...(draftModel ? { sessionModels: { ...s.sessionModels, [sess.id]: draftModel } } : {}),
+          // El modelo del paso elegido en el borrador es de esta conversación, no de las siguientes.
+          ...(!before && s.roleModels[''] ? { roleModels: { ...withoutKey(s.roleModels, ''), [sess.id]: s.roleModels[''] } } : {}),
           sessions: { ...s.sessions, [sess.id]: sess },
           sessionProject: { ...s.sessionProject, [sess.id]: dir },
           messages: { ...s.messages, [sess.id]: s.messages[sess.id] ?? [] }
@@ -1980,13 +2015,17 @@ export const useCode = create<CodeState>((set, get) => {
       lsSetJSON(LS_SESSION_MODES, sessionPermissionModes)
       const before = get()
       const sessionModels = { ...before.sessionModels }
-      if (before.activeSessionID && before.model)
-        sessionModels[before.activeSessionID] = {
-          model: before.model,
+      if (before.activeSessionID && before.model) {
+        const id = before.activeSessionID
+        // «Solo gratis» puesto en Ajustes valía ya aquí: no se pierde si después cambia el modelo del modo.
+        const model = conversationModel(before.model, resolveModelForMode('code'))
+        sessionModels[id] = {
+          model,
           variant: before.variant,
-          requested: sessionModels[before.activeSessionID]?.requested ?? false,
-          unusedSince: sessionModels[before.activeSessionID]?.unusedSince
+          requested: sessionModels[id]?.requested ?? false,
+          unusedSince: model.freeOnly && !before.model.freeOnly ? lastUserID(before.messages[id]) : sessionModels[id]?.unusedSince
         }
+      }
       const selection = sessionID ? sessionModels[sessionID] : undefined
       set({
         activeSessionID: sessionID,
@@ -2598,6 +2637,9 @@ export const useCode = create<CodeState>((set, get) => {
     },
 
     setModel: (model, remember = true) => {
+      // El compositor fija el modelo que muestra. Sin el historial aún es el del modo, no el de esta conversación (`modelKnown`).
+      const open = get().activeSessionID
+      if (!remember && open && modelPending(open) && unread.has(open)) return
       if (remember && deferCodeChange(() => get().setModel(model), false, true)) return
       setLocalModel(model, sameModel(get().model, model) ? get().variant : null, remember)
       if (remember) setModeModel('code', model)
@@ -2816,6 +2858,10 @@ export const useCode = create<CodeState>((set, get) => {
       try {
         const client = requireClient()
         const dir = sessionDirectory(get(), sessionID) ?? undefined
+        const from = get()
+        const own = from.sessionModels[sessionID]
+        const unused = own?.unusedSince !== undefined && own.unusedSince === lastUserID(from.messages[sessionID])
+        const shown = sessionID === from.activeSessionID ? from : own
         const forked = sdkData(await client.session.fork({ sessionID, directory: dir, messageID }))
         const targetDir = dir ?? get().directory
         if (targetDir) {
@@ -2824,6 +2870,8 @@ export const useCode = create<CodeState>((set, get) => {
             sessionProject: { ...s.sessionProject, [forked.id]: targetDir }
           }))
           await get().selectSession(forked.id)
+          // Lo elegido y todavía sin usar no está en el historial copiado.
+          if (unused && shown?.model && get().activeSessionID === forked.id) setLocalModel(shown.model, shown.variant)
         }
         return forked.id
       } catch (err) {
@@ -2836,6 +2884,7 @@ export const useCode = create<CodeState>((set, get) => {
       const finalizar = iniciarCompactacion(sessionID)
       try {
         const { client, dir } = activeDir(sessionID)
+        if (!(await modelKnown(sessionID))) return
         setError(sessionID, null)
         set((s) => ({ runState: { ...s.runState, [sessionID]: 'busy' } }))
         // El motor publicado (hasta lazunox.9) EXIGE el modelo en `summarize`; sin él respondía 400 y «Compactar historial» no hacía nada.
@@ -2849,7 +2898,7 @@ export const useCode = create<CodeState>((set, get) => {
             directory: dir,
             providerID: m.providerID,
             modelID: m.modelID,
-            ...(m.freeOnly ? FREE_ONLY_BODY : {})
+            ...compactLimitBody(m, chosenWithoutLimit('code', limitPlace(get(), sessionID), m))
           })
         )
       } catch (err) {
@@ -2890,7 +2939,7 @@ export const useCode = create<CodeState>((set, get) => {
         providerID: m.providerID,
         modelID: m.modelID,
         upTo,
-        freeOnly: m.freeOnly,
+        freeOnly: compactLimit(m, chosenWithoutLimit('code', limitPlace(get(), sessionID), m)),
         directory: dir,
         enCurso: () => compactacionConfirmada(sessionID)
       }).finally(finalizar)
@@ -3021,8 +3070,18 @@ export const useCode = create<CodeState>((set, get) => {
         const project = state.sessionProject[change.sessionID]
         // No adoptar sesiones desconocidas ni aceptar el id de otra carpeta/servidor.
         if (!project || !(sameDir(project, eventDir) || sameDir(state.sessions[change.sessionID]?.directory ?? '', eventDir))) return
+        const engine = engineSelection(modelSelection({ model: change.nuevo }), state.messages[change.sessionID] ?? [])
+        // Cambiar de modelo no quita un «solo gratis» sin enviar: elegido aquí, o puesto en Ajustes para el modelo que se usaba.
+        const messages = state.messages[change.sessionID]
+        const own = state.sessionModels[change.sessionID]
+        const shown = state.activeSessionID === change.sessionID ? state.model : own?.model
+        const unsent = unsentLimit(own, messages)
+        const inSettings = !!shown && !shown.freeOnly && !!conversationModel(shown, resolveModelForMode('code')).freeOnly
         const selection = {
-          ...engineSelection(modelSelection({ model: change.nuevo }), state.messages[change.sessionID] ?? []),
+          ...engine,
+          ...(unsent || inSettings
+            ? { model: { ...engine.model, freeOnly: true as const }, unusedSince: unsent ? own?.unusedSince : lastUserID(messages) }
+            : {}),
           requested: true
         }
         set((s) => ({
@@ -3371,6 +3430,8 @@ export function ensureCodeSubscription(): () => void {
   }
 }
 
+trackModelPicks('code', () => limitPlace(useCode.getState(), useCode.getState().activeSessionID))
+
 // Si el modelo del modo Code cambia desde fuera del selector (Ajustes › Modelos, «Usar el predeterminado»), manda el del modo:
 // se descarta el elegido en memoria y su esfuerzo.
 useExtrasPrefs.subscribe((s, prev) => {
@@ -3379,7 +3440,19 @@ useExtrasPrefs.subscribe((s, prev) => {
   if (next?.providerID === before?.providerID && next?.modelID === before?.modelID) return
   const cur = useCode.getState().model
   if (cur && next && cur.providerID === next.providerID && cur.modelID === next.modelID) return
-  useCode.setState({ model: null, variant: null })
+  // También en la conversación abierta, y como elección sin usar: al recargarla o volver a ella no reaparece la anterior.
+  useCode.setState(({ activeSessionID: id, sessionModels, messages }) => ({
+    model: null,
+    variant: null,
+    ...(id && sessionModels[id]
+      ? {
+          sessionModels: {
+            ...sessionModels,
+            [id]: { ...sessionModels[id], model: resolveModelForMode('code'), variant: null, unusedSince: lastUserID(messages[id]) }
+          }
+        }
+      : {})
+  }))
 })
 
 // Si cambia el conjunto de proveedores conectados (conectar o desconectar una cuenta), el modelo elegido en memoria (p. ej. el que el
@@ -3393,7 +3466,12 @@ useProviders.subscribe((s) => {
     .join(',')
   const changed = providerIdsSig !== null && sig !== providerIdsSig
   providerIdsSig = sig
-  if (changed && useCode.getState().model) useCode.setState({ model: null, variant: null })
+  // Una conversación con elección propia la conserva: conectar una cuenta no le cambia el modelo, el esfuerzo ni el límite.
+  if (changed && useCode.getState().model)
+    useCode.setState(({ activeSessionID: id, sessionModels }) => {
+      const own = id ? sessionModels[id] : undefined
+      return { model: own?.model ?? null, variant: own?.variant ?? null }
+    })
 })
 
 /** Protege también los atajos y los modelos de Planear/Hacer, con el estado visible del compositor. */

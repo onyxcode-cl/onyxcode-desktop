@@ -39,6 +39,40 @@ export async function verifyFreeRequest(client: CatalogClient, directory: string
  */
 export const FREE_ONLY_BODY = { $body_freeOnly: true } as const
 
+/**
+ * El mismo campo al compactar. Sin él, el motor aplica el límite del último pedido de la conversación. `false` lo levanta: solo cuando la
+ * persona eligió ese modelo sin el límite y todavía no lo ha usado (`chosenWithoutLimit`).
+ */
+export function compactLimit(model: Partial<ModelRef> | null | undefined, explicit: boolean): boolean | undefined {
+  return model?.freeOnly ? true : explicit ? false : undefined
+}
+/** `compactLimit` para `session.summarize` del SDK. */
+export function compactLimitBody(model: Partial<ModelRef> | null | undefined, explicit: boolean): { $body_freeOnly?: boolean } {
+  const freeOnly = compactLimit(model, explicit)
+  return freeOnly === undefined ? {} : { $body_freeOnly: freeOnly }
+}
+
+interface LimitMessage {
+  info: { id: string; role: string }
+  parts: readonly { type: string; synthetic?: boolean; metadata?: unknown }[]
+}
+
+/**
+ * Último mensaje que decide el límite para el motor: el de la persona, o uno del motor o de la app con la marca. No cuentan una continuación,
+ * un aviso ni una compactación sin ella.
+ */
+export function lastLimitMessage(messages: readonly LimitMessage[] | undefined): string | null {
+  const decides = ({ info, parts }: LimitMessage): boolean =>
+    info.role === 'user' &&
+    (parts.length === 0 ||
+      parts.some(
+        (p) =>
+          (p.type !== 'compaction' && (p.type !== 'text' || !p.synthetic)) ||
+          (p.metadata as Record<string, unknown> | undefined)?.lazunox_free_only === true
+      ))
+  return messages?.findLast(decides)?.info.id ?? null
+}
+
 type PromptPart = TextPartInput | FilePartInput | AgentPartInput | SubtaskPartInput
 
 /**
