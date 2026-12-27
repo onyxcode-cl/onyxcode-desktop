@@ -1,5 +1,11 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B542 — Formato de entrega en Overdrive
+
+- Cuando se pide solo el resultado, Overdrive evita el preámbulo y da prioridad al formato solicitado. La plantilla de resumen queda como opción por defecto.
+- Se mantienen la comprobación de datos, los permisos y el aviso de entregas incompletas.
+- Prueba en `src/main/tasks/agent-prompts.test.ts`.
+
 ## F8-B541 — Planificación por resultados en Code y Overdrive
 
 - Leer, modificar y comprobar un resultado forman un mismo paso. Se mantienen los planes explícitos y los trabajos de tres o más hitos. Una corrección o una compactación por sí sola no exige una lista nueva.

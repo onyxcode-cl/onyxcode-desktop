@@ -14,6 +14,17 @@ const winDir = join(__dirname, '../../../resources/opencode/agents-win')
 const read = (n: string): string => readFileSync(join(n === 'computer.win' ? winDir : dir, `${n}.md`), 'utf8')
 
 describe('prompts de agente', () => {
+  it('respeta el formato solicitado sin omitir permisos, verificación ni avisos de entrega parcial', () => {
+    const guia = read('tasks')
+    expect(guia).toContain('salvo que la persona pida únicamente el resultado')
+    expect(guia).toContain('comprueba los datos y devuelve únicamente el formato pedido')
+    expect(guia).toContain('el orden, los separadores, los espacios y los saltos de línea')
+    expect(guia).toContain('Conserva los permisos y las verificaciones')
+    expect(guia).toContain('Si falta un dato o la entrega es parcial, explica el límite')
+    expect(guia).toContain('valida las fuentes internamente')
+    expect(guia).toContain('Resumen final por defecto')
+    expect(guia).not.toMatch(/SIEMPRE con un resumen final|Resumen final \(obligatorio\)/i)
+  })
   it('cuenta los resultados independientes y conserva el plan al reanudar', () => {
     const guia = read('tasks')
     expect(guia).toContain('Leer, modificar y comprobar un mismo resultado cuentan como un paso')
