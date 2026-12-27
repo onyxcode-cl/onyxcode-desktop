@@ -9,12 +9,16 @@ describe('buildCodeSystemPrompt', () => {
     expect(guia).toContain('Verifica el resultado aunque no haya lista')
     expect(guia).toContain('si la persona pide un plan')
   })
-  it('pide publicar primero todowrite en trabajos de 3 o más pasos, también sin memoria', () => {
-    for (const learningEnabled of [true, false]) {
-      expect(buildCodeSystemPrompt({ learningEnabled })).toContain(
-        'Si el trabajo tiene 3 o más pasos, publica primero el plan con `todowrite` antes de ejecutar el trabajo.'
-      )
-    }
+  it.each([true, false])('cuenta resultados y conserva la aprobación, memoria %s', (learningEnabled) => {
+    const guia = buildCodeSystemPrompt({ learningEnabled })
+    expect(guia).toContain('Con uno o dos resultados independientes, trabaja directamente sin lista')
+    expect(guia).toMatch(
+      /primero el plan con `todowrite` si hay 3 o más resultados independientes, si la persona pide un plan o si hace falta su aprobación/
+    )
+    expect(guia).toContain('aunque afecte a varios archivos')
+    expect(guia).toContain('lecturas independientes permitidas')
+    expect(guia).toContain('Espera los permisos y los resultados necesarios')
+    expect(guia).not.toContain('3 o más pasos')
   })
   it('learningEnabled: false → aviso de apagado, sin memoria aprendida aunque haya contenido', () => {
     const s = buildCodeSystemPrompt({ learningEnabled: false, learnedUser: 'ya aprobado' })

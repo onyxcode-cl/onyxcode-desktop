@@ -28,8 +28,9 @@ export function buildCodeSystemPrompt(i: CodePromptInput): string {
     projectName: i.projectName
   })
   const parts: string[] = [
-    'Si el trabajo tiene 3 o más pasos, publica primero el plan con `todowrite` antes de ejecutar el trabajo.',
-    'Cuenta hitos independientes. Publica también la lista si la persona pide un plan. Leer, modificar y comprobar un mismo resultado cuentan como un paso. Tras compactar o recibir una corrección, retoma el plan vigente si corresponde. Verifica el resultado aunque no haya lista.'
+    'Con uno o dos resultados independientes, trabaja directamente sin lista. Publica primero el plan con `todowrite` si hay 3 o más resultados independientes, si la persona pide un plan o si hace falta su aprobación.',
+    'Leer, modificar y comprobar un mismo resultado cuentan como un paso, aunque afecte a varios archivos. Verifica el resultado aunque no haya lista.',
+    'Si también se pidió ejecutar, agrupa el plan con las primeras lecturas independientes permitidas. Espera los permisos y los resultados necesarios. Actualiza el progreso comprobado junto con la siguiente acción independiente. Tras compactar o recibir una corrección, retoma el plan vigente si corresponde.'
   ]
   if (ctx) parts.push(ctx)
   parts.push(

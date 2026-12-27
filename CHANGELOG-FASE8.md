@@ -1,5 +1,11 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B543 — Plan por resultados en Code y Overdrive
+
+- La guía cuenta resultados independientes, incluso al editar varios archivos. Conserva la lista si se pide, se requiere aprobación o hay al menos tres resultados.
+- Permite agrupar el plan con lecturas independientes ya autorizadas y mantiene la verificación del resultado.
+- Pruebas en `src/shared/code-prompt.test.ts` y `src/main/tasks/agent-prompts.test.ts`.
+
 ## F8-B542 — Formato de entrega en Overdrive
 
 - Cuando se pide solo el resultado, Overdrive evita el preámbulo y da prioridad al formato solicitado. La plantilla de resumen queda como opción por defecto.

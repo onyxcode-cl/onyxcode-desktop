@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { describe, expect, it } from 'vitest'
+import { buildCodeSystemPrompt } from '../../shared/code-prompt'
 import { UNIFIED_APPS_PROMPT, writeUnifiedAppsPrompt } from './unified-apps-prompt'
 
 // Mismo valor que `ESCALATE_MARKER` de EscalateCard.tsx (el test de la tarjeta lo comprueba por su lado).
@@ -32,8 +33,14 @@ describe('prompts de agente', () => {
     expect(guia).toContain('Verifica el resultado aunque no haya lista')
     expect(guia).toContain('si la persona pide un plan')
   })
-  it('Overdrive publica primero todowrite en trabajos de 3 o más pasos', () => {
-    expect(read('tasks')).toContain('si el trabajo tiene 3 o más pasos, publica el plan con `todowrite` antes de ejecutar el trabajo.')
+  it('aplica el mismo umbral que Code sin agrupar acciones dependientes o pendientes de aprobación', () => {
+    const guia = read('tasks')
+    const regla = buildCodeSystemPrompt({}).split('\n')[0]
+    expect(regla).toContain('3 o más resultados independientes')
+    expect(guia).toContain(regla)
+    expect(guia).toContain('lecturas independientes permitidas')
+    expect(guia).toContain('Espera los permisos y los resultados necesarios')
+    expect(guia).not.toContain('3 o más pasos')
   })
   it.each(['chat', 'tasks', 'computer'])('%s.md tiene cabecera con descripción y modo primary', (n) => {
     const s = read(n)
