@@ -1,4 +1,4 @@
-name: Windows RC1 · identidad del proceso de ensayo
+name: Windows · recuperación de procesos y conjunto
 
 on:
   push:
@@ -11,34 +11,36 @@ permissions:
 jobs:
   windows:
     name: Windows · ${{ matrix.alcance }}
-    if: github.event.before == '14acbf28efe2fe1479f929038183a35f98b8bee4' && github.event.deleted == false && github.run_attempt == 1 && github.ref == 'refs/heads/prueba/rc1-windows-34-20261228'
+    if: github.event.before == 'd4b997919c0839ffbc8ce28d10f01c928a0d1e5d' && github.event.deleted == false && github.run_attempt == 1 && github.ref == 'refs/heads/prueba/rc1-windows-34-20261228'
     runs-on: windows-latest
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        alcance: [dirigida]
+        alcance: [dirigida, completa]
     env:
       CI: '1'
       ALCANCE: ${{ matrix.alcance }}
     steps:
-      - name: Obtener cuatro niveles sin conservar credenciales
+      - name: Obtener cinco niveles sin conservar credenciales
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 4
+          fetch-depth: 5
           persist-credentials: false
 
-      - name: Comprobar el árbol de origen y el único archivo añadido
+      - name: Comprobar el árbol de origen y el alcance del cambio
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^1)" = 14acbf28efe2fe1479f929038183a35f98b8bee4
+          test "$(git rev-parse HEAD^1)" = d4b997919c0839ffbc8ce28d10f01c928a0d1e5d
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git rev-list --parents -1 HEAD | awk '{print NF}')" = 2
-          test "$(git rev-parse 'HEAD~3^{tree}')" = 6da9ced45c3cae0acfc259ffdb8105bb15701e9d
-          test "$(git diff-tree --no-commit-id --no-renames --name-status -r HEAD~3 HEAD)" = $'A\t.github/workflows/rc1-windows-34.yml'
+          test "$(git rev-parse 'HEAD~4^{tree}')" = 6da9ced45c3cae0acfc259ffdb8105bb15701e9d
+          test "$(git diff-tree --no-commit-id --no-renames --name-status -r HEAD~4 HEAD)" = $'A\t.github/workflows/rc1-windows-34.yml\nM\tsrc/main/opencode/pids.ts\nM\tsrc/main/opencode/pids.win.test.ts'
+          test "$(git hash-object src/main/opencode/pids.ts)" = df330c639baec06d06264d8d0400740b9f9ad1bb
+          test "$(git hash-object src/main/opencode/pids.win.test.ts)" = 83f9b4341dd0aebcdd1d9f8078f6d295f54b4f79
           git diff --quiet HEAD --
-          echo "Árbol base 6da9ced45c3cae0acfc259ffdb8105bb15701e9d verificado. Único añadido: flujo de ensayo."
+          echo "Árbol base 6da9ced45c3cae0acfc259ffdb8105bb15701e9d verificado. Cambios limitados a la selección de PowerShell, su prueba y este flujo."
 
       - name: Node 22 sin caché de Actions
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
@@ -46,61 +48,265 @@ jobs:
           node-version: 22
           package-manager-cache: false
 
-      - name: Comprobar el tiempo de lectura del proceso de prueba sin dependencias
+      - name: Preparar dependencias locales y constatar el tipo de cuenta
+        shell: pwsh
+        timeout-minutes: 12
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $p = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+          $esAdmin = $p.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+          Write-Host "Token de Windows con rol Administradores activo antes de las pruebas: $esAdmin"
+          $cache = Join-Path $env:RUNNER_TEMP 'npm-rc1'
+          npm.cmd ci --no-audit --no-fund --no-progress --loglevel=error --cache $cache *> $null
+          if ($LASTEXITCODE -ne 0) { throw 'No se completó npm ci' }
+          git diff --quiet HEAD --
+          if ($LASTEXITCODE -ne 0) { throw 'Cambió una entrada versionada' }
+
+      - name: Vitest nativo y comprobación nominal
         shell: bash
         run: |
           set -euo pipefail
           node --input-type=commonjs <<'NODE'
+          'use strict'
           const fs = require('node:fs')
           const path = require('node:path')
-          const {spawnSync} = require('node:child_process')
-          async function diagnostico(env, temporal) {
-            const bin = path.join(temporal,'opencode.exe')
-            fs.copyFileSync(process.execPath, bin)
-            if(process.platform!=="win32") throw new Error()
-            const proc = require('node:child_process').spawn(bin, ['-e','process.stdin.resume();process.stdin.on("end",()=>process.exit(0));setTimeout(()=>process.exit(0),108000)','serve'],{
-              env, windowsHide:true, stdio:['pipe','ignore','ignore'],
-            })
-            if (!Number.isInteger(proc.pid) || proc.pid < 2) throw new Error()
-            const pid = proc.pid
-            const created = "@{Name='Created';Expression={if ($_.CreationDate) { $_.CreationDate.ToFileTimeUtc().ToString() }}}"
-            const script = "$rows = @(Get-CimInstance Win32_Process -Filter 'ProcessId="+pid+"' -ErrorAction Stop | Select-Object ProcessId,ParentProcessId,CommandLine,"+created+"); ConvertTo-Json -InputObject $rows -Compress"
-            try {
-              const powershell = path.join(env.SYSTEMROOT || env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
-              const directo = "$rows = @([wmi]'Win32_Process.Handle="+pid+"' | Select-Object ProcessId,ParentProcessId,CommandLine,@{Name='Created';Expression={$_.ConvertToDateTime($_.CreationDate).ToFileTimeUtc().ToString()}}); ConvertTo-Json -InputObject $rows -Compress"
-              const breve = script.replace("Win32_Process -Filter","Win32_Process -Property ProcessId,ParentProcessId,CommandLine,CreationDate -Filter")
-              const ampliado = {...env,PSModulePath:process.env.PSModulePath,COMPUTERNAME:process.env.COMPUTERNAME,CommonProgramFiles:process.env.CommonProgramFiles,USERDOMAIN:process.env.USERDOMAIN}
-              const casos=[
-                ['normal',powershell,script,env,24000],
-                ['columnas',powershell,breve,env,12000],
-                ['sistema',powershell,script,ampliado,15000],
-                ['directo',powershell,directo,env,12000],
-                ['pwsh7',path.join(process.env.ProgramFiles,'PowerShell','7','pwsh.exe'),script,env,12000],
-                ['normal2',powershell,script,env,18000],
-              ]
-              for(const [nombre,exe,consulta,vars,timeout] of casos) {
-                const inicio=Date.now()
-                const ps=spawnSync(exe,['-NoProfile','-NonInteractive','-Command',consulta],{
-                  encoding:'utf8',timeout,windowsHide:true,stdio:['ignore','pipe','pipe'],env:vars,
-                })
-                const r={nombre,ms:Date.now()-inicio,estado:ps.status,tiempo:ps.error?.code==='ETIMEDOUT',denegado:/denied|80041003/i.test(ps.stderr),faltaModulo:/module|not recognized/i.test(ps.stderr)}
-                try {
-                  const records=JSON.parse(ps.stdout)
-                  const row=Array.isArray(records)?records[0]:records
-                  Object.assign(r,{lista:Array.isArray(records),filas:records.length,pid:row.ProcessId===pid,padre:row.ParentProcessId===process.pid,
-                    ejecutable:/(^|[\\/"])opencode(\.exe)?"?(\s|$)/i.test(row.CommandLine),serve:/\sserve(\s|$)/.test(row.CommandLine),
-                    creado:typeof row.Created,fecha:/^[1-9]\d{16,18}$/.test(row.Created),fechaLongitud:String(row.Created).length})
-                } catch { r.formato=false }
-                console.log('Sonda '+JSON.stringify(r))
+          const { spawnSync, execFileSync } = require('node:child_process')
+          const objetivos = [
+            [
+              "D01",
+              "src/main/code/project-scan.test.ts",
+              "scanProjectConfig enlace simbólico que queda dentro de la carpeta sí se lee"
+            ],
+            [
+              "D02",
+              "src/main/code/project-scan.test.ts",
+              "scanProjectConfig enlace simbólico que sale de la carpeta: no se sigue (ni se filtra su contenido) pero se informa"
+            ],
+            [
+              "D03",
+              "src/main/dialog/service.test.ts",
+              "dialog:openInEditor un enlace simbólico dentro del proyecto que apunta fuera se rechaza (realpath)"
+            ],
+            [
+              "D04",
+              "src/main/documents/export-pdf.test.ts",
+              "exportación del documento original a PDF rechaza enlace en lugar de la salida"
+            ],
+            [
+              "D05",
+              "src/main/documents/free-image-registry.test.ts",
+              "registro privado de fotos rechaza un enlace simbólico a un registro de foto válido"
+            ],
+            [
+              "D07",
+              "src/main/documents/html-delivery.test.ts",
+              "rechaza un enlace al HTML de otro ámbito"
+            ],
+            [
+              "D08",
+              "src/main/documents/html-photos.test.ts",
+              "rejects a prepared photo replaced by a dangling symlink"
+            ],
+            [
+              "D09",
+              "src/main/documents/image-files.test.ts",
+              "prepareImages: seguridad de la lectura un enlace simbólico a un archivo de fuera se rechaza"
+            ],
+            [
+              "D10",
+              "src/main/documents/input-path.test.ts",
+              "readTaskFile rechaza un enlace simbólico al JSON de procedencia"
+            ],
+            [
+              "D12",
+              "src/main/documents/input-path.test.ts",
+              "readTaskFile un enlace simbólico a un archivo de fuera no se sigue"
+            ],
+            [
+              "D16",
+              "src/main/documents/mcp-server.images.test.ts",
+              "crear con imágenes rechaza un enlace simbólico a una imagen externa"
+            ],
+            [
+              "D17",
+              "src/main/documents/mcp-server.test.ts",
+              "renderizar un enlace a un archivo de fuera no llega al motor"
+            ],
+            [
+              "D18",
+              "src/main/extras/import-sources.test.ts",
+              "import: carpeta de proyecto y lectura segura no sigue un enlace de archivo que sale de la carpeta"
+            ],
+            [
+              "D19",
+              "src/main/files/doc-files.test.ts",
+              "nombre corto 8.3 del propio archivo (simulado) no acepta un enlace con extensión antigua que apunta a un DOCX"
+            ],
+            [
+              "D20",
+              "src/main/files/doc-files.test.ts",
+              "resolveDocFile rechaza un enlace simbólico que escapa del proyecto o apunta a otro tipo"
+            ],
+            [
+              "D23",
+              "src/main/files/fs-ops.test.ts",
+              "renameEntry un enlace simbólico se mueve como enlace (no su destino)"
+            ],
+            [
+              "D24",
+              "src/main/files/fs-ops.test.ts",
+              "trashEntry un enlace simbólico va como enlace"
+            ],
+            [
+              "D28",
+              "src/main/office/craft/chat-deck-cli.test.ts",
+              "build_chat_deck (CLI de las Tareas con el motor del Chat) nunca sobrescribe un enlace simbólico aunque no exista su destino"
+            ],
+            [
+              "D30",
+              "src/main/office/craft/craft-install.test.ts",
+              "versiones web de Craft un zip web con enlace de archivo se rechaza sin alterar los CLI ni el destino"
+            ],
+            [
+              "D37",
+              "src/main/office/craft/web-server.test.ts",
+              "web-server (prueba Craft) no sirve el destino externo de un enlace simbólico de archivo"
+            ],
+            [
+              "D43",
+              "src/main/tasks/own-delete-handler.test.ts",
+              "frontera real de main la guardia sobre un enlace final no borra el destino"
+            ],
+            [
+              "D45",
+              "src/main/telegram/service.live.test.ts",
+              "archivos que crea la IA: «Recibir archivo» no ofrece como documento un enlace de archivo a un destino externo"
+            ],
+            [
+              "D46",
+              "src/main/telegram/service.live.test.ts",
+              "archivos que crea la IA: «Recibir archivo» al pulsar no envía un archivo sustituido por un enlace a otra carpeta"
+            ],
+            [
+              "D47",
+              "src/main/viewer/scheme.test.ts",
+              "MP4 por streaming rechaza reemplazar el vídeo por un enlace de archivo válido"
+            ],
+            [
+              "E01",
+              "src/main/documents/mcp-server.export-pdf.test.ts",
+              "exportar_pdf conserva el original en seguimientos rechaza enlace aunque apunte dentro de la tarea"
+            ],
+            [
+              "E02",
+              "src/main/documents/mcp-server.recreate.test.ts",
+              "documentos: correcciones sobre archivos reales rechaza reemplazar un simbólico"
+            ],
+            [
+              "E03",
+              "src/main/extras/artifact-photos.test.ts",
+              "contexto autorizado para fotos HTML revalida enlaces al abrir, sin autorizar el destino por el nombre del enlace"
+            ],
+            [
+              "E05",
+              "src/main/git/discard.test.ts",
+              "discardChanges un enlace simbólico sin seguimiento: se mueve el enlace, nunca el destino"
+            ],
+            [
+              "E06",
+              "src/main/tasks/own-delete-runtime.test.ts",
+              "rutas y opciones sin ampliar el aislamiento rechaza file-link"
+            ],
+            [
+              "P01",
+              "src/main/opencode/pids.test.ts",
+              "killStaleServers con pids.json de una versión anterior mata el servidor con kind cowork"
+            ],
+            [
+              "P02",
+              "src/main/opencode/pids.test.ts",
+              "killStaleServers con pids.json de una versión anterior mata el servidor con kind cowork-full"
+            ],
+            [
+              "P03",
+              "src/main/opencode/pids.test.ts",
+              "killStaleServers con pids.json de una versión anterior mata el servidor con kind tasks"
+            ],
+            [
+              "P04",
+              "src/main/opencode/pids.test.ts",
+              "killStaleServers con pids.json de una versión anterior mata el servidor con kind tasks-full"
+            ],
+            [
+              "P05",
+              "src/main/opencode/pids.test.ts",
+              "killStaleServers en Windows: mata el ÁRBOL (sin grupos POSIX) el nieto del servidor también muere (taskkill /T)"
+            ]
+          ]
+          const archivos = [...new Set(objetivos.map(x => x[1]))]
+          const filtro = '(?:^| )(?:' + objetivos.map(x => x[2].replace(/[.*+?^$()|[\]\\]/g, '\\$&')).join('|') + ')$'
+          const completa = process.env.ALCANCE === 'completa'
+          const objetivo = completa ? 'Windows · completa' : 'Windows · dirigida'
+          const normal = p => path.relative(process.cwd(), p).split(path.sep).join('/')
+          const codigo = (v) => ['passed','failed','skipped','pending','todo','disabled'].includes(v) ? v : 'otro'
+          const read = p => fs.readFileSync(p, 'utf8')
+          function evaluar(report, code, esperados) {
+            const resultados = Array.isArray(report?.testResults) ? report.testResults : []
+            const clave = (f,t) => JSON.stringify([f,t])
+            const porCaso = new Map()
+            const vistos = new Set()
+            const buscados = new Set(objetivos.map(([,n,k]) => clave(n,k)))
+            const cuenta = { aprobadas: 0, fallidas: 0, omitidas: 0, ausentes: 0, duplicadas: 0, otras: 0 }
+            let extras = 0
+            let mal = code !== 0 || report?.success !== true || report?.numFailedTests !== 0 || report?.numFailedTestSuites !== 0
+            for (const suite of resultados) {
+              const n = normal(suite.name)
+              if (vistos.has(n) || !esperados.has(n) || suite.status === 'failed') mal = true
+              if (suite.status === 'failed' && esperados.has(n)) console.log('Archivo con fallo '+n)
+              vistos.add(n)
+              for (const t of suite.assertionResults) {
+                const id = clave(n,t.fullName)
+                const estado = codigo(t.status)
+                if (!buscados.has(id)) {
+                  if (!completa && (estado === 'passed' || estado === 'failed')) extras++
+                  continue
+                }
+                if (!porCaso.has(id)) porCaso.set(id,[])
+                porCaso.get(id).push(estado)
               }
-            } finally {
-              const fin=require('node:events').once(proc,'exit')
-              proc.stdin.end()
-              await fin
-              fs.unlinkSync(bin)
             }
+            const filas = []
+            for (const [id,n,k] of objetivos) {
+              const estados = porCaso.get(clave(n,k)) || []
+              const estado = estados.length === 0 ? 'ausente' : estados.length > 1 ? 'duplicado' : estados[0]
+              const categoria = {passed:'aprobadas', failed:'fallidas', skipped:'omitidas', pending:'omitidas',
+                                 todo:'omitidas',disabled:'omitidas',ausente:'ausentes',duplicado:'duplicadas'}[estado] || 'otras'
+              cuenta[categoria]++
+              filas.push([id,estado,n,k])
+            }
+            const total = key => Number.isSafeInteger(report?.[key]) ? report[key] : 'sin dato'
+            const resumen = [
+              objetivo + ' · archivos ' + vistos.size + '/' + esperados.size,
+              'Objetivos ' + JSON.stringify(cuenta),
+              'Vitest · total ' + total('numTotalTests') + ', aprobadas ' + total('numPassedTests') + ', fallidas ' +
+                total('numFailedTests') + ', pendientes o filtradas ' + total('numPendingTests') + ', todo ' + total('numTodoTests'),
+            ]
+            if (!completa) resumen.push('Ejecutadas fuera del filtro ' + extras)
+            console.log(resumen.join('\n'))
+            for (const row of filas) console.log(row.join(' | '))
+            if (process.env.GITHUB_STEP_SUMMARY) {
+              const detalle = filas.map(([id,status,n,t]) => '- ' + id + ' **' + status + '** · \x60' + n + '\x60 · ' + t)
+              fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, ['## '+resumen[0],...resumen.slice(1),'',...detalle,''].join('\n\n'))
+            }
+            return !mal && !extras && vistos.size===esperados.size && cuenta.aprobadas===34 && buscados.size===34
           }
-          async function main() {
+          function main() {
+            if (process.platform!=='win32' || !['dirigida','completa'].includes(process.env.ALCANCE) ||
+                archivos.length!==25 || objetivos.length!==34) throw new Error()
+            const rastreados = execFileSync('git',['ls-files','-z','--','src'],{ encoding:'utf8',stdio:['ignore','pipe','ignore'] })
+              .split('\0').filter(p=>/\.test\.tsx?$/.test(p))
+            if (!archivos.every(x=>rastreados.includes(x))) throw new Error()
+            const esperados = new Set(completa ? rastreados : archivos)
             const temporal = fs.mkdtempSync(path.join(process.env.RUNNER_TEMP,'rc1-'))
             const informe = path.join(temporal,'vitest.json')
             const permitidas = new Set(['PATH','PATHEXT','SYSTEMROOT','WINDIR','SYSTEMDRIVE','COMSPEC','PROCESSOR_ARCHITECTURE',
@@ -112,7 +318,21 @@ jobs:
               OPENCODE_DISABLE_MODELS_FETCH:'1',OPENCODE_DISABLE_AUTOUPDATE:'1',npm_config_offline:'true',
               LAZUNOX_CI_ROOT:path.join(process.env.TEMP,'lazunox-ci'),
             })
-            try { await diagnostico(env,temporal) } finally { fs.rmdirSync(temporal) }
+            const args = ['node_modules/vitest/vitest.mjs','run','--no-cache','--maxWorkers='+(completa?'2':'1'),
+              '--reporter=json','--outputFile',informe]
+            if (!completa) args.push('--testNamePattern',filtro,...archivos)
+            try {
+              const child=spawnSync(process.execPath,args,{env,stdio:'ignore',windowsHide:true,shell:false})
+              let report
+              try { report=JSON.parse(read(informe)) } catch { console.log('No se recibió un informe JSON válido.') }
+              const ok=evaluar(report,child.status,esperados)
+              const limpio=spawnSync('git',['diff','--quiet','HEAD','--'],{stdio:'ignore',windowsHide:true})
+              if (limpio.status!==0) console.log('Se detectaron cambios en archivos versionados.')
+              if (!ok || limpio.status!==0) process.exitCode=1
+            } finally {
+              if (fs.existsSync(informe)) fs.unlinkSync(informe)
+              fs.rmdirSync(temporal)
+            }
           }
-          main().catch(()=>{ console.log('Control incompleto'); process.exitCode=1 })
+          try { main() } catch { console.log('Control incompleto. No se acredita el resultado.'); process.exitCode=1 }
           NODE
