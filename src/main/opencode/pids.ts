@@ -13,8 +13,8 @@
  */
 import { app } from 'electron'
 import { execFile, execFileSync, type ChildProcess } from 'node:child_process'
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { dirname, join, win32 } from 'node:path'
 import { LEGACY_FULL_ACCESS_PID_KIND, LEGACY_SANDBOX_PID_KIND } from '../migrations/legacy-names'
 
 interface PidEntry {
@@ -177,12 +177,24 @@ export function parseWinProcesses(out: string): WinProc[] {
   return rows
 }
 
+/** La consulta CIM de Windows PowerShell puede bloquearse incluso con un proceso propio.
+ * Preferir la instalación de PowerShell 7 del sistema. No buscar ejecutables en el proyecto ni en PATH. */
+export function windowsInspectionShell(env: NodeJS.ProcessEnv, exists: (path: string) => boolean): string {
+  const programs = env.ProgramFiles ?? env.PROGRAMFILES
+  if (programs && /^[a-z]:[\\/]/i.test(programs)) {
+    const pwsh = win32.join(programs, 'PowerShell', '7', 'pwsh.exe')
+    if (exists(pwsh)) return pwsh
+  }
+  const root = env.SystemRoot ?? env.SYSTEMROOT
+  return win32.join(root && /^[a-z]:[\\/]/i.test(root) ? root : 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+}
+
 /** Solo una fila completa para el PID consultado permite decidir si el comando es nuestro. */
 function inspectWindows(pid: number): { command: string; created: string; parent: number } | 'absent' | 'unknown' {
   const created = "@{Name='Created';Expression={if ($_.CreationDate) { $_.CreationDate.ToFileTimeUtc().ToString() }}}"
   const script = `$rows = @(Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}' -ErrorAction Stop | Select-Object ProcessId,ParentProcessId,CommandLine,${created}); ConvertTo-Json -InputObject $rows -Compress`
   try {
-    const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+    const out = execFileSync(windowsInspectionShell(process.env, existsSync), ['-NoProfile', '-NonInteractive', '-Command', script], {
       encoding: 'utf8',
       timeout: WIN_QUERY_TIMEOUT_MS,
       windowsHide: true,

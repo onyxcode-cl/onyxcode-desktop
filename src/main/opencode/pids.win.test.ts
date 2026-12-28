@@ -12,7 +12,26 @@ vi.mock('electron', () => ({ app: { getPath: () => userData } }))
 const exec = vi.fn()
 vi.mock('node:child_process', () => ({ execFileSync: (...a: unknown[]) => exec(...a) }))
 
-import { collectDescendants, isOpencodeServe, killStaleServers, killTree, parseWinProcesses } from './pids'
+import { collectDescendants, isOpencodeServe, killStaleServers, killTree, parseWinProcesses, windowsInspectionShell } from './pids'
+
+const esPowerShell = (path: string): boolean => /\\(?:powershell|pwsh)\.exe$/i.test(path)
+
+describe('selección de PowerShell para recuperar servidores de Windows', () => {
+  const moderno = 'D:\\Program Files\\PowerShell\\7\\pwsh.exe'
+  const incluido = 'D:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe'
+  const env = { ProgramFiles: 'D:\\Program Files', SystemRoot: 'D:\\Windows', PATH: 'C:\\otro' }
+
+  it('usa PowerShell 7 de la instalación del sistema si está disponible', () => {
+    expect(windowsInspectionShell(env, (p) => p === moderno)).toBe(moderno)
+    expect(windowsInspectionShell({ PROGRAMFILES: env.ProgramFiles }, (p) => p === moderno)).toBe(moderno)
+  })
+  it('preserva el ejecutable incluido si no hay PowerShell 7 o se propone una ruta relativa o de red', () => {
+    expect(windowsInspectionShell(env, () => false)).toBe(incluido)
+    for (const ProgramFiles of ['.', 'D:relativa', '\\\\equipo\\recurso']) {
+      expect(windowsInspectionShell({ ...env, ProgramFiles }, () => true)).toBe(incluido)
+    }
+  })
+})
 
 const realPlatform = process.platform
 const setPlatform = (p: string): void => {
@@ -101,7 +120,7 @@ describe('killStaleServers en win32', () => {
       ])
     )
     exec.mockImplementation((cmd: string, args: string[]) => {
-      if (cmd === 'powershell.exe') {
+      if (esPowerShell(cmd)) {
         const script = args[args.length - 1]
         if (script.includes('ProcessId=4001'))
           return '{"ProcessId":4001,"ParentProcessId":1,"Created":"134114511876543210","CommandLine":"\\"C:\\\\a\\\\opencode.exe\\" serve --port 5000"}'
@@ -113,7 +132,7 @@ describe('killStaleServers en win32', () => {
     expect(killStaleServers()).toBe(1)
     const killed = exec.mock.calls.filter((c) => c[0] === 'taskkill.exe').map((c) => c[1][1])
     expect(killed).toEqual(['4001'])
-    const ps = exec.mock.calls.find((c) => c[0] === 'powershell.exe')
+    const ps = exec.mock.calls.find((c) => esPowerShell(c[0]))
     expect(ps?.[1]).toEqual(expect.arrayContaining(['-NoProfile', '-NonInteractive']))
     expect(ps?.[2]).toMatchObject({ timeout: 5000, windowsHide: true })
     expect(JSON.parse(readFileSync(join(userData, 'pids.json'), 'utf8'))).toEqual([])
