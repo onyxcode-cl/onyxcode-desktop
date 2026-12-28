@@ -1,14 +1,16 @@
-import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import { enlaceDeArchivo, posixOnly } from '../../test/platform'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { enlaceDeArchivo, posixOnly, winOnly } from '../../test/platform'
+import { otherSpelling } from '../../test/spelling'
 
 vi.mock('@shared/i18n', () => ({ t: (k: string) => k }))
 import { docFilesInfo, resolveDocFile } from './doc-files'
 
 function setup(): { root: string; outside: string } {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'docfiles-')))
+  onTestFinished(() => rmSync(base, { recursive: true, force: true }))
   const root = join(base, 'proyecto con ñ')
   const outside = join(base, 'fuera')
   mkdirSync(root)
@@ -78,16 +80,31 @@ describe('docFilesInfo', () => {
 })
 
 describe('nombre corto 8.3 del propio archivo (simulado)', () => {
+  const native = realpathSync.native
+
   /** `short` es otra forma de escribir `long`: un enlace duro que la resolución nativa devuelve con el nombre largo. */
   function alias(root: string, name: string, short: string): { long: string; short: string } {
     const paths = { long: join(root, name), short: join(root, short) }
     writeFileSync(paths.long, 'PK')
     if (!existsSync(paths.short)) linkSync(paths.long, paths.short)
-    const native = realpathSync.native
-    vi.spyOn(realpathSync, 'native').mockImplementation(((p: string) => (p === paths.short ? paths.long : native(p))) as typeof native)
-    return paths
+    // La resolución nativa expande también los alias de las carpetas padre, incluido el de %TEMP%.
+    const long = native(paths.long)
+    vi.spyOn(realpathSync, 'native').mockImplementation(((p: string) => (p === paths.short ? long : native(p))) as typeof native)
+    return { long, short: paths.short }
   }
   afterEach(() => vi.restoreAllMocks())
+
+  it('resuelve el alias del documento aunque el directorio padre también tenga otro nombre', () => {
+    const { root } = setup()
+    const real = realpathSync.native(root)
+    const folder = otherSpelling(root)
+    if (winOnly) expect(folder).not.toBeNull()
+    const name = 'Informe anual.docx'
+    const expected = join(real, name)
+    const { short } = alias(folder ?? root, name, 'INFORM~7.DOC')
+    expect(resolveDocFile(root, short).path).toBe(expected)
+    expect(docFilesInfo(root, [short, expected])).toEqual([{ path: expected, name, bytes: 2 }])
+  })
 
   it.each([
     ['Informe anual.docx', 'INFORM~7.DOC'],
