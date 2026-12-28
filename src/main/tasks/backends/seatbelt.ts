@@ -100,11 +100,11 @@ export const seatbeltBackend: SandboxBackend = {
     // Catálogo de modelos (corrección tras la revisión 1): ya NO se escribe nada en la carpeta privada (antes `seedModelsCache` copiaba
     // `models.json` y `bin/rg` a `cache/opencode`, una carpeta que la tarea puede cambiar por un enlace). Igual que WSL: copia en la
     // config de la app (`userData`, de solo lectura para la tarea) y `OPENCODE_MODELS_PATH`; `OPENCODE_DISABLE_MODELS_FETCH` evita que
-    // el motor intente refrescarlo (cada 60 min) escribiendo en su caché. El `rg` incluido va en el PATH (1.8.17).
-    const modelsPath = seedConfigModels(spec.configDir)
+    // el motor intente refrescarlo escribiendo en su caché; la copia la mantiene al día la app (`syncConfigModels`, en `sandbox.ts`). La
+    // ruta va aunque el archivo aún no exista, para que el motor lo adopte cuando llegue. El `rg` incluido va en el PATH (1.8.17).
     const modelsEnv: Record<string, string> = {
       OPENCODE_DISABLE_MODELS_FETCH: '1',
-      ...(modelsPath ? { OPENCODE_MODELS_PATH: modelsPath } : {})
+      OPENCODE_MODELS_PATH: seedConfigModels(spec.configDir)
     }
     if (!legacyCleaned) {
       legacyCleaned = true

@@ -99,6 +99,7 @@ phase_prepare() {
   say "Comprobaciones previas de $TAG (solo lectura)"
   need_cmd node
   node scripts/verify-release.mjs || die "falló verify:release."
+  node scripts/verificar-pin-motor.mjs --distribucion || die "el pin apunta a un motor que no sirve para esta versión."
   local fails=0
   bad() { printf '   FALLA: %s\n' "$*"; fails=$((fails + 1)); }
   ok()  { printf '   ok: %s\n' "$*"; }
@@ -191,6 +192,8 @@ phase_mac() {
 }
 
 # ---------------------------------------------------------------- win
+# Desde 2.x hace falta el ZIP del motor aprobado (dist/motor/). Sin él no se empieza ni se quita nada.
+win_motor()     { run node scripts/motor-empaquetado.mjs --app-version "$VERSION"; }
 # Todo lo que corre en el PC Windows pasa por ssh con BatchMode; el PC se alcanza por Tailscale (reconéctalo si está parado).
 win_ssh() { local secs="$1"; shift; perl -e 'alarm shift; exec @ARGV' "$secs" ssh "${SSHO[@]}" "$WIN_HOST" "$@" </dev/null; }
 
@@ -222,6 +225,7 @@ win_fetch() {
 win_publish() {
   [ "$DRY" -eq 1 ] || [ -f "$KEY_FILE" ] || die "no encuentro la clave de firma ($KEY_FILE)."
   printf '   $ LAZUNOX_UPDATE_KEY_FILE=<clave> node scripts/publish-update.mjs --platform win32-x64 --app dist/win-unpacked-pc/win-unpacked --out dist/update-win\n'
+  win_motor
   [ "$DRY" -eq 1 ] && return 0
   rm -rf dist/update-win
   LAZUNOX_UPDATE_KEY_FILE="$KEY_FILE" node scripts/publish-update.mjs --platform win32-x64 --app dist/win-unpacked-pc/win-unpacked --out dist/update-win || die "falló publish-update (Windows)."
@@ -248,6 +252,7 @@ win_parity() {
 phase_win() {
   need_cmd ssh; need_cmd scp; need_cmd node
   [ "$DRY" -eq 1 ] || [ "$(jsonver package.json 'j.version')" = "$VERSION" ] || die "package.json no está en $VERSION: corre prepare."
+  win_motor
   say "Windows 0/6: alcanzar el PC de pruebas ($WIN_HOST)"
   win_reach
   step win-package   "Windows 1/6: sincronizar y empaquetar en el PC (sync.sh, STEPS=ci,package)" win_package
@@ -316,12 +321,20 @@ compare_digests() {
 verify_before_upload() {
   need_cmd gh; need_cmd node; need_cmd shasum
   run node scripts/verify-release.mjs
+  run node scripts/verificar-pin-motor.mjs --distribucion
+}
+
+# Lo que se sube es dist/github, quizá preparado en otra ejecución: se comprueba siempre, sin marca, y antes de contactar con GitHub.
+verify_staged_win() {
+  say "Comprobar el ZIP de Windows de dist/github: firma, versión $VERSION y motor aprobado"
+  run node scripts/verify-update.mjs --platform win32-x64 --dir dist/github --tag "$TAG"
 }
 
 phase_draft() {
   verify_before_upload
   draft_files
   step draft-stage "Borrador 1/3: carpeta dist/github con SHA256SUMS" draft_stage
+  verify_staged_win
   step draft-notes "Borrador 2/3: notas de release (release-notes.mjs)" draft_notes
   say "Borrador 3/3: crear el BORRADOR en GitHub (--draft --target main)"
   draft_create
@@ -333,6 +346,7 @@ phase_draft() {
 phase_publish() {
   verify_before_upload
   draft_files
+  verify_staged_win
   say "Publicar $TAG (IRREVERSIBLE para quien actualice: las apps empiezan a ofrecer la versión)"
   local state
   if [ "$DRY" -eq 1 ]; then state="(no se consulta en --dry-run)"; else

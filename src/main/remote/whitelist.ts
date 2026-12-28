@@ -8,6 +8,7 @@
  * como Tareas. Un id fuera de ese ámbito responde `not-found`.
  */
 import { noteWork } from '../code/work-registry'
+import { turnOrigins } from '../opencode/turn-origin'
 import { existsSync } from 'node:fs'
 import type { OpencodeClient, Session } from '@opencode-ai/sdk/v2/client'
 import { CHAT_AGENT, type ModelRef } from '@shared/types'
@@ -233,6 +234,7 @@ export class SidecarBackend implements RemoteBackend, EventSource {
     noteWork(e.directory)
     const res = await client.session.promptAsync({
       sessionID: sessionId,
+      messageID: turnOrigins.start(sessionId),
       directory: e.directory,
       agent,
       model: model ? { providerID: model.providerID, modelID: model.modelID } : undefined,
@@ -245,6 +247,7 @@ export class SidecarBackend implements RemoteBackend, EventSource {
     const e = await this.entry(sessionId)
     if (!e) throw new RemoteError('not-found')
     const client = await this.d.getClient()
+    turnOrigins.stop(sessionId)
     const res = await client.session.abort({ sessionID: sessionId, directory: e.directory })
     if ((res as { error?: unknown }).error) throw new RemoteError('failed')
   }

@@ -2,6 +2,8 @@
 import type { OfficeExtractRequest } from '@shared/attach-office'
 import { t } from '@shared/i18n'
 import { cw } from '../bridge'
+import { newBoxOwner } from './boxes'
+import { leaveBox } from './late-attachments'
 import { connectFolder, useTasks } from './store'
 import { useUnified } from './unified'
 import { useUi } from '../../../stores/ui'
@@ -16,6 +18,7 @@ export async function prepareOfficeTask(draft: string, files: OfficeExtractReque
     const created = await cw('tasks:chatOffice:prepare', { files })
     // No usar openChatFolder: aplicaría el Automático pendiente de otra pantalla.
     useUnified.setState({ wantAuto: false })
+    leaveBox(newBoxOwner({ folder: created.folder.path, fullAccess: false }))
     await connectFolder(created.folder.path, false)
     const st = useTasks.getState()
     // connectFolder recoge los errores: resolver la promesa NO demuestra una conexión lista.

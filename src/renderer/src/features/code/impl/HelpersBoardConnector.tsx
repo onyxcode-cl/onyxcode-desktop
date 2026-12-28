@@ -113,7 +113,7 @@ export function CodeHelpersBoard(): React.JSX.Element | null {
   }
 
   const stop = async (id: string): Promise<void> => {
-    sdkData(await client!.session.abort({ sessionID: id, directory: dirFor(id) }))
+    await useCode.getState().abortHelper(client, id, dirFor(id), rootId)
   }
   const stopAll = async (): Promise<void> => {
     const live = board.rows.filter((r) => r.live).map((r) => r.id)

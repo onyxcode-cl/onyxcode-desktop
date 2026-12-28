@@ -1,5 +1,18 @@
+import { todoUpdate, type TodoUpdate } from './work-progress'
+import {
+  bindPermissionCycle,
+  closeRequest,
+  isStoppedRequest,
+  knownTaskRoot,
+  permissionCycle,
+  rejectStopped,
+  sharePermissionCycle,
+  stopTaskApprovals
+} from './permission-cycle'
 import { useRejectionNotices } from '../../../stores/rejection-notices'
 import { deferTaskChangeFor } from './task-change'
+import { navigate, setTrip } from './navigation'
+import { shelveWaiting, type TaskBox } from './boxes'
 /**
  * Estado del modo Tareas. Los mensajes/partes de las sesiones viven en el store genérico
  * `useSessions` (alimentado aquí con el stream SSE del servidor sandboxeado de la carpeta);
@@ -38,19 +51,30 @@ import {
 import { DISPLAY_NAME } from '@shared/brand'
 import { t } from '@shared/i18n'
 import type { ModelRef } from '@shared/types'
-import { modelSelection, parseModelChanged, sameModel } from '@shared/model-change'
+import { engineSelection, modelSelection, parseModelChanged, restoredSelection, sameModel } from '@shared/model-change'
 import { modelFallbackKey } from '@shared/model-fallback'
+import { matchesTodoTurn } from '../../../lib/conversation/parts'
+import { lastUserID, unusedPick, withLimit } from '@shared/model-pick'
 import { currentAiGate } from '../../../lib/ai-gate'
 import { modelChangeAnchor, type ModelChangeNotice } from '../../../lib/model-change-notes'
 import { errorMessage, startEventStream, type OcEvent, type OpencodeClient } from '../../../lib/opencode'
+import { HistoryTimeoutError } from '../../../lib/history-reads'
+import { readPending, pendingQuestionList, pendingReads } from '../../../lib/pending-reads'
+import { checkLaterTurn } from '../../code/impl/turn-origin'
 import { recuperarCompactaciones } from '../../../lib/compactacion'
 import { sendNotification } from '../../../lib/notify'
 import { noteRetryStatus } from '../../../lib/retry-info'
 import { rootOf } from '../../../lib/session-root'
-import { interruptSettledSessions, reconcileRunStatus, runStatusScope, unchangedSince } from '../../../lib/session-reducer'
-import { MAIN_SOURCE, useSessions } from '../../../stores/sessions'
+import {
+  interruptSettledSessions,
+  reconcilePending,
+  reconcileRunStatus,
+  runStatusScope,
+  unchangedSince
+} from '../../../lib/session-reducer'
+import { MAIN_SOURCE, markHistoryReconnect, useSessions } from '../../../stores/sessions'
 import { useSettings } from '../../../stores/settings'
-import { resolveModelForMode, setModeModel, useExtrasPrefs } from '../../settings/preferences'
+import { automaticMode, conversationModel, resolveModelForMode, setModeModel, useExtrasPrefs } from '../../settings/preferences'
 import { cw, onTasks } from '../bridge'
 import { useSandbox } from './sandbox-store'
 import { endedMidTurn, isArchivedSession, isHelperFile, isViewerExt, lastCreatedDocument } from './util'
@@ -81,6 +105,11 @@ interface TaskModelSelection {
   variant: string | null
 }
 
+/** Tarea que continúa sola al reiniciarse el motor de su carpeta, por permitir otra carpeta o permitir borrar. */
+export interface FolderResume {
+  taskId: string
+}
+
 interface TasksState {
   folders: TasksFolder[]
   folder: string | null
@@ -90,14 +119,25 @@ interface TasksState {
   error: string | null
   streaming: boolean
   activeTaskId: string | null
+  /**
+   * Tarea que continuará sola tras vincular una carpeta, desde que se concede hasta que el motor acepta el envío. Durante el reinicio no
+   * hay tarea activa: «Detener» depende de este dato. Cada vínculo crea su objeto y solo ese puede reanudarla.
+   */
+  folderResume: FolderResume | null
+  /** El cambio de permisos está pendiente de la respuesta de main. */
+  changingApproval: boolean
+  /** Al alternar entre los dos servidores se puede reabrir la conversación de origen, solo en su propio entorno. */
+  returnTask: Pick<TasksState, 'folder' | 'fullAccess' | 'activeTaskId' | 'draft' | 'attachments' | 'elements'> | null
   /** Carpeta elegida pendiente de confirmación ("¿Permitir Tareas en…?"). */
   pendingApproval: string | null
   todos: Record<string, Todo[]>
+  todoUpdates: Record<string, TodoUpdate | undefined>
   permissions: Record<string, PermissionRequest>
   /** Preguntas estructuradas pendientes (herramienta `question`), por id de solicitud. */
   questions: Record<string, QuestionRequest>
   deliverables: Record<string, TasksDeliverable[]>
   listLoading: boolean
+  rootsConfirmed: { client: OpencodeClient; folder: string; directory: string; source?: string } | null
   /** Modo de acceso solicitado para la carpeta actual (persistido por carpeta). */
   fullAccess: boolean
   /** Carpeta de trabajo con la que se activará Control total cuando el usuario acepte el diálogo (una vez por equipo). */
@@ -117,6 +157,8 @@ interface TasksState {
   controlStoppedAt: number | null
   /** El atajo global ⌘⇧Esc no se pudo registrar (hay que usar el botón Detener). */
   shortcutUnavailable: boolean
+  /** Lo que espera sin enviar en las tareas con caja propia (`boxes.ts`). La que está delante usa los tres campos siguientes. */
+  boxes: Record<string, TaskBox>
   /** Texto del compositor (permite rellenarlo desde sugerencias / seguimientos). */
   draft: string
   /** Archivos adjuntos (ya copiados a la carpeta) para el próximo mensaje. */
@@ -277,12 +319,18 @@ export const useTasks = create<TasksState>((set) => ({
   error: null,
   streaming: false,
   activeTaskId: null,
+  folderResume: null,
+  changingApproval: false,
+  returnTask: null,
+  boxes: {},
   pendingApproval: null,
   todos: {},
+  todoUpdates: {},
   permissions: {},
   questions: {},
   deliverables: {},
   listLoading: false,
+  rootsConfirmed: null,
   fullAccess: false,
   pendingFullAccess: null,
   fullAccessInfo: null,
@@ -621,7 +669,8 @@ export function markUnread(sessionID: string): void {
 const LAST_FOLDER_KEY = 'tasks.lastFolder'
 const FULL_ACCESS_KEY = 'tasks.fullAccess'
 let stopStream: (() => void) | null = null
-let deliverablesTimer: ReturnType<typeof setTimeout> | null = null
+const questionReads = pendingReads()
+const deliverablesTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
 export function rememberFolder(folder: string | null): void {
   try {
@@ -666,8 +715,11 @@ export function rememberFullAccess(folder: string, fullAccess: boolean): void {
   }
 }
 
-export function makeClient(conn: TasksConnection): OpencodeClient {
-  return createOpencodeClient({ baseUrl: conn.baseUrl, headers: { Authorization: conn.authorization } })
+export function makeClient(conn: TasksConnection, replaces?: OpencodeClient | null): OpencodeClient {
+  const client = createOpencodeClient({ baseUrl: conn.baseUrl, headers: { Authorization: conn.authorization } })
+  if (replaces) sharePermissionCycle(replaces, client)
+  bindPermissionCycle(client, conn)
+  return client
 }
 
 function openTaskStream(client: OpencodeClient, conn: TasksConnection): void {
@@ -681,8 +733,10 @@ function openTaskStream(client: OpencodeClient, conn: TasksConnection): void {
       connection: conn,
       onOpen: () => {
         if (!current()) return
+        // Solo caducan las consultas de preguntas ya iniciadas, incluso si el cliente sigue siendo el mismo.
+        questionReads.reset()
         useTasks.setState({ streaming: true })
-        void resync()
+        void refreshTasks(undefined, true)
       },
       onError: () => {
         if (current()) useTasks.setState({ streaming: false })
@@ -725,7 +779,7 @@ export function refreshTaskFallback(conn: TasksConnection): Promise<TasksConnect
         staleFallbacks.delete(conn)
         return conn
       }
-      const client = makeClient(next)
+      const client = makeClient(next, state.client)
       stopStream?.()
       // La sesión o su consulta hija pueden recibir eventos antes de que se recargue la lista.
       useSessions.setState((s) => {
@@ -745,14 +799,23 @@ export function refreshTaskFallback(conn: TasksConnection): Promise<TasksConnect
   return refresh
 }
 
-/** Programa una recarga (con debounce) de los entregables de la tarea activa. */
+/** Programa una recarga (con debounce) de los entregables de la tarea activa AHORA: si la persona cambia de tarea, sigue siendo la suya. */
 export function scheduleDeliverablesRefresh(delay = 800): void {
-  if (deliverablesTimer) clearTimeout(deliverablesTimer)
-  deliverablesTimer = setTimeout(() => {
-    deliverablesTimer = null
-    void refreshDeliverables()
-  }, delay)
+  const { folder, activeTaskId: id } = useTasks.getState()
+  if (!folder || !id) return
+  clearTimeout(deliverablesTimers.get(id))
+  deliverablesTimers.set(
+    id,
+    setTimeout(() => {
+      deliverablesTimers.delete(id)
+      if (useTasks.getState().folder === folder) void refreshDeliverables(id)
+    }, delay)
+  )
 }
+
+let deliverablesRequest = 0
+/** Última petición aplicada por tarea: una respuesta más vieja que llega tarde no la pisa. */
+const deliverablesApplied = new Map<string, number>()
 
 export async function refreshDeliverables(sessionID?: string): Promise<void> {
   const { folder, activeTaskId } = useTasks.getState()
@@ -760,9 +823,12 @@ export async function refreshDeliverables(sessionID?: string): Promise<void> {
   if (!folder || !id) return
   const session = useSessions.getState().sessions[id]
   if (!session) return
+  const request = ++deliverablesRequest
   try {
     // Pequeño margen por diferencias de reloj/mtime.
     const files = await cw('tasks:deliverables', { folder, since: session.time.created - 2000 })
+    if (useTasks.getState().folder !== folder || (deliverablesApplied.get(id) ?? 0) > request) return
+    deliverablesApplied.set(id, request)
     useTasks.setState((s) => ({ deliverables: { ...s.deliverables, [id]: files } }))
   } catch {
     // ignorar: carpeta quizá movida
@@ -799,6 +865,38 @@ export function clearUnseen(sessionID: string): void {
   })
 }
 
+/**
+ * Lo que la persona eligió en cada tarea y todavía no ha enviado. Vive fuera del estado porque cambiar de carpeta vacía `taskModels`.
+ * `since`: último mensaje que había al elegir (`null` = historial sin leer; lo fija la siguiente carga). `sending`: ver `unusedPick`.
+ */
+const unsentPicks = new Map<string, { selection: TaskModelSelection; since: string | null; sending: boolean }>()
+
+/** Elección sin enviar de la tarea recién cargada, o `null` si no hay o ya se usó. */
+function unsentPick(sessionID: string, pickedWhileLoading: boolean): TaskModelSelection | null {
+  const pick = unsentPicks.get(sessionID)
+  if (!pick) return null
+  const messages = useSessions.getState().messages[sessionID] ?? []
+  if (pick.since === null || pickedWhileLoading) pick.since = lastUserID(messages)
+  const selection = unusedPick(messages, pick.selection, pick.since, pick.sending)
+  if (selection) pick.selection = selection
+  else unsentPicks.delete(sessionID)
+  return selection
+}
+
+/** Aplica la elección de la persona a la tarea abierta, o a la siguiente si no hay ninguna. */
+function pickTaskSelection(selection: TaskModelSelection): void {
+  const { activeTaskId: id, sending } = useTasks.getState()
+  if (id) {
+    const { messages, loaded } = useSessions.getState()
+    unsentPicks.set(id, { selection, since: lastUserID(messages[id]) || (loaded[id] ? '' : null), sending })
+  }
+  useTasks.setState((s) => ({
+    taskModel: selection.model,
+    taskVariant: selection.variant,
+    ...(id ? { taskModels: { ...s.taskModels, [id]: selection } } : {})
+  }))
+}
+
 const taskEventListeners = new Set<(event: OcEvent, directory: string) => void>()
 
 /**
@@ -810,9 +908,26 @@ export function onTaskEvent(listener: (event: OcEvent, directory: string) => voi
   return () => void taskEventListeners.delete(listener)
 }
 
+/** De una tarea detenida aquí: se rechaza, salvo que venga de un envío posterior hecho desde otra superficie. La parada global manda. */
+function settleStopped(client: OpencodeClient, directory: string, p: PermissionRequest): void {
+  const settle = (later: boolean): void => {
+    if (!later) rejectStopped(client, directory, p.id)
+    // Entra como recién llegada: vuelve a pasar por la parada global, los cierres y la conexión actual.
+    else if (useTasks.getState().client === client) handleEvent({ type: 'permission.asked', properties: p } as OcEvent, directory)
+  }
+  const parentOf = (id: string): string | undefined => useSessions.getState().sessions[id]?.parentID
+  if (fullControlStopped() || !checkLaterTurn(p, rootTaskId(p.sessionID), { client, directory, parentOf }, settle)) settle(false)
+}
+
 export function handleEvent(event: OcEvent, directory: string): void {
   const st = useTasks.getState()
   if (!st.folder || directory !== sdkDirOf(st.conn, st.folder) || !st.conn) return
+  if (st.client && event.type === 'permission.asked') {
+    const p = event.properties
+    const cycle = permissionCycle(st.client)
+    if (cycle.closed.has(p.id)) return
+    if (fullControlStopped() || isStoppedRequest(st.client, p)) return settleStopped(st.client, directory, p)
+  }
   if ((event.type as string) === 'session.modelo.cambiado') {
     const change = parseModelChanged((event as { properties?: unknown }).properties)
     if (!change) return
@@ -822,7 +937,14 @@ export function handleEvent(event: OcEvent, directory: string): void {
     if (!session || session.directory !== directory || sessionSource[change.sessionID] !== st.conn.baseUrl) return
     if (event.id && st.modelChanges[change.sessionID]?.some((c) => c.eventID === event.id)) return
     // Si el motor no incluye la variante, se descarta el esfuerzo del modelo anterior.
-    const selection = modelSelection({ model: change.nuevo })
+    const messages = useSessions.getState().messages[change.sessionID] ?? []
+    // «Solo gratis» elegido sin enviar o puesto en Ajustes para el modelo anterior. El ya enviado lo da el historial.
+    const limited = (unsentPick(change.sessionID, false)?.model ?? conversationModel(change.anterior, resolveModelForMode('tasks')))
+      .freeOnly
+    const selection = withLimit(engineSelection(modelSelection({ model: change.nuevo }), messages), limited)
+    // El motor manda sobre lo elegido sin enviar, y el límite sigue también al reabrir.
+    const pick = unsentPicks.get(change.sessionID)
+    if (pick || limited) unsentPicks.set(change.sessionID, { since: lastUserID(messages), sending: false, ...pick, selection })
     useTasks.setState((s) => ({
       taskModels: { ...s.taskModels, [change.sessionID]: selection },
       modelChanges: {
@@ -840,6 +962,13 @@ export function handleEvent(event: OcEvent, directory: string): void {
     event.type === 'session.idle' || event.type === 'session.status' ? useSessions.getState().status[event.properties.sessionID] : undefined
   // Origen = servidor de esta carpeta/modo (no mezclar con sesiones de Code/Chat, B2).
   useSessions.getState().applyEvent(event, st.conn.baseUrl)
+  if (st.client && (event.type === 'session.created' || event.type === 'session.updated')) {
+    for (const p of Object.values(st.permissions)) {
+      if (!knownTaskRoot(p.sessionID, st.conn) || !isStoppedRequest(st.client, p)) continue
+      clearTaskPermission(p.id)
+      rejectStopped(st.client, directory, p.id)
+    }
+  }
   for (const listener of taskEventListeners) {
     try {
       listener(event, directory)
@@ -872,25 +1001,27 @@ export function handleEvent(event: OcEvent, directory: string): void {
     notifyTask(id, 'question', t(sub ? 'tasks.notify.questionSub' : 'tasks.notify.question'), taskTitle(id))
   }
   switch (event.type) {
-    case 'todo.updated':
-      useTasks.setState((s) => ({ todos: { ...s.todos, [event.properties.sessionID]: event.properties.todos } }))
+    case 'todo.updated': {
+      const { sessionID, todos } = event.properties
+      const messages = useSessions.getState().messages[sessionID] ?? []
+      if (!matchesTodoTurn(event.properties, messages)) return
+      const update = todoUpdate(messages, todos, 'turno' in event.properties)
+      useTasks.setState((s) => ({
+        todos: { ...s.todos, [sessionID]: todos },
+        todoUpdates: { ...s.todoUpdates, [sessionID]: update }
+      }))
       break
+    }
     case 'permission.asked':
       useTasks.setState((s) => ({ permissions: { ...s.permissions, [event.properties.id]: event.properties } }))
       maybeAutoConsider(event.properties)
       break
     case 'permission.replied':
-      useTasks.setState((s) => {
-        const permissions = { ...s.permissions }
-        delete permissions[event.properties.requestID]
-        const autoPending = { ...s.autoPending }
-        delete autoPending[event.properties.requestID]
-        const autoNotes = { ...s.autoNotes }
-        delete autoNotes[event.properties.requestID]
-        return { permissions, autoPending, autoNotes }
-      })
+      if (st.client) closeRequest(st.client, event.properties.requestID)
+      clearTaskPermission(event.properties.requestID)
       break
     case 'question.asked':
+      questionReads.changed(event.properties.id)
       useTasks.setState((s) => ({
         questions: {
           ...s.questions,
@@ -905,11 +1036,7 @@ export function handleEvent(event: OcEvent, directory: string): void {
       break
     case 'question.replied':
     case 'question.rejected':
-      useTasks.setState((s) => {
-        const questions = { ...s.questions }
-        delete questions[event.properties.requestID]
-        return { questions }
-      })
+      clearTaskQuestion(event.properties.requestID)
       break
     case 'session.status':
       if (st.folder)
@@ -932,6 +1059,14 @@ export function handleEvent(event: OcEvent, directory: string): void {
       break
     case 'message.part.updated': {
       const part = event.properties.part
+      // El MP4 ya está validado y publicado en la carpeta: se lista ahora, no al cerrar el turno.
+      if (
+        part.type === 'tool' &&
+        part.sessionID === st.activeTaskId &&
+        part.state.status === 'completed' &&
+        /video_render$/.test(part.tool)
+      )
+        scheduleDeliverablesRefresh(0)
       if (st.folder && ['text', 'tool'].includes(part.type))
         useRejectionNotices.getState().turnStatus({ mode: 'tasks', directory: st.folder, sessionID: rootTaskId(part.sessionID) }, true)
       if (
@@ -984,17 +1119,62 @@ function purgeForeignTasksStatus(): void {
   if (changed) useSessions.setState({ status: next })
 }
 
+/** Último intento de conexión: la respuesta de uno anterior ya no vale. */
+let lastConnection: symbol | null = null
+/** Lo que esperan quienes van al destino actual. Sobrevive a los reinicios de su motor y termina en cuanto la persona va a otro. */
+let arrival: PromiseWithResolvers<void> | null = null
+
 /**
- * Conecta con el servidor de la carpeta (sandboxeado, o de Control total si así se eligió)
- * y abre su stream de eventos. `fullAccess` por defecto = preferencia guardada de la carpeta.
+ * Lleva a la carpeta: conecta con su servidor (sandboxeado, o de Control total si así se eligió) y abre su stream de eventos.
+ * `fullAccess` por defecto = preferencia guardada de la carpeta. Devuelve si la persona sigue ahí, sin haber ido después a otro sitio:
+ * solo entonces se puede abrir una tarea o dejar un borrador. No dice si conectó; eso está en `phase`.
  */
-export async function connectFolder(folder: string, fullAccess = fullAccessFor(folder)): Promise<void> {
+export async function connectFolder(folder: string, fullAccess = fullAccessFor(folder)): Promise<boolean> {
+  const here = navigate()
+  arrival?.resolve()
+  arrival = null
+  await reconnectFolder(folder, fullAccess)
+  const now = useTasks.getState()
+  return here() && !now.activeTaskId && !now.sending
+}
+
+/** Conecta con el motor de la carpeta y el modo en los que ya se está. No es navegar: quien iba a ese destino sigue con esta conexión. */
+export function reconnectFolder(folder: string, fullAccess: boolean, folderResume: FolderResume | null = null): Promise<void> {
+  const attempt = Symbol()
+  lastConnection = attempt
+  const mine = (arrival ??= Promise.withResolvers<void>())
+  setTrip(mine.promise)
+  const settle = (end: () => void): void => {
+    // Uno sustituido no decide nada, ni aunque no conteste nunca.
+    if (lastConnection !== attempt) return
+    if (arrival === mine) {
+      arrival = null
+      setTrip(null)
+    }
+    end()
+  }
+  connectOnce(attempt, folder, fullAccess, folderResume).then(
+    () => settle(mine.resolve),
+    (err: unknown) => settle(() => mine.reject(err))
+  )
+  return mine.promise
+}
+
+async function connectOnce(attempt: symbol, folder: string, fullAccess: boolean, folderResume: FolderResume | null): Promise<void> {
+  // La persona pudo cambiar de carpeta o modo, o haber otro reinicio de la misma carpeta que contestó antes: solo vale el último.
+  const current = (): boolean => {
+    const now = useTasks.getState()
+    return lastConnection === attempt && now.folder === folder && now.fullAccess === fullAccess
+  }
   stopStream?.()
   stopStream = null
   // Ya no llegan eventos de los demás servidores de Tareas: sus estados `busy` quedarían congelados
   // (y mantendrían el Mac despierto). El estado de fondo lo da el monitor de main (`activity`).
   purgeForeignTasksStatus()
   syncActivity()
+  // Un reinicio de la misma carpeta y modo no se lleva lo que la persona tenía sin enviar: los archivos ya están copiados en ella.
+  const { folder: lastOne, fullAccess: lastAccess, attachments, elements } = useTasks.getState()
+  const unsent = lastOne === folder && lastAccess === fullAccess ? { attachments, elements } : { attachments: [], elements: [] }
   useTasks.setState({
     folder,
     fullAccess,
@@ -1003,17 +1183,25 @@ export async function connectFolder(folder: string, fullAccess = fullAccessFor(f
     lastAction: null,
     conn: null,
     client: null,
+    listLoading: false,
+    rootsConfirmed: null,
     phase: 'starting',
     error: null,
     awaitingSandbox: false,
     streaming: false,
     activeTaskId: null,
+    folderResume,
+    // Lo que espera en el otro modo de esta carpeta sigue esperando aunque haya que reintentar. Al ir a otra, espera en su tarea.
+    ...(lastOne === folder ? {} : shelveWaiting(useTasks.getState())),
+    pendingFullAccess: null,
+    autoPending: {},
+    autoNotes: {},
     todos: {},
+    todoUpdates: {},
     permissions: {},
     questions: {},
     deliverables: {},
-    attachments: [],
-    elements: [],
+    ...unsent,
     unseen: {},
     project: null,
     memory: null,
@@ -1024,7 +1212,8 @@ export async function connectFolder(folder: string, fullAccess = fullAccessFor(f
     folderSet: null,
     taskModel: null,
     taskVariant: null,
-    taskModels: {},
+    // Reabrir una tarea muestra y usa lo elegido sin esperar a su historial.
+    taskModels: Object.fromEntries([...unsentPicks].map(([id, pick]) => [id, pick.selection])),
     modelChanges: {},
     sideChat: null,
     viewerRequest: null
@@ -1032,8 +1221,7 @@ export async function connectFolder(folder: string, fullAccess = fullAccessFor(f
   try {
     const revision = fallbackRevision
     const conn = await cw('tasks:start', { folder, fullAccess })
-    const now = useTasks.getState()
-    if (now.folder !== folder || now.fullAccess !== fullAccess) return // el usuario cambió de carpeta/modo
+    if (!current()) return
     if (revision !== fallbackRevision) staleFallbacks.add(conn)
     const client = makeClient(conn)
     rememberFolder(conn.folder)
@@ -1050,26 +1238,23 @@ export async function connectFolder(folder: string, fullAccess = fullAccessFor(f
     openTaskStream(client, conn)
     await resync()
   } catch (err) {
-    const now = useTasks.getState()
     // Preferencia local de Control total sin consentimiento registrado en main: volver a sandbox.
-    if (fullAccess && now.folder === folder && errorMessage(err).includes(FULL_ACCESS_NOT_GRANTED)) {
+    if (fullAccess && current() && errorMessage(err).includes(FULL_ACCESS_NOT_GRANTED)) {
       rememberFullAccess(folder, false)
       // Carpeta sin autorizar para Sandbox (p. ej. la carpeta personal de Control total): no hay sandbox al que volver.
-      if (!now.folders.some((f) => f.path === folder)) {
+      if (!useTasks.getState().folders.some((f) => f.path === folder)) {
         clearFolder()
         useTasks.setState({ error: errorMessage(err) })
         return
       }
-      return connectFolder(folder, false)
+      return reconnectFolder(folder, false)
     }
-    if (now.folder === folder && now.fullAccess === fullAccess) {
+    if (current()) {
       // Windows: si el entorno aislado necesita instalarse o actualizarse, la puerta de integridad cierra el arranque (correcto)
       // pero la causa ya la explica `SandboxSetupCard`; un banner rojo «no disponible» sería engañoso. El estado de la tarjeta
       // se consulta SIN caché; con la puerta de `setup` ya se comprobaron elevado/paquete, así que otras razones siguen con su error.
       if (!fullAccess && (await sandboxNeedsSetup())) {
-        const again = useTasks.getState()
-        if (again.folder === folder && again.fullAccess === fullAccess)
-          useTasks.setState({ phase: 'idle', error: null, awaitingSandbox: true })
+        if (current()) useTasks.setState({ phase: 'idle', error: null, awaitingSandbox: true })
         return
       }
       useTasks.setState({ phase: 'error', error: errorMessage(err) })
@@ -1121,6 +1306,7 @@ useSessions.subscribe((s, prev) => {
   if (s.status !== prev.status || s.sessions !== prev.sessions || s.sessionSource !== prev.sessionSource) syncComputerSession()
 })
 useTasks.subscribe((s, prev) => {
+  if (s.conn !== prev.conn || s.client !== prev.client || s.folder !== prev.folder) questionReads.reset()
   if (s.conn !== prev.conn || s.folder !== prev.folder || s.questions !== prev.questions) syncComputerSession()
 })
 
@@ -1158,16 +1344,23 @@ useTasks.subscribe((s, prev) => {
 
 /** Vuelve al estado «sin carpeta» (Sandbox pide elegir una): sin servidor, sin carpeta recordada. */
 export function clearFolder(): void {
+  navigate()
   disconnect()
   rememberFolder(null)
   useTasks.setState({
     folder: null,
     fullAccess: false,
     activeTaskId: null,
+    folderResume: null,
+    ...shelveWaiting(useTasks.getState()),
+    pendingFullAccess: null,
+    autoPending: {},
+    autoNotes: {},
     computerStatus: null,
     computerChecking: false,
     lastAction: null,
     todos: {},
+    todoUpdates: {},
     permissions: {},
     questions: {},
     deliverables: {},
@@ -1187,13 +1380,6 @@ export function clearFolder(): void {
   })
 }
 
-/** Tras retirar el Control total: si la tarea estaba en esa carpeta, vuelve a Sandbox (o a «sin carpeta» si no estaba autorizada). */
-export async function leaveRevokedFolder(folder: string): Promise<void> {
-  rememberFullAccess(folder, false)
-  if (useTasks.getState().folders.some((f) => f.path === folder)) await connectFolder(folder, false)
-  else clearFolder()
-}
-
 /** Lee (y guarda en el store) el estado de Control total de este equipo. */
 export async function loadFullAccessInfo(): Promise<TasksFullAccessState | null> {
   try {
@@ -1209,7 +1395,16 @@ export function disconnect(): void {
   stopStream?.()
   stopStream = null
   purgeForeignTasksStatus()
-  useTasks.setState({ conn: null, client: null, phase: 'idle', streaming: false, computerChecking: false, computerStatus: null })
+  useTasks.setState({
+    conn: null,
+    client: null,
+    phase: 'idle',
+    listLoading: false,
+    rootsConfirmed: null,
+    streaming: false,
+    computerChecking: false,
+    computerStatus: null
+  })
 }
 
 /** La conexión identifica una instancia del motor. Si se reutiliza su URL tras un reinicio, hay que volver a revisar. */
@@ -1320,33 +1515,151 @@ useSessions.subscribe((s, prev) => {
   for (const id of Object.keys(marked)) if (s.status[id] && s.status[id] !== 'idle') clearInterrupted(id)
 })
 
-/** Recarga lista de tareas, permisos pendientes y la tarea activa. */
+/** Una respuesta local o por evento cuenta incluso si la lista aún no mostró la pregunta. */
+export function clearTaskQuestion(id: string): void {
+  questionReads.changed(id)
+  useTasks.setState((s) => {
+    const questions = { ...s.questions }
+    delete questions[id]
+    return { questions }
+  })
+}
+
+async function syncQuestions(client: OpencodeClient, folder: string): Promise<void> {
+  const { conn } = useTasks.getState()
+  const directory = sdkDirOf(conn, folder)
+  const finish = questionReads.start()
+  const res = await readPending((signal) => client.question.list({ directory }, { signal })).catch(() => null)
+  const now = useTasks.getState()
+  const server = pendingQuestionList(res)
+  const changed = finish(!!server && now.client === client && now.conn === conn && now.folder === folder)
+  if (!server || !changed) return
+  // Una lista paralela no es un evento. Solo se conservan los cambios locales o del flujo de esta lectura.
+  const inScope = (q: QuestionRequest) => !changed.has(q.id)
+  const cur = now.questions
+  useTasks.setState({ questions: reconcilePending({ cur, before: cur, server: server.filter(inScope), inScope }) })
+}
+
+let listRequest = 0
+let listError: { message: string; sync: boolean; valid: () => boolean } | undefined
+type ResyncRead = { valid: () => boolean; active: number; applied: boolean; resume?: () => void }
+let resyncRead: ResyncRead | undefined
+
+/** Recarga la lista. Paginar nunca vuelve a consultar ni resolver permisos. */
+export async function loadMoreTasks(all = false): Promise<void> {
+  await refreshTasks(all)
+}
+
 export async function resync(): Promise<void> {
-  const { client, folder, activeTaskId } = useTasks.getState()
+  await refreshTasks()
+}
+
+async function refreshTasks(more?: boolean, reconnect = false): Promise<void> {
+  const { client, folder, activeTaskId, conn } = useTasks.getState()
   if (!client || !folder) return
+  if (reconnect && activeTaskId) markHistoryReconnect(activeTaskId)
+  const request = ++listRequest
+  const current = () => {
+    const state = useTasks.getState()
+    return state.client === client && state.folder === folder && state.conn?.baseUrl === conn?.baseUrl
+  }
   useTasks.setState({ listLoading: true })
+  let reading = true
+  let failedResync = false
   try {
-    const { conn } = useTasks.getState()
-    await useSessions.getState().loadSessions(client, sdkDirOf(conn, folder), conn?.baseUrl)
+    const directoryAtStart = sdkDirOf(conn, folder)
+    const valid = () => current() && sdkDirOf(useTasks.getState().conn, folder) === directoryAtStart
+    const sessions = useSessions.getState()
+    if (more === undefined) {
+      const attempt: ResyncRead = { valid, active: 0, applied: false }
+      resyncRead = attempt
+      try {
+        await sessions.loadSessions(client, directoryAtStart, conn?.baseUrl, valid)
+      } catch (err) {
+        // Una página del mismo origen también aporta raíces completas hasta su límite.
+        // Si se pidió durante esta recarga, la sincronización original aún puede continuar.
+        if (!valid() || resyncRead !== attempt) throw err
+        // También cuenta una búsqueda iniciada mientras esperamos otra página. La
+        // primera respuesta útil desbloquea la recarga sin esperar a las más lentas.
+        if (attempt.active && !attempt.applied)
+          await new Promise<void>((resolve) => {
+            attempt.resume = resolve
+          })
+        if (!valid() || resyncRead !== attempt) throw err
+        if (!attempt.applied) {
+          // Todas las páginas solapadas fallaron. La última paginación no sustituye
+          // la sincronización pendiente, aunque su número de petición sea mayor.
+          failedResync = true
+          throw err
+        }
+      } finally {
+        if (resyncRead === attempt) resyncRead = undefined
+      }
+    } else {
+      const attempt = resyncRead?.valid() ? resyncRead : undefined
+      if (attempt) attempt.active++
+      try {
+        if (!(await sessions.loadMoreSessions(client, directoryAtStart, conn?.baseUrl, more, valid))) return
+        if (attempt) attempt.applied = true
+      } finally {
+        if (attempt) {
+          attempt.active--
+          if (!attempt.active || attempt.applied) attempt.resume?.()
+        }
+      }
+    }
+    if (!current()) return
+    reading = false
+    if (valid()) {
+      // Una página por sí sola no recupera preguntas ni permisos perdidos.
+      const resolved = more === undefined || !listError?.sync || !listError.valid()
+      const cleared = resolved && useTasks.getState().error === listError?.message
+      useTasks.setState({
+        rootsConfirmed: { client, folder, directory: directoryAtStart, source: conn?.baseUrl },
+        ...(cleared ? { error: null } : {})
+      })
+      if (resolved) listError = undefined
+    }
+    if (more !== undefined) return
     await syncRunStatus(client, folder)
+    if (!current()) return
     void migrateLegacyPinned()
     // La conexión puede cambiar entre peticiones. Resolver la ruta al realizar cada llamada.
-    const perms = await client.permission.list({ directory: sdkDirOf(useTasks.getState().conn, folder) })
-    const permissions: Record<string, PermissionRequest> = {}
-    for (const p of perms.data ?? []) permissions[p.id] = p
-    useTasks.setState({ permissions })
-    const qs = await client.question
-      .list({ directory: sdkDirOf(useTasks.getState().conn, folder) })
-      .catch(() => ({ data: [] as QuestionRequest[] }))
-    const questions: Record<string, QuestionRequest> = {}
-    for (const q of qs.data ?? []) questions[q.id] = q
-    useTasks.setState({ questions })
+    if (useTasks.getState().client !== client) return
+    const snapshot = useTasks.getState().permissions
+    const directory = sdkDirOf(useTasks.getState().conn, folder)
+    const perms = await readPending((signal) => client.permission.list({ directory }, { signal })).catch(() => null)
+    if (!current()) return
+    if (perms && !perms.error && perms.data) {
+      const { closed } = permissionCycle(client)
+      const permissions: Record<string, PermissionRequest> = {}
+      for (const p of perms.data) {
+        if (closed.has(p.id)) continue
+        if (fullControlStopped() || isStoppedRequest(client, p)) {
+          settleStopped(client, directory, p)
+          continue
+        }
+        permissions[p.id] = p
+      }
+      // Una solicitud llegada por el stream mientras se consultaba la lista sigue vigente.
+      for (const [id, p] of Object.entries(useTasks.getState().permissions)) {
+        if (!snapshot[id] && !closed.has(id)) permissions[id] = p
+      }
+      useTasks.setState({ permissions })
+    }
+    await syncQuestions(client, folder)
+    if (!current()) return
     void scanInterrupted(client, folder)
-    if (activeTaskId) await loadTask(activeTaskId)
+    if (activeTaskId && useTasks.getState().activeTaskId === activeTaskId) await loadTask(activeTaskId, false, reconnect)
   } catch (err) {
-    useTasks.setState({ error: errorMessage(err) })
+    if (current() && (request === listRequest || failedResync)) {
+      const message = errorMessage(err)
+      const sync = more === undefined || !!(listError?.sync && listError.valid())
+      listError = reading ? { message, sync, valid: current } : undefined
+      useTasks.setState({ error: message })
+    }
   } finally {
-    useTasks.setState({ listLoading: false })
+    if (current() && request === listRequest) useTasks.setState({ listLoading: false })
   }
 }
 
@@ -1359,7 +1672,7 @@ async function syncRunStatus(client: OpencodeClient, folder: string): Promise<vo
   const baseUrl = conn?.baseUrl
   if (!baseUrl) return
   const before = useSessions.getState().status
-  const res = await client.session.status({ directory: sdkDirOf(conn, folder) }).catch(() => null)
+  const res = await readPending((signal) => client.session.status({ directory: sdkDirOf(conn, folder) }, { signal })).catch(() => null)
   const data = res?.data
   if (!data || !conn || useTasks.getState().conn !== conn) return
   recuperarCompactaciones(conn, sdkDirOf(conn, folder), data)
@@ -1381,9 +1694,15 @@ async function syncRunStatus(client: OpencodeClient, folder: string): Promise<vo
   }
 }
 
-export async function loadTask(sessionID: string, restoreModel = false): Promise<void> {
+export async function loadTask(
+  sessionID: string,
+  restoreModel = false,
+  reconnect = false,
+  scope: 'all' | 'history' = 'all'
+): Promise<void> {
   const { client, folder, conn, taskModels } = useTasks.getState()
   const selectionAtLoad = taskModels[sessionID]
+  const pickAtLoad = unsentPicks.get(sessionID)
   if (!client || !folder) return
   const directory = sdkDirOf(conn, folder)
   const sessions = useSessions.getState()
@@ -1391,53 +1710,156 @@ export async function loadTask(sessionID: string, restoreModel = false): Promise
     const now = useTasks.getState()
     return now.client === client && now.folder === folder && now.conn === conn
   }
-  try {
-    await sessions.loadMessages(client, sessionID, directory)
-    if (!current()) return
+  const restore = () => {
     const now = useTasks.getState()
+    const unsent = unsentPick(sessionID, unsentPicks.get(sessionID) !== pickAtLoad)
     // No restaurar un snapshot anterior sobre un evento/elección manual recibido durante la carga.
     if (!now.taskModels[sessionID] || (restoreModel && now.taskModels[sessionID] === selectionAtLoad)) {
-      const selection = taskModelOf(sessionID)
+      // Manda el historial, salvo sobre lo que la persona eligió después de su último mensaje.
+      const selection = unsent ?? taskModelOf(sessionID)
       if (selection)
         useTasks.setState((s) => ({
           taskModels: { ...s.taskModels, [sessionID]: selection },
           ...(s.activeTaskId === sessionID ? { taskModel: selection.model, taskVariant: selection.variant } : {})
         }))
     }
-    const todos = await client.session.todo({ sessionID, directory })
+  }
+  try {
+    if (
+      !(await sessions.loadMessages(client, sessionID, directory, {
+        source: conn?.baseUrl,
+        current,
+        reconnect,
+        follow: scope === 'history',
+        restore: restoreModel ? restore : undefined
+      })) ||
+      !current()
+    )
+      return
+    if (!restoreModel && !useTasks.getState().taskModels[sessionID]) restore()
+    if (current() && useSessions.getState().errors[sessionID] instanceof HistoryTimeoutError) sessions.setError(sessionID, null)
+    // Exportar o continuar necesita los mensajes, nunca las consultas de tareas, estado ni entregables.
+    if (scope === 'history' || !current()) return
+    const previousTodos = useTasks.getState().todos[sessionID]
+    const { data: todos } = await client.session.todo({ sessionID, directory })
     if (!current()) return
-    if (todos.data) useTasks.setState((s) => ({ todos: { ...s.todos, [sessionID]: todos.data ?? [] } }))
+    // Un evento recibido durante la consulta ya es más reciente que el snapshot solicitado.
+    if (todos && useTasks.getState().todos[sessionID] === previousTodos)
+      useTasks.setState((s) => {
+        const update = s.todoUpdates[sessionID]
+        return {
+          todos: { ...s.todos, [sessionID]: todos },
+          todoUpdates: update ? { ...s.todoUpdates, [sessionID]: { ...update, todos } } : s.todoUpdates
+        }
+      })
     const status = await client.session.status({ directory })
     if (!current()) return
     const st = status.data?.[sessionID]
     if (st) sessions.setStatus(sessionID, st.type === 'busy' || st.type === 'retry' ? st.type : 'idle')
   } catch (err) {
-    if (current()) sessions.setError(sessionID, errorMessage(err))
+    if (!current()) return
+    if (scope === 'history') throw err
+    sessions.setError(sessionID, err instanceof HistoryTimeoutError ? err : errorMessage(err))
   }
   if (current()) await refreshDeliverables(sessionID)
 }
 
 // ── Kill-switch (estado en el proceso principal) ──
+export function fullControlStopped(): boolean {
+  const { conn, controlStoppedAt } = useTasks.getState()
+  return !!conn?.fullAccess && controlStoppedAt !== null
+}
+
 function applyKillState(st: ComputerKillState): void {
   useTasks.setState({
     controlStoppedAt: st.stopped ? (st.stoppedAt ?? Date.now()) : null,
     shortcutUnavailable: !st.shortcutRegistered
   })
+  // La vista de Overdrive puede estar desmontada. El permiso se invalida de todas formas.
+  const { client, conn, folder, permissions } = useTasks.getState()
+  if (!st.stopped || !conn?.fullAccess || !client || !folder) return
+  const pending = Object.values(permissions)
+  if (pending.length) stopTaskApprovals(client, new Set(pending.map((p) => rootTaskId(p.sessionID))))
+  for (const p of pending) {
+    clearTaskPermission(p.id)
+    rejectStopped(client, sdkDirOf(conn, folder), p.id)
+  }
+}
+
+// El atajo global también corta a la tarea aislada que tenía el control físico.
+// Las otras sesiones conservan sus permisos, aunque compartan la carpeta o la aplicación.
+function stopIsolatedControl({ at, sessionIds }: { at: number; sessionIds: string[] }): void {
+  const { client, conn, permissions } = useTasks.getState()
+  if (!client || !conn || conn.fullAccess) return
+  const ids = new Set(sessionIds.filter((id) => knownTaskRoot(id, conn)))
+  if (!ids.size) return
+  stopTaskApprovals(client, ids, undefined, at)
+  for (const p of Object.values(permissions)) {
+    if (!ids.has(p.sessionID) && !ids.has(rootTaskId(p.sessionID))) continue
+    clearTaskPermission(p.id)
+    rejectStopped(client, sdkDirOf(conn, conn.folder), p.id)
+  }
+}
+
+/** La continuación pendiente de lo que se está viendo: la de la tarea abierta o, en el inicio, la que se está reconectando. */
+export function visibleFolderResume({
+  folderResume,
+  activeTaskId
+}: Pick<TasksState, 'folderResume' | 'activeTaskId'>): FolderResume | null {
+  return folderResume && (!activeTaskId || activeTaskId === folderResume.taskId) ? folderResume : null
+}
+
+/** Cancela la continuación pendiente. Con el motor conectado, la marca de parada descarta también un envío que se esté preparando. */
+export function stopFolderResume(): void {
+  const { folderResume, client } = useTasks.getState()
+  if (!folderResume) return
+  useTasks.setState({ folderResume: null })
+  if (client) stopTaskApprovals(client, new Set([folderResume.taskId]))
+}
+
+/** Continuaciones que todavía no han nacido: la persona permitió la carpeta y main la está comprobando. */
+const preparing = new Map<FolderResume, () => void>()
+
+/** Mientras se prepara `resume`, una parada en vivo que la alcance llama a `cancel`. Devuelve cómo dejar de vigilarla. */
+export function prepareFolderResume(resume: FolderResume, cancel: () => void): () => void {
+  preparing.set(resume, cancel)
+  return () => void preparing.delete(resume)
 }
 
 let killStateListening = false
+let killStateVersion = 0
+
+// Una tarea aislada puede tomar el control antes de que se monte la vista de Overdrive.
+function listenKillState(): void {
+  if (killStateListening) return
+  killStateListening = true
+  onTasks('computer:isolatedStopped', stopIsolatedControl)
+  onTasks('computer:killState', (state) => {
+    ++killStateVersion
+    // Solo una parada en vivo cancela el reenvío. Leer el estado histórico no detiene una tarea nueva.
+    // Detener otra tarea aislada para el control, pero no a la que se está reanudando. Con Control total cae todo.
+    if (state.stopped) {
+      const { folderResume, conn } = useTasks.getState()
+      const reaches = ({ taskId }: FolderResume): boolean => !state.requestedBy || state.requestedBy === taskId || !!conn?.fullAccess
+      if (folderResume && reaches(folderResume)) stopFolderResume()
+      for (const [resume, cancel] of preparing) if (reaches(resume)) cancel()
+    }
+    applyKillState(state)
+  })
+}
 
 /** Lee el kill-switch de main y se suscribe (una vez) a sus cambios, en cualquier vista. */
 export async function syncKillState(): Promise<void> {
-  if (!killStateListening) {
-    killStateListening = true
-    onTasks('computer:killState', applyKillState)
-  }
-  try {
-    applyKillState(await cw('computer:state'))
-  } catch {
-    // Sin puente (p.ej. tests): nada que sincronizar.
-  }
+  listenKillState()
+  await refreshKillState()
+}
+
+/** Un evento de parada recibido durante la consulta prevalece sobre la respuesta anterior. */
+export async function refreshKillState(): Promise<void> {
+  const version = ++killStateVersion
+  const before = useTasks.getState().controlStoppedAt
+  const state = await cw('computer:state').catch(() => null)
+  if (state && version === killStateVersion && before === useTasks.getState().controlStoppedAt) applyKillState(state)
 }
 
 // ── Concesión por app ──
@@ -1531,14 +1953,24 @@ export async function loadGrants(): Promise<void> {
 
 // ── Lote C: Modo auto (vía rápida desde `permission.asked` + estado para Ajustes/AutoModeChip) ──
 
-/** true si `folder`/la raíz de `sessionID` tienen el Modo auto activo (maestro + carpeta o tarea). */
-function isAutoActiveFor(folder: string, sessionID: string): boolean {
-  const settings = useTasks.getState().autoMode?.settings
-  if (!settings?.enabled) return false
-  const root = rootTaskId(sessionID)
+export function clearTaskPermission(id: string): void {
+  useTasks.setState((s) => {
+    const permissions = { ...s.permissions }
+    const autoPending = { ...s.autoPending }
+    const autoNotes = { ...s.autoNotes }
+    delete permissions[id]
+    delete autoPending[id]
+    delete autoNotes[id]
+    return { permissions, autoPending, autoNotes }
+  })
+}
+
+/** Mismo orden que en main: política, interruptor maestro y elección por conversación antes que carpeta. */
+export function taskAutoEnabled(autoMode: AutoModeState | null, folder: string | null, root: string): boolean {
+  const settings = autoMode?.settings
+  if (autoMode?.policyDisabled || !settings?.enabled) return false
   if (settings.taskModes && Object.hasOwn(settings.taskModes, root)) return settings.taskModes[root]!
-  if (settings.folders.includes(folder)) return true
-  return settings.tasks.includes(rootTaskId(sessionID))
+  return (!!folder && settings.folders.includes(folder)) || settings.tasks.includes(root)
 }
 
 /**
@@ -1547,20 +1979,25 @@ function isAutoActiveFor(folder: string, sessionID: string): boolean {
  * aprueba, la tarjeta vuelve a aparecer con normalidad.
  */
 function maybeAutoConsider(perm: PermissionRequest): void {
-  const { folder, conn } = useTasks.getState()
-  if (!folder || !conn) return
-  if (!isAutoActiveFor(folder, perm.sessionID)) return
+  const { folder, conn, autoMode, policy } = useTasks.getState()
+  if (!folder || !conn || policy?.disableAutoMode || !taskAutoEnabled(autoMode, folder, rootTaskId(perm.sessionID))) return
   useTasks.setState((s) => ({ autoPending: { ...s.autoPending, [perm.id]: true } }))
   const clear = (): void =>
     useTasks.setState((s) => {
-      if (!s.autoPending[perm.id]) return s
+      if (s.conn !== conn || !s.autoPending[perm.id]) return s
       const autoPending = { ...s.autoPending }
       delete autoPending[perm.id]
       return { autoPending }
     })
   cw('tasks:auto:consider', { folder, fullAccess: conn.fullAccess, requestId: perm.id })
     .then((r) => {
-      if (r.auto) return
+      const now = useTasks.getState()
+      if (now.conn !== conn || now.permissions[perm.id]?.sessionID !== perm.sessionID) return
+      // La vía rápida o el sondeo de main ya contestaron, aunque no llegue permission.replied por el stream.
+      if (r.auto) {
+        if (now.client) closeRequest(now.client, perm.id)
+        return clearTaskPermission(perm.id)
+      }
       if (r.note) useTasks.setState((s) => ({ autoNotes: { ...s.autoNotes, [perm.id]: r.note! } }))
       clear()
     })
@@ -1670,6 +2107,7 @@ function reportViewing(): void {
 export function syncActivity(): void {
   if (activitySynced) return
   activitySynced = true
+  listenKillState()
   useSettings.subscribe((next, prev) => {
     if (modelFallbackKey(next.settings.modelFallback) === modelFallbackKey(prev.settings.modelFallback)) return
     fallbackRevision++
@@ -1747,23 +2185,55 @@ export async function loadPolicy(): Promise<void> {
 /** Modelo persistido por el motor: último usuario (también sintético), antes que el de creación de la sesión. */
 export function taskModelOf(sessionID: string): TaskModelSelection | null {
   const st = useSessions.getState()
-  const entries = st.messages[sessionID] ?? []
-  for (let i = entries.length - 1; i >= 0; i--) {
-    const info = entries[i].info
-    if (info.role === 'user' && info.model) return modelSelection(info, entries[i].parts)
-  }
+  const restored = restoredSelection(st.messages[sessionID] ?? [])
+  if (restored) return restored
   const m = st.sessions[sessionID]?.model
   return m ? { model: { providerID: m.providerID, modelID: m.id }, variant: m.variant ?? null } : null
 }
 
-/** Modelo de la tarea: el elegido para ella o, si no hay, el configurado para el modo Tareas. */
+/**
+ * Elección vigente de una tarea, abierta o no: la que usa su siguiente mensaje, con el límite «solo gratis» de Ajustes si usa ese mismo
+ * modelo. `null` = ni elección ni historial.
+ */
+export function taskSelection(sessionID: string): TaskModelSelection | null {
+  const { activeTaskId, taskModel, taskVariant, taskModels } = useTasks.getState()
+  const own =
+    activeTaskId === sessionID && taskModel ? { model: taskModel, variant: taskVariant } : (taskModels[sessionID] ?? taskModelOf(sessionID))
+  return own && { ...own, model: conversationModel(own.model, resolveModelForMode('tasks')) }
+}
+
+/** ¿Se conoce ya la elección de la tarea? Falso recién abierta, hasta leer su historial. */
+export function taskSelectionKnown(sessionID: string): boolean {
+  const { activeTaskId, taskModel, taskModels } = useTasks.getState()
+  return !!taskModels[sessionID] || (activeTaskId === sessionID && !!taskModel) || !!useSessions.getState().loaded[sessionID]
+}
+
+/**
+ * `taskSelection` para enviar: si aún no se conoce, espera al historial. Sin él no se sabe qué modelo ni qué límite tenía, y usar el del
+ * modo sería usar lo elegido en otra tarea: lanza y no debe salir nada.
+ */
+export async function readyTaskSelection(sessionID: string): Promise<TaskModelSelection | null> {
+  if (!taskSelectionKnown(sessionID)) await loadTask(sessionID, true)
+  if (!taskSelectionKnown(sessionID)) throw new Error(t('tasks.act.serverNotReady'))
+  return taskSelection(sessionID)
+}
+
+export function hasTaskModel(): boolean {
+  const { activeTaskId, taskModel } = useTasks.getState()
+  return !!taskModel || !!(activeTaskId && taskSelection(activeTaskId)?.model)
+}
+
+/** Modelo de la tarea abierta o, si no se conoce o no hay ninguna, el configurado para el modo Tareas. */
 export function currentTasksModel(): ModelRef {
-  return useTasks.getState().taskModel ?? resolveModelForMode('tasks')
+  const { activeTaskId, taskModel } = useTasks.getState()
+  return (activeTaskId && taskSelection(activeTaskId)?.model) || conversationModel(taskModel, resolveModelForMode('tasks'))
 }
 
 /** Esfuerzo (variante) elegido para la tarea; undefined = el predeterminado del modelo. */
 export function currentTasksVariant(): string | undefined {
-  return useTasks.getState().taskVariant ?? undefined
+  const { activeTaskId, taskVariant } = useTasks.getState()
+  const own = activeTaskId ? taskSelection(activeTaskId) : null
+  return (own ? own.variant : taskVariant) ?? undefined
 }
 
 /**
@@ -1772,27 +2242,17 @@ export function currentTasksVariant(): string | undefined {
  */
 export function setTaskModel(m: ModelRef): void {
   if (deferTaskChangeFor(useTasks, () => setTaskModel(m), false, true)) return
-  const changed = !sameModel(currentTasksModel(), m)
-  useTasks.setState((s) => {
-    const variant = changed ? null : s.taskVariant
-    return {
-      taskModel: m,
-      taskVariant: variant,
-      ...(s.activeTaskId ? { taskModels: { ...s.taskModels, [s.activeTaskId]: { model: m, variant } } } : {})
-    }
-  })
+  pickTaskSelection({ model: m, variant: sameModel(currentTasksModel(), m) ? (currentTasksVariant() ?? null) : null })
   setModeModel('tasks', m)
 }
 
 export function setTaskVariant(v: string | null): void {
   if (deferTaskChangeFor(useTasks, () => setTaskVariant(v))) return
   const wanted = currentTasksModel()
-  const model = currentAiGate(wanted).effective ?? wanted
-  useTasks.setState((s) => ({
-    taskModel: model,
-    taskVariant: v,
-    ...(s.activeTaskId ? { taskModels: { ...s.taskModels, [s.activeTaskId]: { model, variant: v } } } : {})
-  }))
+  pickTaskSelection({
+    model: currentAiGate(wanted, { strict: true, automatic: !hasTaskModel() && automaticMode('tasks') }).effective ?? wanted,
+    variant: v
+  })
 }
 
 /** ¿La tarea está usando el Mac ahora? (Control total, corriendo y con una acción de hace < 15 s.) */

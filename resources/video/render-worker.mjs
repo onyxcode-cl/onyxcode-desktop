@@ -7,14 +7,14 @@ import { join, resolve, sep, extname } from 'node:path'
 import { pathToFileURL, fileURLToPath } from 'node:url'
 import { vendorAsset } from './vendor-assets.mjs'
 import { randomBytes } from 'node:crypto'
-import { FONT_NAMES, embeddedFonts, groupWarnings, audioFilter } from './offline-tools.mjs'
+import { FONT_NAMES, embeddedFonts, reviewWarnings, seriousWarning, audioFilter, boundedResponse } from './offline-tools.mjs'
 import { once } from 'node:events'
 import { refineLayout } from './auto-layout.mjs'
 import { refineRhythm } from './auto-rhythm.mjs'
 import { refineFields } from './auto-fields.mjs'
 import { focusQuietPanels } from './auto-focus.mjs'
-import { adoptTimeline, scriptHint, repairHiddenFroms, hiddenTextContainers, explainHidden, stackedScenes, faintText, syncCssAnimations, disableCssTransitions, timelineFindings, timelineOverrun } from './auto-timeline.mjs'
-import { previewAtEnd, applyFrameClock, conflictingIds, inspectFrame, colorVariation, needsSmallerFrames, measureMotion, layoutHint, transitionSamples, encodedEmptyFrames, sparseDesignNote, averageColor, emptyBands, textSamples, cleanTextSamples, smallTextFindings, crossingTextFindings } from './inspect-frame.mjs'
+import { adoptTimeline, scriptHint, repairHiddenFroms, hiddenTextContainers, explainHidden, stackedScenes, faintText, syncCssAnimations, disableCssTransitions, timelineFindings, timelineOverrun, unpaintedTargets } from './auto-timeline.mjs'
+import { previewAtEnd, applyFrameClock, conflictingIds, inspectFrame, colorVariation, needsSmallerFrames, measureMotion, layoutHint, transitionSamples, encodedEmptyFrames, sparseDesignNote, averageColor, emptyBands, textSamples, textSample, smallTextFindings, crossingTextFindings, crossedByLineFindings, contrastTimes, toggleTextInk, paleTextFindings, textOnlyNote, designSample, readableText } from './inspect-frame.mjs'
 
 const job = JSON.parse(process.argv[2])
 const { work, paths, width, height } = job
@@ -66,7 +66,7 @@ async function run(file, args, raw = false, limit = 65536) {
   const bytes = Buffer.concat(chunks)
   return raw ? bytes : bytes.toString('utf8')
 }
-const mime = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.svg': 'image/svg+xml', '.webp': 'image/webp', '.gif': 'image/gif', '.woff': 'font/woff', '.woff2': 'font/woff2', '.ttf': 'font/ttf', '.mp4': 'video/mp4', '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.m4a': 'audio/mp4', '.webm': 'video/webm' }
+const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.svg': 'image/svg+xml', '.webp': 'image/webp', '.gif': 'image/gif', '.woff': 'font/woff', '.woff2': 'font/woff2', '.ttf': 'font/ttf', '.mp4': 'video/mp4', '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.m4a': 'audio/mp4', '.webm': 'video/webm' }
 async function main() {
   const modules = join(paths.hyperframes, 'node_modules')
   const require = createRequire(join(paths.hyperframes, 'package.json'))
@@ -118,7 +118,9 @@ async function main() {
     '--disable-quic', '--disable-extensions', '--disable-breakpad', '--disable-crash-reporter',
     '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
     '--proxy-server=http://127.0.0.1:9', `--proxy-bypass-list=<-loopback>;127.0.0.1:${server.address().port}`,
-    '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'
+    '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
+    // Sin ventana no hay pantalla que esperar: cada captura aguardaba el refresco de 60 Hz. Los cuadros salen de `seek`, no del reloj.
+    '--disable-frame-rate-limit'
   ]
   // Seatbelt supplies the OS boundary on macOS. One process avoids LaunchServices/mach services outside that boundary.
   if (process.platform === 'darwin') args.push('--single-process', '--no-sandbox', '--disable-gpu-compositing')
@@ -258,6 +260,8 @@ async function main() {
     return { encuadres: count(layout), entradas: count(rhythm?.entradas), listas: count(rhythm?.listas), campos: count(fields?.campos), selectores: count(fields?.selectores), ...(repaired.length && { entradasNulas: repaired.length }) }
   }
   const ajustes = await prepare()
+  // Final de cada fase; solo sale del worker si main está midiendo.
+  const fases = { navegador: Date.now() }
   const findings = [], cobertura = []
   if (idWarning) findings.push({ message: idWarning })
   if (rootOnDocument === true) findings.push({ code: 'raiz-en-documento', message: 'Causa de root_missing_composition_id y root_missing_dimensions: data-composition-id está en <html> o <body>. Muévelo, con data-start, data-duration, data-fps, data-width y data-height, a un <div id="root"> dentro de <body> que envuelva todas las escenas.' })
@@ -321,16 +325,20 @@ async function main() {
     const hint = layoutHint(motionBytes, metadata.duration)
     if (hint) findings.push({ message: hint })
   }
-  const hiddenSamples = [], stacked = [], faint = [], designs = [], textos = []
+  const hiddenSamples = [], unpaintedSamples = [], stacked = [], faint = [], scenes = [], textos = []
+  let unreadData = 0
   for (const time of checkTimes) {
     await seek(time)
     const review = await page.evaluate(inspectFrame, { width, height })
     // Tamaño y opacidad visible de cada texto: texto diminuto y textos que se cruzan (avisos leves).
-    textos.push({ time, items: cleanTextSamples(await page.evaluate(textSamples, { width, height }).catch(() => [])) })
-    designs.push(review.visibleText > 0 && review.design && typeof review.design === 'object' ? { font: Number(review.design.font), area: Number(review.design.area), texts: Number(review.design.texts), shapes: Number(review.design.shapes) } : null)
+    textos.push(textSample(time, await page.evaluate(textSamples, { width, height }).catch(() => null)))
+    scenes.push(designSample(review.design))
+    unreadData = Math.max(unreadData, review.unreadData)
     for (const issue of review.details) findings.push({ time, ...issue })
     const hiddenNow = await page.evaluate(hiddenTextContainers)
     hiddenSamples.push(Array.isArray(hiddenNow) ? hiddenNow.filter((s) => typeof s === 'string').slice(0, 12) : [])
+    const bare = await page.evaluate(unpaintedTargets).catch(() => [])
+    unpaintedSamples.push(Array.isArray(bare) ? bare.filter((s) => typeof s === 'string') : [])
     const together = await page.evaluate(stackedScenes, { width, height })
     if (Array.isArray(together) && together.length >= 2) stacked.push({ time, names: together.filter((s) => typeof s === 'string').slice(0, 6) })
     const pale = await page.evaluate(faintText)
@@ -356,13 +364,41 @@ async function main() {
   }
   // La causa de un plano vacío o mezclado, junto a los avisos que la detectan.
   const never = hiddenSamples.length ? hiddenSamples.reduce((acc, list) => acc.filter((s) => list.includes(s))) : []
+  // Vacío en TODOS los instantes: un contador o un texto que se escribe solo sí acaba pintando.
+  const unpainted = unpaintedSamples.length ? unpaintedSamples.reduce((acc, list) => acc.filter((s) => list.includes(s))) : []
   const explanations = never.length ? await page.evaluate(explainHidden, never.slice(0, 6)) : []
   const rawOverrun = await page.evaluate(timelineOverrun, metadata.duration).catch(() => null)
   const overrun = rawOverrun && Number.isFinite(rawOverrun.total) && Array.isArray(rawOverrun.late)
     ? { total: rawOverrun.total, relative: rawOverrun.relative === true, late: rawOverrun.late.filter((l) => typeof l?.sel === 'string').slice(0, 4).map((l) => ({ sel: l.sel.slice(0, 80), start: Number(l.start), end: Number(l.end) })) }
     : null
-  findings.push(...smallTextFindings(textos, { width, height }), ...crossingTextFindings(textos))
-  findings.push(...timelineFindings({ hidden: hiddenSamples, explanations: Array.isArray(explanations) ? explanations : [], stacked, faint, repaired, adoption, gsapWarnings, cssSynced, transitions, overrun, duration: metadata.duration }))
+  const onlyText = textOnlyNote(scenes)
+  // El diagnóstico de escala solo aplica a los instantes que declaran texto.
+  const designs = scenes.map((s) => s?.texts > 0 ? s : null)
+  if (onlyText) findings.push({ code: 'solo-texto', message: onlyText })
+  // Contraste medido en píxeles: un dibujo, un degradado o una foto detrás del texto no se ven desde el DOM.
+  const shots = []
+  const inkScale = Math.min(1, 1080 / Math.min(width, height))
+  const density = await page.evaluate(() => devicePixelRatio) // los cuadros de revisión se capturan a menor densidad que el MP4
+  for (const { time, items } of contrastTimes(textos)) {
+    await seek(time)
+    const frames = []
+    try {
+      for (const mode of [false, true, 'molde']) {
+        const file = join(work, `tinta-${frames.length}.png`)
+        await page.evaluate(toggleTextInk, mode)
+        await page.screenshot({ path: file, type: 'png', clip: { x: 0, y: 0, width, height, scale: inkScale / density } })
+        frames.push(await run(paths.ffmpeg, ['-v', 'error', '-i', file, '-pix_fmt', 'rgb24', '-f', 'rawvideo', '-threads', '1', 'pipe:1'], true, 32 * 1024 * 1024))
+      }
+    } finally {
+      await page.evaluate(toggleTextInk, false) // las letras vuelven siempre: la misma página se exporta después
+    }
+    const w = Math.round(width * inkScale), h = Math.round(height * inkScale)
+    if (frames.every((f) => f.length === w * h * 3)) shots.push(...paleTextFindings([{ time, items, ink: frames[0], back: frames[1], mold: frames[2], width: w, height: h, scale: inkScale }]))
+  }
+  // Cada instante trae los suyos: el casi ilegible va antes que los leves de un instante anterior.
+  findings.push(...shots.sort((a, b) => Number(seriousWarning(b.message)) - Number(seriousWarning(a.message))).slice(0, 3))
+  findings.push(...smallTextFindings(textos, { width, height }), ...crossingTextFindings(textos), ...crossedByLineFindings(textos))
+  findings.push(...timelineFindings({ hidden: hiddenSamples, explanations: Array.isArray(explanations) ? explanations : [], stacked, faint, repaired, adoption, gsapWarnings, cssSynced, transitions, overrun, duration: metadata.duration, unpainted }))
   const auditPixels = await run(paths.ffmpeg, ['-v', 'error', '-i', join(work, 'audit-%04d.png'), '-vf', 'scale=16:16', '-pix_fmt', 'rgb24', '-f', 'rawvideo', '-threads', '1', 'pipe:1'], true, 8 * 1024 * 1024)
   if (auditPixels.length !== checkTimes.length * 768) throw Error('Revisión visual incompleta')
   const flat = []
@@ -427,6 +463,7 @@ async function main() {
     await page.screenshot({ path: file, type: 'png' })
     images.push(file)
   }
+  fases.revision = Date.now()
   // Las vistas previas necesitan la duración para evaluar el ritmo antes de exportar.
   // Al codificar, ffprobe la reemplaza por la duración verificada del MP4.
   let duration = metadata.duration, mp4, audioInfo
@@ -499,6 +536,7 @@ async function main() {
       await run(paths.ffmpeg, ['-v', 'error', '-y', '-i', mp4, ...inputs, '-filter_complex', audioFilter(mixed, job.seconds), '-map', '0:v:0', '-map', '[mix]', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-ar', '48000', '-t', String(job.seconds), '-movflags', '+faststart', '-threads', '4', '-fs', '268435456', out])
       await rename(out, mp4)
     }
+    fases.codificacion = Date.now()
     const info = JSON.parse(await run(paths.ffprobe, ['-v', 'error', '-show_entries', 'format=duration:stream=codec_type,codec_name,width,height,r_frame_rate,duration', '-of', 'json', mp4]))
     const audioStream = info.streams.find((s) => s.codec_type === 'audio')
     if (mixed.length && (!audioStream || audioStream.codec_name !== 'aac' || Math.abs(Number(audioStream.duration) - job.seconds) > 0.05)) throw new RenderFailure('audio_invalido', { console: 'AAC verification failed' })
@@ -523,8 +561,9 @@ async function main() {
       await rename(resized, file)
     }
   }
+  fases.verificacion = Date.now()
   // Filenames are fixed. Advisory page text is capped by inspectFrame; main never authorizes from these diagnostics.
-  return { duration, mp4, images, reviewedTimes: job.times, imagenesOriginalesBytes, contactSheet, ownedPids, avisos: groupWarnings(findings), cobertura, movimiento, ajustes, audio: audioInfo, revision: { oficial, hojaOficial, fuentesLocales: fontProof.filter(Boolean).length, alcance: 'Lint y muestreo oficial de geometría y superposiciones, más revisión propia de movimiento y todos los cuadros del MP4 final para vacíos; geometría/texto en los cambios de escena por DOM, no OCR del MP4. No ejecuta el pipeline completo de check (contraste y craft).' } }
+  return boundedResponse({ ...(job.medir === true && { fases }), duration, mp4, images, reviewedTimes: job.times, imagenesOriginalesBytes, contactSheet, ownedPids, ...reviewWarnings(findings, unreadData), cobertura, movimiento, ajustes, audio: audioInfo, revision: { oficial, hojaOficial, fuentesLocales: fontProof.filter(Boolean).length, alcance: 'Lint y muestreo oficial de geometría y superposiciones, más revisión propia de movimiento y todos los cuadros del MP4 final para vacíos; geometría/texto en los cambios de escena por DOM, no OCR del MP4. No ejecuta el pipeline completo de check (contraste y craft).' } }, (limit) => readableText(textos, limit))
 }
 try {
   const output = await main()

@@ -18,6 +18,7 @@ import { deckToPdf } from '../office/craft/chat-deck'
 import { privateTmp } from '../office/craft/private-tmp'
 import { presentSlides } from '../extras/artifact-window'
 import { MAX_BYTES, sniffDocKind } from './doc-kind'
+import { canonicalPath, hasNoLinks } from '../util/real-path'
 
 export const MAX_PRESENTATION_SLIDES = MAX_SLIDES
 
@@ -71,8 +72,11 @@ export async function presentPptxFile(path: string, authorize: (path: string) =>
   if (!/\.pptx$/i.test(real)) throw new Error(t('viewer.pptx.invalid'))
   // Mismo descriptor para tamaño/lectura, sin enlaces y con identidad estable; tope Office de 25 MiB.
   const inputFile = await readTaskFile(dirname(real), basename(real))
-  // Si un padre se sustituyó antes del recorrido, su canonical debe seguir autorizada.
-  if (authorize(inputFile.abs) !== inputFile.abs || authorize(path) !== inputFile.abs) throw new Error(t('viewer.pptx.invalid'))
+  // Si un padre se sustituyó antes del recorrido, el archivo leído debe seguir autorizado, sin enlaces y ser el mismo que se pidió. Se
+  // compara el sitio y no el texto: quien autoriza puede devolver la misma ruta escrita de otra forma (nombres cortos de Windows).
+  const place = canonicalPath(inputFile.abs)
+  if (canonicalPath(authorize(inputFile.abs)) !== place || canonicalPath(authorize(path)) !== place || !hasNoLinks(inputFile.abs))
+    throw new Error(t('viewer.pptx.invalid'))
   const bytes = inputFile.bytes
   const count = await pptxSlideCount(bytes)
   const binary = craftBinary('deckcraft')

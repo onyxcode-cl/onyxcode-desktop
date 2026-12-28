@@ -200,10 +200,13 @@ export function greetingKey(hour: number): 'tasks.home.greet.morning' | 'tasks.h
 
 export function Home({
   onSend,
+  onAbort,
   sendError,
   folderBusy
 }: {
   onSend: (text: string) => Promise<void>
+  /** El inicio también se pinta mientras se reconecta una tarea que va a continuar: el compositor enseña entonces «Detener». */
+  onAbort?: () => void
   sendError: unknown
   folderBusy: boolean
 }): React.JSX.Element {
@@ -215,7 +218,7 @@ export function Home({
   const requested = useTasks((s) => s.fullAccess)
   const full = conn ? conn.fullAccess : requested
   // Modo unificado: sin carpeta elegida (o con la carpeta automática del chat) el inicio habla de «un chat nuevo», no de una carpeta.
-  const noRealFolder = unified && (!folder || isChatFolderForDisplay(folder))
+  const noRealFolder = unified && !full && (!folder || isChatFolderForDisplay(folder))
   const [cat, setCat] = useState<string>(full ? 'computer' : 'docs')
   // Sin Control del PC (Windows) no hay categoría de «controlar el equipo»: sus plantillas exigirían un modo que no existe.
   const caps = platformCaps()
@@ -254,7 +257,7 @@ export function Home({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-      <div className="m-auto w-full max-w-3xl py-10 desk:max-w-[calc(var(--measure-prose)+48px)]">
+      <div className="m-auto w-full max-w-3xl py-10 desk:max-w-[calc(var(--composer-width)+48px)]">
         <div className="mb-6 px-6 text-center">
           <LogoMark size={44} className="mx-auto mb-3" />
           {hour !== null && <p className="mb-1.5 animate-rise-in text-sm font-medium text-accent">{t(greetingKey(hour))}</p>}
@@ -279,11 +282,13 @@ export function Home({
         {!remote && <WaitingCard focus={focus} />}
         {/* El alcance se elige ANTES de escribir: va sobre la caja, no pegado al borde inferior debajo de ella. */}
         <div className="mb-3 flex flex-col items-center justify-center">
-          <ScopePicker variant="cards" disabled={folderBusy} />
+          <ScopePicker disabled={folderBusy} />
         </div>
         <TasksComposer
           hero
+          accessDisabled={folderBusy}
           onSend={onSend}
+          onAbort={onAbort}
           busy={false}
           disabled={phase === 'starting' || blocked}
           autoFocusKey={folder}

@@ -114,8 +114,9 @@ function xlsxCell(c: unknown): unknown {
   if (typeof c === 'string') return clip(c, MAX_CELL_CHARS)
   if (typeof c === 'boolean') return c ? 'Sí' : 'No'
   if (isObj(c) && typeof c.formula === 'string' && c.formula.length > 0 && c.formula.length <= MAX_CELL_CHARS) {
+    // Sin resultado declarado queda vacío: un 0 se leería en el archivo como si fuera el resultado.
     const value =
-      typeof c.value === 'number' && Number.isFinite(c.value) ? c.value : typeof c.value === 'string' ? clip(c.value, MAX_CELL_CHARS) : 0
+      typeof c.value === 'number' && Number.isFinite(c.value) ? c.value : typeof c.value === 'string' ? clip(c.value, MAX_CELL_CHARS) : ''
     return { formula: c.formula, value }
   }
   return null

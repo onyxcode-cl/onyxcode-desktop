@@ -99,7 +99,9 @@ export function registrarOla7({ bin, checkRun: registrar, runEngine }) {
     conRaiz(async (root, proj) => {
       const r = await motor({ root, git: true, reply: 'once', projectFiles: { 'a.txt': 'L1\nL2\nL3\n' }, ...unaVez({ name: 'read', args: { filePath: join(proj, 'a.txt'), offset: '2', limit: '1' } }) })
       exige(r.toolParts[0]?.status === 'completed', 'read con números como texto no se ejecutó', r.toolParts)
-      exige(/L2/.test(r.toolParts[0].output) && !/L3/.test(r.toolParts[0].output), 'la lectura no respetó offset/limit reparados', r.toolParts[0].output)
+      // Solo el contenido: la ruta temporal es aleatoria y puede traer «L3» en el nombre.
+      const leido = r.toolParts[0].output.split('<content>')[1] ?? ''
+      exige(/L2/.test(leido) && !/L3/.test(leido), 'la lectura no respetó offset/limit reparados', r.toolParts[0].output)
       return true
     })
   )

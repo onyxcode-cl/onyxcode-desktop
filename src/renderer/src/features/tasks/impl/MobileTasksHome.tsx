@@ -15,11 +15,14 @@ import type { PermissionRequest, Session } from '@opencode-ai/sdk/v2/client'
 import { ChevronRight, ClipboardCheck, Hand, HelpCircle, RotateCcw } from 'lucide-react'
 import { t } from '@shared/i18n'
 import { DETAIL_SCREEN, useMobileNav } from '../../../app/mobile/nav'
+import { Button } from '../../../components/Button'
 import { useT } from '../../../lib/i18n'
 import { selectSessionsForDirectory } from '../../../lib/session-reducer'
 import { useSessions } from '../../../stores/sessions'
 import { openTask } from './actions'
 import { describePermission, PermissionCard, useMcpServers } from './PermissionPrompt'
+import { isStoppedRequest, knownTaskRoot, permissionCycle } from './permission-cycle'
+import { useReply } from './permission-model'
 import { splitInProgress } from './SidebarSections'
 import { sdkDir } from './conn-paths'
 import { isPlanPending, isUsingComputer, useTasks } from './store'
@@ -34,11 +37,23 @@ import {
   type TaskStatus
 } from './util'
 
-/** Título de la tarea (la raíz) a la que pertenece un permiso, que puede venir de una subtarea. */
-function taskTitleOf(p: PermissionRequest, sessions: Record<string, Session>): string {
-  let s: Session | undefined = sessions[p.sessionID]
-  for (let i = 0; s?.parentID && i < 5; i++) s = sessions[s.parentID] ?? s
-  return s?.title?.trim() || t('tasks.list.untitled')
+/** El permiso puede adelantarse a la sesión de su ayudante. Mientras falta la raíz solo se puede rechazar. */
+function PendingTaskPermission({ request, title }: { request: PermissionRequest; title: string }): React.JSX.Element {
+  const { busy, error, answer } = useReply(request)
+  return (
+    <div className="rounded-xl border border-warning/40 bg-warning/5 p-4">
+      <p className="text-sm text-muted">{t('tasks.list.loading')}</p>
+      <p className="font-semibold">{title}</p>
+      {error && (
+        <p role="alert" className="text-sm text-danger">
+          {error}
+        </p>
+      )}
+      <Button variant="secondary" className="mt-3 min-h-11 w-full" disabled={busy} onClick={() => answer('reject')}>
+        {t('tasksComputer.perm.reject')}
+      </Button>
+    </div>
+  )
 }
 
 function StatusMark({ status }: { status: TaskStatus }): React.JSX.Element {
@@ -71,6 +86,9 @@ export function MobileTasksHome(): React.JSX.Element {
   useT()
   const { push } = useMobileNav()
   const folder = useTasks((s) => s.folder)
+  const conn = useTasks((s) => s.conn)
+  const client = useTasks((s) => s.client)
+  const controlStopped = useTasks((s) => s.conn?.fullAccess && s.controlStoppedAt !== null)
   const permissions = useTasks((s) => s.permissions)
   const autoPending = useTasks((s) => s.autoPending)
   const questions = useTasks((s) => s.questions)
@@ -86,7 +104,7 @@ export function MobileTasksHome(): React.JSX.Element {
   const servers = useMcpServers()
 
   // Las destructivas primero (orden estable dentro de cada grupo).
-  const pending = useMemo(() => {
+  const sorted = useMemo(() => {
     const list = Object.values(permissions).filter((p) => !autoPending[p.id])
     const rank = (p: PermissionRequest): number => (describePermission(p, servers).danger ? 0 : 1)
     return list
@@ -94,6 +112,10 @@ export function MobileTasksHome(): React.JSX.Element {
       .sort((a, b) => rank(a.p) - rank(b.p) || a.i - b.i)
       .map((x) => x.p)
   }, [permissions, autoPending, servers])
+  const pending =
+    client && conn && conn.folder === folder && !controlStopped
+      ? sorted.filter((p) => !permissionCycle(client).closed.has(p.id) && !isStoppedRequest(client, p))
+      : []
 
   const live = useMemo(() => {
     if (!folder) return []
@@ -135,12 +157,18 @@ export function MobileTasksHome(): React.JSX.Element {
         <section aria-label={t('mobile.tasks.pending')}>
           <Overline>{t('mobile.tasks.pending')}</Overline>
           <div className="flex flex-col gap-3">
-            {pending.map((p) => (
-              <div key={p.id}>
-                <p className="truncate px-1 pb-1.5 text-[13px] leading-4 font-medium text-muted">{taskTitleOf(p, sessions)}</p>
-                <PermissionCard request={p} />
-              </div>
-            ))}
+            {pending.map((p) => {
+              const root = knownTaskRoot(p.sessionID, conn)
+              if (!root) return <PendingTaskPermission key={p.id} request={p} title={describePermission(p, servers).title} />
+              return (
+                <div key={p.id}>
+                  <p className="truncate px-1 pb-1.5 text-[13px] leading-4 font-medium text-muted">
+                    {sessions[root]?.title?.trim() || t('tasks.list.untitled')}
+                  </p>
+                  <PermissionCard request={p} />
+                </div>
+              )
+            })}
           </div>
         </section>
       )}

@@ -1,7 +1,7 @@
 /** Avance de una tarea en curso, calculado SOLO del turno actual (desde el último mensaje del usuario): qué hace el agente, el plan y los contadores reales. */
 import type { Todo, ToolPart } from '@opencode-ai/sdk/v2/client'
 import type { MessageEntry } from '../../../lib/session-reducer'
-import { parseTodos } from '../../../lib/conversation/parts'
+import { planTurnStart, todoResult } from '../../../lib/conversation/parts'
 import { plainBash } from './plain-bash'
 import { stepKind } from './tool-look'
 
@@ -41,23 +41,49 @@ export const MAX_PARTIAL = 0.8
 
 /** Entradas del turno actual: desde el último mensaje del usuario (si no hay ninguno, todas). */
 export function turnEntries(entries: MessageEntry[]): MessageEntry[] {
-  for (let i = entries.length - 1; i >= 0; i--) if (entries[i]!.info.role === 'user') return entries.slice(i)
-  return entries
+  const start = planTurnStart(entries)
+  return start > 0 ? entries.slice(start) : entries
 }
 
-/** Plan vigente del turno (último `todowrite` desde el último mensaje del usuario); null si el turno aún no publicó plan. */
-export function turnTodos(entries: MessageEntry[]): Todo[] | null {
-  const te = turnEntries(entries)
-  for (let i = te.length - 1; i >= 0; i--) {
-    const parts = te[i]!.parts
+/** El evento del servidor solo prevalece sobre el plan que ya se veía cuando llegó. */
+export interface TodoUpdate {
+  userID: string
+  /** El motor identificó el pedido. El respaldo de sesión no puede trasladarlo a otro. */
+  scoped: boolean
+  after: string | undefined
+  todos: Todo[]
+}
+
+function latestPlan(turn: MessageEntry[]) {
+  for (let i = turn.length - 1; i >= 0; i--) {
+    const parts = turn[i]!.parts
     for (let j = parts.length - 1; j >= 0; j--) {
       const p = parts[j]!
       if (p.type !== 'tool' || p.tool !== 'todowrite') continue
-      const todos = parseTodos(p.state.input?.todos)
-      if (todos && todos.length > 0) return todos
+      const todos = todoResult(p.state)
+      if (todos) return { id: p.id, todos }
     }
   }
   return null
+}
+
+export function todoUpdate(entries: MessageEntry[], todos: Todo[], scoped = false): TodoUpdate | undefined {
+  const turn = turnEntries(entries)
+  const user = turn[0]?.info
+  if (user?.role !== 'user') return
+  return { userID: user.id, scoped, after: latestPlan(turn)?.id, todos }
+}
+
+/** null permite recurrir al respaldo antiguo. [] oculta una lista retirada o de otro pedido conocido. */
+export function turnTodos(entries: MessageEntry[], update?: TodoUpdate, saved: Todo[] | null = null): Todo[] | null {
+  const turn = turnEntries(entries)
+  const plan = latestPlan(turn)
+  if (update && turn[0]?.info.id === update.userID && update.after === plan?.id) return update.todos
+  if (plan) return plan.todos
+  if (update?.scoped && turn[0]?.info.role === 'user' && turn[0].info.id !== update.userID) return []
+  // En frío el respaldo solo conoce la sesión. Si el único plan del historial era de otro pedido, no lo trasladamos.
+  if (saved?.length && turn.length < entries.length && latestPlan(entries)) return []
+  return saved
 }
 
 /** Curva decreciente: cada herramienta aporta menos que la anterior y nunca pasa del tope. */
@@ -95,10 +121,12 @@ export function toolActivity(p: ToolPart): { activity: WorkActivity; target: str
   return { activity: 'other', target: '' }
 }
 
-export function workProgress(allEntries: MessageEntry[]): WorkProgress {
+export function workProgress(allEntries: MessageEntry[], update?: TodoUpdate): WorkProgress {
   const entries = turnEntries(allEntries)
   let tool: ToolPart | null = null
-  let steps: WorkStep[] = []
+  const steps: WorkStep[] = (turnTodos(entries, update) ?? [])
+    .filter((t) => t.status !== 'cancelled')
+    .map((t) => ({ content: t.content, status: t.status === 'completed' || t.status === 'in_progress' ? t.status : 'pending' }))
   let startedAt: number | null = null
   let toolCount = 0
   let sinceTodo = 0
@@ -109,13 +137,7 @@ export function workProgress(allEntries: MessageEntry[]): WorkProgress {
     for (const p of e.parts) {
       if (p.type !== 'tool') continue
       if (p.tool === 'todowrite') {
-        const todos = parseTodos(p.state.input?.todos)
-        if (todos && todos.length > 0) {
-          steps = todos
-            .filter((t) => t.status !== 'cancelled')
-            .map((t) => ({ content: t.content, status: t.status === 'completed' || t.status === 'in_progress' ? t.status : 'pending' }))
-          sinceTodo = 0
-        }
+        if (p.state.status === 'completed') sinceTodo = 0
         continue
       }
       toolCount++

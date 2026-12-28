@@ -163,6 +163,21 @@ describe('sanitizeDoc: xlsx de GPT', () => {
   })
 })
 
+describe('sanitizeDoc: resultado de una fórmula', () => {
+  it('sin un resultado declarado utilizable queda vacío, nunca un 0 inventado; el 0 declarado se conserva', () => {
+    const cells = [
+      { formula: 'B2/B3' },
+      { formula: 'B2/B3', value: null },
+      { formula: 'B2/B3', value: NaN },
+      { formula: 'B2/B3', value: true }
+    ]
+    const out = sanitizeDoc('xlsx', { sheets: [{ name: 'A', rows: [cells, [{ formula: 'B2-B3', value: 0 }]] }] }) as XlsxSpec
+    expect(isXlsxSpec(out)).toBe(true)
+    expect(out.sheets[0].rows[0]).toEqual(cells.map(() => ({ formula: 'B2/B3', value: '' })))
+    expect(out.sheets[0].rows[1]).toEqual([{ formula: 'B2-B3', value: 0 }])
+  })
+})
+
 describe('sniffDocKind', () => {
   it('reconoce la spec inequívoca de cada documento', () => {
     expect(sniffDocKind({ sheets: [{ name: 'A', rows: [] }] })).toBe('xlsx')

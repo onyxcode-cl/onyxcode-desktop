@@ -50,7 +50,7 @@ import {
 } from './SidebarSections'
 import { sdkDirOf } from './path-map'
 import { useTaskStatusOf } from './useTaskStatusOf'
-import { isPinned, markUnread, togglePinned, useTasks } from './store'
+import { isPinned, loadMoreTasks, markUnread, togglePinned, useTasks } from './store'
 import { relTime, rememberEvictedStatus, TASK_STATUS_LABEL, type TaskStatus } from './util'
 
 // `StatusIcon` vive en SidebarSections (evita un ciclo de imports); se reexporta para quien lo importaba de aquí.
@@ -479,6 +479,7 @@ export function TaskList({ flat = false }: { flat?: boolean } = {}): React.JSX.E
   const folder = useTasks((s) => s.folder)
   const activeId = useTasks((s) => s.activeTaskId)
   const loading = useTasks((s) => s.listLoading)
+  const confirm = useTasks((s) => s.rootsConfirmed)
   const unseen = useTasks((s) => s.unseen)
   const networkBlocked = useTasks((s) => s.networkBlocked)
   const taskMeta = useTasks((s) => s.taskMeta)
@@ -490,6 +491,8 @@ export function TaskList({ flat = false }: { flat?: boolean } = {}): React.JSX.E
   const baseUrl = useTasks((s) => s.conn?.baseUrl)
   // Carpeta tal como la ve OpenCode (`session.directory`): en macOS es la propia carpeta; en Windows, la ruta del sandbox.
   const dirKey = useTasks((s) => (folder ? sdkDirOf(s.conn, folder) : ''))
+  const rootsConfirmed =
+    !!confirm && confirm.client === client && confirm.folder === folder && confirm.directory === dirKey && confirm.source === baseUrl
   const more = useSessions((s) => (folder ? !!s.moreSessions[sessionsKey(dirKey, baseUrl)] : false))
   const query = useTasks((s) => s.listQuery)
   const fullAccess = useTasks((s) => !!s.conn?.fullAccess)
@@ -549,7 +552,7 @@ export function TaskList({ flat = false }: { flat?: boolean } = {}): React.JSX.E
   // La búsqueda y el filtro deben cubrir todas las tareas: al buscar se cargan las que faltan (M12).
   const wantAll = q.length > 0 && more
   useEffect(() => {
-    if (wantAll && client && folder) void useSessions.getState().loadMoreSessions(client, dirKey, baseUrl, true)
+    if (wantAll && client && folder) void loadMoreTasks(true)
   }, [wantAll, client, folder, baseUrl, dirKey])
 
   // Grupos que ya existen en esta carpeta (para sugerirlos al mover una tarea).
@@ -586,9 +589,13 @@ export function TaskList({ flat = false }: { flat?: boolean } = {}): React.JSX.E
   const extraEntries: ChatIndexEntry[] = useMemo(() => {
     if (!unifiedOn || showArchived) return []
     const known = new Set<string>([...liveTasks, ...archivedTasks].map((s) => s.id))
-    const vis = visibleEntries(indexEntries, { connectedFolder: folder, knownIds: known, connectedSettled: !loading && !more })
+    const vis = visibleEntries(indexEntries, {
+      connectedFolder: folder,
+      knownIds: known,
+      connectedSettled: rootsConfirmed && !more
+    })
     return q ? vis.filter((e) => filterByTitle([{ title: chatDisplayTitle(e.title, e.updatedAt) }], q).length > 0) : vis
-  }, [unifiedOn, showArchived, liveTasks, archivedTasks, indexEntries, folder, loading, more, q])
+  }, [unifiedOn, showArchived, liveTasks, archivedTasks, indexEntries, folder, rootsConfirmed, more, q])
   const unifiedGroups: Array<TaskGroup<ListItem>> | null =
     unifiedOn && !showArchived
       ? ((): Array<TaskGroup<ListItem>> => {
@@ -787,10 +794,7 @@ export function TaskList({ flat = false }: { flat?: boolean } = {}): React.JSX.E
               </div>
             </div>
           ))}
-          <LoadMoreSessions
-            visible={more && !searching}
-            onClick={() => client && folder && void useSessions.getState().loadMoreSessions(client, dirKey, baseUrl)}
-          />
+          <LoadMoreSessions visible={more && !searching} onClick={() => client && folder && void loadMoreTasks()} />
         </SidebarTreeRegion>
         {searching && !showArchived && q.length < MIN_QUERY_LENGTH && (
           <p className="px-1 py-2 text-[11.5px] desk:text-meta text-subtle">{tr('tasks.list.minChars.pre', { n: MIN_QUERY_LENGTH })}</p>

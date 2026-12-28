@@ -6,6 +6,7 @@
  */
 import ExcelJS from 'exceljs'
 import type { XlsxCell, XlsxColumnFormat, XlsxFormulaCell, XlsxSpec } from '@shared/chat-doc-spec'
+import { analyzeFormulas, cellKey, DIV_ZERO } from '@shared/xlsx-sums'
 
 export { isXlsxSpec, type XlsxSheetSpec, type XlsxSpec } from '@shared/chat-doc-spec'
 
@@ -25,14 +26,20 @@ function isFormulaCell(cell: XlsxCell): cell is XlsxFormulaCell {
   return !!cell && typeof cell === 'object'
 }
 
-/** El valor que ExcelJS necesita para esta celda — una fórmula se pasa como `{formula, result}` (su propio shape). */
-function cellValue(cell: XlsxCell): string | number | null | { formula: string; result: number | string } {
-  return isFormulaCell(cell) ? { formula: cell.formula, result: cell.value } : cell
+/**
+ * El valor que ExcelJS necesita para esta celda — una fórmula se pasa como `{formula, result}` (su propio shape). Un resultado
+ * vacío va como texto vacío, no ausente: los lectores (el visor también) muestran 0 si falta. `divZero` llega aparte porque una fórmula puede dar
+ * el TEXTO «#DIV/0!», y eso no es un error de Excel.
+ */
+function cellValue(cell: XlsxCell, divZero: boolean): ExcelJS.CellValue {
+  if (!isFormulaCell(cell)) return cell
+  return { formula: cell.formula.replace(/^\s*=/, ''), result: divZero ? { error: DIV_ZERO } : cell.value }
 }
 
-/** Texto a mostrar para calcular el ancho de columna (de una fórmula, su resultado — no "[object Object]"). */
+/** Texto a mostrar para calcular el ancho de columna (de una fórmula, su resultado). La cola de decimales de un cociente no la ensancha. */
 function cellDisplayText(cell: XlsxCell): string {
-  return String((isFormulaCell(cell) ? cell.value : cell) ?? '')
+  const v = isFormulaCell(cell) ? cell.value : cell
+  return String((isFormulaCell(cell) && typeof v === 'number' ? Math.round(v * 1e4) / 1e4 : v) ?? '')
 }
 
 /**
@@ -42,16 +49,28 @@ function cellDisplayText(cell: XlsxCell): string {
  */
 export async function renderXlsx(data: XlsxSpec): Promise<Buffer> {
   const wb = new ExcelJS.Workbook()
-  // exceljs no calcula: guarda el valor que escribió quien armó el spec. Excel y LibreOffice lo recalculan al abrir.
+  // Excel y LibreOffice recalculan al abrir; el visor y las vistas previas muestran el valor guardado.
   wb.calcProperties.fullCalcOnLoad = true
   const usedNames = new Set<string>()
-  for (const sheet of data.sheets) {
+  const named = data.sheets.map((sheet) => {
     let name = (sheet.name || 'Hoja').slice(0, MAX_SHEET_NAME) || 'Hoja'
     while (usedNames.has(name)) name = `${name.slice(0, MAX_SHEET_NAME - 2)}·2`.slice(0, MAX_SHEET_NAME)
     usedNames.add(name)
-    const ws = wb.addWorksheet(name)
-    for (const row of sheet.rows) ws.addRow(row.map(cellValue))
-    if (sheet.rows.length > 0) {
+    return { name, rows: sheet.rows }
+  })
+  // exceljs no calcula: guardaría el valor que escribió el modelo aunque la cuenta esté mal. Lo que se puede demostrar lleva su resultado
+  // real (o su #DIV/0!) y una fórmula circular queda sin valor, porque no tiene ninguno. Las demás conservan el valor declarado, que la
+  // revisión del documento NO da por comprobado.
+  const found = analyzeFormulas(named)
+  const resultOf = (key: string, declared: number | string): number | string =>
+    found.divZero.has(key) ? DIV_ZERO : found.circular.has(key) ? '' : (found.values.get(key) ?? declared)
+  for (const [sheetIndex, sheet] of data.sheets.entries()) {
+    const ws = wb.addWorksheet(named[sheetIndex].name)
+    const rows = sheet.rows.map((row, r) =>
+      row.map((cell, c) => (isFormulaCell(cell) ? { ...cell, value: resultOf(cellKey(sheetIndex, r, c), cell.value) } : cell))
+    )
+    rows.forEach((row, r) => ws.addRow(row.map((cell, c) => cellValue(cell, found.divZero.has(cellKey(sheetIndex, r, c))))))
+    if (rows.length > 0) {
       const header = ws.getRow(1)
       header.font = { bold: true }
       header.eachCell((cell) => {
@@ -63,7 +82,7 @@ export async function renderXlsx(data: XlsxSpec): Promise<Buffer> {
     })
     ws.columns.forEach((col, colIndex) => {
       let max = 10
-      for (const row of sheet.rows) {
+      for (const row of rows) {
         const len = cellDisplayText(row[colIndex]).length
         if (len > max) max = len
       }

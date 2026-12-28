@@ -83,11 +83,12 @@ class ExtrasPrefsStore {
       modelsByMode: patch.modelsByMode !== undefined ? patch.modelsByMode : current.modelsByMode,
       planExecModels: patch.planExecModels !== undefined ? patch.planExecModels : current.planExecModels
     })
-    this.cache = next
     mkdirSync(dirname(this.file), { recursive: true })
     const tmp = `${this.file}.tmp`
     writeFileSync(tmp, JSON.stringify(next, null, 2), 'utf8')
     renameSync(tmp, this.file)
+    // Solo una escritura confirmada puede formar parte del siguiente parche.
+    this.cache = next
     for (const l of this.listeners) l(next)
     return next
   }

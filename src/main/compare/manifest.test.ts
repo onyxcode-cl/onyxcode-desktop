@@ -64,6 +64,15 @@ describe('manifiesto de comparaciones', () => {
     expect(statSync(join(dir, `${ID}.json`)).mode & 0o777).toBe(0o600)
   })
 
+  it('conserva «solo gratis» de cada columna al reabrir, y solo si vale `true`', () => {
+    const s = new ManifestStore(dir, () => undefined)
+    const m = sample()
+    m.columns[0]!.model.freeOnly = true
+    ;(m.columns[1]!.model as { freeOnly?: unknown }).freeOnly = 'sí'
+    s.write(m)
+    expect(s.read(ID)!.columns.map((c) => c.model.freeOnly)).toEqual([true, undefined])
+  })
+
   it('un archivo corrupto o con forma inválida se ignora y se registra', () => {
     const logs: string[] = []
     const s = new ManifestStore(dir, (m) => logs.push(m))

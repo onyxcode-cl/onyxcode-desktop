@@ -7,7 +7,7 @@ import { useShallow } from 'zustand/react/shallow'
 import type { CompareMode } from '@shared/ipc-code'
 import { bootCompare, ctxKey, isHiddenCompareSession, selectShown, useCompare } from './store'
 
-export { CompareControls } from './CompareControls'
+export { CompareControls, useCompareAction } from './CompareControls'
 export { CompareConfirmDialog } from './CompareConfirmDialog'
 export { CompareView } from './CompareView'
 export type { AdoptedInfo } from './CompareView'

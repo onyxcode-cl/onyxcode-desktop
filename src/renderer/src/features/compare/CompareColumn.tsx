@@ -5,8 +5,10 @@
 import { memo, useMemo, useRef } from 'react'
 import { AlertCircle, ArrowDownLeft, ArrowUpRight, Check, Clock, Coins, Loader2, Timer, Wrench } from 'lucide-react'
 import type { Part } from '@opencode-ai/sdk/v2/client'
+import { freePriceMessage } from '@shared/ai-errors'
 import type { CompareColumnManifest, CompareManifest, CompareMode } from '@shared/ipc-code'
 import type { MsgKey } from '@shared/i18n'
+import { isAskingCompareColumn } from '@shared/chat-approvals'
 import { Button } from '../../components/Button'
 import { Markdown } from '../../components/Markdown'
 import { useT } from '../../lib/i18n'
@@ -193,8 +195,19 @@ export function CompareColumn(props: Props): React.JSX.Element {
   ].join(' · ')
   const canKeep = c.state === 'done' && !c.adopted && !c.discarded
   const streaming = c.state === 'running' || c.state === 'starting'
-  // Una columna que ya terminó, se canceló o se descartó no espera permiso: ocultar la tarjeta.
-  const columnAlive = !c.discarded && !c.adopted && c.state !== 'cancelled' && !c.interrupted && c.state !== 'error' && c.state !== 'done'
+  // El mismo criterio con el que el store decide si puede aprobar sola.
+  const columnAlive = isAskingCompareColumn(c)
+  const retryButton = (
+    <Button
+      size="sm"
+      variant="secondary"
+      onClick={props.onRetry}
+      disabled={busy === 'retry'}
+      aria-label={t('compare.rate.retryAria', { model: label })}
+    >
+      {t('compare.rate.retry')}
+    </Button>
+  )
 
   return (
     <section
@@ -260,17 +273,7 @@ export function CompareColumn(props: Props): React.JSX.Element {
                 : t('compare.rate.retrying')
               : t('compare.rate.paused')}
           </span>
-          {rate.kind !== 'scheduled' && (
-            <Button
-              size="sm"
-              variant="secondary"
-              onClick={props.onRetry}
-              disabled={busy === 'retry'}
-              aria-label={t('compare.rate.retryAria', { model: label })}
-            >
-              {t('compare.rate.retry')}
-            </Button>
-          )}
+          {rate.kind !== 'scheduled' && retryButton}
         </div>
       )}
 
@@ -283,9 +286,12 @@ export function CompareColumn(props: Props): React.JSX.Element {
         <p className="shrink-0 border-b border-border bg-inset px-3 py-1.5 text-[12px] text-warning">{t('compare.interrupted')}</p>
       )}
       {c.error && c.state === 'error' && (
-        <p role="alert" className="shrink-0 border-b border-border bg-inset px-3 py-1.5 text-[12px] text-danger">
-          {c.error.message}
-        </p>
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-inset px-3 py-1.5 text-[12px] text-danger">
+          <p role="alert" className="min-w-0 flex-1 break-words">
+            {freePriceMessage(c.error.message) ?? c.error.message}
+          </p>
+          {!c.discarded && retryButton}
+        </div>
       )}
 
       <div

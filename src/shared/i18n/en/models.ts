@@ -24,9 +24,9 @@ export const models = {
     'On by default. If the free model runs out of quota, its service fails or it does not start replying within 4 minutes, the turn continues with another free model and you will see which one replied. It never switches to or from a paid model.',
   'models.fallback.label': 'Fallback models',
   'models.fallback.description':
-    'Lazunox tries up to {max} free models in order. It only switches if the model fails before a reply or tool call.',
+    'You can choose up to {max} free models yourself; they are tried in order. It only switches if the model fails before a reply or tool call.',
   'models.fallback.auto':
-    'Automatic: if a free model fails, other free models from the same service are tried in this order. You can choose them yourself below.',
+    'Automatic: if a free model fails, other free models from the same service are tried. These are the first ones by preference. You can choose them yourself below.',
   'models.fallback.auto.none': 'Automatic: with your current models there is no other free model from the same service to fall back to.',
   'models.fallback.auto.for': 'If {model} fails:',
   'models.fallback.suggestions.connected': 'Free models from your connected services',
@@ -126,6 +126,9 @@ export const models = {
   'models.keyTest.oauth.message': '{provider} is connected with your account, not with a key: there is nothing to test.',
   'models.keyTest.unsupported.title': 'Cannot be tested',
   'models.keyTest.unsupported.message': 'It cannot be tested without spending credit. Send a message in Chat with {provider} to check it.',
+  'models.keyTest.destination.title': 'Check not available',
+  'models.keyTest.destination.message':
+    'The key was not sent: {provider} uses a custom address, or we could not confirm it uses the official one. To check it, send a message in Chat.',
   'models.keyTest.httpSuffix': ' (HTTP {status})',
   'models.planExec.title': 'Plan and execute in Code',
   'models.planExec.description':

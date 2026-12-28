@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Arnés de ensayos de video DESDE LA APP REAL (ver README.md). Abre el Electron de Lazunox compilado (`out/`, modo producción:
- * `lazunox://app` con la CSP real, sin ganchos de prueba), con un perfil aislado y el motor .37 verificado por huella (vía
+ * `lazunox://app` con la CSP real, sin ganchos de prueba), con un perfil aislado y el motor fijado en `resources/opencode-bin/pin.json` (vía
  * `OPENCODE_BIN`, la variable soportada por la app), escribe el pedido en el compositor de Chat, Code u Overdrive como una persona, espera
  * y recoge la evidencia con el mismo formato que el banco (`actividad.jsonl`, `prompt.json`, `<ms>-cuadros|render.json`, `resultado.json`).
  *
@@ -9,7 +9,7 @@
  *  node scripts/video/banco-app/banco-app.mjs --modo chat --modelo muse-ember-1.1-free --pedido-id cumpleanos --salida DIR
  *  node scripts/video/banco-app/banco-app.mjs --modo chat --motor-falso --salida DIR        # desarrollo sin cuota
  */
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, copyFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { basename, dirname, join, resolve } from 'node:path'
@@ -18,10 +18,10 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
 import {
   CACHE_RUNTIMES,
-  EVIDENCIA,
   PIEZAS,
   REPO,
   carpetaTrabajo,
+  copiarEmpaquetada,
   crearPerfil,
   diferenciasPerfilReal,
   fotoPerfilReal,
@@ -32,7 +32,8 @@ import {
   sembrarAjustes,
   sembrarPiezas
 } from './lib/entorno.mjs'
-import { Observador, bloqueoPorReintento, decidirCierre, fidelidadModo, mensajesDeUsuario, operacionesVideo, turnoDe } from './lib/registro.mjs'
+import { expectedAudio } from '../../../src/shared/video-request.ts'
+import { Observador, bloqueoPorReintento, decidirCierre, enEsperaDeCuota, fidelidadModo, mensajesDeUsuario, operacionesVideo, turnoDe } from './lib/registro.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const require = createRequire(join(REPO, 'package.json'))
@@ -58,7 +59,8 @@ async function lanzarApp(appDir, perfil, env, alReintentar = () => {}) {
     try {
       return await _electron.launch({
         executablePath: require('electron'),
-        args: ['--use-mock-keychain', join(appDir, 'out/main/index.js'), `--user-data-dir=${perfil.userData}`],
+        // La carpeta, no `out/main/index.js`: con el archivo, la raíz de la app es `out/main` y no se encuentran `resources/` (el `rg` incluido).
+        args: ['--use-mock-keychain', appDir, `--user-data-dir=${perfil.userData}`],
         cwd: appDir,
         env,
         timeout: 10_000
@@ -70,6 +72,44 @@ async function lanzarApp(appDir, perfil, env, alReintentar = () => {}) {
     }
   }
   throw Error('No se pudo lanzar Electron')
+}
+
+/**
+ * App ya empaquetada (`BANCO_APP_EMPAQUETADA`): no admite el depurador de Node que usa Playwright, así que se abre como la abre la persona y se
+ * maneja por el puerto de la ventana, igual que `scripts/smoke-boot-mac.sh`. Usa su propio motor incluido. Devuelve lo que el arnés pide a Electron.
+ */
+async function abrirEmpaquetada(ruta, perfil, env) {
+  const { chromium } = require('playwright-core')
+  const proceso = spawn(join(ruta, 'Contents/MacOS/Lazunox'), ['--use-mock-keychain', `--user-data-dir=${perfil.userData}`, '--remote-debugging-port=0'], { env, stdio: ['ignore', 'pipe', 'pipe'] })
+  const archivo = join(perfil.userData, 'DevToolsActivePort')
+  // Se conecta cuando la ventana principal ya existe: antes, Playwright se queda esperando para siempre.
+  let puerto = null
+  for (let i = 0; i < 300 && !puerto; i++) {
+    if (proceso.exitCode !== null || proceso.signalCode !== null) throw Error('La app empaquetada se cerró al abrir')
+    await dormir(200)
+    if (!existsSync(archivo)) continue
+    const p = readFileSync(archivo, 'utf8').split('\n')[0].trim()
+    const paginas = await fetch(`http://127.0.0.1:${p}/json/list`, { signal: AbortSignal.timeout(2000) }).then((r) => r.json(), () => [])
+    if (paginas.some((x) => x.url?.startsWith('lazunox://app/index.html'))) puerto = p
+  }
+  if (!puerto) {
+    proceso.kill('SIGKILL')
+    throw Error('La app empaquetada no abrió su ventana')
+  }
+  const navegador = await chromium.connectOverCDP('http://127.0.0.1:' + puerto).catch((e) => {
+    proceso.kill('SIGKILL')
+    throw e
+  })
+  return {
+    process: () => proceso,
+    windows: () => navegador.contexts().flatMap((c) => c.pages()),
+    evaluate: () => Promise.reject(Error('La app empaquetada no permite sustituir los diálogos nativos')),
+    close: async () => {
+      const salio = new Promise((ok) => proceso.once('exit', ok))
+      proceso.kill('SIGTERM')
+      await salio
+    }
+  }
 }
 
 // ───────────────────────────── Trabajador (lo lanza el supervisor) ─────────────────────────────
@@ -98,13 +138,14 @@ async function trabajador(o) {
     XDG_CONFIG_HOME: perfil.xdg.config,
     XDG_CACHE_HOME: perfil.xdg.cache,
     XDG_STATE_HOME: perfil.xdg.state,
-    OPENCODE_BIN: motor.bin,
+    ...(app.empaquetada ? {} : { OPENCODE_BIN: motor.bin }),
     OPENCODE_SIDECAR_LOG: '1',
     LAZUNOX_E2E_HEADLESS: '1', // ventana transparente, sin foco ni Dock (la app la sigue tratando como visible)
     DO_NOT_TRACK: '1',
+    LAZUNOX_MEDIR_LATENCIA: join(salida, 'latencia.jsonl'), // solo tiempos (scripts/latencia/resumen.mjs)
     ...(o.motorFalso ? { FAKE_OPENCODE_HEARTBEAT_MS: '0', LAZUNOX_CRAFT_AUTOINSTALL: '0' } : {})
   }
-  const electronApp = await lanzarApp(app.dir, perfil, env, (intento, error) => linea('lanzamiento-reintento', { intento, error }))
+  const electronApp = app.empaquetada ? await abrirEmpaquetada(app.empaquetada, perfil, env) : await lanzarApp(app.dir, perfil, env, (intento, error) => linea('lanzamiento-reintento', { intento, error }))
   const salidaMain = []
   for (const s of [electronApp.process().stdout, electronApp.process().stderr])
     s?.on('data', (d) => {
@@ -184,6 +225,11 @@ async function trabajador(o) {
         dialog.showMessageBox = async () => ({ response: 0, checkboxChecked: false })
       }, rutas)
     const modoBtn = page.locator('nav[aria-label="Modo"]').getByRole('button', { name: ETIQUETA_MODO[o.modo], exact: true })
+    // La app empaquetada muestra «Preparando Lazunox» en su primer arranque. Se sigue sin conceder permisos ni instalar nada.
+    if (app.empaquetada) {
+      const seguir = page.getByRole('button', { name: /^(Más tarde|Continuar mientras termina|Continuar)$/ }).first()
+      await seguir.waitFor({ timeout: 15_000 }).then(() => seguir.click(), () => undefined)
+    }
     let directorio
     let qSesion = q
     let compositor
@@ -258,9 +304,14 @@ async function trabajador(o) {
     let msgs = []
     let ultimoCambio = Date.now()
     let huellaAnt = ''
+    let cuotaDesde = null
+    let pasosAnt = 0
     let proximaCaptura = Date.now() + 120_000
     let sinRespuestaRegistrada = false
     let motoresVistos = new Map()
+    // Segundo mensaje opcional en la misma conversación, escrito cuando el primero ya terminó («cambia el cierre…»).
+    let porEnviar = o.despues
+    let tTurno = tEnvio
     for (;;) {
       await dormir(3000)
       for (const p of procesosCon(motor.dir)) if (!motoresVistos.has(p.pid)) motoresVistos.set(p.pid, p.command.replace(perfil.raiz, '<perfil>').slice(0, 400))
@@ -268,8 +319,10 @@ async function trabajador(o) {
         const b = page.getByRole('button', { name: nombre, exact: true }).first()
         if (await b.isVisible().catch(() => false)) {
           const ctx = await b.evaluate((el) => (el.closest('[role="dialog"],[role="alert"],section,article,div')?.textContent ?? '').slice(0, 240)).catch(() => '')
-          await b.click().catch(() => undefined)
-          linea('aprobacion-ui', { boton: nombre, contexto: ctx })
+          // La app solo habilita «Permitir» con la tarjeta a la vista: hay que desplazarse hasta ella, como haría la persona.
+          await b.scrollIntoViewIfNeeded({ timeout: 5000 }).catch(() => undefined)
+          const fallo = await b.click({ timeout: 10_000 }).then(() => undefined, (e) => String(e?.message ?? e).slice(0, 300))
+          linea('aprobacion-ui', { boton: nombre, contexto: ctx, ...(fallo ? { fallo } : {}) })
         }
       }
       const estados = await qSesion('/session/status', { directory: directorio }).catch(() => ({}))
@@ -281,7 +334,11 @@ async function trabajador(o) {
         huellaAnt = huella
         ultimoCambio = Date.now()
       }
-      const bloqueo = bloqueoPorReintento(estado)
+      // Un cambio de modelo o un paso nuevo reinicia la espera: el respaldo del motor está actuando.
+      if (!enEsperaDeCuota(estado) || pasos !== pasosAnt) cuotaDesde = null
+      else cuotaDesde ??= Date.now()
+      pasosAnt = pasos
+      const bloqueo = bloqueoPorReintento(estado, cuotaDesde === null ? 0 : Date.now() - cuotaDesde)
       if (bloqueo) {
         linea(bloqueo.tipo === 'cuota' ? 'cuota' : 'bloqueo', bloqueo.tipo === 'cuota' ? { status: 'retry', reason: bloqueo.detalle } : { tipo: bloqueo.tipo, detalle: bloqueo.detalle })
         await captura('pantalla-bloqueo.png')
@@ -298,16 +355,27 @@ async function trabajador(o) {
         await captura(`pantalla-${Math.round(transcurrido / 1000)}s.png`)
       }
       if (ultimo?.info?.error && (estado.type ?? 'idle') === 'idle') break
-      if (decidirCierre({ estado, ultimo, ultimoCambioMs: ultimoCambio, ahoraMs: Date.now(), quietoMs: o.quietoMs }) === 'terminado') break
-      if (transcurrido > o.limiteSeg * 1000) {
+      if (decidirCierre({ estado, ultimo, ultimoCambioMs: ultimoCambio, ahoraMs: Date.now(), quietoMs: o.quietoMs }) === 'terminado') {
+        if (!porEnviar) break
+        linea('primer-turno-terminado', { mensajes: msgs.length, ms: ultimoCambio - tEnvio })
+        const campo = page.getByPlaceholder(o.modo === 'chat' ? 'Escribe un mensaje…' : /./).last()
+        await campo.fill(porEnviar)
+        tTurno = Date.now()
+        await page.getByRole('button', { name: 'Enviar' }).click()
+        linea('segundo-pedido-enviado', { texto: porEnviar, ms: tTurno - tEnvio })
+        porEnviar = undefined
+        ultimoCambio = Date.now()
+        continue
+      }
+      if (Date.now() - tTurno > o.limiteSeg * 1000) {
         for (const m of msgs) if (m.info.role === 'assistant') linea('turno', turnoDe(m))
         throw Error('Tiempo límite del ensayo agotado (' + o.limiteSeg + ' s)')
       }
     }
     linea('motor-en-uso', { procesos: [...motoresVistos.values()], sandbox: [...motoresVistos.values()].some((c) => /sandbox-exec/.test(c)) })
     const { humanos, recordatorios } = mensajesDeUsuario(msgs)
-    if (humanos.length !== 1 || humanos[0].texto !== o.pedido) linea('aviso', { mensajesHumanos: humanos.length, coincide: humanos[0]?.texto === o.pedido })
-    linea('pedido-verificado', { mensajesHumanos: humanos.length, modelo: modelo.providerID + '/' + modelo.modelID, soloGratis: humanos.every((h) => h.soloGratis), recordatoriosApp: recordatorios.length })
+    if (humanos.length !== (o.despues ? 2 : 1) || humanos[0].texto !== o.pedido) linea('aviso', { mensajesHumanos: humanos.length, coincide: humanos[0]?.texto === o.pedido })
+    linea('pedido-verificado', { mensajesHumanos: humanos.length, modelo: modelo.providerID + '/' + modelo.modelID, soloGratis: humanos.every((h) => h.soloGratis), recordatoriosApp: recordatorios.length, sistema: msgs.filter((m) => m.info.role === 'user').map((m) => m.info.system?.length ?? 0) })
     const respuestas = []
     for (const m of msgs) {
       if (m.info.role !== 'assistant') continue
@@ -370,8 +438,14 @@ async function ensayo(o) {
   let cierre = null
   let motor, app
   try {
-    motor = await prepararMotor(trabajo, { falso: o.motorFalso })
-    app = await instantaneaApp(trabajo)
+    const empaquetada = process.env.BANCO_APP_EMPAQUETADA
+    if (empaquetada) {
+      if (o.modo !== 'chat' || o.motorFalso) throw Error('La app empaquetada solo se ensaya en Chat y con su propio motor: Code y Overdrive piden la carpeta en un diálogo nativo')
+      ;({ motor, app } = await copiarEmpaquetada(trabajo, resolve(empaquetada)))
+    } else {
+      motor = await prepararMotor(trabajo, { falso: o.motorFalso })
+      app = await instantaneaApp(trabajo)
+    }
     perfil = crearPerfil()
     const modelo = o.motorFalso ? { providerID: 'fake', modelID: 'fake-model' } : { providerID: 'opencode', modelID: o.modelo, freeOnly: true }
     sembrarAjustes(perfil, modelo)
@@ -382,7 +456,7 @@ async function ensayo(o) {
       comando: process.execPath,
       args: [fileURLToPath(import.meta.url), '--trabajador', '--trabajo', trabajo, ...o.argv],
       env: { PATH: [dirname(process.execPath), '/usr/bin', '/bin'].join(':'), HOME: perfil.home, TMPDIR: perfil.tmp },
-      limiteSeg: o.limiteSeg + 120,
+      limiteSeg: o.limiteSeg * (o.despues ? 2 : 1) + 120,
       graciaSeg: 60
     })
   } finally {
@@ -397,7 +471,9 @@ async function ensayo(o) {
   let evaluacion = null
   let errorEval = null
   try {
-    evaluacion = await evaluateRun(o.salida, { seconds: o.segundos, size: o.tamano, audio: 'silent', ffprobe, freeOnly: !o.motorFalso })
+    // La misma lectura del pedido que hace la app: silencio, pista obligatoria o lo que elija el modelo.
+    const audio = expectedAudio(o.pedido)
+    evaluacion = await evaluateRun(o.salida, { seconds: o.segundos, size: o.tamano, audio, ffprobe, freeOnly: !o.motorFalso })
     writeFileSync(join(o.salida, 'evaluacion.json'), JSON.stringify(evaluacion, null, 2))
   } catch (e) {
     errorEval = String(e)
@@ -531,6 +607,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       'limite-seg': { type: 'string', default: '900' },
       'quieto-seg': { type: 'string', default: '25' },
       etiqueta: { type: 'string' },
+      despues: { type: 'string' },
       'motor-falso': { type: 'boolean' },
       conservar: { type: 'boolean' },
       preparar: { type: 'boolean' },
@@ -556,6 +633,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         limiteSeg: Number(values['limite-seg']),
         quietoMs: Number(values['quieto-seg']) * 1000,
         etiqueta: values.etiqueta,
+        despues: values.despues,
         motorFalso: !!values['motor-falso'],
         conservar: !!values.conservar,
         trabajo: values.trabajo,

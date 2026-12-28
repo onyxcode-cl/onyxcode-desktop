@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -29,6 +29,13 @@ function harness(
     noCwd?: boolean
     todo?: boolean
     shell?: string
+    onInput?: () => void
+    onParent?: () => void
+    mcpServers?: () => string[]
+    parent?: { created: number; sessionID?: string; synthetic?: boolean }
+    pendingFirst?: boolean
+    reply?: () => Promise<Response>
+    policyDisabled?: () => boolean
     /** V29: respuesta del revisor del motor (`POST /permission/{id}/review`); sin ella la ruta no existe (404). */
     review?: { decision: string; reason: string } | 'error'
   } = {}
@@ -36,6 +43,7 @@ function harness(
   const server: AutoServer = { folder: root, directory: root, fullAccess: false, baseUrl: 'http://127.0.0.1:1', authorization: 'Basic x' }
   const replies: unknown[] = []
   const reviews: string[] = []
+  let pendingFirst = opts.pendingFirst
   const pending: RawPerm = {
     id: 'request',
     sessionID: 'session',
@@ -46,11 +54,29 @@ function harness(
   }
   const fetchFn = (async (input: string, init?: RequestInit) => {
     const u = new URL(input)
-    if (u.pathname === '/session/session') return new Response(JSON.stringify({ id: 'session' }))
+    if (u.pathname === '/session/session' || u.pathname === '/session/otra') return Response.json({ id: u.pathname.split('/')[2] })
     if (u.pathname === '/permission') return new Response(JSON.stringify([pending]))
-    if (u.pathname === '/session/session/message/message')
+    if (u.pathname === '/session/session/message/pedido') {
+      opts.onParent?.()
+      return Response.json({
+        info: {
+          role: 'user',
+          id: 'pedido',
+          sessionID: opts.parent?.sessionID ?? 'session',
+          time: { created: opts.parent?.created ?? 101 }
+        },
+        parts: [{ type: 'text', text: 'Revisa mis notas', synthetic: opts.parent?.synthetic }]
+      })
+    }
+    if (u.pathname === '/session/session/message/message') {
+      opts.onInput?.()
+      if (pendingFirst) {
+        pendingFirst = false
+        return Response.json({ parts: [{ type: 'tool', tool: permission, callID: 'call', state: { status: 'pending', input: {} } }] })
+      }
       return new Response(
         JSON.stringify({
+          info: { role: 'assistant', id: 'message', sessionID: 'session', parentID: 'pedido', time: { created: 110 } },
           parts: opts.missing
             ? []
             : [
@@ -59,6 +85,7 @@ function harness(
                   tool: opts.todo ? 'todowrite' : permission,
                   callID: 'call',
                   state: {
+                    status: 'running',
                     input: opts.todo
                       ? { todos: [{ content: 'Verificar', status: 'completed' }] }
                       : {
@@ -70,23 +97,25 @@ function harness(
               ]
         })
       )
+    }
     if (u.pathname === '/permission/request/review' && init?.method === 'POST') {
       reviews.push(u.search)
       if (!opts.review) return new Response('{}', { status: 404 })
       if (opts.review === 'error') return new Response('x', { status: 500 })
       return new Response(JSON.stringify(opts.review))
     }
-    if (u.pathname === '/permission/request/reply' && init?.method === 'POST') {
+    if (/^\/permission\/(?:request|antes|tarde|nuevo)\/reply$/.test(u.pathname) && init?.method === 'POST') {
       replies.push(JSON.parse(String(init.body)))
-      return new Response('true')
+      return opts.reply?.() ?? new Response('true')
     }
     return new Response('{}', { status: 404 })
   }) as typeof fetch
   const approver = new AutoApprover({
     file: join(dir, 'auto.json'),
+    now: () => 100,
     fetch: fetchFn,
-    mcpServers: () => [],
-    policyDisabled: () => false,
+    mcpServers: opts.mcpServers ?? (() => []),
+    policyDisabled: opts.policyDisabled ?? (() => false),
     onApproved: () => {},
     servers: () => [server],
     grantAutoView: () => {},
@@ -97,6 +126,53 @@ function harness(
 }
 
 describe('Overdrive Automático: permiso real del motor y respuesta', () => {
+  it('si la entrada va detrás del permiso, relee la misma llamada antes de mostrar la tarjeta', async () => {
+    const h = harness('/work/project', 'cat notas.txt', 'bash', { pendingFirst: true })
+    expect(await h.approver.considerOne(h.server.folder, false, 'request')).toEqual({ auto: true })
+    expect(h.replies).toEqual([{ reply: 'once' }])
+  })
+
+  it.each([200, 500])('una sola respuesta del sondeo y la vía rápida, durante y después del POST (%i)', async (status) => {
+    let release!: () => void
+    let started!: () => void
+    const replying = new Promise<void>((resolve) => {
+      started = resolve
+    })
+    const h = harness('/work/project', 'ls -la', 'bash', {
+      reply: () =>
+        new Promise((resolve) => {
+          release = () => resolve(new Response('true', { status }))
+          started()
+        })
+    })
+    const poll = h.approver.considerPermissions(h.server, [h.pending])
+    await replying
+    const consider = () => h.approver.considerOne(h.server.folder, false, 'request')
+    const during = consider()
+    release()
+    const handled = await poll
+    const auto = status === 200
+    expect(handled.has('request')).toBe(auto)
+    expect(await during).toEqual({ auto })
+    expect(await consider()).toEqual({ auto })
+    await h.approver.considerPermissions(h.server, [h.pending])
+    expect(h.replies).toEqual([{ reply: 'once' }])
+    expect(h.approver.state().log).toHaveLength(auto ? 1 : 0)
+  })
+
+  it.each(['manual', 'policy'])('no concede si cambia %s mientras se comprueba la entrada', async (change) => {
+    let disabled = false
+    const h = harness('/work/project', 'ls', 'bash', {
+      policyDisabled: () => disabled,
+      onInput: () => {
+        if (change === 'manual') h.approver.set({ task: { sessionId: 'session', on: false } })
+        else disabled = true
+      }
+    })
+    expect(await h.approver.considerOne(h.server.folder, false, 'request')).toEqual({ auto: false })
+    expect(h.replies).toEqual([])
+  })
+
   it.each([
     ['/work/project', 'find . -type f -exec ls -lh {} \\;', 'bash'],
     ['/work/project', 'find . -type f | xargs ls -lh', 'bash'],
@@ -139,6 +215,33 @@ describe('Overdrive Automático: permiso real del motor y respuesta', () => {
 })
 
 describe('V28: el modo de Overdrive pertenece a la conversación', () => {
+  it('activar una conversación con el maestro apagado no reactiva otras tareas ni carpetas', () => {
+    const { approver } = harness('/work/previous', 'ls')
+    approver.set({ enabled: false, task: { sessionId: 'previous', on: true } })
+    const { settings } = approver.set({ enabled: true, task: { sessionId: 'current', on: true } })
+    expect(settings).toMatchObject({ enabled: true, folders: [], tasks: ['current'], taskModes: { previous: false, current: true } })
+    expect(approver.set({ enabled: true, task: { sessionId: 'next', on: true } }).settings.tasks).toEqual(['current', 'next'])
+  })
+
+  it('un fallo al guardar no activa un permiso en memoria', () => {
+    const { approver } = harness('/work/project', 'ls')
+    approver.set({ enabled: false, task: { sessionId: 'old', on: true } })
+    const before = approver.state()
+    mkdirSync(join(dir, 'auto.json.tmp'))
+    expect(() => approver.set({ enabled: true, task: { sessionId: 'new', on: true } })).toThrow()
+    expect(approver.state()).toEqual(before)
+  })
+
+  it('no guarda activaciones con la política apagada ni repone una lista de apps vacía al reiniciar', () => {
+    let blocked = false
+    const h = harness('/work/project', 'ls', 'bash', { policyDisabled: () => blocked })
+    h.approver.set({ enabled: false, viewApps: [] })
+    blocked = true
+    expect(h.approver.set({ enabled: true, task: { sessionId: 'session', on: true } }).settings.enabled).toBe(false)
+    const restarted = new AutoApprover(h.approver['deps'])
+    expect(restarted.state().settings).toMatchObject({ enabled: false, viewApps: [], tasks: [] })
+  })
+
   it.each(['/work/project', 'C:\\work\\project'])('Manual prevalece sobre la carpeta automática y persiste: %s', async (root) => {
     const h = harness(root, 'python -m unittest')
     h.approver.set({ task: { sessionId: 'session', on: false } })
@@ -340,6 +443,175 @@ describe('V29: Overdrive con el revisor por IA', () => {
     expect(await pending).toEqual({ auto: false })
     expect(h.replies).toEqual([])
   })
+
+  it.each([false, true])('Detener invalida la revisión pendiente aunque llegue otro turno (reanudar %s)', async (resume) => {
+    const h = harness('/work/project', 'git push', 'bash')
+    let release!: () => void
+    let started!: () => void
+    const reviewing = new Promise<void>((resolve) => {
+      started = resolve
+    })
+    const approver = new AutoApprover({
+      ...h.approver['deps'],
+      file: join(dir, 'detener.json'),
+      review: () =>
+        new Promise((resolve) => {
+          release = () => resolve({ decision: 'allow', reason: 'ok' })
+          started()
+        })
+    })
+    const folder = h.server.folder
+    approver.set({ enabled: true, folder: { path: folder, on: true } })
+    const pending = approver.considerOne(folder, false, 'request')
+    await reviewing
+    const turn = { folder, fullAccess: false, sessionId: 'session' }
+    approver.setTurn({ ...turn, stopped: true })
+    if (resume) approver.setTurn({ ...turn, stopped: false })
+    release()
+    expect(await pending).toEqual({ auto: false })
+    expect(h.replies).toEqual([])
+    await approver.considerPermissions(h.server, [h.pending])
+    expect(h.replies).toEqual([])
+    expect(approver.state().log).toHaveLength(0)
+  })
+
+  it('Detener bloquea el sondeo y la vía rápida solo en su sesión y respeta el turno nuevo', async () => {
+    const h = harness('/work/project', 'cat notas.txt')
+    const turn = { folder: h.server.folder, fullAccess: false, sessionId: 'session' }
+    h.approver.setTurn({ ...turn, sessionId: 'otra', stopped: true })
+    await h.approver.considerPermissions(h.server, [{ ...h.pending, id: 'antes' }])
+    expect(h.replies).toHaveLength(1)
+    h.approver.setTurn({ ...turn, stopped: true })
+    expect(await h.approver.considerOne(turn.folder, false, 'request')).toEqual({ auto: false })
+    await h.approver.considerPermissions(h.server, [{ ...h.pending, id: 'tarde' }])
+    expect(h.replies).toHaveLength(1)
+    h.approver.setTurn({ ...turn, stopped: false })
+    await h.approver.considerPermissions(h.server, [h.pending, { ...h.pending, id: 'tarde' }, { ...h.pending, id: 'nuevo' }])
+    expect(h.replies).toHaveLength(2)
+  })
+
+  it('la parada global invalida sondeos de todas las carpetas de control y respeta las aisladas', async () => {
+    const h = harness('/work/project', 'cat notas.txt')
+    const full = { ...h.server, fullAccess: true }
+    const otra = { ...full, folder: '/work/otro', baseUrl: 'http://127.0.0.1:3' }
+    h.approver.set({ folder: { path: otra.folder, on: true } })
+    const before = h.approver.permissionEpoch()
+    h.approver.setComputerStopped(true)
+    const p = { ...h.pending, id: 'antes' }
+    await h.approver.considerPermissions(full, [p])
+    await h.approver.considerPermissions(otra, [p])
+    expect(h.replies).toEqual([])
+    await h.approver.considerPermissions(h.server, [p], before)
+    expect(h.replies).toHaveLength(1)
+    h.approver.setComputerStopped(false)
+    await h.approver.considerPermissions(full, [h.pending], before)
+    await h.approver.considerPermissions(otra, [h.pending], before)
+    expect(h.replies).toHaveLength(1)
+    await h.approver.considerPermissions(full, [h.pending, { ...h.pending, id: 'nuevo' }])
+    expect(h.replies).toHaveLength(2)
+  })
+
+  it('una lista anterior a la parada de una tarea no se autoriza al reanudar', async () => {
+    const h = harness('/work/project', 'cat notas.txt')
+    const before = h.approver.permissionEpoch()
+    const turn = { folder: h.server.folder, fullAccess: false, sessionId: 'session' }
+    h.approver.setTurn({ ...turn, stopped: true })
+    h.approver.setTurn({ ...turn, stopped: false })
+    await h.approver.considerPermissions(h.server, [h.pending], before)
+    expect(h.replies).toEqual([])
+    await h.approver.considerPermissions(h.server, [h.pending, { ...h.pending, id: 'nuevo' }])
+    expect(h.replies).toHaveLength(1)
+  })
+
+  it.each(['tarea', 'control'])('un sondeo iniciado durante la parada de %s caduca al reanudar', async (scope) => {
+    const h = harness('/work/project', 'cat notas.txt')
+    const server = { ...h.server, fullAccess: scope === 'control' }
+    const stop = (stopped: boolean) =>
+      server.fullAccess
+        ? h.approver.setComputerStopped(stopped)
+        : h.approver.setTurn({ folder: server.folder, fullAccess: false, sessionId: 'session', stopped })
+    stop(true)
+    const epoch = h.approver.permissionEpoch()
+    stop(false)
+    const during = await h.approver.considerPermissions(server, [h.pending], epoch)
+    expect([...during]).toEqual([])
+    expect(h.replies).toEqual([])
+    const fresh = await h.approver.considerPermissions(server, [h.pending, { ...h.pending, id: 'nuevo' }])
+    expect([...fresh]).toEqual(['nuevo'])
+    expect(h.replies).toEqual([{ reply: 'once' }])
+  })
+
+  it.each(['sondeo', 'vía rápida', 'automático apagado', 'control'])(
+    'una lista nueva no aprueba un permiso previo nunca visto durante la parada (%s)',
+    async (via) => {
+      const h = harness('/work/project', 'git push', 'bash', { parent: { created: 90 }, review: { decision: 'allow', reason: '' } })
+      const server = { ...h.server, fullAccess: via === 'control' }
+      const turn = { folder: server.folder, fullAccess: false, sessionId: 'session' }
+      if (server.fullAccess) h.approver.setComputerStopped(true)
+      else h.approver.setTurn({ ...turn, stopped: true })
+      if (via === 'automático apagado') {
+        h.approver.set({ enabled: false })
+        await h.approver.considerPermissions(server, [h.pending])
+        h.approver.set({ enabled: true })
+      }
+      if (server.fullAccess) h.approver.setComputerStopped(false)
+      else h.approver.setTurn({ ...turn, stopped: false })
+      if (via === 'vía rápida') expect(await h.approver.considerOne(turn.folder, false, 'request')).toEqual({ auto: false })
+      expect([...(await h.approver.considerPermissions(server, [h.pending]))]).toEqual([])
+      expect(h.reviews).toEqual([])
+      expect(h.replies).toEqual([])
+      expect(h.approver.state().log).toEqual([])
+    }
+  )
+
+  it.each([{ created: 100 }, { created: 105, sessionID: 'otra' }, { created: 105, synthetic: true }])(
+    'tras reanudar se exige un pedido acreditado y se respeta otra sesión (%j)',
+    async (parent) => {
+      const h = harness('/work/project', 'cat notas.txt', 'bash', { parent })
+      const turn = { folder: h.server.folder, fullAccess: false, sessionId: 'session' }
+      h.approver.setTurn({ ...turn, stopped: true })
+      const epoch = h.approver.permissionEpoch()
+      h.approver.setTurn({ ...turn, stopped: false })
+      const other = { ...h.pending, sessionID: 'otra', id: 'antes', tool: undefined }
+      expect([...(await h.approver.considerPermissions(h.server, [other], epoch))]).toEqual(['antes'])
+      const withoutLink = { ...h.pending, id: 'tarde', tool: undefined }
+      expect([...(await h.approver.considerPermissions(h.server, [h.pending, withoutLink]))]).toEqual([])
+      expect(h.replies).toEqual([{ reply: 'once' }])
+      expect(h.approver.state().log.map((entry) => entry.sessionId)).toEqual(['otra'])
+    }
+  )
+
+  it.each(['sin cambio', 'otra parada', 'conector desactivado'])(
+    'la consulta del pedido se comparte y respeta cambios durante la lectura (%s)',
+    async (change) => {
+      const turn = { folder: '/work/project', fullAccess: false, sessionId: 'session' }
+      let active = true
+      let answers = 0
+      let parents = 0
+      const h = harness(turn.folder, 'cat notas.txt', change === 'conector desactivado' ? 'notas_list' : 'bash', {
+        mcpServers: () => (active ? ['notas'] : []),
+        onInput: () => answers++,
+        onParent: () => {
+          parents++
+          if (change === 'conector desactivado') active = false
+          if (change === 'otra parada') {
+            h.approver.setTurn({ ...turn, stopped: true })
+            h.approver.setTurn({ ...turn, stopped: false })
+          }
+        }
+      })
+      h.approver.setTurn({ ...turn, stopped: true })
+      h.approver.setTurn({ ...turn, stopped: false })
+      const [poll, fast] = await Promise.all([
+        h.approver.considerPermissions(h.server, [h.pending]),
+        h.approver.considerOne(turn.folder, false, h.pending.id)
+      ])
+      expect([answers, parents]).toEqual([1, 1])
+      expect(poll.has(h.pending.id)).toBe(change === 'sin cambio')
+      expect(fast).toEqual({ auto: change === 'sin cambio' })
+      expect(h.replies).toEqual(change === 'sin cambio' ? [{ reply: 'once' }] : [])
+    }
+  )
 
   it('M2: tras un allow del revisor, si falla la respuesta no se vuelve a revisar en cada sondeo', async () => {
     let reviews = 0

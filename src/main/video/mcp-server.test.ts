@@ -1408,6 +1408,146 @@ it('Overdrive con cuadros voluminosos acepta horario/dirección y sigue bloquean
   expect(text(invented)).toContain('Dato que la persona no dio')
 })
 
+it('una consulta perdida al motor no tira un render; una respuesta distinta o el silencio seguido, sí', async () => {
+  const run = async (sessions: (string | null)[], requests: (string | null)[] = []) => {
+    const next = (list: (string | null)[], rest: string) => async () => (list.length ? list.shift()! : rest)
+    binding = {
+      folder: root,
+      session: next(['ses_viva', ...sessions], 'ses_viva'),
+      request: next(['msg_pedido', ...requests], 'msg_pedido')
+    }
+    deps.render = async (job, signal) => {
+      await new Promise((resolve) => setTimeout(resolve, 60))
+      if (signal.aborted) throw new Error('El video se canceló.')
+      return result(job)
+    }
+    const response = await server.invoke(binding, 'cuadros', { composicion: args.composicion, formato: 'vertical', segundos: [1] })
+    return response.isError ? text(response) : 'entregado'
+  }
+  expect(await run([null, null])).toBe('entregado')
+  expect(await run([], [null, null])).toBe('entregado')
+  expect(await run(['ses_otra'])).toContain('se canceló')
+  expect(await run(Array.from({ length: 50 }, () => null))).toContain('se canceló')
+  expect(await run([], [null, null, null])).toContain('No se pudo confirmar el pedido')
+  expect(await run([], ['msg_correccion'])).toContain('El pedido cambió')
+})
+
+describe('si el pedido no se pudo leer al empezar', () => {
+  const pedido = 'Haz un video de mi tienda, sin inventar precios y sin música'
+  let calls: number
+  const call = async (name: 'cuadros' | 'render', misses: number, avisos = ['@video-text:"Precio $99" (0–3 s) [#price]']) => {
+    calls = 0
+    binding.session = async () => 'ses_sinlectura'
+    binding.request = async () => (++calls <= misses ? null : pedido)
+    deps.render = vi.fn(async (job) => ({ ...(await result(job)), textos: ['Precio $99'], avisos }))
+    const video = { composicion: args.composicion, formato: 'vertical' }
+    const response = await server.invoke(
+      binding,
+      name,
+      name === 'cuadros' ? { ...video, segundos: [1] } : { ...video, duracion: 15, fps: 30, nombre: 'Tienda' }
+    )
+    return { response, reply: JSON.parse(text(response)) }
+  }
+
+  it('lo vuelve a leer al terminar y detecta el precio inventado', async () => {
+    for (const misses of [0, 2, 3]) {
+      const { reply } = await call('cuadros', misses)
+      expect(reply.avisos, String(misses)).toEqual([expect.stringContaining('Dato que la persona no dio: "Precio $99"')])
+      expect(reply).not.toHaveProperty('revisionParcial')
+    }
+    expect((await call('render', 3)).response.isError).toBe(true)
+  })
+
+  it('si sigue sin leerse lo dice, no da la pieza por limpia ni espera más', async () => {
+    const { reply } = await call('cuadros', Infinity)
+    // Tres consultas al empezar y una sola al terminar.
+    expect(calls).toBe(4)
+    expect(reply.avisos).toEqual([])
+    expect(reply.accion).toMatch(/^Revisión parcial: la app no pudo leer el pedido\./)
+    expect(reply.revisionParcial).toContain('No se pudo leer el texto del pedido')
+    expect(JSON.stringify(reply)).not.toMatch(/sin bloqueos/i)
+
+    for (const avisos of [undefined, ['Revisión oficial: estructura']]) {
+      const { response, reply: mp4 } = await call('render', Infinity, avisos)
+      expect(response.isError).toBeUndefined()
+      expect(mp4.accion).toContain('dile que la app no pudo comparar sus datos con el pedido')
+      expect(mp4.revisionParcial).toContain('Díselo a la persona al entregar.')
+      expect(JSON.stringify(mp4)).not.toMatch(/(?:sin|no tiene) bloqueos/i)
+    }
+  })
+
+  it('un error al volver a preguntar también queda como revisión parcial', async () => {
+    binding.session = async () => 'ses_sinlectura'
+    binding.request = async () => {
+      throw new Error('motor caído')
+    }
+    const response = await server.invoke(binding, 'cuadros', { ...args, segundos: [1] })
+    expect(JSON.parse(text(response)).revisionParcial).toContain('No se pudo leer el texto del pedido')
+  })
+
+  it('un identificador sin contenido legible tampoco cuenta como versión limpia', async () => {
+    binding.session = async () => 'ses_sinlectura'
+    binding.request = async () => 'msg_sincontenido'
+    for (let n = 1; n <= 3; n++) {
+      await writeFile(join(root, 'promo/index.html'), `<html>${n}</html>`)
+      const reply = JSON.parse(text(await server.invoke(binding, 'cuadros', { ...args, segundos: [1] })))
+      expect(reply.accion).toMatch(/^Revisión parcial/)
+      expect(reply.revisionParcial).toContain('No se pudo leer el texto del pedido')
+      expect(JSON.stringify(reply)).not.toMatch(/sin bloqueos/i)
+    }
+  })
+
+  it('el render aplica los mismos retoques que la vista previa que recuperó el pedido', async () => {
+    await call('cuadros', 3, [])
+    const seen = vi.mocked(deps.render).mock.calls[0]![0].refinement
+    await call('render', 0, [])
+    expect(vi.mocked(deps.render).mock.calls[0]![0].refinement).toEqual(seen)
+  })
+
+  it('sin una conversación a la que preguntar no hay consultas ni nota', async () => {
+    const response = await server.invoke({ folder: root }, 'cuadros', { ...args, segundos: [1] })
+    expect(JSON.parse(text(response))).not.toHaveProperty('revisionParcial')
+  })
+})
+
+it('dice qué dato del pedido falta en pantalla y no impide exportar', async () => {
+  let textos = ['2 kilos de tomate a $1.990']
+  deps.render = vi.fn(async (job) => ({ ...(await result(job)), avisos: [], textos }))
+  binding = {
+    folder: '<sidecar>',
+    chat: { directory: join(dir, 'falta'), activeSession: async () => 'ses_falta' },
+    request: async () => 'video para la verduleria Don Tito, tomate a $1.990, sin musica'
+  }
+  const call = async (name: 'cuadros' | 'render', input: object): Promise<Record<string, unknown>> => {
+    const response = await server.invoke(binding, name, { formato: 'vertical', ...input })
+    expect(response.isError).toBeUndefined()
+    return JSON.parse(text(response))
+  }
+  const first = await call('cuadros', { segundos: [1], html: '<html>uno</html>' })
+  expect(first.avisos).toEqual([expect.stringContaining('El pedido menciona "Don Tito"')])
+  expect(first.accion).toContain('"Don Tito" viene en el pedido y no aparece escrito')
+  expect(first).not.toHaveProperty('textos')
+  await call('render', { composicion: first.composicion, duracion: 15, fps: 30, nombre: 'Oferta' })
+  // Un render rechazado en Chat devuelve el texto exacto de la composición que hay que corregir.
+  binding.request = async () => 'video de zapatos'
+  deps.render = async (job) => ({ ...(await result(job)), avisos: ['5.4 s: cuadro casi vacío'], textos })
+  const rejected = await server.invoke(binding, 'render', {
+    formato: 'vertical',
+    composicion: first.composicion,
+    duracion: 15,
+    fps: 30,
+    nombre: 'Otra'
+  })
+  expect(rejected.isError).toBe(true)
+  expect(text(rejected)).toContain('"htmlDePartida":"<html>uno</html>"')
+  binding.request = async () => 'video para la verduleria Don Tito, tomate a $1.990, sin musica'
+  deps.render = async (job) => ({ ...(await result(job)), avisos: [], textos })
+  textos = ['Verdulería Don Tito', '2 kilos de tomate a $1.990']
+  const second = await call('cuadros', { segundos: [1], html: '<html>dos</html>' })
+  expect(second.avisos).toEqual([])
+  expect(second.accion).toMatch(/^Sin bloqueos técnicos\. /)
+})
+
 it('compara los intentos del mismo pedido, manda volver a la mejor versión y no cuenta la exportación como repetición', async () => {
   const warnings: Record<string, string[]> = {
     uno: ['5.4 s: cuadro casi vacío'],
@@ -1421,7 +1561,7 @@ it('compara los intentos del mismo pedido, manda volver a la mejor versión y no
   binding = {
     folder: '<sidecar>',
     chat: { directory: join(dir, 'ciclo'), activeSession: async () => 'ses_ciclo' },
-    request: async () => 'msg_ciclo'
+    request: async () => 'Un video para presentar mi taller'
   }
   const preview = async (html: string) =>
     JSON.parse(text(await server.invoke(binding, 'cuadros', { formato: 'vertical', segundos: [1], html })))
@@ -1432,6 +1572,11 @@ it('compara los intentos del mismo pedido, manda volver a la mejor versión y no
   // En Chat la versión anterior se corrige con cambios sobre su ruta: el modelo no puede leer archivos.
   expect(second.accion).toContain('no supera a la del intento 1')
   expect(second.accion).toContain(`composicion "${first.composicion}" y cambios`)
+  // Por eso la app le devuelve su texto exacto, solo cuando manda partir de ella.
+  expect(second.htmlDePartida).toBe('<html>uno</html>')
+  expect(second.accion).toContain('htmlDePartida')
+  expect(second.progreso).not.toHaveProperty('volverA')
+  expect(first).not.toHaveProperty('htmlDePartida')
   const third = await preview('<html>tres</html>')
   expect(third.progreso).toMatchObject({ intento: 3, estado: 'mejora' })
   // Sin bloqueos, el siguiente paso es exportar: la comparación no lo sustituye.
@@ -1513,6 +1658,37 @@ describe('orden de entrega de la app y bloqueo por pedido', () => {
     expect(info.pendiente).toContain('avisos quedan pendientes')
   })
 
+  it('en un proyecto que reescribe index.html en su raíz, la orden vale para la versión que queda en disco', async () => {
+    // Caso real: la mejor era la 5, la 6 la había sobrescrito y la app rechazó una y otra vez la exportación que ella misma pidió.
+    const project = join(root, 'proyecto-raiz')
+    await mkdir(project, { recursive: true })
+    binding = { folder: project, session: async () => 'ses_raiz', request: async () => 'msg_raiz' }
+    const texts = ['vacio', 'vacio', 'vacio', 'vacio', 'vacio', 'vacio']
+    deps.render = async (job) => {
+      const html = await readFile(job.composition, 'utf8')
+      return { ...(await result(job)), avisos: html.includes('peor') ? [...vacio, '2 s: texto tapado por otro elemento [#a]'] : vacio }
+    }
+    let last: { progreso: { detener: boolean }; accion: string } | undefined
+    for (const [n, body] of texts.entries()) {
+      await writeFile(join(project, 'index.html'), `<html>${body} ${n}${n === 5 ? ' peor' : ''}</html>`)
+      const response = await server.invoke(binding, 'cuadros', { composicion: 'index.html', formato: 'vertical', segundos: [1] })
+      expect(response.isError, text(response)).toBeUndefined()
+      last = JSON.parse(text(response))
+    }
+    expect(last!.progreso.detener).toBe(true)
+    expect(last!.accion).toContain('entrega la versión actual (intento 6, index.html)')
+    // La app dejó sus cuadros bajo la raíz: su contenido cambia en cada revisión.
+    const [frames] = (await readdir(join(project, '.lazunox/trabajo/video'))).filter((n) => /^[0-9a-f]{16}$/.test(n))
+    await writeFile(join(project, '.lazunox/trabajo/video', frames!, 'cuadro-9.png'), 'otra revisión')
+    // Los cuadros que la app acaba de guardar bajo la raíz no cambian la huella de la composición.
+    const render = { composicion: 'index.html', formato: 'vertical', duracion: 15, fps: 30, nombre: 'Historia' }
+    const delivered = await server.invoke(binding, 'render', render)
+    expect(delivered.isError, text(delivered)).toBeUndefined()
+    expect(JSON.parse(text(delivered)).pendiente).toContain('avisos quedan pendientes')
+    // Es la versión ya revisada, no un séptimo intento.
+    expect(JSON.parse(text(delivered))).not.toHaveProperty('progreso')
+  })
+
   it('la orden no desbloquea otra versión ni otro pedido', async () => {
     const preview = chat('ajena')
     const first = await preview('<html>vacio 1</html>')
@@ -1571,5 +1747,263 @@ describe('mismos retoques en la vista previa y en el MP4', () => {
     const narracion = [{ inicio: 0, hasta: 4, texto: 'El agua sube.' }]
     expect((await server.invoke(binding, 'render', { ...render, narracion })).isError).toBeFalsy()
     expect(jobs[4]!.refinement).toEqual({ rhythm: false, hidePicker: false })
+  })
+})
+
+describe('el servidor no remite a versiones que ya no existen ni se contradice', () => {
+  const chat = (id: string) => {
+    binding = {
+      folder: '<sidecar>',
+      chat: { directory: join(dir, id), activeSession: async () => 'ses_' + id },
+      request: async () => 'video para la verduleria Don Tito, tomate a $1.990, sin musica'
+    }
+    return async (input: object) => {
+      const response = await server.invoke(binding, 'cuadros', { formato: 'vertical', segundos: [1], ...input })
+      expect(response.isError, text(response)).toBeUndefined()
+      return JSON.parse(text(response))
+    }
+  }
+  const textos = ['Verdulería Don Tito', 'tomate a $1.990']
+
+  it('corregir en la misma ruta y empeorar no devuelve esa ruta como la versión buena', async () => {
+    deps.render = vi.fn(async (job) => {
+      const html = await readFile(job.composition, 'utf8')
+      return { ...(await result(job)), textos, avisos: html.includes('peor') ? ['5.4 s: cuadro casi vacío'] : ['consejo'] }
+    })
+    const preview = chat('misma-ruta')
+    const first = await preview({ html: '<html>bien</html>' })
+    const second = await preview({ composicion: first.composicion, cambios: [{ antes: 'bien', despues: 'peor' }] })
+    expect(second.composicion).toBe(first.composicion)
+    expect(second).not.toHaveProperty('htmlDePartida')
+    expect(second.progreso.mejor).toEqual({ intento: 1, avisos: 1 })
+    expect(second.accion).toContain('Deshaz en')
+  })
+
+  it('una versión anterior cambiada fuera de la revisión tampoco se ofrece', async () => {
+    deps.render = vi.fn(async (job) => {
+      const html = await readFile(job.composition, 'utf8')
+      return { ...(await result(job)), textos, avisos: html.includes('peor') ? ['5.4 s: cuadro casi vacío'] : ['consejo'] }
+    })
+    const preview = chat('cambiada')
+    const first = await preview({ html: '<html>bien</html>' })
+    const saved = (await readdir(join(dir, 'cambiada'), { recursive: true })).filter((p) => p.endsWith('index.html'))
+    expect(saved).toHaveLength(1)
+    await writeFile(join(dir, 'cambiada', saved[0]!), '<html>otra cosa</html>')
+    const second = await preview({ html: '<html>peor</html>' })
+    expect(second).not.toHaveProperty('htmlDePartida')
+    expect(second.accion).not.toContain(first.composicion)
+    expect(second.accion).toContain('ya no se conserva')
+  })
+
+  it('cuando manda detenerse no pide a la vez completar y revisar otra vez', async () => {
+    deps.render = vi.fn(async (job) => ({ ...(await result(job)), textos: ['otra cosa'], avisos: [] }))
+    const preview = chat('detener')
+    let last
+    for (let n = 1; n <= 6; n++) last = await preview({ html: `<html>${n}</html>` })
+    expect(last.progreso.detener).toBe(true)
+    expect(last.accion).toBe(last.progreso.accion)
+    expect(last.accion).toContain('No repitas')
+    expect(JSON.stringify(last)).not.toContain('revisa una vez más')
+    expect(last).not.toHaveProperty('reparaciones')
+  })
+
+  it('un análisis recortado dice qué no se comprobó, sin aviso ni orden de rehacer', async () => {
+    deps.render = vi.fn(async (job) => ({ ...(await result(job)), textos: ['tomate'], recortes: { textos: true, avisos: 2 }, avisos: [] }))
+    const preview = chat('recorte')
+    const trimmed = await preview({ html: '<html>denso</html>' })
+    expect(trimmed.avisos).toEqual([])
+    expect(trimmed.accion).toMatch(/^Sin bloqueos técnicos\. /)
+    expect(trimmed.revisionParcial).toContain('No se pudo comprobar si se lee "$1.990", "Don Tito"')
+    expect(trimmed.revisionParcial).toContain('Quedaron fuera 2 avisos')
+    // Con la lectura completa, lo que falta se sigue avisando.
+    deps.render = vi.fn(async (job) => ({ ...(await result(job)), textos: ['tomate'], avisos: [] }))
+    const whole = await preview({ html: '<html>completo</html>' })
+    expect(whole.avisos).toEqual([expect.stringContaining('El pedido menciona "$1.990", "Don Tito"')])
+    expect(whole).not.toHaveProperty('revisionParcial')
+  })
+
+  const revisar = (extra: object) => {
+    deps.render = vi.fn(async (job) => ({ ...(await result(job)), textos, avisos: [], ...extra }))
+  }
+
+  it('con cifras sin comparar no dice que no hay bloqueos: pide una sola cosa y no manda rehacer', async () => {
+    revisar({ recortes: { datos: 3 } })
+    const reply = await chat('datos')({ html: '<html>tabla</html>' })
+    expect(reply.accion).toBe(
+      'Sin bloqueos en la parte revisada, pero 3 textos con cifras o fechas quedaron sin comprobar. Compara cada precio, cifra y fecha de tu composición con el pedido y cambia solo lo que no coincida. Si todo coincide, pasa a video_render con la composicion devuelta.'
+    )
+    expect(reply.revisionParcial).toContain('Sin comprobar: 3 textos con cifras o fechas')
+  })
+
+  it('un bloqueo que no cupo impide dar el video por limpio y exportarlo', async () => {
+    revisar({ recortes: { avisos: 2, bloqueos: 2 } })
+    const reply = await chat('oculto')({ html: '<html>enorme</html>' })
+    expect(reply.accion).toMatch(/^No exportes todavía: hay 2 avisos graves/)
+    expect(JSON.stringify(reply)).not.toContain('Sin bloqueos')
+    const mp4 = await server.invoke(binding, 'render', {
+      composicion: reply.composicion,
+      formato: 'vertical',
+      duracion: 15,
+      fps: 30,
+      nombre: 'Enorme'
+    })
+    expect(mp4.isError).toBe(true)
+    expect(text(mp4)).toContain('No exportes todavía')
+  })
+
+  it('si toca exportar, el plan no pide correcciones', async () => {
+    revisar({ avisos: ['Revisión oficial (css_transition_used): usa la línea de tiempo'] })
+    const reply = await chat('limpio')({ html: '<html>limpio</html>' })
+    expect(reply.accion).toMatch(/^Sin bloqueos técnicos\. /)
+    expect(reply.progreso).not.toHaveProperty('plan')
+    expect(reply.avisos).toHaveLength(1)
+  })
+
+  it('un aviso grave sí lleva plan, con la corrección de ese aviso', async () => {
+    revisar({ avisos: ['el texto "Evento" queda casi ilegible: se confunde con lo que tiene detrás en el 80 % de sus letras. [#a]'] })
+    const reply = await chat('contraste')({ html: '<html>pálido</html>' })
+    expect(reply.progreso.plan).toHaveLength(1)
+    expect(reply.progreso.plan[0].correccion).toContain('Cambia el color del texto')
+  })
+
+  it('al detenerse y al entregar no queda ninguna instrucción de corregir', async () => {
+    revisar({ avisos: ['5.4 s: cuadro casi vacío'], recortes: { datos: 1 } })
+    const preview = chat('sin-ordenes')
+    const first = await preview({ html: '<html>1</html>' })
+    expect(first.reparaciones).toHaveLength(1)
+    let last
+    for (let n = 2; n <= 6; n++) last = await preview({ html: `<html>${n}</html>` })
+    expect(last.accion).toContain('sin modificarla')
+    const render = { composicion: first.composicion, formato: 'vertical', duracion: 15, fps: 30, nombre: 'Final' }
+    const mp4 = await server.invoke(binding, 'render', render)
+    expect(mp4.isError, text(mp4)).toBeUndefined()
+    const delivered = JSON.parse(text(mp4))
+    expect(delivered.accion).toBe('Entrega este MP4 a la persona y explícale los avisos pendientes. No sigas corrigiendo.')
+    for (const reply of [last, delivered]) {
+      expect(reply).not.toHaveProperty('reparaciones')
+      expect(reply.progreso ?? {}).not.toHaveProperty('plan')
+      expect(reply.revisionParcial).toBe(
+        'La revisión automática no cubrió todo el video. Sin comparar con el pedido: 1 texto con cifras o fechas. Díselo a la persona al entregar.'
+      )
+      expect(reply.avisos).toEqual(['5.4 s: cuadro casi vacío'])
+    }
+  })
+})
+
+describe('una versión limpia se exporta en vez de seguir puliéndola', () => {
+  // Caso real (fotosíntesis, Overdrive): cinco revisiones «Sin bloqueos técnicos» sobre el mismo archivo y ningún video_render en 25 minutos.
+  const LINT = 'Revisión oficial (gsap_fullscreen_overlay_starts_visible): Full-frame overlay "#s2-in" starts visible. [index.html]'
+  const video = { composicion: 'promo/index.html', formato: 'vertical' }
+  let request: string
+  const versions: Record<string, object> = {
+    limpia: { avisos: [LINT] },
+    rota: { avisos: [LINT, '5.4 s: cuadro casi vacío'] },
+    incompleta: { avisos: [LINT], textos: ['otra cosa'] }
+  }
+  beforeEach(() => {
+    request = 'video para la verduleria Don Tito, sin musica'
+    binding = { folder: root, session: async () => 'ses_pulir', request: async () => request }
+    deps.render = vi.fn(async (job) => {
+      const html = await readFile(job.composition, 'utf8')
+      const kind = Object.keys(versions).find((k) => html.includes(k))!
+      return { ...(await result(job)), textos: ['Verdulería Don Tito'], ...versions[kind] }
+    })
+  })
+  let edits = 0
+  /** Edita el mismo index.html, como en el caso real, y pide cuadros. */
+  const edit = async (kind: keyof typeof versions) => {
+    await writeFile(join(root, 'promo/index.html'), `<html>${String(kind)} ${++edits}</html>`)
+    return preview()
+  }
+  const preview = async () => {
+    const response = await server.invoke(binding, 'cuadros', { ...video, segundos: [1] })
+    expect(response.isError, text(response)).toBeUndefined()
+    return JSON.parse(text(response))
+  }
+  const render = () => server.invoke(binding, 'render', { ...video, duracion: 15, fps: 30, nombre: 'Pieza' })
+  const ORDER = /^Exporta ya: llama ahora a video_render con composicion "promo\/index\.html" sin modificarla\./
+
+  it('limpia, edición, limpia, edición, limpia: la primera deja mirar; desde la segunda, una sola orden de exportar', async () => {
+    const first = await edit('limpia')
+    expect(first.accion).toMatch(/^Sin bloqueos técnicos\. /)
+    // Ese plan («Corrige primero el error de la revisión oficial») era lo que el modelo perseguía.
+    expect(JSON.stringify(first)).not.toContain('Corrige primero')
+    for (let n = 2; n <= 3; n++) {
+      const next = await edit('limpia')
+      expect(next.accion).toMatch(ORDER)
+      expect(next.progreso).toMatchObject({ intento: n, detener: false, accion: next.accion })
+      for (const key of ['plan', 'exportar']) expect(next.progreso).not.toHaveProperty(key)
+      expect(next).not.toHaveProperty('reparaciones')
+      expect(next.avisos).toEqual([LINT])
+    }
+    const mp4 = await render()
+    expect(mp4.isError).toBeUndefined()
+    // Con el MP4 hecho tampoco se manda seguir corrigiendo por avisos informativos.
+    expect(JSON.parse(text(mp4)).accion).toBe('Entrega este MP4 a la persona: no tiene bloqueos y los avisos que quedan son informativos.')
+  })
+  it('la cuenta sobrevive a un reinicio de la app', async () => {
+    await edit('limpia')
+    await server.stop()
+    server = new Server(deps)
+    expect((await edit('limpia')).accion).toMatch(ORDER)
+  })
+  it('un pedido nuevo o una exportación hecha reinician la cuenta', async () => {
+    await edit('limpia')
+    request += ', con el título en rojo'
+    expect((await edit('limpia')).accion).toMatch(/^Sin bloqueos técnicos\. /)
+    expect((await render()).isError).toBeUndefined()
+    expect((await edit('limpia')).accion).toMatch(/^Sin bloqueos técnicos\. /)
+    expect((await edit('limpia')).accion).toMatch(ORDER)
+  })
+  it('un dato que falta se pide una vez; si sigue faltando se exporta y se dice', async () => {
+    await edit('limpia')
+    expect((await edit('incompleta')).accion).toContain('"Don Tito" viene en el pedido y no aparece escrito')
+    const again = await edit('incompleta')
+    expect(again.accion).toMatch(ORDER)
+    expect(again.accion).toMatch(/Al entregar, di a la persona: no aparece escrito "Don Tito"\.$/)
+  })
+  it('un bloqueo nunca se manda exportar aunque hubiera una versión limpia en esa ruta', async () => {
+    await edit('limpia')
+    for (let n = 0; n < 3; n++) expect((await edit('rota')).accion).not.toContain('Exporta ya')
+    expect((await render()).isError).toBe(true)
+    expect((await edit('limpia')).accion).toMatch(ORDER)
+  })
+  it('si el MP4 de una versión limpia sale rechazado, no se manda exportar esa misma versión otra vez', async () => {
+    await edit('limpia')
+    await edit('limpia')
+    versions.limpia = { avisos: [LINT, 'MP4 final: cuadro casi vacío entre 5 y 8 s'] }
+    try {
+      expect((await render()).isError).toBe(true)
+    } finally {
+      versions.limpia = { avisos: [LINT] }
+    }
+    expect((await preview()).accion).not.toContain('Exporta ya')
+    expect((await edit('limpia')).accion).toMatch(ORDER)
+  })
+  it('en Chat, con bloqueos que no se cierran, ofrece la última versión limpia, que sigue intacta', async () => {
+    binding = {
+      folder: '<sidecar>',
+      chat: { directory: join(dir, 'limpia'), activeSession: async () => 'ses_limpia' },
+      request: async () => request
+    }
+    const send = async (html: string) =>
+      JSON.parse(text(await server.invoke(binding, 'cuadros', { formato: 'vertical', segundos: [1], html })))
+    const clean = await send('<html>limpia</html>')
+    const broken = await send('<html>rota 1</html>')
+    expect(broken.accion).not.toContain('Exporta ya')
+    expect(broken.progreso.plan.map((p: { categoria: string }) => p.categoria)).toContain('visibilidad')
+    const second = await send('<html>rota 2</html>')
+    expect(second.accion).toContain('Exporta ya la última versión sin bloqueos (intento 1)')
+    expect(second.accion).toContain(`video_render con composicion "${clean.composicion}" sin modificarla`)
+    expect(second.progreso).not.toHaveProperty('plan')
+    for (const key of ['reparaciones', 'htmlDePartida']) expect(second).not.toHaveProperty(key)
+    const mp4 = await server.invoke(binding, 'render', {
+      composicion: clean.composicion,
+      formato: 'vertical',
+      duracion: 15,
+      fps: 30,
+      nombre: 'Limpia'
+    })
+    expect(mp4.isError, text(mp4)).toBeUndefined()
   })
 })

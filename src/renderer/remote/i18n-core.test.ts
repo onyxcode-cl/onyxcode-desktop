@@ -102,6 +102,13 @@ describe('diccionario es partido de la PWA (P2-9)', () => {
     }
   })
 
+  it('el arranque no trae el diccionario inglés completo (va aparte, en `en-dict.ts`)', () => {
+    // Importar `i18n/en` fuera de `@shared/i18n` se salta el SWAP a `shims/en-lazy.ts` y baja todo el inglés al abrir.
+    const { files } = walk([resolve(__dirname, 'main.tsx'), resolve(__dirname, 'boot.tsx')])
+    const english = [...files].map(rel).filter((f) => f.startsWith('src/shared/i18n/en/'))
+    expect(english).toEqual([])
+  })
+
   it('las vistas de ajustes, tareas y rutinas esperan al resto del diccionario', () => {
     for (const f of ['SettingsView.tsx', 'TaskViews.ts', 'RoutinesView.tsx']) {
       expect(readFileSync(resolve(__dirname, 'lazy', f), 'utf8'), f).toContain('withEsRest(')

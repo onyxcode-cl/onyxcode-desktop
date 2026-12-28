@@ -77,22 +77,24 @@ describe.skipIf(!isMac)('Seatbelt: catálogo y carpetas de la app al lanzar', ()
 
   it('con catálogo principal: OPENCODE_MODELS_PATH en la config, sin descarga, y nada en la caché privada', async () => {
     mkdirSync(join(root, 'cache-principal', 'opencode', 'bin'), { recursive: true })
-    writeFileSync(join(root, 'cache-principal', 'opencode', 'models.json'), '{"catalogo":1}')
+    writeFileSync(join(root, 'cache-principal', 'opencode', 'models.json'), '{"prov":{"models":{}}}')
     writeFileSync(join(root, 'cache-principal', 'opencode', 'bin', 'rg'), 'rg')
     const s = spec()
     seatbeltBackend.prepare!(s.isolation)
     await seatbeltBackend.launch(s as never)
     const env = state.env!
     expect(env.OPENCODE_DISABLE_MODELS_FETCH).toBe('1')
-    expect(env.OPENCODE_MODELS_PATH).toBe(join(s.configDir, 'catalogo', 'models.json'))
-    expect(readFileSync(env.OPENCODE_MODELS_PATH!, 'utf8')).toBe('{"catalogo":1}')
+    expect(env.OPENCODE_MODELS_PATH).toBe(join(s.configDir, 'catalogo-motor', 'models.json'))
+    expect(readFileSync(env.OPENCODE_MODELS_PATH!, 'utf8')).toBe('{"prov":{"models":{}}}')
     expect(readdirSync(join(s.isolation.privateDir, 'cache'))).toEqual([])
   })
 
-  it('sin catálogo principal: igual sin descarga y sin OPENCODE_MODELS_PATH', async () => {
-    await seatbeltBackend.launch(spec() as never)
+  it('sin catálogo principal: igual sin descarga, y con la ruta para adoptarlo cuando aparezca', async () => {
+    const s = spec()
+    await seatbeltBackend.launch(s as never)
     expect(state.env!.OPENCODE_DISABLE_MODELS_FETCH).toBe('1')
-    expect(state.env!.OPENCODE_MODELS_PATH).toBeUndefined()
+    expect(state.env!.OPENCODE_MODELS_PATH).toBe(join(s.configDir, 'catalogo-motor', 'models.json'))
+    expect(existsSync(state.env!.OPENCODE_MODELS_PATH!)).toBe(false)
   })
 
   it('crea las carpetas de la app de la tarea como carpetas reales (y respeta las que ya existen)', async () => {

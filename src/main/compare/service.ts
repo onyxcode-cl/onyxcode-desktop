@@ -8,6 +8,7 @@ import { arch as osArch, cpus, platform as osPlatform, totalmem } from 'node:os'
 import { existsSync } from 'node:fs'
 import { redactSecrets, friendlyError } from '@shared/ai-errors'
 import { t } from '@shared/i18n'
+import { chatApprovalRules } from '@shared/chat-approvals'
 import { CHAT_AGENT } from '@shared/types'
 import {
   COMPARE_MODELS_MAX,
@@ -185,7 +186,12 @@ export class CompareService {
     const created: { path: string; branch: string }[] = []
     const columns: CompareColumnManifest[] = req.models.map((model, index) => ({
       index,
-      model: { providerID: model.providerID, modelID: model.modelID, ...(model.variant ? { variant: model.variant } : {}) },
+      model: {
+        providerID: model.providerID,
+        modelID: model.modelID,
+        ...(model.variant ? { variant: model.variant } : {}),
+        ...(model.freeOnly ? { freeOnly: true } : {})
+      },
       sessionID: null,
       worktree: null,
       state: 'queued',
@@ -383,7 +389,10 @@ export class CompareService {
           title,
           agent: run.m.mode === 'code' ? 'build' : CHAT_AGENT,
           metadata: { mode: run.m.mode, compare: run.m.id },
-          ...(run.m.mode === 'code' ? { permission: rulesetFor(run.m.permissionMode) } : {})
+          permission:
+            run.m.mode === 'code'
+              ? rulesetFor(run.m.permissionMode)
+              : chatApprovalRules(run.m.permissionMode === 'acceptEdits' ? 'manual' : run.m.permissionMode)
         })
         c.sessionID = sessionID
         this.emit(run, true)
@@ -410,7 +419,7 @@ export class CompareService {
       sessionID: c.sessionID,
       directory: dir,
       agent: run.m.mode === 'code' ? 'build' : CHAT_AGENT,
-      model: { providerID: c.model.providerID, modelID: c.model.modelID },
+      model: { providerID: c.model.providerID, modelID: c.model.modelID, ...(c.model.freeOnly ? { freeOnly: true } : {}) },
       ...(c.model.variant ? { variant: c.model.variant } : {}),
       text: run.prompt
     })

@@ -13,10 +13,25 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { useLang } from '../../../lib/i18n'
-import { ProjectChip } from './ComposerControls'
+import { ComposerPlus } from '../../../components/composer/ComposerPlus'
+import { folderAction, ProjectChip, useCodeFolder } from './ComposerControls'
 import { useCode } from './store'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+/** Como en el compositor: UNA consulta de carpeta repartida entre la fila del «+» y el aviso de carpeta distinta. */
+function Folder(): React.JSX.Element {
+  const folder = useCodeFolder()
+  const action = folderAction(folder)
+  return (
+    <>
+      <div id="aviso">
+        <ProjectChip folder={folder} />
+      </div>
+      <ComposerPlus actions={action ? [action] : []} />
+    </>
+  )
+}
 
 let host: HTMLDivElement
 let root: Root
@@ -37,38 +52,83 @@ beforeEach(async () => {
   host = document.createElement('div')
   document.body.appendChild(host)
   root = createRoot(host)
-  await act(async () => root.render(createElement(ProjectChip)))
+  native.git.currentBranch.mockClear()
+  await act(async () => root.render(createElement(Folder)))
 })
 afterEach(() => {
   act(() => root.unmount())
   host.remove()
 })
 
-const trigger = (): HTMLButtonElement => host.querySelector('button[aria-haspopup="menu"]') as HTMLButtonElement
-const radios = (): HTMLButtonElement[] => Array.from(host.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'))
-const actions = (): HTMLButtonElement[] => Array.from(host.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'))
-
-describe('ProjectChip (Code)', () => {
-  it('muestra la carpeta y la rama; el nombre accesible es «ajuste: valor» e incluye la rama aunque se oculte', () => {
-    expect(trigger().getAttribute('aria-label')).toBe('Proyecto: app-uno (rama feat/caja)')
-    expect(trigger().textContent).toContain('app-uno')
-    expect(trigger().textContent).toContain('rama feat/caja')
-    const label = Array.from(trigger().querySelectorAll('span')).find((s) => s.textContent === 'app-uno')!
-    expect(label.className).toContain('desk:@max-[44rem]:sr-only')
-    const detail = Array.from(trigger().querySelectorAll('span')).find((s) => s.textContent === 'rama feat/caja')!
-    expect(detail.className).toContain('desk:@min-[56rem]:inline')
-    expect(detail.getAttribute('aria-hidden')).toBe('true')
+const plus = (): HTMLButtonElement => host.querySelector('[data-composer-plus]') as HTMLButtonElement
+const chip = (): HTMLButtonElement | null => host.querySelector('#aviso button')
+const menu = (): HTMLElement => document.querySelector('[data-testid="composer-menu"]') as HTMLElement
+const row = (): HTMLButtonElement => menu().querySelector('[data-action="project"]') as HTMLButtonElement
+const radios = (): HTMLButtonElement[] => Array.from(menu().querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'))
+const actions = (): HTMLButtonElement[] => Array.from(menu().querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not([data-back])'))
+const open = (): void => {
+  act(() => plus().click())
+  act(() => row().click())
+}
+const press = (key: string): void =>
+  act(() => {
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
   })
 
-  it('usa la carpeta efectiva de la sesión abierta (p. ej. un worktree), no solo la del proyecto con foco', async () => {
-    useCode.setState({ activeSessionID: 's1', sessions: { s1: { id: 's1', directory: '/Users/yo/app-uno-wt' } } } as never)
-    await act(async () => root.render(createElement(ProjectChip)))
-    expect(trigger().getAttribute('aria-label')).toContain('Proyecto: app-uno-wt')
+describe('Proyecto en el «+» (Code)', () => {
+  it('la fila muestra la carpeta; la rama está en su descripción y dentro del menú', () => {
+    act(() => plus().click())
+    expect(row().textContent).toContain('Proyecto')
+    expect(row().textContent).toContain('app-uno')
+    expect(row().title).toBe('app-uno · rama feat/caja')
+    act(() => row().click())
+    expect(menu().querySelector('[role="note"]')!.textContent).toBe('rama feat/caja')
+    // Es la carpeta que ya dice la cabecera: no se repite sobre el texto.
+    expect(chip()).toBeNull()
+  })
+
+  it('si la sesión trabaja en otra carpeta (p. ej. un worktree), se avisa a la vista con su rama', async () => {
+    await act(async () =>
+      useCode.setState({ activeSessionID: 's1', sessions: { s1: { id: 's1', directory: '/Users/yo/app-uno-wt' } } } as never)
+    )
+    expect(chip()!.getAttribute('aria-label')).toBe('Proyecto: app-uno-wt (rama feat/caja)')
+    expect(chip()!.textContent).toContain('app-uno-wt')
     expect(native.git.currentBranch).toHaveBeenLastCalledWith('/Users/yo/app-uno-wt')
+    act(() => plus().click())
+    expect(row().textContent).toContain('app-uno-wt')
+  })
+
+  it('consulta la rama UNA vez por cambio de archivos, también con el aviso a la vista', async () => {
+    expect(native.git.currentBranch).toHaveBeenCalledTimes(1)
+    await act(async () =>
+      useCode.setState({ activeSessionID: 's1', sessions: { s1: { id: 's1', directory: '/Users/yo/app-uno-wt' } } } as never)
+    )
+    native.git.currentBranch.mockClear()
+    for (let i = 1; i <= 3; i++) {
+      await act(async () => useCode.setState((s) => ({ fsVersion: s.fsVersion + 1 })))
+      expect(native.git.currentBranch).toHaveBeenCalledTimes(i)
+    }
+    expect(chip()).not.toBeNull()
+  })
+
+  it('en el celular no consulta la rama ni ofrece la carpeta', async () => {
+    act(() => root.render(null))
+    const had = Object.getOwnPropertyDescriptor(window, 'api')
+    Object.defineProperty(window, 'api', { configurable: true, value: { platform: 'remote' } })
+    try {
+      native.git.currentBranch.mockClear()
+      await act(async () => root.render(createElement(Folder)))
+      await act(async () => useCode.setState((s) => ({ fsVersion: s.fsVersion + 1 })))
+      expect(native.git.currentBranch).not.toHaveBeenCalled()
+      expect(host.querySelector('button')).toBeNull()
+    } finally {
+      if (had) Object.defineProperty(window, 'api', had)
+      else delete (window as unknown as { api?: unknown }).api
+    }
   })
 
   it('el menú lista los proyectos abiertos (el actual marcado), «Agregar proyecto…» y «Mostrar en Finder»', () => {
-    act(() => trigger().click())
+    open()
     expect(radios().map((r) => r.dataset.option)).toEqual(['/Users/yo/app-uno', '/Users/yo/app-dos'])
     expect(radios().map((r) => r.getAttribute('aria-checked'))).toEqual(['true', 'false'])
     expect(actions().length).toBe(2)
@@ -76,37 +136,36 @@ describe('ProjectChip (Code)', () => {
   })
 
   it('elegir otro proyecto abierto le da el foco; no lo repite si es el actual', () => {
-    act(() => trigger().click())
+    open()
     act(() => radios()[0]!.click())
     expect(focusProject).not.toHaveBeenCalled()
-    act(() => trigger().click())
+    open()
     act(() => radios()[1]!.click())
     expect(focusProject).toHaveBeenCalledWith('/Users/yo/app-dos')
   })
 
   it('«Agregar proyecto…» abre el selector de carpeta y «Mostrar en Finder» revela la carpeta efectiva', () => {
-    act(() => trigger().click())
+    open()
     act(() => actions()[0]!.click())
     expect(pickAndOpen).toHaveBeenCalledTimes(1)
-    act(() => trigger().click())
+    open()
     act(() => actions()[1]!.click())
     expect(native.dialog.revealInFinder).toHaveBeenCalledWith('/Users/yo/app-uno')
   })
 
-  it('teclado: ↓ abre el menú, Fin salta a la última acción, Esc cierra y devuelve el foco', () => {
+  it('teclado: ↓ abre el «+», → entra en el actual, Fin salta a la última acción, Esc vuelve y luego cierra', () => {
     act(() => {
-      trigger().dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
+      plus().dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
     })
-    const menu = host.querySelector('[role="menu"]')!
+    expect(document.activeElement).toBe(row())
+    press('ArrowRight')
     expect(document.activeElement).toBe(radios()[0])
-    act(() => {
-      document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }))
-    })
+    press('End')
     expect(document.activeElement).toBe(actions()[1])
-    act(() => {
-      document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
-    })
-    expect(host.contains(menu)).toBe(false)
-    expect(document.activeElement).toBe(trigger())
+    press('Escape')
+    expect(document.activeElement).toBe(row())
+    press('Escape')
+    expect(document.querySelector('[data-testid="composer-menu"]')).toBeNull()
+    expect(document.activeElement).toBe(plus())
   })
 })

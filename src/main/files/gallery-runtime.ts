@@ -72,7 +72,8 @@ export function galleryRecordChat(path: string, opts: RecordOptions = {}): void 
 export function galleryRecordOverdrive(folder: string, files: readonly { path: string; mtime: number; root?: string }[]): void {
   try {
     const g = getGallery()
-    for (const f of files) g.record('overdrive', f.path, { root: f.root ?? folder, createdAt: f.mtime, session: folder })
+    // La app consulta esta lista cada vez que muestra la tarea. Consultarla no puede devolver a la galería lo que la persona quitó.
+    for (const f of files) g.record('overdrive', f.path, { root: f.root ?? folder, createdAt: f.mtime, session: folder, scanned: true })
   } catch {
     // ídem
   }

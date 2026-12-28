@@ -49,7 +49,17 @@ const flush = async (): Promise<void> => {
   })
 }
 const render = async (props: Record<string, unknown> = {}): Promise<void> => {
-  act(() => root.render(createElement(ProjectCard, { folder: FOLDER, full: false, onPickFull: vi.fn(), ...props })))
+  act(() =>
+    root.render(
+      createElement(ProjectCard, {
+        folder: FOLDER,
+        full: false,
+        approvalMode: <button data-testid="permissions" />,
+        onAccessSaved: vi.fn(),
+        ...props
+      })
+    )
+  )
   await flush()
 }
 const click = (el: Element | null): void => act(() => (el as HTMLElement).click())
@@ -64,38 +74,46 @@ describe('Ficha del proyecto', () => {
     expect(card.textContent).toContain('2 variables')
   })
 
-  it('con Control total activo el sello dice Control total', async () => {
+  it('con Acceso completo activo el sello dice Acceso completo', async () => {
     await render({ full: true })
-    expect(host.textContent).toContain('Control total')
+    expect(host.textContent).toContain('Acceso completo')
   })
 
-  it('el engranaje abre el diálogo; Aislado se guarda por main', async () => {
-    await render()
+  it('el ajuste por carpeta guarda solo el permiso de comandos y aplica los cambios', async () => {
+    const saved = vi.fn()
+    await render({ onAccessSaved: saved })
+    expect(host.querySelector('[data-testid="permissions"]')).toBeNull()
     click(host.querySelector('button[aria-label="Editar la ficha del proyecto"]'))
     const dlg = document.querySelector('[role="dialog"]') as HTMLElement
-    expect(dlg).not.toBeNull()
-    const aislado = [...dlg.querySelectorAll('[role="radio"]')].find((b) => b.getAttribute('aria-label') === 'Aislado')
-    click(aislado ?? null)
+    expect(dlg.querySelectorAll('[data-testid="permissions"]')).toHaveLength(1)
+    expect(dlg.querySelector('[role="radiogroup"]')).toBeNull()
+    const toggle = dlg.querySelector('[role="switch"]')!
+    expect(toggle.getAttribute('aria-checked')).toBe('true')
+    click(toggle)
     await flush()
     expect(calls).toContainEqual(['project:setAccess', { folder: FOLDER, access: 'aislado' }])
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
+    click(toggle)
+    await flush()
+    expect(calls).toContainEqual(['project:setAccess', { folder: FOLDER, access: 'comandos' }])
+    expect(saved).toHaveBeenCalledTimes(2)
   })
 
-  it('«Total» pide el Control total existente; «Comandos» desde Control total lo apaga', async () => {
-    const onPickFull = vi.fn()
-    await render({ onPickFull })
+  it('en Acceso completo conserva el selector sin ofrecer comandos fuera del aislamiento', async () => {
+    await render({ full: true })
     click(host.querySelector('button[aria-label="Editar la ficha del proyecto"]'))
-    const total = [...document.querySelectorAll('[role="radio"]')].find((b) => b.getAttribute('aria-label') === 'Control total')
-    click(total ?? null)
-    expect(onPickFull).toHaveBeenCalledWith(true)
+    expect(document.querySelector('[data-testid="permissions"]')).not.toBeNull()
+    expect(document.querySelector('[role="switch"]')).toBeNull()
   })
 
-  it('sin onPickFull (Code) el nivel Total no se ofrece', async () => {
-    await render({ onPickFull: undefined })
+  it('Code no muestra niveles de Overdrive en la tarjeta ni en su diálogo', async () => {
+    await render({ approvalMode: undefined, onAccessSaved: undefined })
+    expect(host.textContent).not.toContain('Con comandos aprobados')
     click(host.querySelector('button[aria-label="Editar la ficha del proyecto"]'))
-    const total = [...document.querySelectorAll('[role="radio"]')].find(
-      (b) => b.getAttribute('aria-label') === 'Control total'
-    ) as HTMLButtonElement
-    expect(total.disabled).toBe(true)
+    const dlg = document.querySelector('[role="dialog"]')!
+    expect(dlg.querySelector('[role="radiogroup"]')).toBeNull()
+    expect(dlg.querySelector('[role="switch"]')).toBeNull()
+    expect(dlg.querySelector('[data-testid="permissions"]')).toBeNull()
   })
 
   it('con carpetas (Overdrive) se puede añadir otra con su modo y quitarla', async () => {

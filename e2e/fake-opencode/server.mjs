@@ -10,6 +10,7 @@
  *   OPENCODE_SERVER_USERNAME / OPENCODE_SERVER_PASSWORD  -> HTTP Basic (401 si no coincide)
  *   OPENCODE_CONFIG_CONTENT / OPENCODE_CONFIG            -> config (mcp, ...) que devuelven /config y /mcp
  *   FAKE_OPENCODE_HEARTBEAT_MS                           -> latido SSE (por defecto 10000; 0 = sin latido)
+ *   FAKE_OPENCODE_SESSIONS_FILE                          -> conversaciones con las que arranca (para probar un reinicio)
  *   OPENCODE_AUTH_CONTENT / XDG_DATA_HOME                -> credenciales, como el real (1.18.33): al arrancar, si hay
  *                                                           OPENCODE_AUTH_CONTENT (JSON) sus claves entran en authProviders
  *                                                           y el contenido SUSTITUYE al auth.json (no se mezcla); si no, se
@@ -154,6 +155,13 @@ export function createFakeServer(options = {}) {
     }
   }
   let state = freshState()
+  // Como el motor real, puede conservar las conversaciones al reiniciarse: `{ seq, sessions: [{ info, messages }] }`.
+  if (env.FAKE_OPENCODE_SESSIONS_FILE && existsSync(env.FAKE_OPENCODE_SESSIONS_FILE)) {
+    const saved = JSON.parse(readFileSync(env.FAKE_OPENCODE_SESSIONS_FILE, 'utf8'))
+    for (const kind of Object.keys(state.seq)) state.seq[kind] = saved.seq
+    for (const { info, messages } of saved.sessions)
+      state.sessions.set(info.id, { info, messages, status: { type: 'idle' }, run: null, chain: Promise.resolve() })
+  }
 
   function freshState() {
     return {
@@ -308,7 +316,7 @@ export function createFakeServer(options = {}) {
     ]),
     provider('opencode-go', 'OpenCode Go', [model('opencode-go', 'fake-go-model', 'Fake Go Model')], 'api'),
     provider('anthropic', 'Anthropic', [model('anthropic', 'fake-claude', 'Fake Claude')], 'api'),
-    provider('openai', 'OpenAI', [model('openai', 'fake-gpt', 'Fake GPT')], 'api'),
+    provider('openai', 'OpenAI', [model('openai', 'fake-gpt', 'Fake GPT', { api: { id: 'fake-gpt', url: '', npm: '@ai-sdk/openai' } })], 'api'),
     // Gratuito preinstalado del motor real: origen `custom`, sin clave. Solo está conectado si se pide (connected.json o /__e2e/set).
     provider('opencode', 'OpenCode Zen', [model('opencode', 'fake-free-model', 'Fake Free')], 'custom')
   ]
@@ -1549,6 +1557,8 @@ export function createFakeServer(options = {}) {
   // --- permisos / preguntas ---
   const pending = (map, dir) => [...map.values()].map((e) => e.req).filter((r) => state.sessions.get(r.sessionID)?.info.directory === dir)
   route('GET', '/permission', (c) => json(c.res, pending(state.permissions, c.directory)))
+  // El simulador emite permisos clásicos. Las solicitudes v2 se listan en su propia ruta.
+  route('GET', '/api/permission/request', (c) => json(c.res, { data: [] }))
   // El falso conserva los permisos de la sesión en memoria. Como el motor sin persistencia, no tiene reglas en disco.
   route('GET', '/permission/siempre', (c) => json(c.res, { activo: false, reglas: [] }))
   route('POST', '/permission/{requestID}/reply', (c) => {

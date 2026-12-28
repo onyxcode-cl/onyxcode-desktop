@@ -1,5 +1,6 @@
 import { VideoWarnings } from '../../components/artifacts/VideoWarnings'
 import { getVideoInfo, nextVideoInfoRequest, publishVideoInfo, subscribeVideoInfo } from '../../lib/chatVideoInfo'
+import { reviewOf } from '../../lib/videoReview'
 import { VideoThumbnail } from '../../components/artifacts/VideoThumbnail'
 import { PptxFileActions } from '../../components/artifacts/PptxFileActions'
 /**
@@ -17,6 +18,7 @@ import { getLang } from '@shared/i18n'
 import { formatFileSize } from '../../lib/chatDocSize'
 import { getExtras } from '../../lib/extrasApi'
 import { useT } from '../../lib/i18n'
+import { useTarjetaVisible } from '../../lib/latencia'
 import { detectChatFiles } from '../../lib/chatFileDetect'
 import { viewChatFile } from '../../lib/chatFileView'
 import { isRemoteSurface } from '../../lib/platform'
@@ -125,7 +127,7 @@ function FileCard({ file: original }: { file: ChatFileInfo }): React.JSX.Element
           {file.name}
         </span>
         <div className="truncate text-meta text-muted">{meta}</div>
-        <VideoWarnings warnings={file.video?.warnings} />
+        {/\.mp4$/i.test(file.name) && <VideoWarnings review={reviewOf(file.video)} />}
         {file.kind === 'blocked' && <div className="text-meta text-muted">{t('chat.file.blocked')}</div>}
         <div className="mt-0.5 flex flex-wrap items-center gap-2">
           {file.canView && (
@@ -139,6 +141,14 @@ function FileCard({ file: original }: { file: ChatFileInfo }): React.JSX.Element
       </div>
     </div>
   )
+}
+
+/** Mientras llega la nueva, conserva la miniatura ya pintada del mismo archivo (misma versión). */
+function keepPoster(file: ChatFileInfo): ChatFileInfo {
+  const seen = getVideoInfo(file.path)
+  const poster = seen?.video?.poster
+  if (!poster || !file.video || seen.bytes !== file.bytes || seen.video?.version !== file.video.version) return file
+  return { ...file, video: { ...file.video, poster } }
 }
 
 /** Tarjetas de los archivos de una respuesta terminada. No pinta nada en el celular, mientras escribe o sin archivos. */
@@ -163,21 +173,41 @@ export const ChatFiles = memo(function ChatFiles({ parts, done }: { parts: reado
     }
     let alive = true
     const request = nextVideoInfoRequest()
+    // Las miniaturas van después, de dos en dos: una lenta o fallida no frena a las demás ni toca la tarjeta.
+    const loadPosters = async (queue: ChatFileInfo[]): Promise<void> => {
+      for (let file = queue.shift(); alive && file; file = queue.shift()) {
+        try {
+          const [fresh] = await extras.invoke('extras:chatFile:info', { paths: [file.path], posters: true })
+          if (!alive || !fresh?.video) continue
+          // Si el archivo cambió entre las dos consultas, vale entera la respuesta nueva: no se mezclan versiones.
+          if (fresh.video.version !== file.video?.version) publishVideoInfo([fresh], request)
+          else if (fresh.video.poster && fresh.bytes === file.bytes)
+            publishVideoInfo([{ ...file, video: { ...file.video, ...fresh.video } }], request)
+        } catch {
+          /* la tarjeta se queda sin miniatura */
+        }
+      }
+    }
     extras
-      .invoke('extras:chatFile:info', { paths: key.split('\n') })
+      .invoke('extras:chatFile:info', { paths: key.split('\n'), posters: false })
       .then((r) => {
         if (!alive) return
-        publishVideoInfo(r, request)
-        setFiles(r)
+        const cards = r.map(keepPoster)
+        publishVideoInfo(cards, request)
+        setFiles(cards)
+        const videos = cards.filter((f) => f.canView && f.video && /\.mp4$/i.test(f.name))
+        void loadPosters(videos)
+        void loadPosters(videos)
       })
       .catch(() => alive && setFiles([]))
     return () => {
       alive = false
     }
   }, [key, revision, done])
+  const caja = useTarjetaVisible(files, { parts })
   if (files.length === 0) return null
   return (
-    <div role="group" aria-label={t('chat.file.group')} className="flex flex-col gap-1">
+    <div ref={caja} role="group" aria-label={t('chat.file.group')} className="flex flex-col gap-1">
       {files.map((f) => (
         <FileCard key={f.path} file={f} />
       ))}

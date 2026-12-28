@@ -89,6 +89,5 @@ export const SWAPS: Record<string, Record<string, string>> = {
     '../pr/PrDialog': 'shims/no-pr-dialog.tsx',
     '../pr/pr-ai': 'shims/no-pr-ai.ts'
   },
-  'src/renderer/src/features/code/impl/Composer.tsx': { '../../compare': 'shims/no-compare.tsx' },
-  'src/renderer/src/features/code/impl/ComposerControls.tsx': { '../../compare': 'shims/no-compare.tsx' }
+  'src/renderer/src/features/code/impl/Composer.tsx': { '../../compare': 'shims/no-compare.tsx' }
 }

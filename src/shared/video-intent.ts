@@ -1,71 +1,9 @@
 /** Refuerzo de la skill de video para pedidos de producción. Solo se clasifica el texto
  * del turno. Ni el pedido ni el contenido de los adjuntos se copian al sistema. */
+import { isAutoVariant } from './model-change'
+import { audioWishes, isProduction, normalizeRequest as normalize, suggestsSpokenVideo, wantsVideo } from './video-request'
+
 type VideoMode = 'chat' | 'code' | 'tasks'
-
-// Diminutivos y faltas frecuentes («videito», «vidio») también piden un video.
-const VIDEO = /\b(?:videos?|videitos?|vidios?|videoclips?|reels?|shorts|youtube short|un short|short film|mp4|motion graphics)\b/
-// «Un TikTok» designa una pieza. Una cuenta, un perfil o material para una publicación son otros encargos.
-const SOCIAL_CLIP =
-  /\b(un|otro|a|another) tik ?tok\b(?![ -](?:account|profile|channel|shop|bio|caption|thumbnail|script|logo|clone|bot|page)\b)/g
-const ANIMATION = /\b(?:animacion(?:es)?|animations?|animated clip|clip animado|anima(?:r|me)?|animate)\b/
-const CREATE =
-  /\b(?:haz(?:me|lo|la)?|hac(?:er(?:me|lo|la|nos)?|eme)|crea(?:me|r(?:me|lo|la)?|lo|la)?|genera(?:me|r(?:me|lo|la)?|lo|la)?|produce(?:me)?|producir|arma(?:me|r)?|prepara(?:me|r)?|monta(?:me|r)?|disena(?:me|r)?|renderiza(?:me|r|lo|la)?|exporta(?:me|r|lo|la)?|convierte(?:me|lo|la)?|pasa(?:me|lo|la)?|anima(?:me|r)?|animate|make|create|build|generate|produce|render|export|turn|convert)\b/
-const WANT =
-  /\b(?:quiero|necesito|me gustaria|i want|i need|i'd like) (?:que me hagas |que me crees )?(?:un[ao]? |an? )?(?:video|reel|mp4|animacion|animation|short film|animated)\b/
-// «Quiero mostrar los resultados … en un video horizontal»: el video llega después de lo que se quiere contar.
-const WANT_IN =
-  /\b(?:quiero|necesito|me gustaria|i want|i need|i'd like) [^.?!\n]{0,90}?\b(?:en|con|as|in) (?:un[ao]? |an? )?(?:video|videito|reel|animacion|animated video)\b/
-const ADVICE =
-  /\b(?:como (?:puedo|se|hacer|crear|generar|renderizar|exportar|animar)|se puede|es posible|sabes (?:hacer|crear)|how (?:to|do|can|would)|can i|is it possible|expli(?:ca|came)|ensename|explain|tutorial|instrucciones|instructions|consejos|tips|ideas? (?:para|de|for|to)|guion(?:es)?|script for|script to|script para|codigo para|prompt para|prompt for|storyboard|analiza(?:me|r)?|analy[sz]e|transcrib\w*|resum(?:e|en)|summari[sz]e)\b/
-const QUERY =
-  /^(?:[¿\s]*(?:que|cual|cuanto|puedo|podemos|what|which|why|where|when)\b|[¿\s]*(?:puedes|can you|do you) (?:crear|hacer|generar|make|create|generate) (?:videos?|reels?)\s*\?*$)/
-const WEB =
-  /\b(?:reproductor(?:es)?|video players?|video games?|video calls?|video editor|editor de video|videollamada|videojuego|autoplay|playback|controles de video|video controls|embed|iframe|widget|hover|loader|spinner|boton|button|background video|video de fondo)\b|<video\b/
-const WEB_TARGET = /\b(?:pagina web|sitio web|webpage|website|landing page|componente|component)\b/
-const NEGATIVE =
-  /\b(?:no|nunca|sin|evita|not|don't|do not|dont|never|without) (?:(?:quiero|necesito|que|me|un[ao]?|el|la|want|need|you|to|an?|the) ){0,5}(?:videos?|reels?|mp4|animacion(?:es)?|animation|crea\w*|crees|genera\w*|generes|hacer|hagas|producir|produzcas|render\w*|export\w*|mak(?:e|ing)|creat\w*|generat\w*|animat\w*)\b/
-
-function normalize(text: string): string {
-  return text
-    .slice(0, 8192)
-    .replace(/```[\s\S]*?(?:```|$)/g, ' ')
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/’/g, "'")
-    .replace(/[ \t]+/g, ' ')
-    .replace(SOCIAL_CLIP, (match, article: string, index: number, source: string) => {
-      const before = source.slice(Math.max(0, index - 48), index)
-      const verb = before.match(/\b\w+ $/)?.[0] ?? ''
-      const alias = article + ' video'
-      return CREATE.test(verb) || WANT.test(before + alias) ? alias : match
-    })
-}
-
-// Sin verbo, un pedido que empieza por el video y fija formato o duración («video horizontal de 20 s del ciclo del agua»).
-const SPEC =
-  /^[\s¡¿]*(?:(?:un|una|otro|a|an) )?(?:videos?|videitos?|vidios?|reels?|animacion|animated video)\b[^.?!\n]{0,60}\b(?:\d+\s*(?:s|seg|segundos?|seconds?)\b|vertical|horizontal|cuadrado|square|landscape|portrait)/
-
-function isProduction(plain: string): boolean {
-  const target = VIDEO.exec(plain) ?? ANIMATION.exec(plain)
-  if (!target || NEGATIVE.test(plain) || QUERY.test(plain) || WEB.test(plain)) return false
-  // «Dame ideas para crear un video» pide consejo. «Crea un video con esta idea» pide el archivo.
-  const beforeTarget = plain.slice(0, target.index)
-  if (ADVICE.test(beforeTarget) || WEB_TARGET.test(beforeTarget)) return false
-  if (
-    !CREATE.test(plain) &&
-    !WANT.test(plain) &&
-    !(WANT_IN.test(plain) && !plain.includes('?')) &&
-    (!SPEC.test(plain) || plain.includes('?'))
-  )
-    return false
-  // Una animación CSS puede ser solo para la web. Hace falta una señal de entrega audiovisual.
-  return VIDEO.test(plain) || /\b(?:\d+\s*(?:s|segundos?|seconds?)|fps|reels?|tiktok|renderiza\w*|export\w*)\b/.test(plain)
-}
-
-export function wantsVideo(text: string): boolean {
-  return isProduction(normalize(text))
-}
 
 const SCREEN = /\b(?:capturas?(?: de pantalla)?|screenshots?)\b/
 const PHOTO = /\b(?:fotos?|fotografias?|imagen(?:es)?|capturas?(?: de pantalla)?|screenshots?|photos?|photographs?|pictures?|images?)\b/
@@ -124,36 +62,6 @@ const original =
   'Haz reconocible el motivo desde la apertura a tamaño de móvil. Si empieza pequeño, muestra primero un detalle y abre el encuadre para revelar el contexto. En una transformación conserva un punto de unión y muestra las etapas intermedias. Da al sujeto volumen, textura y una iluminación coherente con el estilo pedido. Mantén contraste durante las transiciones. ' +
   'Si hay referencia, conserva su ritmo, jerarquía y modo de mostrar la acción sin copiar su guion. Para una demo usa capturas auténticas disponibles, encuadra la zona relevante y muestra acción y resultado. Si faltan, identifica cualquier ilustración como tal. Respeta logos y materiales específicos.'
 
-const VOICE =
-  /\b(?:voz|voces|locucion|locutora?|hablad[oa]s?|hablando|narracion|narra(?:r|me|d[oa]s?|ndo)?|voice(?:[ -]?over)?|narrat(?:e|ed|ing|ion)|spoken|talking about)\b/
-const NO_VOICE =
-  /\b(?:(?:sin|ni|no quiero|no uses|no|without|quita(?:le)?(?: la)?|saca(?:le)?(?: la)?) (?:voz|voces|locucion|narracion|voice(?:[ -]?over)?|narration|audio|sonido|sound)|en silencio|mud[oa]|silent|mute)\b/
-// «Un video sobre la voz» describe el tema. Solo un encargo explícito de locución exige una pista.
-const SPOKEN =
-  /\b(?:hablad[oa]s?|narrad[oa]s?|narrando|narrated|spoken|voz en off|con (?:una )?(?:voz|locucion|narracion|locutor|locutora)|(?:anade|agrega|pon(?:le|e)?|incluye|lleva) (?:una )?(?:voz|locucion|narracion)|with (?:a )?(?:voice[ -]?over|voiceover|narration)|(?:add|include) (?:a )?(?:voice[ -]?over|voiceover|narration))\b/
-// «Un video hablando de X» suele significar «sobre X»: sugiere locución, pero no la exige.
-const TALKING = /\b(?:hablando (?:de|del|sobre|acerca de)|talking about)\b/
-
-function spokenIntent(instructions: string, pattern: RegExp): boolean {
-  const lines = normalize(instructions.slice(-8192)).split('\n')
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const line = lines[i]!
-    if (NO_VOICE.test(line)) return false
-    if (pattern.test(line)) return true
-    if (isProduction(line)) return false
-  }
-  return false
-}
-
-/** Pedido inequívoco de voz: sin pista de audio el render se rechaza. El pedido de un video nuevo sustituye al anterior. */
-export function wantsSpokenVideo(instructions: string): boolean {
-  return spokenIntent(instructions, SPOKEN)
-}
-
-/** Pedido que puede ser hablado («hablando de…», «talking about…»): solo se sugiere la locución. */
-export function suggestsSpokenVideo(instructions: string): boolean {
-  return spokenIntent(instructions, new RegExp(SPOKEN.source + '|' + TALKING.source))
-}
 const narration =
   'Si piden locución sintética o un video hablado, solo en video_render añade narracion con frases breves de voz local (texto, inicio, hasta, idioma es o en). Usa tiempos en segundos sin superponer frases. Si piden una voz concreta usa su grabación en audio o solicítala. No clones voces. Añade música de fondo solo si la piden.'
 
@@ -166,7 +74,7 @@ const directAnimation =
   'Crea index.html sin red. Usa <script src="assets/vendor/gsap.min.js"></script> sin plugins. Un div raíz en body lleva data-composition-id="main", data-start="0", data-duration en segundos (máximo 120), data-fps="30", data-width y data-height. Fija html, body y raíz al tamaño del formato con margin:0 y overflow:hidden. ' +
   'Vertical 1080×1920 por defecto, con 90 px a los lados y texto y motivo entre y=200 y 1330. Cuadrado 1080×1080 u horizontal 1920×1080 con margen de 54 px. En vertical títulos de 120–170 px y textos de 56–72 px; en cuadrado u horizontal, 100 y 48 px. Cada escena llena el alto, sin franjas vacías de un quinto del lienzo: junto al texto, una forma, tarjeta o ilustración CSS/SVG de 60 % del ancho o más, sobre fondo con degradado o formas, nunca liso. ' +
   'Crea const tl=gsap.timeline({paused:true}) en el nivel superior del script, sin DOMContentLoaded, y al final window.__timelines={main:tl}. Reparte la duración en escenas de 3 a 6 s y muestra una cada vez. Pon a cada tween su segundo absoluto al final: tl.fromTo("#e1",{opacity:0,y:60},{opacity:1,y:0,duration:0.6},0); tl.to("#e1",{opacity:0,duration:0.4},3.6); y la siguiente entra en 4. No uses "+=" ni "<". La última escena llega al final. Mueve algo en cada escena. Usa fromTo solo al iniciar cada propiedad y luego to. El render salta a cada instante: lo que la timeline no anima queda como lo deja el CSS, y las clases o transiciones CSS no se ven. Si el CSS oculta algo con opacity:0, muéstralo con fromTo; from() anima hacia el valor del CSS. Para SVG o Canvas puedes definir window.lazunoxFrame(t) síncrona desde el segundo absoluto t. Sin timers ni azar sin semilla. ' +
-  'Envía la versión completa a video_cuadros. Al usar segundos el último instante es como máximo duracion menos 1/30. Sin imágenes usa avisos, cobertura y tramos quietos, sin afirmar revisión visual. Corrige en conjunto y vuelve a comprobar lo modificado, hasta tres rondas. Si basta tipografía y formas, si la persona da cifras (grafica las dibuja con datos: barras, linea o cifra) o dos rondas no reducen los avisos graves, puedes usar grafica en video_cuadros en lugar de html: tú decides duracion, escenas con texto y detalle, estilo, capas y paleta.'
+  'Envía la versión completa a video_cuadros. Al usar segundos el último instante es como máximo duracion menos 1/30. Sin imágenes usa avisos, cobertura y tramos quietos, sin afirmar revisión visual. Corrige en conjunto y vuelve a comprobar lo modificado, hasta tres rondas. Si bastan texto y formas abstractas, si la persona da cifras (grafica las dibuja con datos: barras, linea o cifra) o dos rondas no reducen los avisos graves, puedes usar grafica en video_cuadros en lugar de html: tú decides duracion, escenas con texto y detalle, estilo, capas y paleta.'
 
 const destination: Record<VideoMode, string> = {
   chat: 'Omite carpeta en Chat. Para diseño libre envía el HTML completo en html de video_cuadros (o archivos para varias fuentes). Para corregir index.html usa composicion y cambios con pares antes y despues de texto exacto. Conserva el resto de la pieza. Para sustituir un archivo entero incluye composicion junto al html o archivos.',
@@ -175,26 +83,181 @@ const destination: Record<VideoMode, string> = {
     'Omite carpeta en Overdrive. Para diseño libre crea una carpeta por pieza y usa composicion relativa a la tarea, por ejemplo .lazunox/trabajo/promo/index.html.'
 }
 
+/** Con este límite de respuesta o menos, un razonamiento largo no deja sitio para escribir la composición. */
+const TIGHT_OUTPUT = 32_000
+
+/**
+ * Nivel de esfuerzo para un pedido de video. El razonamiento y la composición salen del mismo límite de respuesta: en los
+ * modelos con límite corto el nivel estándar puede agotarlo pensando y cerrar el turno sin escribir nada. Ahí se pide el nivel
+ * bajo si el modelo lo ofrece. Nunca cambia un nivel elegido por la persona, un modelo con margen ni un mensaje que no pide video.
+ */
+export function videoEffort(
+  text: string,
+  chosen: string | null | undefined,
+  model: { limit?: { output?: number }; variants?: Record<string, unknown> } | undefined
+): string | undefined {
+  if (chosen) return chosen
+  const output = model?.limit?.output
+  if (!output || output > TIGHT_OUTPUT || !Object.hasOwn(model.variants ?? {}, 'low') || !wantsVideo(text)) return undefined
+  return 'low'
+}
+
+const RESPECT = 'Si faltan video_cuadros o video_render, indica la limitación. Respeta los permisos del modo.'
+const VERIFY =
+  'Verifica con video_cuadros (formato y planos con inicio y fin en segundos, o segundos con 1 a 6 instantes). Comprueba apertura, cambios de plano y cierre.'
+const FIX =
+  'Corrige los avisos en la misma ruta antes de exportar. Conserva la última composicion devuelta. Resuelve los defectos de encuadre y ritmo sin pedir decisiones de diseño a la persona. No uses aceptar_avisos sin su petición expresa.'
+const DELIVER =
+  'Llama a video_render con composicion, formato, duracion, fps 30 y nombre. Entrega el MP4 solo si devuelve ruta y bytes positivos. Informa los avisos pendientes y cualquier revisión visual que no pudiste hacer.'
+/** Turno exclusivo de video en Chat: el motor omite el manual de documentos. Solo la app la escribe, siempre al final. */
+const EXCLUSIVE = '<!-- produccion-video -->'
+
 export function withVideoPrompt(system: string | undefined, text: string, mode?: VideoMode): string | undefined {
   if (!mode) return system
   const plain = normalize(text)
   if (!isProduction(plain)) return system
   const useTemplate = TEMPLATE.test(plain) && !NO_TEMPLATE.test(plain) && !PHOTO.test(plain)
+  const { voice } = audioWishes(text)
+  const spoken = !!voice && voice !== 'rechazado'
   return [
     system,
-    'Si faltan video_cuadros o video_render, indica la limitación. Respeta los permisos del modo. Si ya dieron el tema, decide el diseño y empieza. No vuelvas a preguntar por decisiones explícitas de audio, formato o duración.',
-    useTemplate || (PHOTO.test(plain) && !NO_PHOTOS.test(plain)) || (VOICE.test(plain) && !NO_VOICE.test(plain))
+    RESPECT +
+      ' Si ya dieron el tema, decide el diseño y empieza. No vuelvas a preguntar por decisiones explícitas de audio, formato o duración.',
+    useTemplate || (PHOTO.test(plain) && !NO_PHOTOS.test(plain)) || spoken
       ? 'Para integrar recursos o plantillas carga la skill video. Consulta references/animacion.md si necesitas componer escenas originales. Lee otras guías solo ante una necesidad concreta.'
       : directAnimation,
     useTemplate ? graphics : original,
     'Respeta el formato, la duración y el movimiento pedidos. En ausencia de voz el video debe entenderse al verlo en silencio. Usa solo cifras aportadas por la persona y evita notas de producción en pantalla.',
     destination[mode],
     photoPrompt(plain, mode),
-    VOICE.test(plain) && !NO_VOICE.test(plain) && narration,
+    spoken && narration,
     suggestsSpokenVideo(text) && spokenClip,
-    'Verifica con video_cuadros (formato y planos con inicio y fin en segundos, o segundos con 1 a 6 instantes). Comprueba apertura, cambios de plano y cierre. Si se repite la composición sin explicar algo nuevo, rediseña el plano. Revisa ajustes y reparaciones. Corrige los avisos en la misma ruta antes de exportar. Conserva la última composicion devuelta. Resuelve los defectos de encuadre y ritmo sin pedir decisiones de diseño a la persona. No uses aceptar_avisos sin su petición expresa.',
-    'Llama a video_render con composicion, formato, duracion, fps 30 y nombre. Entrega el MP4 solo si devuelve ruta y bytes positivos. Informa los avisos pendientes y cualquier revisión visual que no pudiste hacer.',
-    mode === 'chat' && !ALSO_DOCUMENT.test(plain) && text.length <= 8192 && '<!-- produccion-video -->'
+    `${VERIFY} Si se repite la composición sin explicar algo nuevo, rediseña el plano. Revisa ajustes y reparaciones. ${FIX}`,
+    DELIVER,
+    mode === 'chat' && !ALSO_DOCUMENT.test(plain) && text.length <= 8192 && EXCLUSIVE
+  ]
+    .filter(Boolean)
+    .join('\n\n')
+}
+
+// ── Correcciones cortas en Chat ─────────────────────────────────────────────────────────────────
+const EDIT =
+  /\b(?:cambi(?:a(?:le|lo|la|me|r)?|es?)|pon(?:le|lo|la|me|er(?:le|lo|la)?|gas)?|quit(?:a(?:le|lo|la|me|r)?|es)|sac(?:a(?:le|lo|la|r)?)|agreg(?:a(?:le|lo|la|r)?|ues)|anad(?:e(?:le|lo|la)?|ir)|sub(?:e(?:le|lo|la)?|ir)|baj(?:a(?:le|lo|la|r)?)|haz(?:lo|la|los|las)?|hacer(?:lo|la)|dej(?:a(?:lo|la|r)?)|muev(?:e(?:lo|la)?)|mover|corrig(?:e(?:lo|la)?)|corregir|ajust(?:a(?:lo|la|r)?)|acort(?:a(?:lo|la|r)?)|alarg(?:a(?:lo|la|r)?)|recort(?:a(?:lo|la|r)?)|aceler(?:a(?:lo|la|r)?)|reemplaz(?:a(?:lo|la|r)?)|us(?:a|ar|es)|sea|quede|salga|dure|diga|aparezca|change|make|put|remove|add|move|fix|replace|shorten|extend|swap|use|set|turn)\b/
+/** Partes de un video, o una comparación sobre la pieza entera («más corto», «slower»). */
+const PIECE =
+  /\b(?:cierre|final|apertura|inicio|intro|outro|escenas?|planos?|transicion(?:es)?|logos?|logotipos?|textos?|titulos?|subtitulos?|letras?|fuente|tipografia|colou?r(?:es|s)?|fondos?|musica|voz|narracion|locucion|audio|sonido|volumen|ritmo|velocidad|duracion|segundos?|vertical|horizontal|cuadrad[oa]|formato|animacion(?:es)?|zoom|foto(?:s|grafias?)?|imagen(?:es)?|ending|opening|scenes?|shots?|transitions?|text|titles?|captions?|subtitles?|font|background|music|voice(?:over)?|sound|volume|pace|speed|length|seconds?|photos?|pictures?|images?|(?:mas|menos) (?:cort[oa]|larg[oa]|rapid[oa]|lent[oa]|dinamic[oa]|alegre|seri[oa]|elegante|brillante|oscur[oa]|clar[oa]|suave)|shorter|longer|faster|slower|brighter|darker|smoother)\b/
+/** Otros encargos: con cualquiera de ellos la duda se resuelve conservando el manual de documentos. */
+const OTHER_TASK =
+  /\b(?:cartas?|correos?|emails?|mails?|cotizacion(?:es)?|contratos?|facturas?|curriculum|cv|folletos?|flyers?|volantes?|tablas?|graficos?|codigo|script|html|css|pagina|web|sitio|articulos?|ensayos?|recetas?|resumen|resume|resumir|traduce|traducir|traduccion|explica(?:me)?|escrib\w+|redact\w+|letters?|invoices?|quotes?|contracts?|tables?|charts?|code|essays?|articles?|recipes?|summar\w+|translat\w+|explain|write)\b/
+/** «¿Puedes poner el logo más grande?» es un pedido; las demás preguntas no. */
+const POLITE = /^[\s¿¡]*(?:puedes|podrias|me puedes|can you|could you|would you)\b/
+/** Un documento escrito en la respuesta anterior: «el título» puede ser el suyo. */
+const DOCUMENT_BLOCK = /```[ \t]*(?:html|slides|xlsx|pptx|docx)\b/i
+const CORRECTION_LIMIT = 600
+/** Pidió ver el cambio antes de exportarlo: terminar sin MP4 es lo correcto. */
+const PREVIEW_ONLY =
+  /\b(?:sin|no|without|don't|dont|do not) (?:lo |la |me |los )?(?:export(?:ar(?:lo|la)?|es|ing)?|render(?:i[zc](?:ar(?:lo|la)?|es)|ing)?)\b|\b(?:solo|solamente|only|just|primero|first)\b[^.!?]{0,30}\b(?:vista previa|previsualizacion|cuadros|preview|frames)\b|\b(?:vista previa|previsualizacion|cuadros|preview|frames)\b[^.!?]{0,20}\b(?:primero|first|antes|before)\b/
+/** Más de una pieza pedida: aunque se haya exportado una sola, no se sabe de cuál habla la corrección. */
+const SEVERAL =
+  /\b(?:videos|clips|reels|shorts|anuncios|comerciales|spots|versiones|variantes|opciones|ads|versions|variants|options)\b|\b(?:un[oa]|one)\b[^.!?]{1,80}\b(?:otr[oa]|another|the other)\b/
+/** Habla de otra entrega («el primero», «el anterior», «ambos»). «La primera escena» o «el segundo 3» son partes de esta. */
+const OTHER_DELIVERY =
+  /\b(?:primer[oa]?|segund[oa]|tercer[oa]?|cuart[oa]|penultim[oa]|anterior|previo|otr[oa]|first|second|third|previous|earlier|other) (?:de (?:los|las) )?(?:videos?|clips?|reels?|mp4|version(?:es)?|piezas?|anuncios?|entregas?|one)\b|\b(?:videos?|clip|reel|mp4|version|pieza|anuncio|entrega) (?:anterior|previ[oa]|original|inicial|de antes|(?:numero )?\d+)\b|\b(?:el|al|del|la) (?:primer[oa]|segund[oa]|tercer[oa]|cuart[oa]|anterior|otr[oa])(?=\s*(?:$|[,.;:!?]|(?:y|e|pon|cambia|con|por|para)\b))|\b(?:ambos|ambas|both|los (?:dos|tres|\d+)|cada uno|each)\b/
+
+/** La persona pidió una versión aparte: desde ahí conviven dos entregas (o debían convivir). */
+const ANOTHER_VERSION = /\b(?:otra|nueva|segunda|another|new|second) (?:version|variante|opcion|variant|option)\b/
+
+/**
+ * Composición del ÚNICO video entregado en la conversación, o null si hay más de un destino posible. La identidad la da la salida del
+ * exportador (el archivo publicado y la composición que resolvió), no lo que el modelo escribió: `index.html` puede ser otra pieza en
+ * otro turno. Es la misma entrega si se vuelve a exportar al mismo archivo con el mismo formato y nombre. Hay duda si se pidió o se
+ * exportó otra versión, si falta saber dónde quedó alguna, si falló la exportación de otra pieza, o si después del MP4 quedó trabajo
+ * de video sin exportar.
+ */
+function onlyDelivery(messages: readonly ReminderMessage[]): { composition?: string } | null {
+  const video = messages
+    .filter((m) => m.info.role === 'assistant')
+    .flatMap((m) => m.parts)
+    .map(turnPart)
+    .filter((p) => p.type === 'tool' && VIDEO_TOOL.test(p.tool ?? ''))
+  const last = video.at(-1)
+  if (!last || !/video_render$/.test(last.tool ?? '') || last.status !== 'completed') return null
+  const identity = (p: TurnPart): { path: string; format: string; name: string; file?: string; apart: boolean } => {
+    const input = record(p.input)
+    const value = (key: string): string => (typeof input?.[key] === 'string' ? (input[key] as string).trim() : '')
+    const reply = p.status === 'completed' ? toolReply(p.output) : {}
+    return {
+      path: reply.composicion ?? value('composicion').replace(/^(?:\.\/)+/, ''),
+      format: value('formato'),
+      name: normalize(value('nombre')),
+      file: reply.ruta,
+      apart: input?.nueva_version === true
+    }
+  }
+  const target = identity(last)
+  if (!target.path) return null
+  const renders = video.filter((p) => /video_render$/.test(p.tool ?? '')).map((p) => ({ ...identity(p), done: p.status === 'completed' }))
+  const several = renders.filter((p) => p.done).length > 1
+  for (const other of renders) {
+    // Una versión aparte solo es inequívoca si no hay ninguna otra exportación con la que confundirla.
+    if (other.apart && renders.length > 1) return null
+    if (other.done) {
+      if (several && (!other.file || other.file !== target.file)) return null
+      if (other.path !== target.path || other.format !== target.format || other.name !== target.name) return null
+    } else if (other.path !== target.path && other.name !== target.name) return null
+  }
+  const composition = quotedPath(target.path)
+  return composition ? { composition } : {}
+}
+
+/**
+ * ¿El mensaje corrige el video recién entregado en esta conversación de Chat («cambia el cierre y pon el logo más grande»)?
+ * Solo si el turno anterior fue exclusivo de video (la marca que puso la app, no el texto), terminó bien con un MP4 exportado y
+ * lo escrito ahora nombra un cambio y una parte del video. Además el destino debe ser inequívoco: una sola pieza pedida y entregada
+ * en toda la conversación. Ante la duda, null: se conserva el camino completo, que no le impone al modelo cuál corregir.
+ * No lee adjuntos ni sigue nada que venga en ellos o en la respuesta del modelo.
+ */
+export function videoCorrection(
+  text: string,
+  attachments: readonly { readonly mime: string }[],
+  messages: readonly ReminderMessage[]
+): { composition?: string } | null {
+  if (text.length > CORRECTION_LIMIT || text.includes('```')) return null
+  const plain = normalize(text)
+  if (isProduction(plain) || !EDIT.test(plain) || !PIECE.test(plain)) return null
+  if (ALSO_DOCUMENT.test(plain) || OTHER_TASK.test(plain) || (plain.includes('?') && !POLITE.test(plain))) return null
+  if (OTHER_DELIVERY.test(plain)) return null
+  if (attachments.some((f) => !/^(?:image|audio|video)\//.test(f.mime))) return null
+
+  const previous = messages.findLastIndex((m) => m.info.role === 'user' && !videoReminderOf(m.parts))
+  if (previous < 0 || !messages[previous]!.info.system?.endsWith(EXCLUSIVE)) return null
+  const turn = messages.slice(previous + 1).filter((m) => m.info.role === 'assistant')
+  const last = turn.at(-1)
+  if (!last?.info.time?.completed || turn.some((m) => m.info.error || m.info.summary)) return null
+  const parts = turn.flatMap((m) => m.parts).map(turnPart)
+  if (videoWorkState(parts).state !== 'exportado') return null
+  if (parts.some((p) => p.type === 'text' && DOCUMENT_BLOCK.test(p.text ?? ''))) return null
+  // Los encargos de varias piezas de cualquier turno dejan la duda, aunque solo una se haya exportado.
+  const asked = messages.filter((m) => m.info.role === 'user' && !videoReminderOf(m.parts)).map((m) => normalize(humanText(m)))
+  if (asked.some((t) => SEVERAL.test(t) || ANOTHER_VERSION.test(t))) return null
+  return onlyDelivery(messages)
+}
+
+/** Instrucciones de una corrección: las de verificar y entregar, sin volver a explicar cómo diseñar una pieza desde cero. */
+export function withVideoCorrection(system: string | undefined, text: string, { composition }: { composition?: string }): string {
+  const plain = normalize(text)
+  const { voice } = audioWishes(text)
+  return [
+    system,
+    'La persona corrige el único video que entregaste en esta conversación. Aplica lo que pide y conserva todo lo demás: textos, datos, estilo, formato, duración y audio. Si el mensaje no se refiere al video, respóndelo con normalidad.',
+    RESPECT,
+    `Parte de la composición exportada${composition ? ` (composicion "${composition}")` : ''}. ${destination.chat}`,
+    'Mantén la timeline pausada en window.__timelines.main con segundos absolutos, sin red, timers ni azar, y los textos legibles a tamaño de móvil.',
+    photoPrompt(plain, 'chat'),
+    voice && voice !== 'rechazado' && narration,
+    `${VERIFY} Revisa también los planos que cambiaste. ${FIX}`,
+    `${DELIVER} Repite en video_render el nombre, el audio y la narracion de la exportación anterior, salvo que pidan cambiarlos. No des por hecho el cambio sin un MP4 nuevo.`,
+    EXCLUSIVE
   ]
     .filter(Boolean)
     .join('\n\n')
@@ -221,7 +284,14 @@ const VIDEO_TOOL = /video_(?:cuadros|render)$/
 const quotedPath = (v: unknown): string | undefined =>
   typeof v === 'string' && /^[\w./ -]{1,200}$/u.test(v) && !v.includes('..') ? v : undefined
 /** Respuesta JSON de video_cuadros o video_render (la primera parte de texto); si no se puede leer, lo mínimo por patrón. */
-function toolReply(text: string | undefined): { composicion?: string; accion?: string; detener?: boolean; avisos?: boolean } {
+function toolReply(text: string | undefined): {
+  composicion?: string
+  /** Archivo publicado. Solo sirve para comparar entregas: nunca se copia a un texto para el modelo. */
+  ruta?: string
+  accion?: string
+  detener?: boolean
+  avisos?: boolean
+} {
   const raw = text ?? ''
   // El JSON va primero; el motor puede añadir notas después de una línea en blanco.
   for (const candidate of [raw, raw.split(/\n\s*\n/)[0] ?? '']) {
@@ -230,6 +300,7 @@ function toolReply(text: string | undefined): { composicion?: string; accion?: s
       if (value)
         return {
           composicion: quotedPath(value.composicion),
+          ruta: typeof value.ruta === 'string' && /\.mp4$/i.test(value.ruta) ? value.ruta : undefined,
           accion: typeof value.accion === 'string' ? value.accion : undefined,
           detener: record(value.progreso)?.detener === true,
           avisos: Array.isArray(value.avisos)
@@ -306,8 +377,15 @@ const ASK_ONLY = ' Pregunta a la persona solo si falta un dato que no dio (un te
  * recordatorio que dice qué falta (la persona no tiene que reescribir el pedido), o null si no aplica o ya se recordó una
  * vez para este pedido. Puro: la interfaz decide si lo envía y lo muestra.
  */
-export function videoTurnReminder(request: string, parts: readonly TurnPart[], alreadyReminded: boolean): string | null {
-  if (alreadyReminded || !wantsVideo(request)) return null
+export function videoTurnReminder(
+  request: string,
+  parts: readonly TurnPart[],
+  alreadyReminded: boolean,
+  /** Ya se entregó un MP4 antes de este pedido; `correction`: el pedido lo corrige aunque no nombre la palabra «video». */
+  { delivered = false, correction = false }: { delivered?: boolean; correction?: boolean } = {}
+): string | null {
+  if (alreadyReminded || !(correction || wantsVideo(request))) return null
+  const missing = delivered ? 'El MP4 anterior no incluye lo que se pidió ahora y todavía no hay uno nuevo' : 'Todavía no existe ningún MP4'
   const work = videoWorkState(parts)
   const at = (path?: string): string => (path ? ` (composicion "${path}")` : '')
   switch (work.state) {
@@ -316,19 +394,19 @@ export function videoTurnReminder(request: string, parts: readonly TurnPart[], a
       return null
     case 'bloqueado':
       return (
-        `Todavía no existe ningún MP4: video_render rechazó la exportación${at(work.composition)} por los avisos que devolvió. ` +
+        `${missing}: video_render rechazó la exportación${at(work.composition)} por los avisos que devolvió. ` +
         NO_CONFIRM +
         'Corrige esos avisos en esa misma composición, compruébalo con video_cuadros y vuelve a exportar con video_render. Si un aviso no se puede cerrar, dilo a la persona con exactitud al entregar.' +
         ASK_ONLY
       )
     case 'orden':
       return (
-        `Todavía no existe ningún MP4: la app ya ordenó entregar la mejor versión revisada. Llama ahora a video_render${at(work.composition)} sin modificarla; se exporta con sus avisos pendientes. ` +
+        `${missing}: la app ya ordenó entregar la mejor versión revisada. Llama ahora a video_render${at(work.composition)} sin modificarla; se exporta con sus avisos pendientes. ` +
         'No pidas confirmación. Después di a la persona qué avisos quedan.'
       )
     case 'sin-exportar':
       return (
-        `Todavía no existe ningún MP4: revisaste la composición con video_cuadros${at(work.composition)} pero no la exportaste. ` +
+        `${missing}: revisaste la composición con video_cuadros${at(work.composition)} pero no la exportaste. ` +
         NO_CONFIRM +
         (work.action ? `Sigue la última indicación de la app: «${work.action}». ` : '') +
         'Si quedan avisos graves, corrígelos y vuelve a revisar; después exporta con video_render y muestra solo la ruta que devuelva.' +
@@ -336,7 +414,7 @@ export function videoTurnReminder(request: string, parts: readonly TurnPart[], a
       )
     case 'sin-vista':
       return (
-        'Todavía no existe ningún MP4: video_cuadros rechazó los argumentos y no se revisó ninguna composición. ' +
+        `${missing}: video_cuadros rechazó los argumentos y no se revisó ninguna composición. ` +
         NO_CONFIRM +
         'Corrige los argumentos según el error, envía la composición a video_cuadros, revisa los cuadros y exporta con video_render.' +
         ASK_ONLY
@@ -348,7 +426,7 @@ export function videoTurnReminder(request: string, parts: readonly TurnPart[], a
     .join('\n')
   const phantom = PHANTOM_FILE.test(text)
   return (
-    'Todavía no existe ningún MP4: en este turno no se llamó a video_cuadros ni a video_render' +
+    `${missing}: en este turno no se llamó a video_cuadros ni a video_render` +
     (phantom ? ', así que el enlace o archivo que mencionaste no es real' : '') +
     '. Continúa sin pedir confirmación: envía la composición a video_cuadros (html o grafica), revisa los cuadros y exporta con video_render. Muestra solo la ruta que devuelva video_render.'
   )
@@ -403,12 +481,28 @@ export type ReminderDecision =
       readonly agent: string
       readonly model: { readonly providerID: string; readonly modelID: string }
       readonly variant?: string
+      /** El esfuerzo del pedido lo puso la app: el recordatorio lo mantiene sin convertirlo en una elección. */
+      readonly autoVariant?: true
       readonly system?: string
       readonly tools?: Record<string, boolean>
       readonly freeOnly: boolean
       /** Cierre del turno (ms): quien envía descarta los turnos antiguos. */
       readonly completedAt: number
     }
+
+/** Parte del motor reducida a lo que necesita `videoWorkState`. */
+function turnPart(p: ReminderMessage['parts'][number]): TurnPart {
+  const state = record(p.state)
+  const out = state?.status === 'error' ? state.error : state?.output
+  return {
+    type: String(p.type),
+    tool: p.tool,
+    text: typeof p.text === 'string' ? p.text : undefined,
+    ...(typeof state?.status === 'string' ? { status: state.status } : {}),
+    ...(state && 'input' in state ? { input: state.input } : {}),
+    ...(typeof out === 'string' ? { output: out.slice(0, 65536) } : {})
+  }
+}
 
 const humanText = (m: ReminderMessage): string =>
   m.parts
@@ -445,7 +539,12 @@ const PERMISSION =
 /** «¿Qué prefieres?», «¿Cuál eliges?», «Which option…?»: la respuesta está en las opciones que se ofrecen. */
 const CHOICE =
   /\b(?:que prefieres|cual (?:prefieres|eliges|te conviene|te resulta)|cual de (?:ellas|estas|las)|which (?:one|option)|which do you prefer)\b/
-const OPTION_LINE = /^[ \t]*(?:[-*•][ \t]*)?(?:opcion|option)[ \t]*\d+\b.*$/gim
+/** «Opción 1», «Opción A – …», «Sugerencia (opción B)», «- A. …» o la fila «| A. … |» de una tabla de caminos. */
+const OPTION_LINE =
+  /^[ \t]*(?:[-*•][ \t]*)?(?:(?:sugerencia|suggestion)[ \t]*\(?)?(?:opcion|option)[ \t]*(?:\d+\b|[a-e](?=[ \t]*[).:|–—-])).*$|^[ \t]*\|[ \t]*[a-e1-9][.)][ \t].*$|^[ \t]*(?:[-*•][ \t]*)?[a-e][.)][ \t].*$/gim
+/** «¿Qué hacer ahora?», «What next?»: pregunta por el proceso. Sin opciones de contenido, la respuesta es terminar lo pedido. */
+const NEXT_STEP =
+  /^¿?(?:y )?(?:(?:que|como) (?:hacer|hacemos|hago|sigue|seguimos|sigo|procedemos|procedo)(?: (?:ahora|entonces|a continuacion))?|cual es el siguiente paso|what(?:'s| is)? next|what now|what should (?:i|we) do(?: next| now)?)\?$/
 /** Vocabulario del proceso de producción, no del contenido del video. */
 const PROCESS =
   /\b(?:continu\w*|segui\w*|reintent\w*|repet\w*|puli\w*|correg\w*|corrij\w*|simplific\w*|export\w*|renderi\w*|render|mp4|html|script|css|gsap|composicion|overdrive|avisos?|imagenes estaticas|continue|proceed|retry|polish\w*|simplif\w*|warnings?)\b/
@@ -465,6 +564,7 @@ export function asksPerson(text: string): boolean {
     const q = plain(raw).replace(/\s+/g, ' ').trim()
     if (!/[a-z0-9]/.test(q)) return false
     if (CHOICE.test(q)) return !(options.length >= 2 && processOptions * 2 >= options.length)
+    if (NEXT_STEP.test(q)) return options.length >= 2 && processOptions * 2 < options.length
     if (/\s(?:o|u|or)\s/.test(q)) return true
     const words = q.replace(/[¿?]/g, '').split(' ').filter(Boolean).length
     return !(PROCEED.test(q) && (PERMISSION.test(q) || words <= 4))
@@ -510,22 +610,20 @@ export function videoReminderDecision(messages: readonly ReminderMessage[]): Rem
     .filter((p) => p.type === 'text' && p.synthetic !== true && typeof p.text === 'string')
     .map((p) => p.text as string)
     .join('\n')
-  const body = videoTurnReminder(
-    humanText(request),
-    parts.map((p) => {
-      const state = record(p.state)
-      const out = state?.status === 'error' ? state.error : state?.output
-      return {
-        type: String(p.type),
-        tool: p.tool,
-        text: typeof p.text === 'string' ? p.text : undefined,
-        ...(typeof state?.status === 'string' ? { status: state.status } : {}),
-        ...(state && 'input' in state ? { input: state.input } : {}),
-        ...(typeof out === 'string' ? { output: out.slice(0, 65536) } : {})
-      }
-    }),
-    false
-  )
+  const text = humanText(request)
+  const work = parts.map(turnPart)
+  const delivered = messages
+    .slice(0, human)
+    .some(
+      (m) => m.info.role === 'assistant' && m.parts.some((p) => /video_render$/.test(p.tool ?? '') && turnPart(p).status === 'completed')
+    )
+  // Corrige lo entregado si la app ya lo trató así o si pidió un cambio y el modelo se puso a trabajar en el video. Sin esas señales
+  // podía hablar de otra cosa, y no se insiste.
+  const correction =
+    delivered &&
+    !PREVIEW_ONLY.test(normalize(text)) &&
+    (!!request.info.system?.endsWith(EXCLUSIVE) || (EDIT.test(normalize(text)) && work.some((p) => VIDEO_TOOL.test(p.tool ?? ''))))
+  const body = videoTurnReminder(text, work, false, { delivered, correction })
   if (!body) return no('no-aplica')
   if (!PHANTOM_FILE.test(said) && asksPerson(said)) return no('aclaracion')
   const model = request.info.model
@@ -537,7 +635,7 @@ export function videoReminderDecision(messages: readonly ReminderMessage[]): Rem
     text: `${VIDEO_REMINDER_HEAD}\n${body}`,
     agent: request.info.agent,
     model: { providerID: model.providerID, modelID: model.modelID },
-    ...(model.variant ? { variant: model.variant } : {}),
+    ...(model.variant ? { variant: model.variant, ...(isAutoVariant(request.parts) ? { autoVariant: true as const } : {}) } : {}),
     ...(request.info.system ? { system: request.info.system } : {}),
     ...(request.info.tools ? { tools: request.info.tools } : {}),
     freeOnly,

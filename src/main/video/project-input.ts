@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path'
 import { relativeInputPath } from '../documents/input-path'
 import { sniffImage, MAX_IMAGE_PIXELS } from '../documents/image-files'
 import { isFreeImagePreview } from '../documents/free-image-preview'
+import { hasNoLinks } from '../util/real-path'
 
 export const MAX_TEXT_FILE = 512 * 1024
 export const MAX_TEXT_TOTAL = 4 * 1024 * 1024
@@ -115,14 +116,51 @@ export function validatePhoto(bytes: Buffer): void {
   if (!info || bytes.length > MAX_MEDIA_FILE || info.width * info.height > MAX_IMAGE_PIXELS || isFreeImagePreview(bytes))
     throw Error('La foto debe ser PNG, JPEG, WebP o GIF, hasta 32 MiB y 40 megapíxeles; no una vista previa.')
 }
-/** Solo el HTML de la composición privada del Chat. Todos los cambios se validan antes de escribir. */
-export async function reviseChatHtml(root: string, composition: string, changes: unknown, signal: AbortSignal): Promise<string> {
+const lineWords = (line: string): Set<string> => new Set(line.toLowerCase().match(/[\p{L}\p{N}#._-]{2,}/gu) ?? [])
+/**
+ * En Chat el modelo no puede leer la composición que él mismo escribió, y a veces cita la de otro intento. Devuelve las líneas de esta
+ * versión que más se parecen a lo que buscaba (hasta 3, en su orden), o '' si nada se parece.
+ */
+export function nearestLines(html: string, wanted: string): string {
+  const words = new Set(wanted.split('\n').flatMap((line) => [...lineWords(line)]))
+  if (!words.size) return ''
+  const scored = html.split('\n', 4000).flatMap((line, index) => {
+    const own = line.trim() && line.length <= 600 ? lineWords(line) : new Set<string>()
+    const shared = [...own].filter((w) => words.has(w)).length
+    // Parecido respecto a las dos partes: una línea larga no gana por contener de todo, ni una corta por un solo nombre común.
+    const score = shared < 2 ? 0 : (2 * shared) / (own.size + Math.min(words.size, own.size * 2))
+    return score >= 0.4 ? [{ line: line.trimEnd(), index, score }] : []
+  })
+  return scored
+    .sort((a, b) => b.score - a.score || a.index - b.index)
+    .slice(0, 3)
+    .sort((a, b) => a.index - b.index)
+    .map(({ line }) => line)
+    .join('\n')
+}
+
+/** HTML de una composición privada del Chat: solo las carpetas que crea la propia herramienta. */
+export async function readChatHtml(root: string, composition: string, signal: AbortSignal): Promise<string> {
   if (!/^\.lazunox\/trabajo\/video\/composicion-[a-f0-9-]+\/index\.html$/.test(composition))
     throw Error('Usa la composicion devuelta por cuadros en esta conversación.')
-  if (!Array.isArray(changes) || changes.length < 1 || changes.length > 12) throw Error('Usa de 1 a 12 cambios.')
   const bytes = await readProjectInput(root, relativeInputPath(composition), MAX_TEXT_FILE, signal)
-  let html = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
-  for (const [i, change] of changes.entries()) {
+  return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
+}
+/** «después» con tilde es la misma clave: varios modelos la escriben bien en español y el cambio se rechazaba sin decir por qué. */
+const plainKeys = (value: unknown): Record<string, unknown> | undefined =>
+  value && typeof value === 'object' && !Array.isArray(value)
+    ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k.normalize('NFD').replace(/\p{M}/gu, ''), v]))
+    : undefined
+/** Solo el HTML de la composición privada del Chat. Todos los cambios se validan antes de escribir. */
+export async function reviseChatHtml(root: string, composition: string, changes: unknown, signal: AbortSignal): Promise<string> {
+  if (!Array.isArray(changes))
+    throw Error(
+      'cambios debe ser una lista [{antes, despues}], no un texto. Si vas a rehacer la pieza entera, envíala en html sin cambios.'
+    )
+  if (changes.length < 1 || changes.length > 12) throw Error('Usa de 1 a 12 cambios.')
+  let html = await readChatHtml(root, composition, signal)
+  for (const [i, raw] of changes.entries()) {
+    const change = plainKeys(raw)
     if (
       !change ||
       typeof change.antes !== 'string' ||
@@ -133,10 +171,21 @@ export async function reviseChatHtml(root: string, composition: string, changes:
       change.antes.length > 8192 ||
       change.despues.length > 8192
     )
-      throw Error('Cada cambio requiere antes y despues distintos de hasta 8192 caracteres.')
+      throw Error('Cada cambio requiere solo antes y despues, dos textos distintos de hasta 8192 caracteres.')
     const at = html.indexOf(change.antes)
-    if (at < 0 || html.indexOf(change.antes, at + 1) !== -1)
-      throw Error(`Cambio ${i + 1}: antes debe coincidir exactamente una vez. Incluye más contexto. No se guardó ningún cambio.`)
+    if (at < 0) {
+      const near = nearestLines(html, change.antes)
+      throw Error(
+        `Cambio ${i + 1}: antes debe coincidir exactamente una vez y ese texto no está en la composición. No se guardó ningún cambio. ` +
+          (near
+            ? `Lo más parecido que contiene (cópialo tal cual en antes):\n${near}`
+            : 'Esta versión no tiene nada parecido: envía el html completo con la corrección.')
+      )
+    }
+    if (html.indexOf(change.antes, at + 1) !== -1)
+      throw Error(
+        `Cambio ${i + 1}: antes debe coincidir exactamente una vez y ese texto aparece varias veces. Incluye más contexto. No se guardó ningún cambio.`
+      )
     html = html.slice(0, at) + change.despues + html.slice(at + change.antes.length)
   }
   if (!html.trim()) throw Error('Los cambios dejan el HTML vacío.')
@@ -197,7 +246,7 @@ async function readProjectInput(anchor: string, parts: string[], limit: number, 
       after.mtimeMs !== st.mtimeMs ||
       after.ctimeMs !== st.ctimeMs ||
       (await walk()).ids !== first.ids ||
-      (await realpath(dirname(first.path))) !== dirname(first.path)
+      !hasNoLinks(dirname(first.path))
     )
       throw Error('El recurso cambió durante la lectura.')
     return bytes.subarray(0, n)
@@ -219,7 +268,7 @@ export async function checkProjectUpdate(base: string, updates: { path: string; 
       if ((error as NodeJS.ErrnoException).code === 'ENOENT' && !prefix) return
       throw error
     }
-    if (!st.isDirectory() || st.isSymbolicLink() || (await realpath(dir)) !== dir) throw Error('La composición no puede contener enlaces.')
+    if (!st.isDirectory() || st.isSymbolicLink() || !hasNoLinks(dir)) throw Error('La composición no puede contener enlaces.')
     for (const entry of await readdir(dir, { withFileTypes: true })) {
       const path = prefix + entry.name
       const file = join(dir, entry.name),

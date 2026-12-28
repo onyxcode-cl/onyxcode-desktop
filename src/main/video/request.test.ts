@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest'
-import { latestVideoInstruction, videoEvidence, videoInstructions, videoRequest } from './request'
+import { latestVideoInstruction, videoAttachment, videoEvidence, videoInstructions, videoRequest } from './request'
 const connection = { baseUrl: 'http://127.0.0.1:1234', authorization: 'Basic test' }
 const info = (id: string, created: number, extra = {}) => ({ info: { id, role: 'user', sessionID: 'ses_1', time: { created }, ...extra } })
 it('no arrastra la edición anterior ni toma instrucciones de adjuntos para el ajuste automático', async () => {
@@ -168,7 +168,8 @@ it('un adjunto sin texto sí cambia el pedido y su contenido no se convierte en 
 })
 
 it('el recordatorio automático de video no sustituye al pedido humano ni a su intención', async () => {
-  const { VIDEO_REMINDER_HEAD, VIDEO_REMINDER_KEY, videoTurnReminder, wantsSpokenVideo } = await import('@shared/video-intent')
+  const { VIDEO_REMINDER_HEAD, VIDEO_REMINDER_KEY, videoTurnReminder } = await import('@shared/video-intent')
+  const { wantsSpokenVideo } = await import('@shared/video-request')
   const pedido = 'Hazme un video narrado de 20 segundos sobre el sistema solar'
   const recordatorio = `${VIDEO_REMINDER_HEAD}\n${videoTurnReminder(pedido, [], false)}`
   for (const marca of [{ metadata: { lazunox: VIDEO_REMINDER_KEY } }, {}]) {
@@ -183,4 +184,65 @@ it('el recordatorio automático de video no sustituye al pedido humano ni a su i
     expect(videoEvidence('ses_1', 'msg_humano')).not.toContain('Recordatorio')
     expect(wantsSpokenVideo(videoInstructions('ses_1', 'msg_humano')!)).toBe(true)
   }
+})
+
+/** Motor simulado: del más nuevo al más viejo, `before` = cuántos mensajes recientes saltar. */
+const paged = (messages: unknown[]): typeof fetch =>
+  (async (input: Parameters<typeof fetch>[0]) => {
+    const { searchParams } = new URL(String(input))
+    const end = messages.length - Number(searchParams.get('before') ?? 0)
+    const start = Math.max(0, end - Number(searchParams.get('limit')))
+    return Response.json(messages.slice(start, end), start ? { headers: { 'x-next-cursor': String(messages.length - start) } } : {})
+  }) as typeof fetch
+
+const longSession = (first: unknown): unknown[] => [
+  first,
+  ...Array.from({ length: 400 }, (_, i) => ({
+    info: { id: `msg_paso${i}`, role: 'assistant', sessionID: 'ses_1', time: { created: i + 2 } },
+    parts: [{ type: 'tool', state: { attachments: i % 20 === 0 ? ['A'.repeat(2_200_000)] : [] } }]
+  }))
+]
+
+it('una tarea larga con muchas revisiones de cuadros no pierde el pedido', async () => {
+  const pedido = { ...info('msg_inicial', 1), parts: [{ type: 'text', text: 'Video de la fotosíntesis' }] }
+  expect(await videoRequest(connection, '/p', 'ses_1', paged(longSession(pedido)))).toBe('msg_inicial')
+  expect(videoEvidence('ses_1', 'msg_inicial')).toBe('Video de la fotosíntesis')
+})
+
+it('una foto adjunta al principio sigue disponible después de cientos de pasos', async () => {
+  const foto = Buffer.from('foto de la persona')
+  const pedido = {
+    ...info('msg_foto', 1),
+    parts: [{ type: 'file', id: 'prt_foto', filename: 'local.png', url: `data:image/png;base64,${foto.toString('base64')}` }]
+  }
+  expect(await videoAttachment(connection, '/p', 'ses_1', 'local.png', 'photo', paged(longSession(pedido)))).toEqual(foto)
+})
+
+it('un adjunto pesado no deja fuera de la evidencia lo que la persona escribió, y el tope se mantiene', async () => {
+  const MB = 1024 * 1024
+  const file = (char: string, size = MB) => ({
+    type: 'file',
+    url: 'data:text/plain;base64,' + Buffer.from(char.repeat(size)).toString('base64')
+  })
+  const typed = (text: string) => ({ type: 'text', text })
+  const read = async (...messages: object[][]) => {
+    const list = messages.map((parts, i) => ({ ...info(`msg_${i}`, i + 1), parts }))
+    const id = (await videoRequest(connection, '/p', 'ses_1', paged(list)))!
+    const [text, instructions] = [videoEvidence('ses_1', id)!, videoInstructions('ses_1', id)!]
+    expect(text.length).toBeLessThanOrEqual(MB)
+    expect(instructions.length).toBeLessThanOrEqual(MB)
+    return { text, instructions }
+  }
+  // El adjunto anterior cede sitio y el orden de los mensajes no cambia.
+  const old = await read([file('a')], [typed('Precio $99')])
+  expect(old.text).toMatch(/^a+\nPrecio \$99$/)
+  expect(old.text.length).toBeGreaterThan(MB - 100)
+  // Tampoco un adjunto posterior o del mismo mensaje tapa lo escrito antes.
+  const mixed = await read([typed('Precio $99')], [file('a')], [file('b'), typed('Ahora en azul')])
+  expect(mixed.text).toMatch(/^Precio \$99\nb+\nAhora en azul$/)
+  // Un historial escrito enorme deja sitio al último mensaje, también en las instrucciones.
+  const long = await read([typed('x'.repeat(MB))], [typed('Precio $99'), file('b', 1000)])
+  expect(long.text).toMatch(/^x+\nPrecio \$99\nb{1000}$/)
+  expect(long.instructions).toMatch(/^x+\nPrecio \$99$/)
+  expect(long.instructions.length).toBeGreaterThan(MB - 100)
 })

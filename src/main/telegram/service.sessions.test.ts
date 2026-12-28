@@ -73,7 +73,7 @@ describe('/sesiones y elegir una sesión', () => {
     expect(text).not.toContain('Carpeta ajena')
     expect(text).toContain('Chat')
     expect(text).toContain('Code: proj')
-    expect(text).toContain('Preguntar siempre')
+    expect(text).toContain('Solicitar aprobación')
     expect(text).toContain('trabajando')
     expect(text).toContain('en reposo')
     expect(text).toMatch(/hace [45] min/)
@@ -112,21 +112,21 @@ describe('/sesiones y elegir una sesión', () => {
     await until(() => lastMsg(r)!.text.includes('No hay una conversación'))
   })
 
-  it('una de Code muestra la carpeta y avisa si está en «Todo sin preguntar»', async () => {
+  it('una de Code muestra la carpeta y avisa si está en «Acceso completo»', async () => {
     const r = await ready()
     seed(r)
     r.engine.sessions.get('s_code')!.info.mode = 'bypass'
     await pick(r, 'Arreglar el login')
     const t = lastMsg(r)!.text
     expect(t).toContain('Code: proj')
-    expect(t).toContain('Todo sin preguntar')
+    expect(t).toContain('Acceso completo')
     expect(t).toContain('sin preguntar')
     expect(r.svc.getState().activeSession).toEqual({ title: 'Arreglar el login', kind: 'code', folder: 'proj' })
   })
 
   it.each([
-    ['auto', 'Automático'],
-    ['acceptEdits', 'Editar sin preguntar']
+    ['auto', 'Aprobar por mí'],
+    ['acceptEdits', 'Edición automática (sesión anterior)']
   ] as const)('también avisa en el modo «%s»', async (mode, label) => {
     const r = await ready()
     seed(r)
@@ -136,7 +136,7 @@ describe('/sesiones y elegir una sesión', () => {
     expect(lastMsg(r)!.text).toContain('puede actuar sin preguntar')
   })
 
-  it('un modo sin identificar en Code también se avisa; en «Preguntar siempre» no hay aviso', async () => {
+  it('un modo sin identificar en Code también se avisa; en «Solicitar aprobación» no hay aviso', async () => {
     const r = await ready()
     seed(r)
     r.engine.sessions.get('s_code')!.info.mode = 'unknown'
@@ -207,7 +207,7 @@ describe('/sesiones y elegir una sesión', () => {
     r.engine.sessions.get('s_code')!.info.mode = 'bypass'
     await r.svc.tick()
     await until(() => lastMsg(r)!.text.includes('Cambió el modo'))
-    expect(lastMsg(r)!.text).toContain('Todo sin preguntar')
+    expect(lastMsg(r)!.text).toContain('Acceso completo')
   })
 
   it('elegir otra sesión suelta la anterior: nada de la primera se sigue contando', async () => {

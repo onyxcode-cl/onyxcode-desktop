@@ -31,4 +31,15 @@ describe('compactSession', () => {
     expect(summarize).toHaveBeenCalledTimes(1)
     expect(summarize).toHaveBeenCalledWith({ sessionID: 'root', directory: D, providerID: 'opencode', modelID: 'mimo-v2.6-flash-free' })
   })
+  it('con «solo gratis» la compactación lleva la restricción al motor', async () => {
+    const summarize = vi.fn(() => Promise.resolve({ data: true }))
+    const providers = async (): Promise<unknown> => ({
+      data: { providers: [{ id: 'p', models: { m: { cost: { input: 0, output: 0 } } } }] }
+    })
+    useServer.setState({ client: { session: { summarize }, config: { providers } } as never })
+    apply(sessionCreated(makeSession('root', D, { title: 'Proyecto' })))
+    useCode.setState({ activeSessionID: 'root', model: { providerID: 'p', modelID: 'm', freeOnly: true } })
+    await useCode.getState().compactSession('root')
+    expect(summarize).toHaveBeenCalledWith({ sessionID: 'root', directory: D, providerID: 'p', modelID: 'm', $body_freeOnly: true })
+  })
 })

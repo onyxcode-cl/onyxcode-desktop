@@ -24,6 +24,8 @@ export interface ModelCost extends ModelRate {
   experimentalOver200K?: ModelRate
   /** El motor rellenó la ficha con ceros por falta de una tarifa conocida. */
   unverified?: boolean
+  /** El precio publicado es cero, pero caducó sin poder renovarse: el motor no envía con «solo gratis» hasta confirmarlo. */
+  stale?: boolean
 }
 
 function zeroRate(rate: ModelRate): boolean {
@@ -73,14 +75,15 @@ export function hasModel(providers: ProviderLike[], ref: ModelRef): boolean {
  * ¿La elección explícita del usuario falta en la lista ya cargada? Solo cuenta con alguna IA configurada y para un modelo que el
  * usuario eligió: el predeterminado de fábrica (nunca tocado) sí puede sustituirse por el de la IA que sí tiene (`resolveModel`).
  */
-export function isChoiceUnavailable(wanted: ModelRef, providers: ProviderLike[] | null): boolean {
-  if (wanted.freeOnly) return !isVerifiedFreeChoice(providers, wanted)
+export function isChoiceUnavailable(wanted: ModelRef, providers: ProviderLike[] | null, explicit = false): boolean {
+  if (wanted.freeOnly) return !admitsFreeOnly(providers, wanted)
   if (providers === null || aiAvailability(providers) !== 'ready') return false
-  if (isFactoryDefault(wanted)) return false
+  if (!explicit && isFactoryDefault(wanted)) return false
   return !hasModel(providers, wanted)
 }
 
-function isFactoryDefault(ref: ModelRef): boolean {
+/** El predeterminado de fábrica: vale como «automático», porque no consta que nadie lo eligiera. */
+export function isFactoryDefault(ref: ModelRef): boolean {
   return ref.providerID === DEFAULT_MODEL.providerID && ref.modelID === DEFAULT_MODEL.modelID
 }
 
@@ -102,7 +105,8 @@ function defaultOf(p: ProviderLike, defaults: Record<string, string>): ModelRef 
 
 /** Los catálogos antiguos sin tarifa permiten la elección manual. Solo se ofrece como gratis una tarifa comprobada. */
 function verifiedFree(model: unknown): boolean {
-  return !isDeprecated(model) && hasZeroCost((model as { cost?: ModelCost } | undefined)?.cost)
+  const cost = (model as { cost?: ModelCost } | undefined)?.cost
+  return !isDeprecated(model) && hasZeroCost(cost) && cost?.stale !== true
 }
 
 /** Comprueba la elección exacta, sin cambiar de cuenta, ruta ni modelo. */
@@ -110,6 +114,30 @@ export function isVerifiedFreeChoice(providers: ProviderLike[] | null, ref: Mode
   const provider = providers?.find((p) => p.id === ref.providerID)
   if (!provider || !Object.hasOwn(provider.models, ref.modelID)) return false
   return provider.id === 'openrouter' ? freeOpenRouterFallback(provider, ref.modelID) : verifiedFree(provider.models[ref.modelID])
+}
+
+/**
+ * ¿Se puede pedir este modelo con «solo gratis»? Con la tarifa caducada decide el motor, que la renueva antes de enviar o no envía y lo
+ * explica: solo él marca `stale`, así que tiene esa barrera. Para afirmar que es gratis o elegirlo por la persona, `isVerifiedFreeChoice`.
+ */
+export function admitsFreeOnly(providers: ProviderLike[] | null, ref: ModelRef): boolean {
+  const provider = providers?.find((p) => p.id === ref.providerID)
+  const model = provider && Object.hasOwn(provider.models, ref.modelID) ? (provider.models[ref.modelID] as { cost?: ModelCost }) : null
+  if (!provider || !model?.cost?.stale) return isVerifiedFreeChoice(providers, ref)
+  const { stale: _, ...cost } = model.cost
+  return isVerifiedFreeChoice([{ ...provider, models: { [ref.modelID]: { ...model, cost } } }], ref)
+}
+
+export type PriceStatus = 'free' | 'paid' | 'unknown'
+
+/** Lo que un selector puede decir del precio. `free` solo con una tarifa cero confirmada y vigente; `null` si el modelo no está. */
+export function priceStatus(providers: ProviderLike[] | null, ref: ModelRef): PriceStatus | null {
+  const provider = providers?.find((p) => p.id === ref.providerID)
+  if (!provider || !Object.hasOwn(provider.models, ref.modelID)) return null
+  if (isVerifiedFreeChoice([provider], ref)) return 'free'
+  const cost = (provider.models[ref.modelID] as { cost?: ModelCost } | undefined)?.cost
+  // Sin tarifa, caducada, o a cero sin que el servicio garantice que el destino no cobra.
+  return !cost || cost.unverified || cost.stale || hasZeroCost(cost) ? 'unknown' : 'paid'
 }
 
 /** La entrada de imágenes permite revisar capturas y fotogramas. Dentro de cada grupo se conserva el orden histórico. */
@@ -147,12 +175,17 @@ export function resolveModel(
   providers: ProviderLike[] | null,
   defaults: Record<string, string>,
   /** Al planear o ejecutar, se prefiere el modelo de la conversación si está disponible y es gratuito. */
-  conversation?: ModelRef
+  conversation?: ModelRef,
+  freeAlternativesOnly = false
 ): ModelRef | null {
   const protectedChoice = conversation?.freeOnly ? conversation : wanted
-  if (protectedChoice.freeOnly) return isVerifiedFreeChoice(providers, protectedChoice) ? protectedChoice : null
-  if (providers === null) return wanted
+  if (protectedChoice.freeOnly) return admitsFreeOnly(providers, protectedChoice) ? protectedChoice : null
+  if (providers === null) return freeAlternativesOnly ? null : wanted
   if (hasModel(providers, wanted)) return wanted
+  if (freeAlternativesOnly) {
+    const free = configuredAlternative(providers, defaults, false)
+    return free && isVerifiedFreeChoice(providers, free) ? { ...free, freeOnly: true } : null
+  }
   if (conversation && verifiedFree(providers.find((p) => p.id === conversation.providerID)?.models[conversation.modelID])) {
     return conversation
   }
@@ -162,6 +195,10 @@ export function resolveModel(
     const sameProvider = freeReplacement(original, defaults)
     if (sameProvider) return sameProvider
   }
+  return configuredAlternative(providers, defaults, factory)
+}
+
+function configuredAlternative(providers: ProviderLike[], defaults: Record<string, string>, factory: boolean): ModelRef | null {
   const configured = providers
     .filter(isConfiguredProvider)
     .sort((a, b) => (a.id === PREFERRED_PROVIDER_ID ? -1 : b.id === PREFERRED_PROVIDER_ID ? 1 : a.id.localeCompare(b.id)))
@@ -180,9 +217,10 @@ export function resolveModel(
 export { FREE_MODEL_PREFERENCE }
 
 /**
- * Lo que hará el respaldo AUTOMÁTICO del motor con `current` (mismo criterio que `automaticos` de `respaldo.ts`): hasta 3 modelos de tarifa
- * cero verificada, con herramientas, vigentes y del MISMO servicio, por `FREE_MODEL_PREFERENCE` y luego en el orden del catálogo. Vacío si
- * el modelo actual no es gratuito verificado (el motor nunca conmuta desde uno de pago). Solo para mostrarlo en Ajustes.
+ * Los PRIMEROS que prueba el respaldo AUTOMÁTICO del motor con `current` (criterio de `automaticos` de `respaldo.ts`): 3 modelos de tarifa
+ * cero verificada, con herramientas, vigentes y del MISMO servicio, por `FREE_MODEL_PREFERENCE` y luego en el orden del catálogo. El motor
+ * fijado no pasa de ahí; uno posterior puede seguir hasta 12 si el rechazo es por cuota. Vacío si el modelo actual no es gratuito verificado
+ * (el motor nunca conmuta desde uno de pago). Solo para mostrarlo en Ajustes.
  */
 export function automaticFallbacks(providers: ProviderLike[], current: ModelRef): string[] {
   const p = providers.find((x) => x.id === current.providerID)
@@ -307,7 +345,7 @@ export interface ReconcileOutcome {
   /** Las de entrada, para «Deshacer». */
   previous: ModelChoices
   changed: boolean
-  /** Modelo al que se pasó (para el aviso «Ahora usas …»), o `null` si el predeterminado no cambió. */
+  /** Modelo gratuito al que pasaron las elecciones afectadas (para el aviso «Ahora usas …»), o `null` si nada cambió. */
   switchedTo: ModelRef | null
 }
 
@@ -321,59 +359,42 @@ const copyChoices = (c: ModelChoices): ModelChoices => {
 }
 
 /**
- * Reconcilia las elecciones explícitas con los proveedores que hay AHORA (tras conectar o desconectar uno). Pura: no persiste.
+ * Reconcilia las elecciones explícitas tras desconectar un proveedor (`disconnectedId`). Pura: no persiste.
  *
- * - Conectar o desconectar un servicio no autoriza a pasar las elecciones anteriores a un modelo de pago.
- * - Solo se cambia el predeterminado o se borra una elección del modo si el destino es gratuito verificado.
- * - Sin ninguna IA configurada, o con la lista aún sin cargar, no se toca nada.
+ * - Solo actúa si el proveedor constaba antes y ya no está: conectar otro o recibir un catálogo parcial no cambia nada.
+ * - Solo toca las elecciones de ese proveedor, nunca las de terceros ni las marcadas «solo gratis».
+ * - El destino es siempre gratuito verificado; si no lo hay, o no queda ninguna IA configurada, no se toca nada.
  */
 export function reconcileChoices(
   choices: ModelChoices,
   providers: ProviderLike[] | null,
   defaults: Record<string, string>,
-  previousIds: readonly string[] | null
+  previousIds: readonly string[] | null,
+  disconnectedId?: string
 ): ReconcileOutcome {
   const previous = copyChoices(choices)
   const unchanged: ReconcileOutcome = { choices, previous, changed: false, switchedTo: null }
-  if (providers === null || aiAvailability(providers) !== 'ready') return unchanged
+  if (!disconnectedId || !previousIds?.includes(disconnectedId)) return unchanged
+  if (providers === null || providers.some((p) => p.id === disconnectedId) || aiAvailability(providers) !== 'ready') return unchanged
 
-  const go = providers.find((p) => p.id === PREFERRED_PROVIDER_ID)
-  const goTarget: ModelRef | null = !go ? null : hasModel(providers, DEFAULT_MODEL) ? { ...DEFAULT_MODEL } : defaultOf(go, defaults)
-  const goJustConnected =
-    !!go && !!goTarget && !(previousIds ?? []).includes(PREFERRED_PROVIDER_ID) && verifiedFree(go.models[goTarget.modelID])
+  const free = configuredAlternative(providers, defaults, false)
+  if (!free || !isVerifiedFreeChoice(providers, free)) return unchanged
+  // Se ha autorizado desconectar una cuenta, no aceptar posibles cobros futuros en otra.
+  const target: ModelRef = { ...free, freeOnly: true }
 
+  const affected = (ref: ModelRef | undefined): boolean => !!ref && ref.providerID === disconnectedId && !ref.freeOnly
   const next = copyChoices(choices)
   let changed = false
-  let switchedTo: ModelRef | null = null
-
-  // Predeterminado global.
-  if (!choices.defaultModel.freeOnly && goJustConnected && goTarget && choices.defaultModel.providerID !== PREFERRED_PROVIDER_ID) {
-    next.defaultModel = goTarget
+  if (affected(choices.defaultModel)) {
+    next.defaultModel = target
     changed = true
-    switchedTo = goTarget
-  } else if (isChoiceUnavailable(choices.defaultModel, providers)) {
-    const alt = resolveModel(choices.defaultModel, providers, defaults)
-    if (alt) {
-      next.defaultModel = alt
-      changed = true
-      switchedTo = alt
-    }
   }
-
-  // Al borrar el modelo del modo se usará el predeterminado global, que puede ser de pago.
-  const target = resolveModel(next.defaultModel, providers, defaults)
-  const safeDefault = target && verifiedFree(providers.find((p) => p.id === target.providerID)?.models[target.modelID])
+  // Se asigna el modelo gratuito en vez de borrar la elección: el predeterminado global puede ser de pago.
   for (const mode of Object.keys(choices.modelsByMode) as ChoiceMode[]) {
-    const ref = choices.modelsByMode[mode]
-    if (!ref || ref.freeOnly) continue
-    const wrongAccount = goJustConnected && !!goTarget && ref.providerID !== PREFERRED_PROVIDER_ID
-    if (safeDefault && (wrongAccount || !hasModel(providers, ref))) {
-      delete next.modelsByMode[mode]
-      changed = true
-      switchedTo ??= target
-    }
+    if (!affected(choices.modelsByMode[mode])) continue
+    next.modelsByMode[mode] = { ...target }
+    changed = true
   }
 
-  if (!changed) return unchanged
-  return { choices: next, previous, changed: true, switchedTo }
+  return changed ? { choices: next, previous, changed, switchedTo: target } : unchanged
 }

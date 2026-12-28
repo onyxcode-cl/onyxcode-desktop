@@ -1,5 +1,6 @@
 import type { IpcMain } from 'electron'
 import type { OpencodeServer } from '../opencode/server'
+import { followMainCatalog } from '../tasks/models-cache'
 import { broadcast, handle } from './handle'
 
 export function registerOpencodeHandlers(ipcMain: IpcMain, server: OpencodeServer): void {
@@ -10,4 +11,6 @@ export function registerOpencodeHandlers(ipcMain: IpcMain, server: OpencodeServe
 
   server.on('status', (status) => broadcast('opencode:status', status))
   server.on('connection', (conn) => broadcast('opencode:connection', conn))
+  // El motor solo mira el archivo del catálogo cuando le preguntan o cada minuto: con el aviso, la ventana pregunta en cuanto cambia.
+  followMainCatalog(() => broadcast('opencode:catalog', null))
 }

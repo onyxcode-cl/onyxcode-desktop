@@ -15,6 +15,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { cerrarArbol, vigilarMotor } from './procesos.mjs'
 
 const args = process.argv.slice(2)
 const opt = (k, d) => (args.includes(k) ? args[args.indexOf(k) + 1] : d)
@@ -89,18 +90,21 @@ async function fase(nombre) {
   child.stdout.on('data', (d) => (log += d))
   child.stderr.on('data', (d) => (log += d))
   const url = `http://127.0.0.1:${port}`
+  const vigia = vigilarMotor(child, url)
   const q = (p, init = {}) => fetch(url + p + (p.includes('?') ? '&' : '?') + 'directory=' + encodeURIComponent(proj), { ...init, signal: AbortSignal.timeout(300_000) })
   const post = (o) => ({ method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(o) })
   const reg = { fase: nombre, inicio: new Date().toISOString(), limitesConfig: nombre === 'reducido' ? { context: CONTEXTO, output: SALIDA } : 'catálogo' }
   try {
-    for (let i = 0; i < 300; i++) {
+    let listo = false
+    for (let i = 0; i < 300 && !listo && !vigia.salio(); i++) {
       try {
-        if ((await fetch(url + '/global/health', { signal: AbortSignal.timeout(2000) })).ok) break
+        listo = (await fetch(url + '/global/health', { signal: AbortSignal.timeout(2000) })).ok && vigia.escucha()
       } catch {
         /* aún no */
       }
-      await sleep(200)
+      if (!listo) await sleep(200)
     }
+    if (!listo) throw new Error('el motor no arrancó')
     const prov = await (await q('/provider')).json()
     const m = (prov.all ?? prov.providers ?? []).find((p) => p.id === providerID)?.models?.[modelID]
     reg.catalogo = m ? { cost: m.cost, limit: m.limit, reasoning: m.capabilities?.reasoning ?? m.reasoning, variants: Object.keys(m.variants ?? {}) } : null
@@ -154,14 +158,14 @@ async function fase(nombre) {
   } catch (e) {
     reg.errorArnes = String(e?.message ?? e)
   } finally {
-    try {
-      process.kill(-child.pid, 'SIGKILL')
-    } catch {
-      /* terminado */
+    const cerrado = await cerrarArbol(child)
+    if (!cerrado) {
+      reg.errorArnes = [reg.errorArnes, `el motor (pid ${child.pid}) no salió al cerrarlo; se conserva ${root}`].filter(Boolean).join(' · ')
+      process.exitCode = 1
     }
     await sleep(500)
     writeFileSync(join(out, `motor-${nombre}.log`), log.replace(/(api[_-]?key|authorization|token)[^\n]{0,200}/gi, '$1 [omitido]').slice(-400_000))
-    rmSync(root, { recursive: true, force: true })
+    if (cerrado) rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 })
   }
   reg.fin = new Date().toISOString()
   return reg

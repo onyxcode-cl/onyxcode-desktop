@@ -17,6 +17,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import JSZip from 'jszip'
 import { activeDocumentSession, DocumentsMcpServer, rewriteCreated, type DocumentsBinding, type DocumentsDeps } from './mcp-server'
+import { enlaceDeArchivo } from '../../test/platform'
 import type { McpToolResult } from '../util/loopback-mcp'
 import { safeWriteOps } from '../tasks/safe-write'
 import { renderPreview } from './preview'
@@ -43,6 +44,9 @@ let binding: DocumentsBinding
 let server: Server
 let output: Buffer
 let deps: DocumentsDeps
+
+// Crean documentos de Word reales: con el equipo cargado, cada uno puede tardar varios segundos.
+vi.setConfig({ testTimeout: 30_000 })
 
 beforeEach(() => {
   folder = realpathSync(mkdtempSync(join(tmpdir(), 'lzx-recreate-')))
@@ -167,14 +171,14 @@ describe('documentos: correcciones sobre archivos reales', () => {
     expect(readdirSync(folder)).toEqual(['Informe.docx'])
   })
 
-  it.each(['simbólico', 'duro', 'directorio'])('rechaza reemplazar un %s', async (kind) => {
+  it.for(['simbólico', 'duro', 'directorio'])('rechaza reemplazar un %s', async (kind, { skip }) => {
     await server.invoke(binding, args)
     const file = join(folder, 'Informe.docx')
     const target = join(outside, 'respaldo.docx')
     if (kind === 'duro') linkSync(file, target)
     else {
       renameSync(file, target)
-      if (kind === 'simbólico') symlinkSync(target, file)
+      if (kind === 'simbólico') enlaceDeArchivo(() => symlinkSync(target, file, 'file'), skip)
       else mkdirSync(file)
     }
     output = await corrected()

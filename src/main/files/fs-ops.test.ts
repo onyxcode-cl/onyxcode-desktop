@@ -13,6 +13,7 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { beforeEach, describe, expect, it } from 'vitest'
+import { enlaceDeArchivo } from '../../test/platform'
 import { trashToDir } from '../tasks/trash'
 import { createEntry, FileOpError, projectTarget, renameEntry, trashEntry, validateName } from './fs-ops'
 
@@ -87,7 +88,7 @@ describe('createEntry', () => {
   it('no entra por un enlace simbólico a otra carpeta', () => {
     const out = join(root, '..', 'fuera')
     mkdirSync(out)
-    symlinkSync(out, join(root, 'lnk'))
+    symlinkSync(out, join(root, 'lnk'), 'junction')
     expect(() => createEntry(root, 'lnk', 'x', 'file')).toThrow(FileOpError)
     expect(() => createEntry(root, 'lnk/sub', 'x', 'file')).toThrow(FileOpError)
     expect(existsSync(join(out, 'x'))).toBe(false)
@@ -117,19 +118,29 @@ describe('renameEntry', () => {
   it('mismo nombre: sin cambios', () => {
     expect(renameEntry(root, 'a.txt', 'a.txt')).toEqual({ path: 'a.txt' })
   })
-  it('un enlace simbólico se mueve como enlace (no su destino)', () => {
+  it('un enlace simbólico se mueve como enlace (no su destino)', ({ skip }) => {
     const out = join(root, '..', 'fuera.txt')
     writeFileSync(out, 'OUT')
-    symlinkSync(out, join(root, 'ln'))
+    enlaceDeArchivo(() => symlinkSync(out, join(root, 'ln'), 'file'), skip)
     renameEntry(root, 'ln', 'ln2')
     expect(readlinkSync(join(root, 'ln2'))).toBe(out)
     expect(readFileSync(out, 'utf8')).toBe('OUT')
+  })
+  it('renombra un enlace de carpeta sin mover los datos del destino', () => {
+    const out = join(root, '..', 'fuera')
+    mkdirSync(out)
+    writeFileSync(join(out, 'dato'), 'OUT')
+    symlinkSync(out, join(root, 'ln'), 'junction')
+    renameEntry(root, 'ln', 'ln2')
+    expect(lstatSync(join(root, 'ln2')).isSymbolicLink()).toBe(true)
+    expect(realpathSync(join(root, 'ln2'))).toBe(realpathSync(out))
+    expect(readFileSync(join(out, 'dato'), 'utf8')).toBe('OUT')
   })
   it('no atraviesa enlaces simbólicos intermedios', () => {
     const out = join(root, '..', 'fuera')
     mkdirSync(out)
     writeFileSync(join(out, 'f.txt'), 'F')
-    symlinkSync(out, join(root, 'lnk'))
+    symlinkSync(out, join(root, 'lnk'), 'junction')
     expect(() => renameEntry(root, 'lnk/f.txt', 'g.txt')).toThrow(FileOpError)
     expect(existsSync(join(out, 'f.txt'))).toBe(true)
   })
@@ -147,13 +158,23 @@ describe('trashEntry', () => {
     expect(calls).toEqual([])
     expect(existsSync(join(root, '.git'))).toBe(true)
   })
-  it('un enlace simbólico va como enlace', async () => {
+  it('un enlace simbólico va como enlace', async ({ skip }) => {
     const out = join(root, '..', 'fuera.txt')
     writeFileSync(out, 'OUT')
-    symlinkSync(out, join(root, 'ln'))
+    enlaceDeArchivo(() => symlinkSync(out, join(root, 'ln'), 'file'), skip)
     await trashEntry(root, 'ln', trashToDir(trashDir))
     expect(existsSync(out)).toBe(true)
     expect(existsSync(join(root, 'ln'))).toBe(false)
+  })
+  it('envía a la Papelera el enlace de carpeta y conserva el destino', async () => {
+    const out = join(root, '..', 'fuera')
+    mkdirSync(out)
+    writeFileSync(join(out, 'dato'), 'OUT')
+    symlinkSync(out, join(root, 'ln'), 'junction')
+    expect(realpathSync(join(root, 'ln'))).toBe(realpathSync(out))
+    await trashEntry(root, 'ln', trashToDir(trashDir))
+    expect(existsSync(join(root, 'ln'))).toBe(false)
+    expect(readFileSync(join(out, 'dato'), 'utf8')).toBe('OUT')
   })
   it('traduce el fallo de la Papelera', async () => {
     await expect(

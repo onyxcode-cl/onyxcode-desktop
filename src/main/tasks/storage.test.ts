@@ -1,5 +1,5 @@
 /** Almacenamiento de Tareas (W6/H11): en Windows no se usa `du`; se mide con Node y no se siguen enlaces. */
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { realpathSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -30,8 +30,10 @@ describe('walkBytes', () => {
     const outside = mkdtempSync(join(tmpdir(), 'lzx-out-'))
     try {
       writeFileSync(join(outside, 'grande.bin'), Buffer.alloc(5000))
-      symlinkSync(outside, join(root, 'a', 'enlace'), 'dir')
-      symlinkSync(join(root, 'a'), join(root, 'a', 'b', 'bucle'), 'dir')
+      symlinkSync(outside, join(root, 'a', 'enlace'), 'junction')
+      symlinkSync(join(root, 'a'), join(root, 'a', 'b', 'bucle'), 'junction')
+      expect(realpathSync(join(root, 'a', 'enlace'))).toBe(realpathSync(outside))
+      expect(realpathSync(join(root, 'a', 'b', 'bucle'))).toBe(realpathSync(join(root, 'a')))
       expect(await walkBytes(join(root, 'a'))).toBe(1234)
     } finally {
       rmSync(outside, { recursive: true, force: true })

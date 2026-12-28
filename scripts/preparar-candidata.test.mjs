@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { fetchOpencode, PIN_MARKER, readPin } from './fetch-opencode.mjs'
+import { HELPER_EXE } from './check-win-bundle.mjs'
+import { packageMacLocal } from './fork-motor/candidata-mac.mjs'
+import { packageWinLocal } from './fork-motor/candidata-win.mjs'
 import { prepareCandidate } from './fork-motor/preparar-candidata.mjs'
 import { stageMotorApp } from './stage-motor-app.mjs'
 import { STAGING_DIR, checkBundleDir } from './wsl-bundle-lib.mjs'
@@ -132,5 +136,285 @@ test('la validación del ZIP y de las arquitecturas precede al reemplazo del mot
     assert.deepEqual(readPin(pinPath), base)
     assert.ok(!existsSync(join(binDir, PIN_MARKER)))
     assert.ok(!existsSync(join(opts.project, STAGING_DIR)))
+  }
+})
+
+// En estas pruebas no se llama a npm, al empaquetador ni a la red. El motor y WSL son los binarios ficticios del fixture.
+const ELECTRON_EXE = 'node_modules/electron/dist/electron.exe'
+const PTY_DIR = 'node_modules/node-pty/prebuilds/win32-x64'
+const PTY_FILES = ['conpty.node', 'conpty/conpty.dll', 'conpty/OpenConsole.exe']
+function windowsFixture(t, change, { active = true, helper = true, electron = true } = {}) {
+  const { opts, original, base, pinPath, binDir } = fixture(t, 'win32-x64')
+  mkdirSync(join(opts.project, 'src/shared'), { recursive: true })
+  writeFileSync(join(opts.project, 'src/shared/feature-flags.ts'), `export const TASKS_WIN_BUILD = ${active}\n`)
+  const compileHelper = () => {
+    mkdirSync(join(opts.project, HELPER_EXE, '..'), { recursive: true })
+    writeFileSync(join(opts.project, HELPER_EXE), 'helper ficticio')
+  }
+  if (helper) compileHelper()
+  const installElectron = () => {
+    mkdirSync(join(opts.project, ELECTRON_EXE, '..'), { recursive: true })
+    writeFileSync(join(opts.project, ELECTRON_EXE), 'electron ficticio')
+  }
+  if (electron) installElectron()
+  const pty = join(opts.project, PTY_DIR)
+  mkdirSync(join(pty, 'conpty'), { recursive: true })
+  for (const file of PTY_FILES) writeFileSync(join(pty, file), 'ConPTY ficticio')
+  const calls = []
+  const run = (...args) => {
+    calls.push(args)
+    if (args[2] === 'verify:release') assert.deepEqual(readPin(pinPath), base)
+    if (args[0] !== 'node_modules/electron-builder/cli.js') return
+    const app = join(opts.project, 'dist-local/win-unpacked')
+    const res = join(app, 'resources')
+    mkdirSync(join(res, 'wsl'), { recursive: true })
+    writeFileSync(join(app, 'Lazunox.exe'), 'app')
+    cpSync(binDir, join(res, 'opencode'), { recursive: true })
+    cpSync(pty, join(res, 'app.asar.unpacked', PTY_DIR), { recursive: true })
+    cpSync(pinPath, join(res, 'wsl/pin.json'))
+    cpSync(join(opts.project, STAGING_DIR), join(res, 'wsl/images'), { recursive: true })
+    change?.(res)
+  }
+  return { args: { ...opts, npm: 'npm-cli.js', run }, calls, original, base, pinPath, compileHelper, installElectron }
+}
+
+test('la revisión Windows verifica primero la identidad y solo genera una carpeta local', async (t) => {
+  const { args, calls, original, base, pinPath } = windowsFixture(t)
+  assert.equal(await packageWinLocal(args), join(args.project, 'dist-local/win-unpacked'))
+  assert.deepEqual(calls, [
+    ['npm-cli.js', 'run', 'verify:release'],
+    ['scripts/check-node-modules.mjs'],
+    ['scripts/verificar-pin-motor.mjs', '--release-sha256', args.sha256],
+    ['npm-cli.js', 'run', 'fetch:ripgrep'],
+    ['npm-cli.js', 'run', 'fetch:python', '--', '--if-missing'],
+    ['npm-cli.js', 'run', 'build'],
+    ['scripts/check-win-bundle.mjs', '--config-only'],
+    [
+      'node_modules/electron-builder/cli.js',
+      '--win',
+      'dir',
+      '--x64',
+      '--publish',
+      'never',
+      '--config.directories.output=dist-local',
+      '--config.electronDist=node_modules/electron/dist'
+    ]
+  ])
+  assert.deepEqual(readPin(original), base)
+  assert.equal(readPin(pinPath).localCandidate.manifestSha256, args.sha256)
+  await assert.rejects(packageWinLocal(args), /copia limpia/)
+})
+
+test('la revisión Windows se detiene antes de preparar si fallan los controles de producción', async (t) => {
+  const { args, calls, base, pinPath } = windowsFixture(t)
+  await assert.rejects(packageWinLocal({ ...args, platform: 'darwin-arm64' }), /Windows x64/)
+  await assert.rejects(
+    packageWinLocal({
+      ...args,
+      run: () => {
+        throw Error('verify:release FALLÓ')
+      }
+    }),
+    /verify:release FALLÓ/
+  )
+  assert.deepEqual(readPin(pinPath), base)
+  writeFileSync(join(args.project, '.git'), 'gitdir: worktree')
+  await assert.rejects(packageWinLocal(args), /copia limpia/)
+  assert.deepEqual(calls, [])
+})
+
+test('sin un cu-helper.exe normal y con contenido la revisión Windows se detiene antes de tocar nada y se puede repetir', async (t) => {
+  for (const [name, put] of [
+    ['ausente', () => {}],
+    ['carpeta', (path) => mkdirSync(path, { recursive: true })],
+    ['vacío', (path) => (mkdirSync(join(path, '..'), { recursive: true }), writeFileSync(path, ''))]
+  ]) {
+    const { args, calls, pinPath, compileHelper } = windowsFixture(t, undefined, { helper: false })
+    const helper = join(args.project, HELPER_EXE)
+    put(helper)
+    const pinBytes = readFileSync(pinPath)
+    await assert.rejects(
+      packageWinLocal(args),
+      /falta resources\/computer-use\/win\/bin\/cu-helper\.exe.*node scripts\/build-native\.mjs --win-helper/,
+      name
+    )
+    assert.deepEqual(calls, [], name)
+    assert.ok(readFileSync(pinPath).equals(pinBytes), name)
+    assert.ok(!existsSync(join(pinPath, '../bin', PIN_MARKER)), name)
+    assert.ok(!existsSync(join(args.project, STAGING_DIR)), name)
+
+    rmSync(helper, { recursive: true, force: true })
+    compileHelper()
+    assert.equal(await packageWinLocal(args), join(args.project, 'dist-local/win-unpacked'), name)
+  }
+})
+
+test('sin el Electron de Windows la revisión se detiene antes de tocar nada y se puede repetir', async (t) => {
+  for (const [name, put] of [
+    ['ausente', () => {}],
+    ['de Mac', (path) => mkdirSync(join(path, '../Electron.app'), { recursive: true })],
+    ['carpeta', (path) => mkdirSync(path, { recursive: true })],
+    ['vacío', (path) => (mkdirSync(join(path, '..'), { recursive: true }), writeFileSync(path, ''))]
+  ]) {
+    const { args, calls, pinPath, installElectron } = windowsFixture(t, undefined, { electron: false })
+    const exe = join(args.project, ELECTRON_EXE)
+    put(exe)
+    const pinBytes = readFileSync(pinPath)
+    await assert.rejects(
+      packageWinLocal(args),
+      /^Error: falta node_modules\/electron\/dist\/electron\.exe.*node node_modules\/electron\/install\.js/,
+      name
+    )
+    assert.deepEqual(calls, [], name)
+    assert.ok(readFileSync(pinPath).equals(pinBytes), name)
+    assert.ok(!existsSync(join(pinPath, '../bin', PIN_MARKER)), name)
+    assert.ok(!existsSync(join(args.project, STAGING_DIR)), name)
+
+    rmSync(join(exe, '..'), { recursive: true, force: true })
+    installElectron()
+    assert.equal(await packageWinLocal(args), join(args.project, 'dist-local/win-unpacked'), name)
+  }
+})
+
+test('la revisión Windows avisa a la vez de cu-helper.exe y de Electron, y pide Electron aunque la función esté apagada', async (t) => {
+  const both = windowsFixture(t, undefined, { helper: false, electron: false })
+  await assert.rejects(packageWinLocal(both.args), /cu-helper\.exe.*electron\.exe/)
+  assert.deepEqual(both.calls, [])
+  const off = windowsFixture(t, undefined, { active: false, helper: false, electron: false })
+  await assert.rejects(packageWinLocal(off.args), (error) => /electron\.exe/.test(error.message) && !/cu-helper/.test(error.message))
+  assert.deepEqual(off.calls, [])
+})
+
+test('con la función apagada la revisión Windows no pide cu-helper.exe', async (t) => {
+  const { args, calls } = windowsFixture(t, undefined, { active: false, helper: false })
+  assert.equal(await packageWinLocal(args), join(args.project, 'dist-local/win-unpacked'))
+  assert.ok(calls.some(([script]) => script === 'scripts/check-win-bundle.mjs'))
+})
+
+test('con cu-helper.exe presente, un fallo de check-win-bundle sigue impidiendo empaquetar', async (t) => {
+  const { args, calls } = windowsFixture(t)
+  const run = (...a) => {
+    args.run(...a)
+    if (a[0] === 'scripts/check-win-bundle.mjs') throw Error('CONTROL_FINAL')
+  }
+  await assert.rejects(packageWinLocal({ ...args, run }), /CONTROL_FINAL/)
+  assert.ok(!calls.some(([script]) => script === 'node_modules/electron-builder/cli.js'))
+})
+
+test('la candidata de Windows exige los tres argumentos antes de ejecutar otros comandos', async (t) => {
+  for (const key of ['from', 'sha256', 'rootfs']) {
+    const { args, calls, pinPath, base } = windowsFixture(t)
+    await assert.rejects(packageWinLocal({ ...args, [key]: undefined }), /--from, --sha256 y --rootfs/)
+    assert.deepEqual(calls, [])
+    assert.deepEqual(readPin(pinPath), base)
+  }
+})
+
+test('sin node-pty de Windows la revisión se detiene antes de preparar el motor', async (t) => {
+  const { args, calls, pinPath, base } = windowsFixture(t)
+  rmSync(join(args.project, 'node_modules/node-pty'), { recursive: true })
+  await assert.rejects(packageWinLocal(args), /ConPTY.*node-pty.*conpty\.node.*conpty\.dll.*OpenConsole\.exe/)
+  assert.deepEqual(calls, [])
+  assert.deepEqual(readPin(pinPath), base)
+})
+
+for (const file of PTY_FILES) {
+  test('la carpeta de Windows debe incluir en disco el archivo x64 ' + file, async (t) => {
+    const { args } = windowsFixture(t, (res) => rmSync(join(res, 'app.asar.unpacked', PTY_DIR, file)))
+    await assert.rejects(packageWinLocal(args), (e) => /ConPTY.*app\.asar\.unpacked/.test(e.message) && e.message.includes(file))
+  })
+}
+
+test('un archivo vacío o una carpeta no sirven como componentes de ConPTY', async (t) => {
+  const { args } = windowsFixture(t, (res) => {
+    const pty = join(res, 'app.asar.unpacked', PTY_DIR)
+    writeFileSync(join(pty, 'conpty.node'), '')
+    const dll = join(pty, 'conpty/conpty.dll')
+    rmSync(dll)
+    mkdirSync(dll)
+  })
+  await assert.rejects(packageWinLocal(args), /ConPTY.*app\.asar\.unpacked.*conpty\.node.*conpty\.dll/)
+})
+
+test('una candidata alterada dentro de la carpeta Windows falla aunque responda con la versión prevista', async (t) => {
+  for (const [file, reason] of [
+    ['opencode/opencode.exe', /motor esperado/],
+    ['wsl/pin.json', /pin de WSL/],
+    ['wsl/images/opencode-linux-x64.tar.gz', /Imágenes WSL/],
+    ['wsl/images/lazunox-rootfs-2026.11.12-x64.tar.gz', /Imágenes WSL/]
+  ]) {
+    const { args } = windowsFixture(t, (res) => writeFileSync(join(res, file), 'alterado'))
+    await assert.rejects(packageWinLocal(args), reason)
+  }
+})
+
+// Mac: solo se anotan las órdenes. No se llama a npm, al empaquetador, a la firma ni a la red.
+function macFixture(t, change) {
+  const { opts, pinPath } = fixture(t)
+  const calls = []
+  const run = (...args) => {
+    calls.push(args)
+    change?.(args, pinPath)
+  }
+  return { args: { project: opts.project, sha256: opts.sha256, platform: 'darwin-arm64', npm: 'npm-cli.js', run }, calls }
+}
+
+test('el ensayo de Mac pasa la huella externa antes de construir y solo genera una carpeta local', (t) => {
+  for (const [options, reference] of [
+    [{}, []],
+    [{ migrateAdhoc: true }, ['--migrate-adhoc']],
+    [{ baseline: '/tmp/Anterior.app' }, ['--baseline', '/tmp/Anterior.app']]
+  ]) {
+    const { args, calls } = macFixture(t)
+    assert.equal(packageMacLocal({ ...args, ...options }), join(args.project, 'dist-local/mac-arm64/Lazunox.app'))
+    assert.deepEqual(calls, [
+      ['scripts/check-node-modules.mjs'],
+      ['scripts/verificar-pin-motor.mjs', '--release-sha256', args.sha256],
+      ['scripts/fetch-opencode.mjs', '--if-missing'],
+      ['npm-cli.js', 'run', 'fetch:ripgrep'],
+      ['scripts/stage-motor-app.mjs'],
+      ['npm-cli.js', 'run', 'fetch:python'],
+      ['npm-cli.js', 'run', 'build'],
+      ['node_modules/electron-builder/cli.js', '--mac', '--arm64', '--dir', '--publish', 'never', '--config.directories.output=dist-local'],
+      ['scripts/sign-local-build.mjs', 'dist-local/mac-arm64/Lazunox.app', ...reference]
+    ])
+  }
+})
+
+test('el ensayo de Mac no empieza sin huella externa y se detiene si la guardia falla o el pin cambia', (t) => {
+  const { args, calls } = macFixture(t)
+  for (const sha256 of [undefined, '', 'abc', 'g'.repeat(64)]) assert.throws(() => packageMacLocal({ ...args, sha256 }), /--sha256 HUELLA/)
+  assert.throws(() => packageMacLocal({ ...args, platform: 'win32-x64' }), /macOS arm64/)
+  assert.throws(() => packageMacLocal({ ...args, baseline: '/tmp/A.app', migrateAdhoc: true }), /no las dos/)
+  assert.deepEqual(calls, [])
+
+  const stop = macFixture(t, ([script]) => {
+    if (script === 'scripts/verificar-pin-motor.mjs') throw Error('HUELLA_AJENA')
+  })
+  assert.throws(() => packageMacLocal(stop.args), /HUELLA_AJENA/)
+  assert.equal(stop.calls.length, 2)
+
+  for (const step of ['npm-cli.js', 'node_modules/electron-builder/cli.js']) {
+    const altered = macFixture(t, ([script], pinPath) => {
+      if (script === step) writeFileSync(pinPath, '{}')
+    })
+    assert.throws(() => packageMacLocal(altered.args), /pin del motor cambió/)
+    assert.ok(!altered.calls.some(([script]) => script === 'scripts/sign-local-build.mjs'))
+  }
+})
+
+test('los comandos locales no reenvían opciones para publicar o cambiar de destino', () => {
+  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  for (const [platform, args] of [
+    ['win', ['--publish', '--win', '--config.directories.output']],
+    ['mac', ['--publish', '--mac', '--dir', '--config.directories.output']]
+  ]) {
+    assert.equal(pkg.scripts[`package:${platform}:local`], `node scripts/fork-motor/candidata-${platform}.mjs`)
+    const cli = fileURLToPath(new URL(`./fork-motor/candidata-${platform}.mjs`, import.meta.url))
+    for (const arg of args)
+      assert.throws(
+        () => execFileSync(process.execPath, [cli, arg, 'siempre'], { timeout: 10000, stdio: 'pipe' }),
+        /ERR_PARSE_ARGS_UNKNOWN_OPTION/
+      )
   }
 })

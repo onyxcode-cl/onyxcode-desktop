@@ -4,10 +4,11 @@
  * `electron` para capturar el handler que `protocol.handle` recibiría de verdad, y se lo llama
  * directo con un `Request`/`Response` reales (globals de Node), sin levantar Electron.
  */
-import { mkdtempSync, rmSync, writeFileSync, realpathSync, symlinkSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, realpathSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { enlaceDeArchivo } from '../../test/platform'
 
 type SchemeHandler = (request: Request) => Promise<Response>
 const state = vi.hoisted(() => ({ handler: null as SchemeHandler | null, oversizedPath: null as string | null }))
@@ -191,16 +192,39 @@ describe('MP4 por streaming', () => {
     revokeActive()
     expect((await handler()(rangeReq(token, 'bytes=32-63'))).status).toBe(404)
   })
-  it('rechaza extensión falsa, truncado y reemplazo por enlace', async () => {
+  it('rechaza extensión falsa, truncado y archivo retirado', async () => {
     const { token } = video()
     writeFileSync(file, '%PDF-1.4 falso')
     expect((await handler()(rangeReq(token))).status).toBe(404)
     writeFileSync(file, Buffer.from('0000ftyp'))
     expect((await handler()(rangeReq(token))).status).toBe(404)
-    const other = join(dir, 'otro.mp4')
-    writeFileSync(other, Buffer.alloc(32))
     rmSync(file)
-    symlinkSync(other, file)
+    expect((await handler()(rangeReq(token))).status).toBe(404)
+  })
+  it('rechaza una carpeta sustituida por un enlace aunque los bytes del vídeo sean válidos', async () => {
+    const { bytes } = video()
+    const carpeta = join(dir, 'sesion')
+    const destino = join(dir, 'entrega')
+    mkdirSync(carpeta)
+    mkdirSync(destino)
+    const local = join(carpeta, 'vista.mp4')
+    writeFileSync(local, bytes)
+    writeFileSync(join(destino, 'vista.mp4'), bytes)
+    const token = issueToken({ path: local, kind: 'mp4' })
+    const antes = await handler()(rangeReq(token, 'bytes=0-31'))
+    expect(antes.status).toBe(206)
+    expect(Buffer.from(await antes.arrayBuffer())).toEqual(bytes.subarray(0, 32))
+    rmSync(carpeta, { recursive: true })
+    symlinkSync(destino, carpeta, 'junction')
+    expect(realpathSync(local)).toBe(realpathSync(join(destino, 'vista.mp4')))
+    expect((await handler()(rangeReq(token))).status).toBe(404)
+  })
+  it('rechaza reemplazar el vídeo por un enlace de archivo válido', async ({ skip }) => {
+    const { token, bytes } = video()
+    const other = join(dir, 'otro.mp4')
+    writeFileSync(other, bytes)
+    rmSync(file)
+    enlaceDeArchivo(() => symlinkSync(other, file, 'file'), skip)
     expect((await handler()(rangeReq(token))).status).toBe(404)
     rmSync(file)
     expect((await handler()(rangeReq(token))).status).toBe(404)

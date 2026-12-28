@@ -1,6 +1,7 @@
 /**
  * Tipos locales del modo Code.
  */
+import type { ApprovalMode } from '@shared/approval-mode'
 import type { ElicitationRequest } from '@shared/mcp-elicitation'
 import type { ElementAttachment } from '../../browser/element-context'
 import type { Part, Message, PermissionRequest, QuestionInfo, Todo } from '@opencode-ai/sdk/v2/client'
@@ -57,16 +58,8 @@ export type { PermissionRequest, Todo }
 // Modos de permiso, cola de mensajes y adjuntos (gap analysis vs clientes de escritorio de referencia)
 // ---------------------------------------------------------------------------
 
-/**
- * Modo de permisos de la sesión activa. Se traduce a un `PermissionRuleset` (array de
- * `{ permission, pattern, action }`) enviado con `session.update`.
- *  - manual: pregunta por todo (ruleset vacío → el agente usa su comportamiento por defecto de preguntar).
- *  - acceptEdits: permite editar/escribir archivos sin preguntar; el resto pregunta.
- *  - plan: fuerza el agente "plan" (solo lectura); no llama a session.update.
- *  - auto: permite ediciones y comandos "seguros"; pregunta en bash/external_directory/webfetch.
- *  - bypass: permite todo (equivalente a "Bypass permissions" de Claude Code). Requiere advertencia.
- */
-export type PermissionMode = 'manual' | 'acceptEdits' | 'plan' | 'auto' | 'bypass'
+/** Niveles seleccionables. Planear es un agente separado que siempre restringe las reglas de edición. */
+export type PermissionMode = ApprovalMode
 
 export interface FileAttachment {
   id: string
@@ -89,4 +82,12 @@ export interface QueuedMessage {
   /** Rutas `@mencionadas` relativas al proyecto. */
   files: string[]
   attachments: Attachment[]
+  /** No se envió y no sale sola: la persona decide (ver `held-queue.ts`). */
+  held?: true
+  /** Carpeta de origen de lo que quedó sin enviar. */
+  dir?: string
+  /** Era un comando `/…`: solo puede volver a la caja, porque desde la cola saldría como texto. */
+  command?: true
+  /** Adjuntos que no cupieron al guardarlo para una recarga. */
+  lost?: number
 }

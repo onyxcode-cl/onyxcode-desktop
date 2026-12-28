@@ -13,6 +13,7 @@
  *  - El texto de la instrucción repite que no modifica nada y deja el resultado en la respuesta (que va a la bandeja).
  */
 import raw from '../../resources/rutinas/recetas.json'
+import { approvalModes, type ApprovalMode } from './approval-mode'
 import type { Lang } from './i18n'
 import type { RoutineAllowRule, RoutineInput, RoutineMode, RoutineSchedule } from './ipc-tasks'
 import type { ModelRef } from './types'
@@ -81,6 +82,8 @@ export interface RoutineRecipe {
   name: Bi
   /** Admite `{{ask:id}}` (respuesta de una pregunta de texto) y, con disparador por archivo, `{{archivos}}`. */
   prompt: Bi
+  /** Modo de aprobación que la receta necesita para cumplir lo que promete. La persona lo ve elegido en el formulario y puede bajarlo. */
+  approvalMode: ApprovalMode
   sessionMode: 'fresh' | 'continue'
   onAsk: 'reject' | 'wait'
   allow: RoutineAllowRule[]
@@ -210,6 +213,7 @@ function checkRecipe(r: unknown, i: number, errs: string[]): string | null {
       'questions',
       'name',
       'prompt',
+      'approvalMode',
       'sessionMode',
       'onAsk',
       'allow',
@@ -333,6 +337,12 @@ function checkRecipe(r: unknown, i: number, errs: string[]): string | null {
   }
 
   // Ejecución desatendida y permisos.
+  if (!approvalModes.includes(r.approvalMode as ApprovalMode)) errs.push(`${tag}: «approvalMode» inválido`)
+  if (mode === 'tasks' && r.approvalMode === 'bypass') errs.push(`${tag}: una receta nunca pide acceso al equipo (Overdrive)`)
+  // Sin nadie mirando, la web o los comandos de Code se rechazan en los otros modos: la receta prometería algo que no hace.
+  if ((r.usesWeb === true || mode === 'code') && r.approvalMode !== 'bypass')
+    errs.push(`${tag}: necesita «approvalMode» «bypass» para hacer lo que promete`)
+  if (mode === 'chat' && r.usesWeb === false && r.approvalMode === 'bypass') errs.push(`${tag}: pide «bypass» sin usar la web`)
   if (r.sessionMode !== 'fresh' && r.sessionMode !== 'continue') errs.push(`${tag}: «sessionMode» inválido`)
   if (r.onAsk !== 'reject') errs.push(`${tag}: «onAsk» debe ser «reject» (nadie mira mientras corre)`)
   if (!Array.isArray(r.allow)) errs.push(`${tag}.allow: debe ser una lista`)
@@ -444,6 +454,7 @@ export function buildRecipeInput(r: RoutineRecipe, lang: Lang, answers: Record<s
     model,
     schedule: JSON.parse(JSON.stringify(r.schedule)) as RoutineSchedule,
     enabled: true,
+    approvalMode: r.approvalMode,
     sessionMode: r.sessionMode,
     onAsk: r.onAsk,
     allow: r.allow.map((a) => ({ ...a }))

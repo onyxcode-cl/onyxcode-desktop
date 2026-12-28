@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { contentWarnings } from './content-review'
+import { missingRequestedWarning } from './requested-data'
 import {
   MAX_ATTEMPTS,
   orderWarnings,
@@ -89,6 +90,31 @@ describe('clasificación y orden', () => {
     expect(plan.map((p) => p.categoria)).toEqual(['ejecucion', 'visibilidad', 'superposicion'])
     expect(plan[0]!.correccion).toMatch(/transition/)
     expect(plan.every((p) => p.correccion.length > 20)).toBe(true)
+  })
+})
+
+describe('lo que impide exportar manda sobre lo informativo', () => {
+  // Secuencia real de ensayos guardados (calidad-2 y par36-cumpleanos): el punto 1 señalaba un adorno y el render se rechazaba por otra cosa.
+  const panel = (n: number): string =>
+    `0–${n} s: Revisión oficial (panel_out_of_canvas): Painted panel extends outside the composition canvas. [#p${n}]`
+  const covered = '11.27–13.47 s: el texto "3" queda tapado por otro elemento (#row3hl) [#row3 > span:nth-child(1)]'
+  it('el punto 1 del plan es el aviso que bloquea', () => {
+    const plan = priorityPlan([panel(3), panel(4), covered])
+    expect(plan[0]).toMatchObject({ prioridad: 1, categoria: 'superposicion', aviso: covered })
+    expect(plan.map((p) => p.categoria)).toEqual(['superposicion', 'visibilidad'])
+    // Dentro de la misma categoría también encabeza el que bloquea.
+    const cut = '1–4 s: el texto "Hola" se sale del área segura del lienzo (exceso máximo de 40 px por arriba) [#a]'
+    expect(priorityPlan([panel(3), cut])[0]!.aviso).toBe(cut)
+    // Sin bloqueos se conserva el orden de atención.
+    expect(priorityPlan([panel(3), A1[3]!])[0]!.categoria).toBe('visibilidad')
+  })
+  it('la mejor versión es la que tiene menos bloqueos, aunque acumule avisos informativos', () => {
+    const decorated = Array.from({ length: 20 }, (_, i) => panel(i + 1))
+    expect(scoreWarnings(decorated)).toBeLessThan(scoreWarnings([covered]))
+    const r1 = attempt(undefined, 1, decorated)
+    expect(attempt(r1.history, 2, [covered]).progress).toMatchObject({ estado: 'empeora', mejor: { intento: 1 } })
+    // A igualdad de bloqueos, lo informativo desempata.
+    expect(scoreWarnings([covered, panel(1)])).toBeGreaterThan(scoreWarnings([covered]))
   })
 })
 
@@ -218,4 +244,80 @@ describe('el recordatorio automático y la orden de entregar la mejor versión',
     ])
     expect(d.send && d.text).toContain('video_render (composicion ".lazunox/trabajo/video/composicion-2/index.html") sin modificarla')
   })
+})
+
+describe('la corrección del plan corresponde al problema', () => {
+  const missing = missingRequestedWarning(['$1.990', 'Don Tito'])
+  const invented = 'Dato que la persona no dio: "$99" (0–3 s) [#precio]'
+  it('lo que falta se añade; lo inventado se comprueba; nunca al revés', () => {
+    const [only] = priorityPlan([missing])
+    expect(only).toMatchObject({ categoria: 'datos', avisos: 1, aviso: missing.slice(0, 160) })
+    expect(only!.correccion).toMatch(/^Añade al video lo que falta/)
+    const both = priorityPlan([missing, invented])
+    expect(both.map((p) => [p.prioridad, p.categoria, p.avisos, p.aviso.slice(0, 4)])).toEqual([
+      [1, 'datos', 1, 'Dato'],
+      [2, 'datos', 1, 'El p']
+    ])
+    expect(both[0]!.correccion).toMatch(/^Comprueba cada dato con el pedido/)
+    expect(both[1]!.correccion).toBe(only!.correccion)
+  })
+  it('un texto que no se lee por el color no manda ocultar escenas', () => {
+    const [point] = priorityPlan(['el texto "a" queda casi ilegible: se confunde con lo que tiene detrás en el 80 % de sus letras [#a]'])
+    expect(point!.correccion).toContain('Cambia el color del texto')
+    expect(point!.correccion).not.toContain('opacity:0')
+  })
+  it('la orden de entregar sin cambios no trae plan', () => {
+    let h: ReviewHistory | undefined
+    let last
+    for (let n = 1; n <= MAX_ATTEMPTS; n++) {
+      last = attempt(h, n, [missing, invented])
+      expect(last.progress.plan).toHaveLength(n < MAX_ATTEMPTS ? 2 : 0)
+      h = last.history
+    }
+    expect(last!.progress.detener).toBe(true)
+  })
+})
+
+describe('volver solo a una versión que sigue existiendo', () => {
+  const same = 'misma/index.html'
+  const bad = ['sin contenido visible']
+  const step = (history: ReviewHistory | undefined, composition: string, digest: string, warnings: string[], patchable = true) =>
+    reviewAttempt(history, { composition, digest, warnings, patchable })
+
+  it('la misma ruta reescrita no se ofrece como copia anterior', () => {
+    const one = step(undefined, same, '001', [])
+    const two = step(one.history, same, '002', bad)
+    expect(two.progress.volverA).toBeUndefined()
+    expect(two.target).toBeUndefined()
+    expect(two.progress.mejor).toEqual({ intento: 1, avisos: 0 })
+    expect(two.progress.accion).toContain('Deshaz en misma/index.html lo que cambiaste después del intento 1')
+  })
+  it('tampoco si después se revisó otra ruta', () => {
+    const one = step(undefined, same, '001', [])
+    const two = step(one.history, same, '002', bad)
+    const three = step(two.history, 'otra/index.html', '003', [...bad, 'el texto "a" queda tapado por otro elemento'])
+    expect(three.progress.volverA).toBe(same)
+    expect(three.target).toMatchObject({ n: 2, digest: '002' })
+  })
+  it('una versión que el servidor no encuentra en disco se descarta y la orden pasa a la siguiente que sí está', () => {
+    let history: ReviewHistory | undefined
+    for (let n = 1; n < MAX_ATTEMPTS; n++)
+      history = step(history, `v${n}/index.html`, 'h' + n, n === 1 ? ['consejo'] : n === 2 ? bad : [...bad, 'consejo']).history
+    const input = { composition: 'v6/index.html', digest: 'h6', warnings: [...bad, 'consejo'], patchable: true }
+    expect(reviewAttempt(history, input).order).toEqual({ digest: 'h1', composition: 'v1/index.html' })
+    const next = reviewAttempt(history, { ...input, gone: new Set([history!.attempts[0]!]) })
+    expect(next.order).toEqual({ digest: 'h2', composition: 'v2/index.html' })
+    expect(next.progress.accion).toContain('v2/index.html')
+  })
+  it('la versión de otra carpeta se sigue ofreciendo', () => {
+    const one = step(undefined, 'a/index.html', '001', [])
+    expect(step(one.history, 'b/index.html', '002', bad).progress.volverA).toBe('a/index.html')
+  })
+})
+
+it('las palabras citadas no cambian la categoría ni la identidad del aviso', () => {
+  expect(warningCategory('El pedido menciona "El Vacío" y no aparece escrito en ningún momento del video.')).toBe('datos')
+  expect(warningCategory('Dato que la persona no dio: "Todo tapado" (0–3 s) [#a]')).toBe('datos')
+  expect(warningKey('Dato que la persona no dio: "Todo tapado" (0–3 s) [#a]')).toBe('datos:dato:Todo tapado')
+  expect(warningCategory('el texto "Dato" queda tapado por otro elemento (#b) [#a]')).toBe('superposicion')
 })

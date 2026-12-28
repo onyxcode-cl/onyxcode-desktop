@@ -147,7 +147,7 @@ async function runEngine(lab: Lab, extraEnv: Record<string, string>, inline: Rec
   try {
     let up = false
     for (let i = 0; i < 100 && !up; i++) {
-      up = await fetch(`${base}/global/health`, { headers: { authorization: auth } })
+      up = await fetch(`${base}/global/health`, { headers: { authorization: auth }, signal: AbortSignal.timeout(2000) })
         .then((r) => r.ok)
         .catch(() => false)
       if (!up) await sleep(200)

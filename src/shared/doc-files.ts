@@ -7,12 +7,19 @@
 import type { Part } from '@opencode-ai/sdk/v2/client'
 
 const EXT = 'xlsx|xlsm|docx|pptx|pdf|html|htm|mp4'
+/**
+ * El nombre corto 8.3 de Windows recorta la extensión a tres letras: `Informe anual.docx` puede llegar como `INFORM~7.DOC`. Solo se propone
+ * con la forma `~número`; main decide con la ruta real si detrás hay un documento admitido (un `.doc` de verdad no lo es).
+ */
+const ALIAS_EXT = '(?<=~\\d{1,6}\\.)(?:doc|xls|ppt)(?![\\w\\\\/])'
+const EXT_END = `(?:(?:${EXT})(?![\\w])|${ALIAS_EXT})`
+const SHORT_NAME = /^(?=[^.]{2,8}(?:\.|$))[^. ]*~\d{1,6}(?:\.[^. ]{1,3})?$/
 /** Ruta absoluta (posix o con unidad de Windows) que termina en una extensión de documento; admite espacios y acentos. */
-const ABS_RE = new RegExp(`(?:(?<![\\w/.~:-])\\/|(?<![\\w])[A-Za-z]:[\\\\/])[^\\n"'\`<>|*?]{0,300}?\\.(?:${EXT})(?![\\w])`, 'gi')
+const ABS_RE = new RegExp(`(?:(?<![\\w/.~:-])\\/|(?<![\\w])[A-Za-z]:[\\\\/])[^\\n"'\`<>|*?]{0,300}?\\.${EXT_END}`, 'gi')
 /** Palabra suelta (sin espacios) con extensión de documento: sirve para rutas relativas en la salida de un comando. */
-const TOKEN_RE = new RegExp(`[^\\s"'\`<>|*?:()\\[\\]{},;]+\\.(?:${EXT})(?![\\w])`, 'gi')
+const TOKEN_RE = new RegExp(`[^\\s"'\`<>|*?:()\\[\\]{},;]+\\.${EXT_END}`, 'gi')
 /** Destino de una redirección o de `-o`/`--output` en el texto de un comando. */
-const REDIR_RE = new RegExp(`(?:\\s>>?|\\s-o|\\s--(?:output|outfile|out|to))[\\s=]+["']?([^\\s"'<>|;&]+\\.(?:${EXT}))(?![\\w])`, 'gi')
+const REDIR_RE = new RegExp(`(?:\\s>>?|\\s-o|\\s--(?:output|outfile|out|to))[\\s=]+["']?([^\\s"'<>|;&]+\\.${EXT_END})`, 'gi')
 
 const WRITE_TOOLS = new Set(['write', 'edit', 'multiedit'])
 const PATCH_TOOLS = new Set(['patch', 'apply_patch'])
@@ -24,9 +31,16 @@ export const isDocumentTool = (name: string): boolean =>
 const isAbs = (p: string): boolean => p.startsWith('/') || /^[A-Za-z]:[\\/]/.test(p)
 /** Un `.html` solo cuenta como documento si su nombre dice que lo es (el `index.html` de una web no merece tarjeta). */
 const HTML_DOC_NAME = /presenta|slide|deck|diapositiv|keynote|informe|report|propuesta|pitch|resumen|brochure/i
+const baseName = (p: string): string => p.split(/[\\/]/).pop() ?? ''
+/** ¿El último nombre de la ruta tiene la forma de un nombre corto de Windows? */
+export const isShortName = (p: string): boolean => SHORT_NAME.test(baseName(p))
+export const isHtmlDocName = (p: string): boolean => HTML_DOC_NAME.test(baseName(p))
 const isDocPath = (p: string): boolean => {
+  // Un nombre corto no conserva ni la extensión entera ni el nombre: esas dos reglas las aplica main sobre la ruta real.
+  const alias = /^[A-Za-z]:/.test(p) && isShortName(p)
+  if (alias && /\.(?:doc|xls|ppt)$/i.test(p)) return true
   if (!new RegExp(`\\.(?:${EXT})$`, 'i').test(p)) return false
-  if (/\.html?$/i.test(p)) return HTML_DOC_NAME.test(p.split(/[\\/]/).pop() ?? '')
+  if (/\.html?$/i.test(p)) return alias || isHtmlDocName(p)
   return true
 }
 

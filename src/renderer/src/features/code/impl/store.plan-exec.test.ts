@@ -101,6 +101,16 @@ describe('modelo para planear y para ejecutar en Code', () => {
     expect(await useCode.getState().send('hazlo', [])).toBe(true)
     expect(sent()[0]!.model).toEqual(strong)
   })
+  it('si faltan el del paso y el de la conversación, no busca un tercero gratuito', async () => {
+    useCode.getState().setModel(conv, false)
+    useProviders.setState({ providers: [{ id: 'otro', source: 'api', models: { libre: { cost: { input: 0, output: 0 } } } }] as never })
+    expect(useCode.getState().model).toEqual(conv)
+    useCode.getState().setRoleModel('exec', strong)
+    expect(await useCode.getState().send('hazlo', [])).toBe(false)
+    expect(sent()).toEqual([])
+    expect(useCode.getState().errors.s1).toContain(strong.modelID)
+    expect(useCode.getState().roleNotices.s1).toBeUndefined()
+  })
   it('el modelo explícito del paso disponible funciona aunque falte el de la conversación', async () => {
     useCode.setState({ model: { providerID: 'opencode', modelID: 'retirado' } })
     useCode.getState().setRoleModel('exec', strong)
@@ -108,7 +118,10 @@ describe('modelo para planear y para ejecutar en Code', () => {
     expect(sent()[0]!.model).toEqual(strong)
   })
   it('si el elegido ya no existe: se envía con el gratuito de la conversación y queda un aviso', async () => {
+    // Como el selector: sin constar en la conversación, el cambio de servicios la devolvería al modelo del modo.
+    useCode.getState().setModel(conv, false)
     useProviders.setState({ providers: [{ id: 'openai', models: { 'gpt-5-mini': { cost: { input: 0, output: 0 } } } }] as never })
+    expect(useCode.getState().model).toEqual(conv)
     useExtrasPrefs.setState({
       prefs: { ...useExtrasPrefs.getState().prefs, planExecModels: { exec: { providerID: 'gone', modelID: 'x' } } }
     })

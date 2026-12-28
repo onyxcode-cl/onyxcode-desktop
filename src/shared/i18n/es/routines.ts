@@ -248,7 +248,8 @@ export const routines = {
   'routines.editor.promptPlaceholder': 'Revisa los documentos nuevos de la carpeta y actualiza informe.md con un resumen…',
   'routines.editor.unattendedTasks':
     'Se ejecuta sin supervisión: los permisos que no estén en «Permitir sin preguntar» se rechazan o esperan tu aprobación, según lo que elijas abajo.',
-  'routines.editor.unattended': 'Se ejecuta sin supervisión: los permisos que requieran confirmación se rechazan automáticamente.',
+  'routines.editor.unattended':
+    'Se ejecuta sin supervisión: lo que necesite tu permiso se rechaza, y el resultado te dice qué faltó. Para que use internet, comandos o cambie archivos sola, elige «Acceso completo».',
   'routines.editor.when': 'Cuándo',
   'routines.editor.tabDays': 'Días y hora',
   'routines.editor.tabInterval': 'Intervalo',

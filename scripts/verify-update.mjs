@@ -2,9 +2,11 @@
 // Reproduce la verificación del cliente sobre una carpeta con update.json, update.json.sig y el ZIP (la salida de
 // publish-update.mjs, o una release descargada a mano). No hace peticiones de red ni toca la app instalada.
 //
-//   node scripts/verify-update.mjs --dir dist/update [--current 0.3.0] [--pubkey <base64>] [--platform win32-x64]
+//   node scripts/verify-update.mjs --dir dist/update [--current 0.3.0] [--pubkey <base64>] [--platform win32-x64] [--motor <zip>] [--tag vX.Y.Z]
 //
-// Windows: en vez de ditto/codesign/plutil revisa el ZIP en JS puro (nombres, imprescindibles, versión del app.asar), igual que el cliente.
+// Windows: en vez de ditto/codesign/plutil revisa el ZIP en JS puro (nombres, imprescindibles, versión del app.asar), igual que el cliente. Desde 2.x
+// comprueba además el motor aprobado (`--motor`, por defecto dist/motor/; ver scripts/motor-empaquetado.mjs), que el cliente no mira.
+// `--tag` exige esa versión; sin él se acepta la que declare el manifiesto.
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -25,6 +27,7 @@ import {
   validateManifest,
   verifyBytes
 } from './update-lib.mjs'
+import { winMotorReference } from './motor-empaquetado.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -74,7 +77,8 @@ export async function verifyManifestAndZip({ dir, current, pubkey, appId, keyId,
 export async function verifyUpdate(opts) {
   const { log, manifest: m, zip } = await verifyManifestAndZip(opts)
   if (m.platform === 'win32-x64') {
-    log.push(...checkWinZip(zip, { version: m.version }))
+    const motor = winMotorReference({ root: opts.root ?? root, version: m.version, motorZip: opts.motorZip })
+    log.push(...checkWinZip(zip, { version: m.version, motor }))
     return log
   }
   const entries = listZip(zip)
@@ -105,7 +109,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     pubkey: arg('--pubkey') ?? brand.publicKey,
     appId: brand.appId,
     keyId: brand.keyId,
-    platform: arg('--platform') ?? 'darwin-arm64'
+    platform: arg('--platform') ?? 'darwin-arm64',
+    tag: arg('--tag'),
+    motorZip: arg('--motor') ? resolve(arg('--motor')) : undefined
   })
     .then((log) => {
       for (const l of log) console.log(`OK   ${l}`)

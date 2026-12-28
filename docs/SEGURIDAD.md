@@ -1,5 +1,9 @@
 # Seguridad de Lazunox — modelo actual
 
+En Windows, al recuperar procesos tras un reinicio, una consulta de identidad denegada conserva la referencia al proceso vivo y aplaza su cierre. Antes de reintentar se vuelven a validar los datos del proceso, incluidas las referencias de creación disponibles. Se comprueba la salida del proceso antes de contabilizar el cierre.
+
+Al empaquetar, el marcador del motor permite localizar la caché. La descarga pública y su copia en caché requieren el tamaño y SHA-256 del ZIP fijados en el proyecto. Se consulta la versión del ejecutable extraído en un directorio temporal privado. Solo se reutiliza un ejecutable instalado si su contenido coincide con esa extracción. La candidata local verifica la huella del ejecutable del manifiesto de revisión y no recurre a la descarga pública.
+
 En Windows, al verificar una escritura por accesibilidad, solo se acepta el cambio de posición de un campo si su identificador es único en la misma ventana y contenedor y coinciden su rol, nombre y descripción. La comprobación es de solo lectura, no concede permisos y no vuelve a escribir. La marca de avance es opaca y no incluye el texto introducido.
 
 > **Estado 2026-11 (2026-11-06).** Tareas en Windows (Overdrive en la interfaz) va encendida en la compilación (`TASKS_WIN_BUILD = true`) y funciona sin administrador con WSL listo; el control remoto en Windows también está encendido (`REMOTE_WIN_BUILD = true`, desde 2026-10-07). Las frases sobre «apagado» o «DESACTIVADA» en Windows que aparecen más abajo son historia de cada fecha: manda la decisión más reciente de cada sección (la del 2026-10-07 y la nota de `docs/WINDOWS-TAREAS.md`).
@@ -179,14 +183,20 @@ La ventana de artifacts (documentos y presentaciones que escribe la IA) sigue **
 
 Detalle de los hallazgos en `AUDIT.md` §9; resumen del lote B en la documentación interna de proceso.
 
-**Puerta del plan por sesión.** El plugin `lazunox-plan-gate` (`src/main/tasks/opencode-config.ts`)
-se aplica a **toda** sesión del servidor de Control total, con clave en su propio `sessionID`: las
-sesiones hijas de `task` y cualquier agente distinto de `computer` quedan bloqueadas (fail-closed)
-hasta que el usuario apruebe el plan de esa sesión; solo pasan las herramientas de planificar
-(`computer_request_access`, `todowrite`, `todoread`, `question`, `read`, `glob`, `grep`, `list`).
-`computer.md` tiene `task: deny`. La aprobación dura toda la tarea hasta «Revocar», Detener o
-archivar/borrar. En el sandbox y en el sidecar principal el plugin no hace nada (sin
-`LAZUNOX_PLAN_GATE_URL`).
+**Guías de agentes en una reinstalación (F8-B536).** Con el mismo sello de versión, la app compara solo los
+nombres de agentes incluidos en el paquete y conserva los demás. Omite las carpetas de agentes enlazadas
+y los destinos que sean enlaces o archivos compartidos. Los plugins de permisos se siguen regenerando al iniciar.
+
+**Puerta del plan por sesión (F8-B535).** En Control total (`LAZUNOX_FULL_ACCESS=1`), el plugin
+`lazunox-plan-gate` (`src/main/tasks/opencode-config.ts`) mantiene la lista de herramientas de
+planificación `PLAN_GATE_ALLOWED_TOOLS` aunque falte `LAZUNOX_PLAN_GATE_URL`. Sin esa URL bloquea
+las acciones de cualquier sesión. Fuera de Control total, si falta la URL, el plugin sigue inactivo.
+
+Con URL, cada acción requiere una consulta nueva a `/plan-status` para la sesión raíz. Solo la respuesta
+HTTP satisfactoria con `approved: true` permite actuar. Una redirección, un error o una respuesta inválida
+impiden la acción. El plugin conserva únicamente el parentesco entre sesiones. Al revocar, la siguiente
+acción vuelve a consultar el estado, aunque retroceda el reloj. El MCP de control sigue comprobando
+la sesión de quien llama. Las pruebas de `plan-gate.inheritance.test.ts` simulan el motor y el servicio de aprobación.
 
 **Carpetas de trabajo** (`sandbox-profile.ts`, `folder-policy.ts`, `manager.ts`).
 
@@ -462,7 +472,8 @@ conoce es decisión suya, y acotar por puerto de destino requeriría una lista d
 `about:blank`; subframes: `http(s):`, `about:`, `data:` y `blob:` (`sites.ts`, `subframeUrlAllowed`). Lo
 demás se cancela en `will-navigate`/`will-redirect`/`will-frame-navigate`, `window.open` se deniega y el
 permiso `openExternal` se rechaza; el registro solo lleva el esquema (nunca la dirección ni el
-teléfono) y el usuario recibe un aviso en el panel. El respaldo tras confirmarse una navegación va en
+teléfono) y el usuario recibe un aviso en el panel. Al agente se lo cuenta solo la acción que lo provocó,
+en esa pestaña. El respaldo tras confirmarse una navegación va en
 `did-navigate` con `setImmediate` (nunca `stop()`/`loadURL()` síncronos dentro de un evento de inicio de
 navegación: mataban el proceso principal, F7-B1).
 
@@ -491,6 +502,21 @@ qué va a pulsar. Si el nombre accesible del objetivo casa con un patrón de acc
 confirmar compra, eliminar cuenta/repositorio, transferir…), se pide confirmación explícita
 (`confirmSensitive`) antes de dispatchar el clic real.
 
+**El clic se decide después del resaltado.** Durante esos 400 ms la página sigue viva, así que se comprueban otra vez el documento
+(`loaderId`), el nodo, su nombre, que no esté desactivado, su posición y qué hay debajo; lo último antes de pulsar es esto último. Si algo
+cambió no se actúa ni se anuncia éxito. Un `uid` es un solo nodo de un solo documento y no se reutiliza. Límite: entre esa comprobación y la
+pulsación quedan unos milisegundos, porque CDP no permite hacer las dos cosas a la vez.
+
+**La confirmación depende de lo que se activa, no del nombre señalado** (`activation.ts`). Antes de un clic, de Enter o Espacio y de la
+tecla de envío de `type_text` se calcula dentro de la página qué controles se activarían: el botón o enlace que contiene al icono, el que
+hay en el centro de un contenedor, el de una etiqueta, el que tiene el foco o el botón por defecto del formulario. Si alguno es sensible,
+por su nombre o por la ruta a la que envía por POST, se pregunta una vez. La respuesta vale para UNA activación de esos mismos nodos: si
+mientras tanto cambian el foco, el control, el destino o los datos del formulario, no se actúa. En una acción sensible el doble clic es uno
+solo. Aceptar un `confirm` o `prompt` que abre una acción sensible, o cuyo texto lo es, se pregunta aparte. Límites: no se puede saber qué
+hará el código de la página con otras teclas o con un campo sin formulario, ni leer un marco de otro origen (solo su título y dirección);
+`evaluate_script`, limitado a direcciones locales y a Code, no pasa por aquí.
+Si la acción abre un diálogo de la página, la herramienta vuelve enseguida y lo dice; nadie lo responde por su cuenta.
+
 **Descargas: cuarentena manual y siempre bajo revisión.** Las descargas atribuidas al agente quedan
 pausadas (`item.pause()`) hasta que el usuario decide en una tarjeta con nombre y destino
 (`<carpeta>/.lazunox/trabajo/descargas/` en Tareas, `~/Downloads/<APP_NAME>/` en Code); las del usuario usan
@@ -507,6 +533,9 @@ S4 (§2) sobre `tasks:openPath`.
 `Emulation.*`, `Security.*` ni `Page.setDownloadBehavior`. Verificado por inspección directa del
 array en cada paquete que tocó el archivo (D1–D5): ninguno de esos métodos aparece nunca en la
 lista.
+Única excepción, interna y con valores fijos de la app (F8-B591): al hacer una captura con la vista de escritorio o móvil emulada,
+`cdp.ts` envía `Emulation.setDeviceMetricsOverride` y `Emulation.clearDeviceMetricsOverride` para que la página no cambie de ancho. El
+agente no puede pedirlos: siguen fuera de la lista.
 
 ## 3 quinquies. Aviso de versión nueva
 
@@ -728,7 +757,8 @@ lleno real), y todo lo que dependa de un modelo real (el orden exacto en que el 
 de ese archivo y hace un GET gratuito al proveedor; el renderer solo manda el id del proveedor (esquema `^[A-Za-z0-9._-]+$`) y recibe un estado. La clave nunca cruza el IPC, no se registra y
 no forma parte de ningún mensaje de error (se construyen a mano). Salida a internet con `net.fetch` desde main (no se tocó la CSP ni `connect-src`), `redirect: 'manual'`, 10 s, solo el código HTTP.
 La clave de Google va en cabecera (`x-goog-api-key`), nunca en la URL. Cada entrada de `PROBES` se verificó con una clave inválida; `opencode` y `opencode-go` quedan fuera porque su listado es público.
-Un intento por proveedor a la vez y 5 s entre pruebas. Para proveedores `@ai-sdk/openai-compatible` la clave se envía al `api` https que declara el catálogo del motor (el mismo host al que iría el chat).
+Un intento por proveedor a la vez y 5 s entre pruebas. La clave solo sale si
+el motor confirma que ese proveedor va a la dirección oficial de `provider-targets.generated.ts` (`confirmedDestination`, F8-B558). Si es propia, ambigua o no se puede confirmar, no se envía nada (`destination`).
 `LAZUNOX_E2E_KEY_PROBE_BASE` solo se honra sin empaquetar y solo con `http://127.0.0.1:<puerto>` (guardia estática en `key-probe.test.ts`).
 
 **Diagnóstico** (`diag:logs`, `diag:copy`, `diag:export`, `src/main/diagnostics/`). Los registros del motor (stdout/stderr de `opencode serve`, su `.log` y un informe) salen de main **solo** por
@@ -739,6 +769,7 @@ handlers no lean registros por su cuenta. No incluye los registros del sandbox d
 | Amenaza                                      | Defensa                                                                                                                                      |
 | -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
 | La clave llega al renderer o a un registro   | Solo main la lee; el resultado es un estado; propiedad en `key-probe.test.ts` con claves aleatorias; E2E comprueba DOM y salida de Electron. |
+| La clave de un servidor propio va al oficial | El destino se confirma con el motor, no por el nombre del proveedor; sin confirmación no hay petición (F8-B558).                              |
 | Redirección que reenvíe la clave a otro host | `redirect: 'manual'`: un 3xx es «respuesta inesperada», no se sigue.                                                                         |
 | Falso «funciona» por un listado público      | Cada sonda se verificó con curl y clave inválida; los proveedores con listado público son `unsupported`.                                     |
 | Un registro filtra un secreto                | Redacción exacta + patrones antes de salir de main; el anillo guarda el texto crudo solo en memoria.                                         |
@@ -1054,7 +1085,13 @@ respondiendo `unavailable`).
   (`path-guard.ts`: `.env*` salvo `.example/.sample/.template`, claves y almacenes `.pem .key .p12 .pfx .keystore .jks .kdbx`, `id_*` sin `.pub`,
   `.ssh .aws .gnupg .kube .docker`, `.git/config` y `.git/hooks`, `.npmrc .netrc .git-credentials`, credenciales de gcloud/gh/opencode, Llavero;
   se comprueba la ruta léxica Y la real, de modo que `notas.txt -> .env` no cuela). Los listados (`/file`, `/find`, `/find/file`) quitan esos
-  archivos y `GET /session`, `/experimental/session` y `children` se filtran por ámbito; `provider.list`/`config.providers` salen sin claves.
+  archivos y `GET /session`, `/experimental/session` y `children` se filtran por ámbito; `provider.list`/`config.providers` salen con una lista de campos
+  permitidos (`publicProviderList`, F8-B551): sin `key`, `options`, cabeceras ni contenido de variantes, y con la dirección solo si es la oficial.
+  Un campo nuevo del motor no llega al celular hasta añadirlo ahí.
+  La ruta debe venir en su forma única (`isCanonicalPath`, F8-B552): política, permisos, motor y filtro comparan la misma cadena, y una barra
+  final, `%` o `..` se rechazan. Todo error hacia el celular (HTTP, IPC, eventos e historial) pasa por `public-error.ts`, que solo deja campos
+  permitidos: el motor cita entero el archivo de configuración mal escrito. Los contratos IPC que declaran un error dentro de un resultado
+  correcto están en `RESULT_ERRORS` (F8-B553): uno nuevo que lleve texto del motor o del sistema debe añadirse ahí.
   Cuerpo ≤ 12 MiB, respuesta ≤ 6 MiB (`too-large`), 120 s de tope y cancelación con el `AbortSignal` de la conexión. La política recibe lo que
   necesita (directorio de la sesión, tipo del permiso, modelos de `provider.list`) aprendido de respuestas y eventos YA filtrados; solo se
   consulta al motor, y solo para directorios dentro del ámbito, cuando `decide` lo pide.
@@ -1913,7 +1950,7 @@ Resumen de superficie y límites; el detalle y las pruebas de cada punto están 
 | Cambio                                                       | Canal / archivo                                                                                   | Quién puede invocarlo                                                                                            | Límite que importa                                                                                                                                                                                                                                                                            |
 | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Nombre del equipo (F8-B168)                                  | `app:hostName` (`main/ipc/app.ts`)                                                                | Solo la ventana principal (sin entrada en `CHANNEL_ROLES`); celular: **X**                                       | Sin argumentos (esquema `none`); devuelve `os.hostname()` recortado a 100 caracteres. Solo se muestra en el panel «Entorno».                                                                                                                                                                  |
-| Volver al motor incluido (F8-B169, F8-B342)                           | `app:useBundledEngine` (`main/ipc/onboarding.ts`, `opencode/use-bundled.ts`)                      | Solo la ventana principal; celular: **X**                                                                        | Borra `settings.opencodeBin` y guarda `preferBundledEngine` para omitir el CLI de PATH. Solo el selector local puede guardar esa preferencia. Si `OPENCODE_BIN` fija otro motor devuelve `pinned` sin cambios. Si falta el incluido devuelve `unavailable`. Comprueba el origen tras reiniciar.                                                                       |
+| Volver al motor incluido (F8-B169, F8-B342)                           | `app:useBundledEngine` (`main/ipc/onboarding.ts`, `opencode/use-bundled.ts`)                      | Solo la ventana principal; celular: **X**                                                                        | Borra `settings.opencodeBin` y guarda `preferBundledEngine`. Desde F8-B578 el CLI de PATH no sustituye al incluido aunque no se haya pulsado. Solo el selector local puede guardar esa preferencia. Si `OPENCODE_BIN` fija otro motor devuelve `pinned` sin cambios. Si falta el incluido devuelve `unavailable`. Comprueba el origen tras reiniciar.                                                                       |
 | Punto de restauración con Control total en el home (F8-B170) | `tasks:restore:create` con `wholeHome` (`main/ipc/tasks-restore-handlers.ts`)                     | Ventana principal; celular **M** acotado al ámbito (`scoped('M','folder')`, sin cambio)                          | La carpeta sigue pasando por `assertInsideApproved`. Si cubre la carpeta personal no se copia nada (`status:'skipped'`, `wholeHome:true`): en ese caso no hay punto de restauración, a propósito.                                                                                             |
 | Avisos del sistema de Tareas (F8-B171)                       | `TasksPrefs.notify.enabled` y `notify.{done,approval,question,error}` (`main/tasks/os-notify.ts`) | Cambiar el ajuste: `tasks:prefs:set` (celular: campo `notify` **M**). Disparar el aviso: solo el monitor de main | Solo con la ventana sin foco y con los dos interruptores (app y Tareas) encendidos; un aviso por tarea y tipo cada 60 s; el aviso lleva solo el título de la tarea (≤ 80 caracteres, una línea), sin rutas ni contenido. Ni el renderer ni el celular pueden crear avisos con este mecanismo. |
 | Pegar archivos en el compositor (F8-B172)                    | `clipboard:readFilesForPaste`, `tasks:pasteFromClipboard` (`main/clipboard/paste-files.ts`)       | Ventana principal con el foco; celular: **X**                                                                    | El renderer no manda rutas: main las lee del portapapeles. Solo archivos regulares (sin carpetas, enlaces ni dispositivos), sin ejecutables ni extensiones bloqueadas (`BLOCKED_OPEN_EXTENSIONS`), máx. 10 archivos / 25 MB cada uno / 50 MB en total; `fstat` sobre el descriptor abierto.   |
@@ -1984,9 +2021,34 @@ Nuevo ítem de la barra lateral (modo `gallery`, solo escritorio) que junta en t
 - «Ver aquí» cambia a Chat y abre el panel de siempre (con una conversación nueva el panel usa el id `galeria` solo para cerrar la vista nativa).
 - No verificado: Windows real (solo rutas de Windows inyectadas en las pruebas), miles de archivos reales, Overdrive con carpetas autorizadas reales.
 
-## 3 quinquagies quater. Modos de permisos de Code (F8-B179)
+## Aprobación de acciones en el escritorio (F8-B490, F8-B491)
 
-Los modos del chip («Preguntar siempre», «Editar sin preguntar», «Solo explorar», «Automático», «Todo sin preguntar») no los aplica la app: **solo escribe reglas en la sesión del motor** y el motor decide. Qué hace el motor 1.19.0 (verificado con el motor real, `docs/estudio-competencia/permisos-arreglo.md`):
+El selector tiene tres opciones en los cuatro espacios. La columna de cada opción se refiere a lo que puede hacer el agente dentro de su entorno. Se mantienen las políticas de la organización, los permisos del sistema operativo y las reglas de los conectores.
+
+| Espacio | Solicitar aprobación | Aprobar por mí | Acceso completo |
+| --- | --- | --- | --- |
+| Chat | Pregunta antes de consultar la web o buscar imágenes y música. | Puede responder una vez a una búsqueda o lectura web sencilla. | Conserva las herramientas del agente Chat y su aislamiento del disco. |
+| Code | Pregunta por cambios, comandos, web, carpetas externas, archivos `.env` y subagentes. | Revisa los comandos y las búsquedas y deriva las acciones dudosas a la persona. Una página solo se abre sola si su dirección exacta ya estaba en la conversación. | Permite operar fuera del proyecto y usar la red. Planear mantiene sus restricciones de edición. |
+| Overdrive | Conserva el entorno aislado y sus solicitudes de permiso. | Activa la revisión de bajo riesgo de la conversación. | Cambia al agente de equipo con consentimiento previo, confirmación en cada cambio y aprobación del plan. |
+| Rutinas | Usa las reglas configuradas. Una solicitud sin autorizar se rechaza o espera de acuerdo con la configuración. | Puede añadir lecturas acotadas de documentos de la carpeta y consultas web sencillas de la sesión raíz y, en Chat, de su ayudante web. | En Chat y Code corre sin preguntar dentro de los límites de su agente (Chat sin archivos, Code en su carpeta). En Overdrive exige equipo autorizado, una sesión nueva y aprobación humana del plan. |
+
+Las sesiones antiguas de Code con `acceptEdits` o `plan` pasan a Solicitar aprobación. Las de planificación conservan el agente Planear. Las rutinas guardadas antes de este cambio mantienen su configuración al ejecutarse: sin modo guardado, las de Chat y Code corren sin preguntar y se muestran como Acceso completo.
+
+**Ayudante web de Chat.** `lazunox-chat-helper` declara la web en `ask`. Así nunca es más libre que la conversación que lo lanza y el guardián, sin cambios, lo admite en los tres modos. La app contesta por la conversación madre solo si el motor declara el parentesco (`parentID`), la madre es una raíz conocida del mismo servidor y la carpeta coincide. Solo se heredan `webfetch` y `websearch`. La solicitud de una nieta se muestra en la conversación raíz y espera a la persona; no hereda el modo. Una sesión de otra carpeta no recibe respuesta.
+
+**Un solo responsable entre Chat y Comparar.** `approvalOwner` (`src/shared/chat-approvals.ts`) decide quién contesta por una conversación y sus ayudantes, y lo consultan los dos lados. Una columna sin elegir es de Comparar, con el modo de la comparación. La elegida es de Chat, con el modo que tenga la conversación en ese momento, aunque el cierre falle y el manifiesto siga. Una columna detenida (terminada, con error, cancelada o interrumpida) sigue siendo de Comparar, pero no aprueba lo que llegue tarde: `isAskingCompareColumn` es el mismo criterio con el que se muestra la tarjeta. Si los manifiestos no han cargado, falló su lectura o no se conoce la madre, nadie aprueba solo y la solicitud espera a la persona, también cuando la duda se aclara después. Mientras se guarda un cambio de modo tampoco se aprueba sola. Los dos lados comparten el registro de respuestas (`approvals`), así que cada solicitud recibe como mucho una respuesta aceptada desde la ventana, automática o a mano. Al reconectar, Comparar recupera sus tarjetas de las dos API sin aprobarlas y retira las que ya no existen. Límites: el celular y Telegram contestan por su cuenta y ahí decide el motor; Comparar solo escucha con Chat o Code a la vista y recupera lo pendiente al volver. Pruebas: `approval-owner.test.ts` y `src/shared/chat-approvals.test.ts`.
+
+**Rutinas sin nadie mirando.** `approvalMode: 'bypass'` en Chat y Code no es `fullAccess`: el planificador no añade reglas a la sesión y `saveRoutine` rechaza `fullAccess` fuera de Overdrive. Una rutina nueva sin modo se guarda en Aprobar por mí, o en Solicitar aprobación si la organización lo apagó. Editar sin enviar modo conserva el anterior y cambiar de lugar de trabajo lo baja. Lo rechazado se nombra en el resultado. Desde el celular, `routines:save` sigue siendo de clase D y su confirmación muestra los permisos con los que queda la rutina.
+
+**Reglas ajenas en Chat.** Al elegir un modo se reemplazan las reglas de la sesión, y las `deny` que no son de Chat se reenvían al final para que sigan ganando.
+
+La revisión de consultas utiliza el texto, el destino declarado y la información de la herramienta. Rechaza para aprobación automática las entradas ambiguas, los secretos reconocibles y las direcciones locales detectables. En Code, donde el modelo ve archivos del proyecto, `webfetch` exige además que la dirección exacta la haya escrito la persona o venga en el resultado de una búsqueda de la misma sesión. Lo que la búsqueda repite de su propia consulta no cuenta. Este filtro no verifica DNS ni las redirecciones y puede pasar por alto datos privados sin indicadores reconocibles. Para decidir sobre cada consulta se debe usar Solicitar aprobación.
+
+El indicador de Chat se reconstruye desde las reglas de la sesión. Los cambios se comprueban en la respuesta del motor antes del envío. Las comparaciones respetan la opción de lanzamiento y resuelven por columna. La aplicación limita la repetición de permisos por conexión y mantiene disponible la tarjeta si falla la respuesta. El cliente remoto conserva sus restricciones de transporte.
+
+## 3 quinquagies quater. Antecedentes del motor de Code (F8-B179)
+
+La descripción siguiente documenta los identificadores internos y las versiones que anexaban reglas. Para los controles visibles y las decisiones vigentes véase F8-B490.
 
 - `session.update({ permission })` **añade** las reglas al final de las que la sesión ya tenía; no las reemplaza. Gana la **última** que coincide (permiso y patrón con comodines). Cambiar de modo en una sesión dejaba vigentes los `ask` del modo anterior.
 - El motor lee las reglas de la sesión **al empezar** cada respuesta: un cambio de modo no alcanza a la respuesta en curso (el chip avisa «El cambio vale desde el próximo mensaje»).
@@ -2116,10 +2178,10 @@ La persona reúne instrucciones y archivos en un proyecto; en sus conversaciones
 
 ## 3 quinquagies quindecies. Catálogo de modelos del servidor de Tareas en Windows (F8-B192)
 
-- **Qué entra**: el backend WSL deja una copia de `models.json` (catálogo público de modelos, sin claves ni datos del usuario) en `<userData>\opencode-config\catalogo\models.json` y pasa `OPENCODE_MODELS_PATH` al servidor de la carpeta. Esa carpeta ya se monta de solo lectura en la distro (`noexec,nosuid,nodev,case=off`); el servidor no gana acceso a ninguna ruta nueva ni a escritura nueva.
+- **Qué entra**: el backend WSL deja una copia de `models.json` (catálogo público de modelos, sin claves ni datos del usuario) en `<userData>\opencode-config\catalogo-motor\models.json` y pasa `OPENCODE_MODELS_PATH` al servidor de la carpeta. Esa carpeta ya se monta de solo lectura en la distro (`noexec,nosuid,nodev,case=off`); el servidor no gana acceso a ninguna ruta nueva ni a escritura nueva.
 - **Validación**: `buildWslInit` exige que `modelsFile` sea una ruta de Windows válida (`toSandboxPath`), esté dentro del montaje de la config (`fromSandboxPath`) y se llame exactamente `models.json`; cualquier otra cosa falla cerrado (`bad-path`/`models-outside`). El valor de `OPENCODE_MODELS_PATH` que venga del entorno del anfitrión se descarta (es una ruta de Windows): solo existe la reconstruida desde el montaje.
-- **Sin shell ni protocolo nuevo**: no hay comando de `wsl.exe` ni trama nueva; la lista cerrada de `wsl-spec.ts` y el lanzador Python no cambian. La copia es un `copyFileSync` de `main` y nunca lanza (si falla, el servidor usa el catálogo embebido).
-- **Riesgo residual**: un catálogo manipulado en esa carpeta podría describir modelos o URLs distintas, pero la red del servidor sigue limitada por el proxy de salida y `provider-egress` (solo proveedores del usuario, deny-by-default) y las claves reales no entran al servidor; el archivo lo escribe solo la app, fuera del alcance del agente (montaje de solo lectura).
+- **Sin shell ni protocolo nuevo**: no hay comando de `wsl.exe` ni trama nueva; la lista cerrada de `wsl-spec.ts` y el lanzador Python no cambian. La copia la escribe `main` con temporal + `rename` en la misma carpeta y nunca lanza (si falla, queda la anterior o el catálogo embebido). Desde F8-B526 conserva la fecha de la descarga original, se repite si el original cambió mientras haya servidores aislados (al avisar el sistema y, de respaldo, cada 2 s; F8-B532) y se confirma antes de cada envío o compactación con «solo gratis», que no sale si no se puede confirmar, y la ruta se pasa aunque el archivo aún no exista. No sigue enlaces (original, temporal ni destino) y solo copia algo con forma de catálogo.
+- **Riesgo residual**: un catálogo manipulado en esa carpeta podría describir modelos o URLs distintas, pero la red del servidor sigue limitada por el proxy de salida y `provider-egress` (solo proveedores del usuario, deny-by-default) y las claves reales no entran al servidor; el archivo lo escribe solo la app, fuera del alcance del agente (montaje de solo lectura). La fecha y las tarifas de esa copia deciden «solo gratis» en la carpeta aislada; el ORIGINAL se da por fiable, así que una tarea podría falsearlas si la persona pone la caché del motor (`XDG_CACHE_HOME`, o `.cache` en Windows) dentro de una carpeta que esa tarea puede escribir. Con los valores por defecto no ocurre en macOS.
 
 ## 3 quinquagies sedecies. Lecturas denegadas del sandbox de Tareas en macOS: endurecimiento (F8-B194)
 
@@ -2318,7 +2380,7 @@ Contexto: la prueba real con el binario 1.19 (`docs/PRUEBA-CODE-MODE-Y-SEGUNDO-P
 
 1. _Estática_: `tasks.md` puede lanzar `lazunox-helper` y, desde F8-B328 en el sandbox, `lazunox-worker` (`task` con lista blanca, no `allow`); `computer.md` mantiene `task: deny`; `chat.md` `'*': deny`. `lazunox-helper` es un subagente de solo lectura (`read` con las excepciones de `.env` de los agentes integrados, `glob`, `grep`, `list`; todo lo demás `deny`, sin `task`). `general` y `explore` quedan fuera de Chat, Overdrive y Control total.
 2. _Dinámica_ (`tool.execute.before` sobre `task`, en TODOS los servidores, también Code): se calcula el permiso efectivo del padre (agente + `session.permission`) y el de la hija (agente + lo que el motor le añade) y se **bloquea** el `task` si la hija tendría más libertad que el padre (`deny` < `ask` < `allow`) en alguna herramienta o patrón de las reglas de ambos o de una lista fija (`bash`, `edit`, `write`, web, `task`, `external_directory`, `computer_*`, `browser_*`, `*`…). Fail-closed: cliente del plugin sin API, agente o sesión desconocidos o error del motor = bloquear.
-3. _Plan-gate_ (zona intocable, `opencode-config.ts`): una hija hereda SOLO la aprobación de su **raíz**, resuelta por `parentID` con `client.session.get` (la hace el plugin; `/plan-status` y `service.ts` no cambian). Sesión desconocida, ciclo, más de 6 niveles o error = denegar; una hija aprobada por sí misma o una raíz ajena no abren nada; revocar la raíz bloquea a las hijas (caché de 250 ms). `lazunox_session` de `computer_*` sigue siendo la sesión que llama: el MCP del Mac exige la aprobación propia de cada sesión.
+3. _Plan-gate_ (zona intocable, `opencode-config.ts`). Una hija hereda solo la aprobación de su **raíz**, resuelta por `parentID` con `client.session.get`. El plugin deniega la acción si la sesión es desconocida, hay un ciclo, se superan 6 niveles o se produce un error. Una aprobación propia de la hija o de otra raíz no basta. Revocar la raíz bloquea la siguiente acción de las hijas (F8-B535). El MCP del Mac exige la aprobación propia de la sesión que llama mediante `lazunox_session` de `computer_*`.
 4. _Code Mode_: el plugin escucha `permission.asked`/`permission.replied` (el gancho `permission.ask` que lista la documentación del motor **no existe** en 1.19). Un `reject` sobre una petición de una llamada interna de un `execute` en curso marca ese `execute` como revocado, bloquea sus llamadas internas siguientes (`callID` `<execute>/<n>`) y aborta la sesión, como ocurre tras un rechazo fuera de Code Mode.
 5. _Modo automático_ (`auto-approver.ts`): nunca aprueba solo una petición cuyo `sessionID` no sea la raíz (hija, nieta o raíz irresoluble), ni en el sondeo, ni en `considerOne`, ni el «Solo ver» de apps. `task` y el resto de `NEVER_ALONE_PERMISSIONS` no cambian.
 
@@ -2374,7 +2436,7 @@ argumentos que recibe (`scripts/engine-probe/run.mjs`, manual; 27 comprobaciones
    `bgshell_*` (antes solo `browser_*`), sobrescribiendo lo que ponga el modelo. Comprobado con el motor real: directa y desde
    `execute` llega la sesión que llama, no la que inventa el modelo; con el `bgshell` real el aviso `exit` lleva ese `sessionID`.
 4. _Subagentes del Chat_ (F8-B206): con la función encendida para el Chat, el agente `chat` recibe `task: { '*': deny,
-'lazunox-chat-helper': allow }`. `lazunox-chat-helper` tiene exactamente los permisos del Chat (salvo `question`): web y el `read`
+'lazunox-chat-helper': allow }`. `lazunox-chat-helper` tiene los permisos del Chat (salvo `question`, y desde F8-B491 con la web en `ask`): web y el `read`
    centinela, nada más; el motor le añade `task: deny`. El guardián de subagentes lo deja pasar y bloquea `general`, `explore` y
    `lazunox-helper` (comprobado con la config inline y el guardián reales). La variable de subagentes es por proceso (Chat y Code
    comparten motor): lo que separa al Chat es este permiso. Modo código en el Chat no aplica (el Chat no tiene conectores); Ajustes lo dice.
@@ -2518,8 +2580,9 @@ Lazunox y deniega sin avisar); suelta, `subject=<appId>.motor` y macOS pregunta.
 
 - La carpeta externa es escribible por la misma persona (como `userData`). TCC guarda «identificador + certificado» (requisito designado
   `identifier "<appId>.motor" and certificate leaf = H"<pin>"`), así que un ejecutable alterado o reemplazado NO hereda la concesión de
-  Documentos. Además `installMotorApp` comprueba `codesign --verify --strict` de la copia en cada arranque y, si no valida, la reinstala desde
-  la maestra firmada (sellada por la firma de la app). La instalación copia con `ditto` a un nombre temporal, verifica la firma y sustituye
+  Documentos. Además `installMotorApp` comprueba en cada arranque que la copia sea la maestra (mismo CDHash y `codesign --verify --strict`) y,
+  si no, la reinstala desde la maestra firmada (sellada por la firma de la app). Si no se puede, o si la copia cambia con la app abierta, se
+  usa la maestra anidada (F8-B584). La instalación copia con `ditto` a un nombre temporal, verifica la firma y sustituye
   por `rename` (nunca queda una copia a medias en uso).
 - Sandbox de Tareas: la ruta externa no está en la lista de lectura denegada y el perfil no permite escribir ahí; `verify:bundled --engine`
   prueba el motor desde esa ruta DENTRO del Seatbelt real (healthy, y control negativo de `userData`).
@@ -3132,7 +3195,8 @@ persistente por carpeta, reconecta y pide al modelo reintentar en la raíz. Para
 ni se aprueba una solicitud del motor; cancelar descarta la oferta y deja el aviso local de rechazo con el comando
 pendiente (F8-B284). El aviso desaparece al enviar la siguiente instrucción en esa conversación o al cerrarlo a mano.
 Se comprueban carpeta/conexión y tarea
-activa para evitar continuar en otra. Ni mostrar la tarjeta ni recibir un error cambia permisos. El perfil Seatbelt,
+activa para evitar continuar en otra. Con una solicitud pendiente, el permiso solo se guarda si el motor confirma que la cerró. Un 404,
+una respuesta sin confirmar, Detener, la parada global o un cambio de tarea o conexión antes de guardarlo no conceden nada (F8-B555). Ni mostrar la tarjeta ni recibir un error cambia permisos. El perfil Seatbelt,
 Landlock, IPC, la validación real de carpetas y las restricciones de rutas protegidas permanecen bajo los mismos controles.
 
 Un comando opaco cuyo resultado no identifica la eliminación no se puede clasificar universalmente desde la app.
@@ -3519,3 +3583,42 @@ La comprobación distingue los permisos del proceso principal y los del ayudante
 La sesión y la carpeta comunicadas al escritorio sirven para ubicar el chat. El servicio sigue comprobando las concesiones antes de actuar. El canal local `computer:chatStatus` se deniega al cliente remoto. Una notificación solo permite revisar una petición vigente. Detener o revocar descarta las peticiones en preparación, incluso si la sesión se reanuda antes de que terminen de cargar.
 
 El controlador aparta la ventana antes de comprobar el punto y la aplicación bajo el cursor. En Control total, si la aplicación detectada como destino o en primer plano es Lazunox, se rechaza la entrada. Para evitar que el modelo vea su propio chat sobre la aplicación, macOS incluye a Lazunox en las exclusiones de ScreenCaptureKit y Windows solicita protección temporal para el panel acoplado durante la captura. La exclusión depende del sistema de captura y no sustituye las comprobaciones de permisos.
+
+### F8-B462 · Una misma carpeta escrita de otra forma
+
+Windows acepta la forma larga, la corta (8.3) y cualquier combinación de mayúsculas; macOS también ignora la caja. `src/main/util/real-path.ts` separa dos preguntas:
+
+- **¿Es el mismo sitio, o está dentro?** `canonicalPath` e `isInsideCanonical` comparan la forma del disco (`realpathSync.native`). `resolveChatFile` y `resolveDocFile` autorizan la misma resolución que devuelven: un enlace que cambia entre medias no entrega un archivo de fuera. El nombre reservado y la extensión se juzgan sobre el nombre completo.
+- **¿Pasa por un enlace?** `hasNoLinks` exige que la ruta no cambie al resolver enlaces y que, en la forma del disco, cada tramo cuelgue del anterior. Lo segundo detecta las junctions hacia `\\?\Volume{GUID}\…`, que `lstat` de Node informa como carpetas corrientes. Lo usan el MP4 del visor, la vista previa y las entradas del video, la corrección de documentos y las presentaciones importadas.
+
+Las rutas relativas que escribe el modelo siguen rechazando `~` y los nombres cortos. Pruebas: `real-path.test.ts` y `file-scope-race.test.ts`.
+
+Abrir con el programa del sistema (F8-B464): Windows quita los puntos y espacios finales de cada nombre y lee `:` como un flujo del mismo
+archivo, así que `x.exe.` abriría `x.exe`. `windowsReadsOtherFile` rechaza esas rutas en `tasks/open-policy.ts` y en `files/chat-files.ts`, y la
+extensión se decide también con la forma del disco. Pruebas: `open-policy.test.ts`, con archivos reales en Windows.
+
+### Detener con permisos pendientes en Chat, Code y Overdrive
+
+Al interrumpir una conversación se rechazan los permisos de la raíz y sus ayudantes conocidos, también los que Code está revisando sin tarjeta. Hasta el siguiente envío se rechazan las solicitudes tardías. La revisión se valida contra la solicitud, el cliente, la carpeta y la raíz de origen. Si el motor ya retiró un permiso, se cierra la tarjeta. Los demás fallos siguen comunicándose y una interrupción fallida no autoriza la acción.
+
+El escritorio no puede retirar una respuesta que ya salió hacia el motor. El motor debe cancelar la espera de permiso. Pruebas en `features/code/impl/store.permisos.test.ts`, `features/chat/approvals.test.ts` y `features/chat/actions.calidad-t2.test.ts` del renderer.
+
+En Code la tarjeta solo se muestra si la raíz está identificada y coincide con la conversación abierta. En Overdrive un permiso sin confirmar, retirado o caducado no habilita una regla de carpeta ni una vinculación nueva. Las reconexiones conservan las peticiones recibidas después de iniciar la consulta y descartan respuestas de otra conexión. Pruebas en `features/code/impl/CodeWorkspace.toolbar.render.test.tsx` y `features/tasks/impl/subagent-permisos.test.tsx`.
+
+Al permitir otra carpeta en Overdrive, la tarea queda pendiente de continuar mientras el motor aislado se reinicia. «Detener» actúa sobre esa tarea aunque no haya ninguna abierta y cancela la continuación. Solo corta el control del equipo si esa sesión lo usaba. La parada global también la cancela (F8-B547).
+
+El aviso local `tasks:auto:turn` solo interrumpe la evaluación o marca la admisión de un envío nuevo. No concede permisos ni cambia preferencias. El proceso principal comprueba las paradas ocurridas desde el inicio de cada sondeo o revisión antes de contestar. El atajo global de control interrumpe todas las carpetas con acceso completo. En el entorno aislado también interrumpe a la sesión que ejercía el control físico cuando el proceso principal puede identificar a su dueño. Las demás tareas aisladas conservan sus permisos. Una respuesta ya enviada depende de la cancelación en el motor. Pruebas en `auto-approver.commands.test.ts`, `monitor.directory.test.ts`, `tasks-computer-chat.test.ts` y `tasks-auto-handlers.test.ts`.
+
+Tras reanudar la conversación principal, los ayudantes que ya se conocían en la parada mantienen la hora de corte. Cada permiso debe enlazar la respuesta del ayudante con un encargo posterior de esa misma sesión. Un cambio de estado o un aviso automático no bastan. Si faltan los mensajes necesarios para validar el enlace, el permiso se rechaza. Esto puede exigir volver a pedir la tarea. Pruebas en `features/chat/approvals.test.ts`, `features/code/impl/store.subagent-permisos.test.ts` y `features/tasks/impl/subagent-permisos.test.tsx`.
+
+#### Continuar una conversación desde otro dispositivo (F8-B546)
+
+El proceso principal genera el identificador de un mensaje explícito mediante `turns:start`. Cuando una vista ha detenido la conversación, comprueba con el motor si la solicitud de permiso procede de un mensaje posterior a la parada. Para ello usa el cliente, la sesión y la carpeta de la petición. Comprueba la respuesta y su mensaje padre en el historial y consulta el registro con `turns:check`. Un ayudante debe poder asociarse además a una única llamada anterior con el encargo correspondiente. Si no hay evidencia suficiente, la petición sigue bloqueada.
+
+El registro se mantiene en memoria y tiene un tamaño limitado. `turns:stop` invalida los envíos anteriores de la conversación. La parada global (atajo, píldora, bloqueo de la sesión, retirada del consentimiento) invalida todas las entradas. Detener una tarea aislada que usaba el control del equipo revoca el control igual, pero solo invalida las entradas de esa tarea, las de la que tuviera el control y las de Control total. Las demás conversaciones siguen y conservan la suya. El celular solo puede utilizar los tres canales en sesiones de su ámbito. Una solicitud admitida continúa por el flujo de permisos elegido por la persona. La excepción queda limitada al cliente, conversación raíz, sesión, mensaje, llamada e identificador de la solicitud. Mientras se comprueba el origen, un envío local nuevo no levanta el bloqueo de esa petición. Los rechazos recientes se conservan por cliente incluso si la respuesta no llega al motor.
+
+Una continuación tras compactar solo conserva el origen si incluye el identificador que grabó el motor y un marcador automático de la misma sesión, en el orden correcto. El registro debe seguir reconociendo el pedido original. Una parada posterior lo invalida. La hora de corte de un ayudante incluye los encargos que la ventana ya conocía aunque el reloj del equipo remoto esté adelantado.
+
+Ante un fallo de transporte, la app consulta el mensaje una sola vez en el motor original. La consulta tiene un límite de 1,5 segundos y el envío no se repite. Solo se confirma un mensaje de usuario persistido en esa sesión con el identificador enviado y sin marca de parada. Cuando la entrega es incierta se conservan los datos de la tarea. Un rechazo HTTP explícito mantiene el tratamiento de errores habitual.
+
+Pruebas en `src/test/detener-otra-superficie.test.ts`, `src/test/detener-a-no-afecta-b.test.ts`, `src/main/opencode/turn-origin.test.ts`, `src/main/remote/policy.test.ts`, `src/renderer/src/lib/acuse-mensaje.test.ts` y `src/renderer/src/features/tasks/impl/send-rollback.test.ts`.

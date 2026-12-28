@@ -1,11 +1,18 @@
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { spawnSync } from 'node:child_process'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MOTOR_APP_NAME } from '@shared/brand'
 import { bundledOpencodePath } from './server'
 import { installMotorApp, installedMotorCurrent, motorHomeDir, motorPaths, sourceFingerprint, type MotorRun } from './motor-app'
 import { posixOnly } from '../../test/platform'
+
+// El real, con recuento: así se ve cuántas veces se llama a `codesign` sin inyectar `run`.
+vi.mock('node:child_process', async (orig) => {
+  const real = await orig<typeof import('node:child_process')>()
+  return { ...real, spawnSync: vi.fn(real.spawnSync) }
+})
 
 const dirs: string[] = []
 afterEach(() => {
@@ -30,8 +37,10 @@ function fixture(exeBody = '#!/bin/sh\necho 1.19.0\n'): { res: string; appData: 
 const DR = 'identifier "cl.t.lazunox.motor" and certificate leaf = H"abc123"'
 
 interface Fake {
-  /** CDHash que informa `codesign -dvvv` de la maestra; sin él simula una maestra sin firma. */
-  cdhash?: string
+  /** CDHash que informa `codesign -dvvv` (fijo, o según el ejecutable de esa mini-app); sin él simula una maestra sin firma. */
+  cdhash?: string | ((exe: string) => string)
+  /** `ditto` falla (disco lleno). */
+  failCopy?: boolean
   /** Requisito designado de la maestra; sin él simula que no hay. */
   dr?: string
   /** Hace fallar cualquier `--verify`. */
@@ -46,12 +55,15 @@ function fakeRun(calls: string[][], f: Fake = {}): MotorRun {
   return (cmd, args) => {
     calls.push([cmd.split('/').pop() as string, ...args])
     if (cmd.endsWith('ditto')) {
+      if (f.failCopy) throw new Error('No space left on device')
       cpSync(args[0], args[1], { recursive: true })
       return ''
     }
     if (args[0] === '-dvvv') {
       if (!f.cdhash) throw new Error('code object is not signed at all')
-      return `Identifier=cl.t.lazunox.motor\nCDHash=${f.cdhash}\n`
+      const cdhash =
+        typeof f.cdhash === 'string' ? f.cdhash : f.cdhash(readFileSync(join(args[1], 'Contents', 'MacOS', 'opencode'), 'utf8'))
+      return `Identifier=cl.t.lazunox.motor\nCDHash=${cdhash}\n`
     }
     if (args[0] === '-d') {
       if (!f.dr) throw new Error('code object is not signed at all')
@@ -222,5 +234,101 @@ describe('Lazunox Motor.app: copia externa', () => {
     // Maestra cambiada sin reinstalar: la copia ya no es vigente, se usa la anidada.
     writeFileSync(join(p.source, 'Contents', 'MacOS', 'opencode'), '#!/bin/sh\necho otra\n')
     expect(pick()).toBe(nested)
+  })
+
+  describe('la marca no basta: la copia tiene que ser la maestra', () => {
+    const A = '#!/bin/sh\necho AAAA\n'
+    const B = '#!/bin/sh\necho BBBB\n' // mismo tamaño que A
+    /** Los dos motores están bien firmados con el mismo certificado: `--verify` pasa y solo cambia el CDHash. */
+    const firmados: Fake = { cdhash: (exe) => (exe === A ? 'a' : exe === B ? 'b' : 'c').repeat(40), dr: DR }
+    const run = (f: Fake = {}, calls: string[][] = []): MotorRun => fakeRun(calls, { ...firmados, ...f })
+    const versions = (): { v1: ReturnType<typeof motorPaths>; v2: ReturnType<typeof motorPaths> } => {
+      const a = fixture(A)
+      return { v1: motorPaths(a.res, a.appData), v2: motorPaths(fixture(B).res, a.appData) }
+    }
+
+    it.skipIf(!posixOnly)(
+      'vuelta atrás tras una actualización que no llegó a anotar la marca: no queda el motor de la otra versión',
+      () => {
+        const { v1, v2 } = versions()
+        installMotorApp(v1, { run: run() })
+        const marca = join(v1.installDir, 'fuente.sha256')
+        chmodSync(marca, 0o444)
+        expect(installMotorApp(v2, { run: run() })).toBe('failed')
+        chmodSync(marca, 0o600)
+        expect(readFileSync(v1.exe, 'utf8')).toBe(B) // la sustitución sí se hizo
+        expect(installedMotorCurrent(v2, run())).toBe(false)
+        expect(installedMotorCurrent(v1, run())).toBe(false)
+        expect(installMotorApp(v1, { run: run() })).toBe('installed')
+        expect(readFileSync(v1.exe, 'utf8')).toBe(A)
+      }
+    )
+
+    it.skipIf(!posixOnly)('actualización normal y vuelta atrás normal: siempre queda el motor de la app que arranca', () => {
+      const { v1, v2 } = versions()
+      for (const [p, exe] of [
+        [v1, A],
+        [v2, B],
+        [v1, A]
+      ] as const) {
+        // prettier-ignore
+        expect(installMotorApp(p, { run: run() })).toBe('installed')
+        expect(readFileSync(p.exe, 'utf8')).toBe(exe)
+        const calls: string[][] = []
+        expect(installMotorApp(p, { run: run({}, calls) })).toBe('current')
+        expect(calls.some((c) => c[0] === 'ditto')).toBe(false)
+      }
+    })
+
+    it.skipIf(!posixOnly)('copia obsoleta que no se puede rehacer: no se borra, pero tampoco se usa', () => {
+      const { v1, v2 } = versions()
+      installMotorApp(v1, { run: run() })
+      expect(installMotorApp(v2, { run: run({ failCopy: true }) })).toBe('failed')
+      expect(readFileSync(v1.exe, 'utf8')).toBe(A)
+      expect(installedMotorCurrent(v2, run())).toBe(false)
+    })
+
+    it.skipIf(!posixOnly)('copia que no valida y no se puede rehacer: no se da por vigente', () => {
+      const { v1 } = versions()
+      installMotorApp(v1, { run: run() })
+      expect(installMotorApp(v1, { run: run({ failVerify: true, failCopy: true }) })).toBe('failed')
+      expect(installedMotorCurrent(v1, run({ failVerify: true }))).toBe(false)
+    })
+
+    it.skipIf(!posixOnly)('bundledOpencodePath: si la copia cambia con la app abierta, se usa el motor incluido', () => {
+      const { res, appData } = fixture(A)
+      const p = motorPaths(res, appData)
+      const pick = (): string | null =>
+        bundledOpencodePath({ isPackaged: true, resourcesPath: res, platform: 'darwin', appDataPath: appData })
+      installMotorApp(p, { run: fakeRun([]) })
+      expect(pick()).toBe(p.exe)
+      writeFileSync(p.exe, B)
+      expect(pick()).toBe(join(p.source, 'Contents', 'MacOS', 'opencode'))
+    })
+
+    it.skipIf(!posixOnly)('una copia íntegra se comprueba una vez por proceso; si cambia, se vuelve a comprobar', () => {
+      const { v1 } = versions()
+      const calls: string[][] = []
+      const fake = run({}, calls)
+      const real = vi.mocked(spawnSync).getMockImplementation()
+      vi.mocked(spawnSync).mockImplementation(((cmd: string, args: string[]) => {
+        try {
+          return { status: 0, stdout: '', stderr: fake(cmd, args) }
+        } catch (e) {
+          return { status: 1, stdout: '', stderr: String(e) }
+        }
+      }) as never)
+      try {
+        installMotorApp(v1)
+        calls.length = 0
+        for (let i = 0; i < 5; i++) expect(installedMotorCurrent(v1)).toBe(true)
+        expect(calls).toEqual([])
+        writeFileSync(v1.exe, B)
+        expect(installedMotorCurrent(v1)).toBe(false)
+        expect(calls).not.toEqual([])
+      } finally {
+        vi.mocked(spawnSync).mockImplementation(real as never)
+      }
+    })
   })
 })

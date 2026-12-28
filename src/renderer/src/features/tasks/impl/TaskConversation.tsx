@@ -18,11 +18,12 @@ import { Markdown } from '../../../components/Markdown'
 import { AssistantError } from '../../../components/conversation/AssistantError'
 import { ErrorNotice } from '../../../components/conversation/ErrorNotice'
 import { isOldRow, withCv } from '../../../lib/conversation/cv'
-import { lastAssistantFailed } from '../../../lib/conversation/errors'
+import { errorAlreadyShown } from '../../../lib/conversation/errors'
 import { ConversationAnnouncer } from '../../../components/conversation/ConversationAnnouncer'
 import { errorMessage } from '../../../lib/opencode'
+import { usePrimerVisible } from '../../../lib/latencia'
 import type { ConvError } from '../../../lib/session-reducer'
-import type { MessageEntry } from '../../../stores/sessions'
+import { useSessions, type MessageEntry } from '../../../stores/sessions'
 import { ActivityRow } from './ProgressPanel'
 import { compactTask, editAndRetry, undoFromMessage } from './actions'
 import { PermissionCard } from './PermissionPrompt'
@@ -476,6 +477,7 @@ export function TaskConversation({
 }: Props): React.JSX.Element {
   const t = useT()
   const { scrollRef, stickRef, atBottom, onScroll, scrollToBottom } = useStickToBottom(entries[0]?.info.id)
+  usePrimerVisible(entries, scrollRef)
   const retrySid = taskId ?? entries[0]?.info.sessionID
   const compacting = !!useFaseCompactacion(retrySid)
   const modelChanges = useTasks((s) => (retrySid ? s.modelChanges?.[retrySid] : undefined))
@@ -545,6 +547,28 @@ export function TaskConversation({
   }, [goToPart])
 
   const onCompact = useMemo(() => (taskId ? () => compactTask(taskId) : undefined), [taskId])
+  // «Reintentar»: el mismo camino que «Editar y reintentar» con el texto original, así que pide la misma confirmación.
+  const lastAsk = allBlocks.findLast((b): b is Extract<Block, { kind: 'user' }> => b.kind === 'user' && !b.wake && !b.reminder && !!b.text)
+  const onRetry =
+    taskId && lastAsk && !busy && !compacting
+      ? async (): Promise<void> => {
+          const ok = await confirmDialog({
+            title: t('tasks.conv.editRetry'),
+            message: (
+              <>
+                {t('tasks.conv.editMsg.pre')}
+                <strong>{t('tasks.conv.editMsg.strong')}</strong>
+                {t('tasks.conv.editMsg.post')}
+                {lastAsk.files.length > 0 && ` ${t('tasks.conv.attachNote')}`}
+              </>
+            ),
+            confirmLabel: t('tasks.conv.undoRetry'),
+            danger: true
+          })
+          if (!ok) return
+          await editAndRetry(taskId, lastAsk.id, lastAsk.text).catch((err) => useSessions.getState().setError(taskId, errorMessage(err)))
+        }
+      : undefined
 
   return (
     <div hidden={compact} className="relative min-h-0 flex-1">
@@ -599,6 +623,7 @@ export function TaskConversation({
                     info={b.info}
                     abortedLabel={t('tasks.conv.stopped')}
                     parts={b.parts}
+                    onRetry={i === blocks.length - 1 ? onRetry : undefined}
                     onCompact={taskId && i === blocks.length - 1 && !busy ? onCompact : undefined}
                   />
                 )
@@ -635,7 +660,7 @@ export function TaskConversation({
             !compacting &&
             permissions.length === 0 &&
             (retrying ? <RetryNotice sessionId={retrySid!} /> : <WorkingCard entries={entries} />)}
-          {error && !lastAssistantFailed(entries) && <ErrorNotice error={error} onCompact={onCompact} />}
+          {error && !errorAlreadyShown(entries, error) && <ErrorNotice error={error} onRetry={onRetry} onCompact={onCompact} />}
           {!busy && !compacting && taskId && <ResultCard taskId={taskId} />}
           {footer}
         </div>

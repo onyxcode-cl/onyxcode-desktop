@@ -6,9 +6,10 @@
  */
 import { CHAT_AGENT } from '@shared/types'
 import { NO_AI_ERROR } from '@shared/ai-errors'
+import { freeRequestParts, verifyFreeRequest } from '@shared/free-request'
 import { t } from '@shared/i18n'
 import { currentAiGate } from '../../../../lib/ai-gate'
-import { resolveModelForMode } from '../../../settings/preferences'
+import { automaticMode, resolveModelForMode } from '../../../settings/preferences'
 import { errorMessage, requireClient } from '../client'
 import { codeSendModel, useCode } from '../store'
 
@@ -73,7 +74,7 @@ function helperModel(mode: AskOptions['mode']) {
     return effective
   }
   const wanted = resolveModelForMode('chat')
-  const { effective, gate } = currentAiGate(wanted, { strict: true })
+  const { effective, gate } = currentAiGate(wanted, { strict: true, automatic: automaticMode('chat') })
   if (gate.reason === 'model-unavailable') throw new Error(t('chat.modelUnavailable.send', { model: wanted.modelID }))
   if (gate.blocked || !effective) throw NO_AI_ERROR
   return effective
@@ -86,6 +87,9 @@ export async function askModel(directory: string, prompt: string, opts: AskOptio
   checkAbort()
   const client = requireClient()
   const effective = helperModel(opts.mode)
+  // Como en un envío normal: el límite «solo gratis» del modelo elegido se comprueba y viaja con el pedido.
+  await verifyFreeRequest(client, directory, effective)
+  checkAbort()
   const sleep = opts.sleep ?? realSleep
   const created = await client.session.create({
     directory,
@@ -105,10 +109,10 @@ export async function askModel(directory: string, prompt: string, opts: AskOptio
       directory,
       agent: CHAT_AGENT,
       model: { providerID: effective.providerID, modelID: effective.modelID },
-      parts: [
+      parts: freeRequestParts(effective, [
         { type: 'text', text: prompt },
         ...(opts.images ?? []).map((i) => ({ type: 'file' as const, mime: i.mime, filename: i.filename, url: i.url }))
-      ]
+      ])
     })
     checkAbort()
     if ((sent as { error?: unknown }).error) throw new Error(errorMessage((sent as { error?: unknown }).error))

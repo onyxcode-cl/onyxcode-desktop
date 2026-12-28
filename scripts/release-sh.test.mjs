@@ -1,0 +1,106 @@
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+
+// release.sh real en una carpeta temporal, con todas las órdenes externas sustituidas por funciones de bash que solo anotan.
+// Las funciones mandan sobre el PATH que fija el guion: ni red, ni ssh, ni GitHub, ni claves, ni publicación.
+const script = fileURLToPath(new URL('./release.sh', import.meta.url))
+const DOUBLES = `
+log() { echo "$*" >> "$LOG"; }
+node() {
+  [ "$1" = -e ] && { printf 2.0.0; return 0; }
+  log "node $*"
+  case "$*" in *"$FAIL"*) [ "$(grep -c -- "$FAIL" "$LOG")" -lt "$NTH" ] || return 1 ;; esac
+}
+git() { case "$1" in rev-parse) echo commit ;; branch) echo main ;; *) log "git $*"; return 1 ;; esac; }
+gh() { log "gh $*"; return 1; }
+perl() { log "red $*"; return "$NET"; }
+ssh() { log "red ssh"; return 1; }
+scp() { log "red scp"; return 1; }
+npm() { log "npm $*"; return 1; }
+sed() { case "$1" in -i) return 0 ;; *) command sed "$@" ;; esac; }
+`
+const STAGED = 'node scripts/verify-update.mjs --platform win32-x64 --dir dist/github --tag v2.0.0'
+const MOTOR = 'node scripts/motor-empaquetado.mjs --app-version 2.0.0'
+
+function release(t, phase, { fail = 'nada-falla', nth = 1, net = 1, marks = [] } = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'lazunox-release-sh-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const put = (rel, data = '') => {
+    mkdirSync(dirname(join(root, rel)), { recursive: true })
+    writeFileSync(join(root, rel), data)
+  }
+  put('scripts/x')
+  copyFileSync(script, join(root, 'scripts/release.sh'))
+  put('src/shared/brand.ts', "export const RELEASES_REPO = 'ficticio/ficticio'\n")
+  put('dobles.sh', DOUBLES)
+  put('log')
+  put('no-es-una-clave')
+  put('dist/github/archivo')
+  put('dist/update-win/anterior')
+  for (const m of marks) put(`dist/release-state/2.0.0/${m}.ok`, 'commit')
+  const r = spawnSync('bash', ['scripts/release.sh', phase, '2.0.0'], {
+    cwd: root,
+    encoding: 'utf8',
+    timeout: 10_000,
+    env: {
+      PATH: process.env.PATH,
+      HOME: root,
+      BASH_ENV: join(root, 'dobles.sh'),
+      LOG: join(root, 'log'),
+      FAIL: fail,
+      NTH: String(nth),
+      NET: String(net),
+      LAZUNOX_UPDATE_KEY_FILE: join(root, 'no-es-una-clave')
+    }
+  })
+  const log = readFileSync(join(root, 'log'), 'utf8').trim().split('\n')
+  return { ...r, log, previous: existsSync(join(root, 'dist/update-win/anterior')) }
+}
+const posix = { skip: process.platform === 'win32' }
+
+test('draft y publish comprueban dist/github aunque todo esté marcado, y antes de GitHub', posix, (t) => {
+  const marks = ['draft-stage', 'draft-notes', 'win-verify', 'win-publish']
+  for (const phase of ['draft', 'publish']) {
+    const ok = release(t, phase, { marks })
+    const at = ok.log.indexOf(STAGED)
+    const gh = ok.log.findIndex((l) => l.startsWith('gh '))
+    assert.ok(at >= 0 && gh > at, `${phase}: ${ok.log.join(' | ')}`)
+
+    const bad = release(t, phase, { marks, fail: 'verify-update.mjs' })
+    assert.equal(bad.status, 1, bad.stderr)
+    assert.equal(bad.log.at(-1), STAGED)
+    assert.equal(
+      bad.log.some((l) => /^(gh|red|git) /.test(l)),
+      false
+    )
+  }
+})
+
+test('win comprueba el motor antes de contactar con el PC', posix, (t) => {
+  const bad = release(t, 'win', { fail: 'motor-empaquetado.mjs' })
+  assert.equal(bad.status, 1, bad.stderr)
+  assert.deepEqual(bad.log, [MOTOR])
+  assert.equal(bad.previous, true)
+
+  const ok = release(t, 'win')
+  assert.equal(ok.log[0], MOTOR)
+  assert.match(ok.log[1], /^red /)
+})
+
+test('win conserva dist/update-win si el motor deja de estar disponible', posix, (t) => {
+  const opts = { marks: ['win-package', 'win-fetch'], net: 0 }
+  const bad = release(t, 'win', { ...opts, fail: 'motor-empaquetado.mjs', nth: 2 })
+  assert.equal(bad.status, 1, bad.stderr)
+  assert.equal(bad.log.at(-1), MOTOR)
+  assert.equal(bad.previous, true)
+
+  // Control positivo: con el motor disponible sí se renueva la carpeta.
+  const ok = release(t, 'win', { ...opts, fail: 'publish-update.mjs' })
+  assert.match(ok.log.at(-1), /publish-update\.mjs --platform win32-x64/)
+  assert.equal(ok.previous, false)
+})

@@ -7,8 +7,9 @@
  * (c) qué raíces siguen «ocupadas» por sus hijas en segundo plano (el trabajo vivo lo decide `selectBackgroundJobs`, sin duplicar lógica).
  */
 import { rootOf } from '../../../lib/session-root'
+import { shellBgWakeOf } from '@shared/shell-bg-wake-marker'
 import { t } from '@shared/i18n'
-import type { Part, Session } from '@opencode-ai/sdk/v2/client'
+import type { Message, Part, Session } from '@opencode-ai/sdk/v2/client'
 import { selectBackgroundJobs } from './background-jobs'
 
 type SessionMap = Record<string, Pick<Session, 'id' | 'parentID' | 'title' | 'time'> | undefined>
@@ -19,6 +20,37 @@ type StatusMap = Record<string, RunStatus | undefined>
 
 const rec = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' ? (v as Record<string, unknown>) : {})
 const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : '')
+
+/** Lo que esta ventana ya vio antes de Detener es anterior al corte aunque el reloj del motor esté adelantado. */
+export function helperStopTime(messages: readonly { info: Message }[] | undefined, sessionID: string, at: number): number {
+  let cut = at
+  for (const { info } of messages ?? []) {
+    if (info.role === 'user' && info.sessionID === sessionID && Number.isFinite(info.time?.created)) cut = Math.max(cut, info.time.created)
+  }
+  return cut
+}
+
+/** task_id puede reutilizar la hija. El corte se comprueba por permiso, incluso si llega uno antiguo después de otro nuevo.
+ * Un cambio de estado o un aviso automático no acreditan un encargo. Las raíces solo se reanudan con su envío explícito.
+ * En la raíz, message.updated no distingue un envío del celular o Telegram de otros mensajes con rol de usuario. */
+export function laterHelperRequest(
+  request: { sessionID: string; tool?: { messageID: string; callID: string } },
+  messages: readonly { info: Message; parts: Part[] }[] | undefined,
+  stoppedAt: number
+): boolean {
+  const { sessionID, tool } = request
+  if (!messages || !tool?.messageID || !tool.callID) return false
+  const answer = messages.find((m) => m.info.id === tool.messageID)?.info
+  if (answer?.role !== 'assistant' || answer.sessionID !== sessionID || answer.summary) return false
+  const parent = messages.find((m) => m.info.id === answer.parentID)
+  if (parent?.info.role !== 'user' || parent.info.sessionID !== sessionID) return false
+  return (
+    parent.info.time.created > stoppedAt &&
+    answer.time.created >= parent.info.time.created &&
+    !shellBgWakeOf(parent.parts) &&
+    parent.parts.some((p) => p.type === 'text' && !p.synthetic && !p.ignored && !!p.text.trim())
+  )
+}
 
 /**
  * ¿La petición (permiso o pregunta) es de una sesión hija de la conversación abierta?

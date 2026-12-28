@@ -1,5 +1,936 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B627 — Recuperación del historial y verificación del motor
+
+- Se evita perder o repetir texto al coincidir el historial con mensajes en curso. Se comprueba en Chat, Comparar y el reductor de sesiones.
+- Windows conserva la referencia de un servidor que no puede identificar y vuelve a comprobar el proceso antes de intentar cerrarlo. Se cubren las consultas denegadas, los fallos de cierre y la reutilización de identificadores en `pids.win.test.ts`.
+- El empaquetador contrasta los bytes del motor con el ZIP verificado antes de reutilizarlo. `fetch-opencode.test.ts` comprueba la sustitución del ejecutable y la alteración de la caché.
+- La interfaz remota carga desde el inicio los cinco avisos de historial, sesiones y reintento. Se valida con `i18n-core.test.ts`.
+
+## F8-B626 — Avisos al terminar la compactación
+
+- Si el envío falla durante la compactación, el aviso se mantiene al volver a mostrar el borrador y la persona puede reintentarlo. Si se elimina la conversación se descarta el aviso.
+- Chat, Code y Overdrive tienen pruebas contra la sustitución automática por un modelo de precio desconocido y contra la pérdida de una elección manual.
+
+## F8-B625 — Continuidad de la sesión y cierre del motor
+
+- Chat, Code y Overdrive vuelven a consultar al motor si se pierde la respuesta al pausar o reanudar la compactación. El borrador se conserva y se puede reintentar la operación. El aviso de envío fallido queda reservado para quien pulsó Enviar.
+- Detener mientras el motor se prepara cancela ese arranque. Al coincidir varios cierres, esperan al mismo proceso. Una parada posterior tiene prioridad sobre un reinicio pendiente.
+- Los instaladores de conectores dejan de recibir la ruta privada del motor. La aplicación remota carga el texto de cambio de proveedor con Ajustes.
+- Se comprueban la cola, los avisos de Overdrive y la selección manual o automática de modelo. Las pruebas de acceso remoto separan la creación de enlaces de archivo de los casos que se pueden comprobar con una cuenta normal de Windows.
+
+## F8-B624 — Reintentos y arranque del motor
+
+- Chat, Code y Overdrive confirman que el motor quedó inactivo antes de reemplazar un turno ocupado. El tiempo máximo incluye la petición de parada y la consulta del estado.
+- Los clics repetidos no duplican el envío. Detener o iniciar la compactación durante una edición cancela el reintento. Code conserva los mensajes pendientes.
+- Si se pierde la respuesta al recortar el historial, se consulta la sesión original. Solo se intenta deshacer un recorte nuevo que coincide con el mensaje solicitado. No se reenvía el texto automáticamente ante ese fallo.
+- El anuncio de escucha del motor adelanta la comprobación de salud autenticada. Si no llega, se mantiene el sondeo periódico. La salida del proceso cancela la espera.
+
+## F8-B623 — Recuperación del motor en Windows
+
+- Si un reinicio automático no obtiene respuesta, se cierra el proceso de ese intento antes del siguiente. Una parada solicitada durante la limpieza cancela los reintentos y conserva el estado detenido.
+- Los dos casos de regresión fallaban con B622 y pasan tras separar la limpieza de la parada explícita en el servidor principal.
+
+## F8-B622 — Cierre del motor principal en Windows
+
+- El motor incluido se inicia dentro de un grupo privado de Windows (Job Object). Al cerrar la aplicación o interrumpirse la comunicación con el supervisor se cierran también sus procesos auxiliares. El instalador exige el supervisor fuera del archivo ASAR.
+- El cierre espera la salida del proceso, comparte la espera entre solicitudes simultáneas e impide un reinicio si la salida no se confirmó. En desarrollo y con un motor externo se conserva el intento de cerrar el árbol mediante taskkill sin bloquear la interfaz. Si Windows rechaza esa operación, solo puede confirmarse la terminación del hijo directo.
+- Se añadieron pruebas de salida tardía, error, reinicio y empaquetado. En Windows x64 se verificó el cierre normal y forzado del supervisor con tres procesos desechables. En macOS se ejecutaron 80 casos de servidor y procesos. El caso exclusivo de Windows se omite en macOS.
+
+## F8-B620 — Actualización en cuentas estándar
+
+- Las pruebas usan enlaces de directorio nativos en Windows y enlaces simbólicos en macOS. Comprueban también el rechazo de una carpeta redirigida con contenido idéntico y que el destino quede intacto.
+- Las pruebas de cancelación esperan la primera escritura y comprueban la señal de aborto, el fin de la limpieza y el reintento. Las comprobaciones de Info.plist esperan la limpieza entre descargas.
+- En `installer.test.ts`, `installer-win.test.ts` y `wsl-real-pin.test.ts` pasaron 102 casos en Mac y 101 en Windows. Solo se omite en Windows la prueba que usa `mkfifo`.
+
+## F8-B619 — Espacio para actualizar y terminal de Windows
+
+- El actualizador reconoce falta de espacio y cuota al abrir, escribir y cerrar el ZIP. Mide de nuevo el espacio disponible antes de extraer y cuando la extracción falla. Conserva el error de ZIP si no puede confirmar que el disco se llenó.
+- La preparación local para Windows comprueba los tres componentes x64 de ConPTY antes y después de empaquetar. La prueba del motor mantiene la versión .41 para distribución y coteja la candidata local .42 con su manifiesto.
+- Verificado con `installer.test.ts`, `installer-win.test.ts`, `preparar-candidata.test.mjs`, `wsl-real-pin.test.ts` y el paquete de prueba de Windows x64.
+
+## F8-B618 — El modelo elegido se distingue del automático
+
+- Al elegir a mano el mismo modelo que viene de fábrica, Chat, Code y Overdrive respetan la selección aunque el catálogo llegue incompleto. Las elecciones globales nuevas se recuerdan al reiniciar. Las versiones anteriores no guardaban esa distinción.
+- Conectar otra cuenta mantiene las elecciones. Al quitar una cuenta, el aviso de cambio solo afecta a los modelos de esa cuenta y exige una alternativa gratuita verificada. «Deshacer» respeta cambios posteriores.
+- Ajustes y Bienvenida avisan si falla el guardado global. Si se deshace una desconexión que afectó al modelo automático, solo se admiten sustitutos de tarifa cero verificada. Una elección posterior de la persona se conserva.
+- Las pruebas incluyen `store.model.test.ts`, `extras.persistence.test.ts`, `ai-gate.test.ts`, `ai-availability.test.ts` y `reconcileModels.test.ts`.
+
+## F8-B617 — Selección y borradores durante la carga de modelos
+
+- Code y Overdrive conservan el modelo y el esfuerzo elegidos al actualizar la lista de servicios. Si falta el modelo, se comprueba antes de cancelar un turno o restaurar archivos.
+- Las pruebas incluyen `store.providers-change.test.ts`, `store.model-change.test.ts` y `actions.model-unavailable.test.ts`.
+
+## F8-B616 — Sin internet ni catálogo guardado, la app no espera 6 segundos de más al abrir
+
+- Con el motor incluido de Lazunox 2, el arranque ya no espera a que se descargue el catálogo de modelos: ese motor lo adopta cuando llega y no confirma ningún modelo gratuito hasta tenerlo. Con uno anterior, o elegido en Ajustes, se sigue esperando.
+- Un catálogo que llega durante la primera carga de modelos ya no se pierde hasta un minuto. La lista de servicios de Ajustes y del asistente también se pone al día sola.
+- Pruebas: `server.catalog.test.ts`, `net.test.ts`, `catalog-watch.test.ts` y `providerCatalog.refresh.test.tsx`.
+
+## F8-B612 — Una actualización de Windows no se firma si no lleva el motor aprobado
+
+- Desde Lazunox 2, `publish-update`, `sign-update` y `verify-update` comprueban en Windows que la app empaquetada lleva el motor aprobado: `opencode.exe`, el pin incluido y las dos imágenes de WSL. Si algo falta o no coincide, se detienen antes de firmar.
+- Hace falta `lazunox-motor-windows-x64.zip` de la entrega aprobada en `dist/motor/`, o indicarlo con `--motor`. Las versiones 1.x no cambian. No cubre el instalador `Lazunox-Setup`.
+- Pruebas: `scripts/motor-empaquetado.test.mjs`.
+
+## F8-B611 — Si se rechaza volver a Control total, no se pierde lo que esperaba allí
+
+- Overdrive: si main rechaza volver a Control total, el texto y los archivos que esperaban en esa tarea siguen en ella y salen al autorizarlo. Antes se borraban. No se mezclan con lo escrito en el entorno aislado.
+
+## F8-B606 — El ensayo local de Windows avisa al empezar si falta Electron
+
+- `npm run package:win:local` comprueba `node_modules/electron/dist/electron.exe` antes de cambiar el pin, descargar o compilar. `npm ci` no lo descarga, y antes la orden fallaba en el empaquetador, con la copia ya modificada e inservible para repetir.
+- No vale un archivo vacío, una carpeta, un enlace ni el Electron de un Mac. Si también falta `cu-helper.exe`, avisa de los dos a la vez.
+- `docs/MANTENIMIENTO-MOTOR.md` incluye la orden para descargarlo y cómo recuperarse.
+- Pruebas: `scripts/preparar-candidata.test.mjs`.
+
+## F8-B605 — Detener el navegador retira la tarjeta pendiente y cancela la acción; reanudar ya no la deja seguir
+
+## F8-B604 — Actualizar no se queda esperando si el sistema no contesta
+
+- Si el sistema no contestaba al comprobar la carpeta de la app, «Buscar ahora» no daba resultado, y «Actualizar» y «Reiniciar ahora» no hacían nada ni lo explicaban. Ahora se esperan 10 segundos; después, la carpeta cuenta como no válida: no se descarga, reemplaza ni cierra nada, y queda la descarga manual.
+- Una respuesta que llega más tarde no cambia nada. «Buscar ahora» vuelve a comprobarla.
+- Pruebas: `src/main/ipc/update.win.test.ts`, `src/main/ipc/update.mac.test.ts` y `src/test/actualizador-buscar-ahora.test.ts`.
+
+## F8-B603 — Al perder una carpeta no se juntan dos borradores ni se pierden los archivos
+
+- Overdrive: al quitar una carpeta o retirar su Control total, si ya esperaba otra tarea nueva en el destino, sale esa y se envía sola. La que estaba abierta se queda en su sitio, con su texto, sus archivos y lo que aún esté por llegar, y sale al volver a tener acceso. Antes los dos textos se juntaban.
+- Los archivos ya adjuntos de una tarea nueva ya no se pierden. Siguen con ella si la persona se queda en la carpeta. Si no, esperan en ella, y no se ven ni se envían en otro sitio.
+- Al dejar Control total en una carpeta no autorizada para el entorno aislado, el borrador que ya esperaba sin carpeta ya no queda oculto.
+- No cambia qué se permite. No se vuelve a leer ningún archivo.
+
+## F8-B600 — Cambiar de modo no cambia de tarea lo que no se envió
+
+- Overdrive: lo que llegó tarde a una tarea nueva (un dictado, un archivo) va con ella al cambiar entre el entorno aislado y Control total, y ya no pasa a la siguiente tarea que se abra. También si llega durante el cambio o main lo rechaza.
+- Si en el otro modo ya esperaba otra tarea nueva, cada una conserva lo suyo.
+- Lo que se dejó escrito en una tarea antes de cambiar de modo ya no se pierde al pasar por otra carpeta, y sale también al abrirla desde la lista. Antes solo volvía con el selector.
+- No cambia qué se permite en cada modo.
+
+## F8-B597 — «Buscar ahora» vuelve a comprobar si la app se puede actualizar sola
+
+- Si «Reiniciar ahora» fallaba porque la carpeta de la app no valía, arreglarla no servía de nada hasta reiniciar: «Buscar ahora» seguía ofreciendo solo la descarga manual. Ahora comprueba también la carpeta y vuelve a ofrecer «Reintentar» o «Actualizar», en Mac y en Windows.
+- Si la carpeta sigue sin valer, el aviso no cambia. Buscar nunca descarga ni instala.
+- Pruebas: `src/test/actualizador-buscar-ahora.test.ts`, `src/main/ipc/update.win.test.ts` y `src/main/ipc/update.mac.test.ts`.
+
+## F8-B596 — El ensayo local de Windows avisa al empezar si falta `cu-helper.exe`
+
+- `npm run package:win:local` comprueba el ayudante de Control del PC antes de cambiar el pin, descargar o compilar, y dice cómo compilarlo. Antes fallaba tras la compilación, con la copia ya modificada.
+- Un archivo vacío, una carpeta o un enlace con ese nombre tampoco valen.
+- Solo se pide con `TASKS_WIN_BUILD` activa. `check-win-bundle` sigue comprobándolo al final y la ruta de distribución no cambia.
+- Pruebas: `scripts/preparar-candidata.test.mjs`.
+
+## F8-B593 — Perder el acceso a una carpeta no cambia de tarea lo que no se envió
+
+- Overdrive: al retirar el Control total en Ajustes, o al quitar la carpeta abierta, lo que había llegado tarde a una tarea (un dictado, un archivo) ya no pasa a la tarea nueva, donde podía enviarse. Espera en la suya.
+- Si estaba en una tarea nueva, el texto sigue con la persona. Al quedarse sin carpeta, los archivos esperan en ella.
+- El texto que esperaba en el otro modo de esa carpeta ya no queda oculto: sale al abrir su tarea.
+- Si la persona abre otra carpeta mientras se retira el consentimiento, se queda en ella. Antes volvía a la anterior.
+- No cambia qué se permite ni qué se detiene al retirarlo.
+
+## F8-B591 — Una captura del navegador integrado ya no cambia la página ni muestra otra cosa
+
+- Tras cualquier captura del agente, la página perdía el ancho de escritorio (1280 px) y se quedaba con el del panel. Los clics siguientes caían en otro sitio y la herramienta decía que habían ido bien. Ahora se conserva.
+- La captura de un elemento fuera de la vista, o cortado por su borde, mostraba lo que había detrás. Ahora sale el elemento, sin mover la página.
+- El ratón apoyado sobre el navegador integrado ya no bloquea al agente.
+- Pruebas: `cdp-capture.test.ts` y `e2e/specs/navegador-captura.e2e.ts` (píxeles, ancho y quién recibe el clic).
+
+## F8-B590 — Cancelar la actualización la cancela del todo y «Reiniciar ahora» vuelve a comprobar la carpeta
+
+- Una petición de descarga que seguía comprobando la carpeta podía empezar otra descarga después de cancelar, o repetirla sola tras un error. Ahora se descarta. Volver a pedirla justo después de cancelar funciona: antes podía no hacer nada.
+- «Reiniciar ahora» comprueba otra vez la carpeta instalada, en Mac y en Windows. Si ya no vale, no reemplaza ni cierra la app y lo dice.
+- Pulsarlo dos veces lanza un solo reemplazo, y cancelar mientras se comprueba lo detiene.
+- Pruebas: `src/main/ipc/update.win.test.ts` y `src/main/ipc/update.mac.test.ts`.
+
+## F8-B589 — La actualización solo se ofrece y descarga con la última comprobación de la carpeta
+
+- Si dos comprobaciones de la carpeta de instalación se cruzaban, la antigua podía terminar después y volver a ofrecer la instalación en una carpeta que ya no valía. Con dos peticiones a la vez podía incluso empezar la descarga. Ahora manda la última comprobación empezada, y cada petición de descarga espera su resultado.
+- Pruebas: `src/main/ipc/update.win.test.ts`.
+
+## F8-B584 — En Mac solo arranca el motor incluido o su copia íntegra
+
+- Si una actualización se cortaba justo después de copiar el motor nuevo y se volvía a la versión anterior, la app podía seguir con el motor de la otra versión. Ahora compara la copia con el motor incluido y la rehace.
+- Si la copia está dañada y no se puede rehacer, o cambia con la app abierta, se usa el motor incluido. Antes se usaba la dañada.
+- La copia se comprueba una vez por arranque. El motor elegido en Ajustes, `OPENCODE_BIN` y los permisos de macOS no cambian.
+- Pruebas: `src/main/opencode/motor-app.test.ts`.
+
+## F8-B583 — «Nueva tarea» desde el chat de una carpeta automática no mezcla borradores
+
+- Overdrive: con un borrador esperando en una tarea nueva sin carpeta, pulsar «Nueva tarea» desde un chat sin carpeta le añadía lo escrito en ese chat y podía enviarse. Ahora cada uno conserva lo suyo.
+- Lo que se está transcribiendo ya no se pierde al pasar de una tarea nueva a otra, ni al cambiar de carpeta o de modo: espera en el borrador donde se dictó. Cerrar Overdrive o salir mientras aún se graba lo sigue cancelando.
+- Un archivo soltado en una tarea nueva sin carpeta que llega tarde espera en ella, y «Nueva tarea» vuelve a abrirla.
+- Un dictado en el que no se oye nada ya no hace que lo escrito deje de acompañar a la persona a otra tarea.
+
+## F8-B579 — Lo que llega tarde a una tarea tampoco la acompaña a otra carpeta
+
+- Overdrive: si a una tarea le llega tarde un dictado o un archivo, elegir otra carpeta o «Sin carpeta» ya no se lleva lo suyo a la tarea nueva, donde podía enviarse, ni le quita los archivos. Vale también al soltar una carpeta, al cambiar la de trabajo en Control total y al abrir un aviso de otra carpeta.
+- Al enviar una tarea nueva, lo que se escribe después en ella vuelve a acompañar a la persona, como siempre.
+
+## F8-B578 — La app instalada usa su propio motor
+
+- Un `opencode` que solo está en el PATH ya no sustituye al motor incluido. Antes ganaba si declaraba la misma versión mayor y menor, y como todos los motores de Lazunox declaran `1.19.0`, tras actualizar podía seguir corriendo uno anterior sin aviso.
+- Lo que la persona eligió se respeta: `OPENCODE_BIN` y la ruta guardada van antes que el incluido. Si la ruta guardada ya no existe se usa el incluido, no el del PATH.
+- Ajustes › Acerca de muestra el motor que está en marcha, la versión con la que arrancó, de dónde sale y su ruta si es de fuera. Con una ruta elegida ofrece «Usar el motor incluido», también cuando la versión es la misma y no hay aviso. Si lo fija `OPENCODE_BIN` lo explica y no pone el botón.
+- Con el motor en marcha, mostrarlo no ejecuta nada: si el archivo cambia o se retira, se sigue viendo el que corre y se actualiza al reiniciar.
+- El PATH solo se recorre si no hay entorno, ruta válida ni motor incluido.
+- Sin avisos nuevos. En desarrollo, donde no hay motor incluido, sigue mandando el del PATH. Overdrive en WSL no cambia: usa siempre el suyo.
+- Pruebas: `motor-origen.test.ts` (dos ejecutables que declaran `1.19.0`, por ruta y contenido), `binary.test.ts`, `server.engine-flags.test.ts` (`getEngine`), `engine-notice.test.ts` y `EngineRow.test.tsx`.
+
+## F8-B572 — Lo que llega tarde a una tarea no la acompaña a otra
+
+- Overdrive: si se dicta o se adjunta en una tarea y, antes de que termine, se pasa a otra, cada una se queda con lo suyo sin enviar. Antes, al volver a la primera e ir otra vez a la segunda, el dictado o el archivo iban también y podían enviarse en ella.
+- Solo cambia mientras hay algo así, y hasta que esa caja se vacía o se envía. En los demás casos, lo escrito sigue acompañando a la persona a la tarea que abra.
+
+## F8-B571 — Un dictado que termina tarde no cambia otro texto
+
+- Overdrive: si mientras se transcribe la persona pasa a otra tarea de la misma carpeta, lo dictado espera en la tarea donde empezó a grabar. Antes se escribía en la otra y reemplazaba su texto.
+- Lo que se escribe, se borra o se envía mientras se transcribe ya no se pierde ni vuelve a la caja: lo dictado se añade al texto de ese momento.
+
+## F8-B568 — El aviso de versión nueva se prueba también en Windows
+
+- `update-check.e2e.ts` ya no se salta en Windows: usa un servidor local, no descarga ni instala y no depende del Mac. El motivo que lo excluía decía que el actualizador no se cargaba allí, y ya no es así.
+- `update-install.e2e.ts` se sigue saltando porque monta una `Lazunox.app`. Su motivo nombra ahora el recorrido equivalente de Windows y las pruebas que lo cubren. `win-skip.test.ts` no deja apoyar ninguna exclusión en el alcance antiguo ni citar un recorrido que no exista.
+- `src/main/ipc/update.win.test.ts` recorre el proceso principal con un disco `C:` simulado: aviso, carpeta válida, descarga firmada, lanzamiento de `swap.ps1`, cancelar, vuelta atrás y qué motor queda en cada caso.
+- `tasks-detener-reconexion.e2e.ts` usa los tipos del store en vez de `any`. Comprueba lo mismo.
+- Solo pruebas y documentación: la app no cambia. Falta ejecutar los recorridos en el PC y una actualización real.
+
+## F8-B567 — Lo que llega tarde va a donde se pidió
+
+- Adjuntar, pegar y soltar archivos: si mientras se copian la persona pasa a otra tarea, carpeta o modo, el archivo espera en el borrador donde se pidió. Antes se añadía al que estuviera delante, y podía enviarse a otra tarea.
+- El error, los rechazos o el texto de un pegado que termina tarde tampoco aparecen en otra tarea.
+- Una tarea nueva que cambia de modo conserva sus adjuntos y elementos, igual que ya conservaba el texto.
+- «Volver a preguntar a macOS» ya no reabre la carpeta si mientras tanto se cerró la tarjeta, se fue a otro sitio o se cambió entre Code y Overdrive, y no quita la tarjeta de otra carpeta.
+
+## F8-B565 — Al elegir dos carpetas seguidas, se abre la última
+
+- Si se elige o se suelta una carpeta y, mientras se comprueba si se puede leer, se elige otra, vale la última, conteste antes la que conteste. Antes se podía acabar en la primera, o pedir que se aprobara la primera en lugar de la última.
+- Una carpeta abandonada ya no deja su aviso de macOS ni su error sobre la que se abrió después. Tampoco vuelve a pedir el permiso por ella.
+- Una tarea o un aviso que termina de conectar no anula la carpeta que se eligió después.
+- Cancelar el selector sigue sin cambiar nada.
+- Al cambiar de modo, lo que se escribe mientras conecta ya no se pisa: va detrás de lo que había. Tampoco se pierde si el motor no arranca, si se reintenta o si la tarea ya no está.
+
+## F8-B564 — Recorridos de Detener con borrador y cobertura de Overdrive en Windows
+
+- `tasks-detener-reconexion.e2e.ts` añade dos casos fijos con un borrador en la caja: la tarea continúa sola, o llega la parada global mientras se comprueba la carpeta. En ambos el borrador se queda y no se envía; con la parada no se reenvía nada.
+- `e2e/win-skip.json` ya no dice que Overdrive está fuera de Windows. Cada motivo da la causa actual, las pruebas que lo cubren y lo que falta en el PC. `win-skip.test.ts` exige que esas pruebas existan.
+- Pruebas nuevas con Windows inyectado: Control total (`manager.fullaccess.win.test.ts` y `AccessChip.test.tsx`), aviso de inactividad y «Cambios en archivos» (`ChangesPanel.test.tsx`). Deshacer y rehacer con archivos ya no se saltan en Windows.
+- Solo pruebas y documentación: la app no cambia. Falta el recorrido con WSL y el helper del PC reales.
+
+## F8-B563 — Al pulsar una tarea y luego otra, se abre la última
+
+- Si se abre una tarea, «Seguir en otra carpeta…», un aviso o un chat del índice y, antes de que conecte, se va a otro sitio, vale lo último que se pulsó, conteste antes el motor que conteste. Antes podía volver a lo primero, o dejar su borrador en el destino nuevo.
+- Lo mismo al aprobar o soltar una carpeta y al cambiar de modo: si la persona se va mientras tanto, no se la trae de vuelta, y lo que tenía sin enviar en cada modo se conserva.
+- Un arranque que no contesta ya no retiene a los demás. Abrir otro chat del índice mientras uno conecta deja de ignorarse.
+- Cambiar de tarea mientras se retira el Control total ya no deja la app sin conexión.
+- Reiniciar el motor donde ya se está, al cambiar carpetas o permisos, no cuenta como ir a otro sitio.
+
+## F8-B559 — Agregar o quitar carpetas no saca a la persona de donde está
+
+- Al agregar o quitar una carpeta desde el menú o la Ficha, el motor aislado se reinicia, pero sigue abierta la tarea que se esté viendo, con su borrador, adjuntos y elementos. Antes se pasaba al inicio.
+- Si mientras tanto la persona cambia de carpeta o pasa a Control total, la app ya no vuelve a la carpeta anterior. Si vuelve a ella, conecta con el motor nuevo.
+- Lo que quedó sin enviar en el otro modo se conserva tras el reinicio.
+- Si dos reinicios de la misma carpeta y modo coinciden, lo que esperaba el primero sigue con el último: abrir una tarea, recuperar un borrador o continuar tras permitir otra carpeta, una sola vez. «Detener» la cancela igual.
+
+## F8-B558 — «Probar clave» respeta el destino configurado
+
+- **Fallo:** la prueba elegía el servidor por el nombre del proveedor. Si alguien usa `groq` u otro proveedor conocido a través de su propio servidor, la app mandaba la clave de ese servidor al proveedor oficial.
+- **Ahora:** main pregunta al motor adónde va cada proveedor (`confirmedDestination`, `src/main/providers/key-probe.ts`) y solo envía si todo lo declarado apunta a la dirección oficial de la tabla versionada `provider-targets.generated.ts`. Con una dirección o un paquete propios, varias direcciones, la configuración sin aplicar o el motor sin respuesta, no envía nada y muestra «Comprobación no disponible». Ni el resultado ni el texto dicen cuál es la dirección.
+- La prueba de los proveedores compatibles con OpenAI usa la dirección de esa tabla, no la que da el motor. Los del catálogo que no están en la tabla dejan de poder probarse.
+- Sirve con el motor que muestra la dirección y con el que solo dice `personalizado`.
+- `src/test/probar-clave-recarga.test.ts` guarda y prueba una clave con el motor recargado, sin recargar y con la recarga fallida: solo se envía en el primer caso.
+- Pruebas «F8-B558» en `src/main/providers/key-probe.test.ts` y `src/shared/key-test.test.ts`. No probado: claves ni proveedores reales.
+
+## F8-B557 — Cancelar «Permitir otra carpeta» no saca a la persona de su tarea
+
+- Si se cancela la continuación mientras la app comprueba o vincula la carpeta, el motor se reinicia igual, pero la tarea que se estaba viendo sigue abierta, con su borrador, adjuntos y elementos. Antes se pasaba al inicio y el siguiente mensaje creaba una tarea nueva.
+- Vale para «Detener», la parada global, abrir otra tarea e ir y volver. Con «Nueva tarea» se sigue en el inicio.
+- Si la conexión cambia mientras se vincula, la app conecta con el motor nuevo. Antes se quedaba en el que se acababa de cerrar.
+- `tasks-permisos-cancelar.e2e.ts` recorre este caso y «Activar permiso y reintentar» en la app, con un motor simulado y sin conceder ni borrar nada.
+- Los mismos casos corren con la conexión de Windows en `TasksWorkspace.reconexion.wsl.test.tsx`, y `manager.winpaths.test.ts` comprueba que permitir borrar u otra carpeta reinicia el motor aislado. Ese recorrido no corre allí porque el motor falso no entra en la distro. Falta con WSL real.
+
+## F8-B556 — El contrato de rutas distingue comparar un prefijo de pedir una ruta
+
+- `opencode-contract-lib.mjs` tomaba `path.startsWith('/session/')`, del proxy del celular, por una petición a `GET /session/`, que no existe. Un texto que solo es el argumento de `startsWith` ya no cuenta como ruta usada.
+- No hay excepciones por archivo ni por ruta: la misma ruta pedida con `fetch`, guardada en una variable o comparada de otra forma se sigue comprobando. La app no cambia.
+- Pruebas en `src/test/opencode-contract.test.ts`.
+
+## F8-B555 — «Activar permiso y reintentar» se puede cancelar y solo concede con el permiso anterior cerrado
+
+- Antes de conceder el borrado, el motor tiene que confirmar que cerró la solicitud. Si ya no existe o no lo confirma, no se guarda el permiso, no se reinicia nada y se avisa. Antes se concedía igual.
+- «Detener» sigue a la vista durante la espera, el reinicio y el punto de restauración. «Detener», la parada global y abrir otra tarea o una nueva cancelan el reintento, aunque se vuelva a la primera.
+- Si se cancela antes de guardar el permiso, no se concede. Si ya estaba guardado, la app termina de conectar con el motor nuevo, no reintenta y deja a la persona en la tarea que esté viendo, con su borrador, adjuntos y elementos.
+- Si el permiso se guarda pero el motor no arranca, o la conexión cambia mientras tanto, la app vuelve a conectar y pide retomar la tarea a mano.
+- Una orden que el aislamiento ya había negado no tiene solicitud que cerrar: el clic sigue bastando.
+
+## F8-B554 — Las continuaciones de Overdrive no tocan lo que está sin enviar
+
+- «Reintentar» tras permitir un sitio, «Activar permiso y reintentar», «Continuar» una tarea interrumpida y «Continuar en una tarea nueva» envían solo el texto de la app. El borrador, los adjuntos y los elementos del navegador siguen en la caja hasta que la persona pulsa Enviar.
+- Si el motor rechaza una de esas continuaciones se ve el error, y una tarea interrumpida se puede volver a continuar.
+- Reconectar la misma carpeta en el mismo modo, por ejemplo al permitir otra carpeta o al permitir borrar, conserva los adjuntos y los elementos. Al cambiar de carpeta se siguen retirando.
+- «Cambiar a Control total y continuar» guarda lo que estaba sin enviar con la tarea de origen, como el cambio de acceso normal.
+- Si se cancela una continuación mientras se guarda el punto de restauración, la caja vuelve enseguida. Antes seguía en «Enviando…» hasta que terminaba, 35 s como máximo.
+- El reintento de red no se desvía a otra tarea si se cambia mientras se reabre la suya.
+- Un envío de la persona no cambia: espera su punto y llega a la tarea donde se pidió.
+
+## F8-B553 — Errores de configuración comprensibles en el celular
+
+- **Presentación:** un error de configuración llega al celular solo con su nombre (F8-B552). En vez de `ConfigJsonError`, la app explica en español o en inglés que hay que revisar la configuración en el computador. En el Mac, donde el error trae su detalle, no cambia.
+- **Resultados correctos con un error dentro:** el estado del motor, el de Tareas, las rutinas (lista, historial, bandeja y eventos) y los archivos que no se pudieron descartar o restaurar pasan su campo de error por el mismo filtro. El estado del motor sale sin las últimas líneas de su registro.
+- El resto del resultado no se toca: resumen, archivos, texto de la persona y avisos de permisos.
+- Pruebas «F8-B553» en `src/main/remote/public-error.test.ts`, `engine-proxy.test.ts` y `sse-hub.test.ts`, `src/shared/ai-errors.test.ts` y `src/renderer/src/lib/opencode.trust.test.ts`.
+
+## F8-B552 — Una sola ruta y errores sin configuración en el celular
+
+- **Ruta:** el proxy del celular solo acepta la forma exacta de cada ruta. Una barra final hacía que la política la aceptara y que los controles siguientes no la reconocieran: se podía leer un `.env` y ver conversaciones de otras carpetas. Ahora se rechaza con `unknown-route` antes de llegar al motor.
+- **Errores:** los del motor, los de la app y los que llegan en eventos o en el historial salen con una lista de campos permitidos. El motor cita entero un `opencode.json` mal escrito, con sus claves, en cualquier ruta. Tampoco salen cabeceras, metadatos ni cuerpos del proveedor.
+- Se conservan el código HTTP, el nombre, el motivo, los identificadores y los textos con los que la app sabe qué hacer. La clasificación de los errores de la IA no cambia.
+- Pruebas en `src/main/remote/engine-proxy.test.ts` y `sse-hub.test.ts` («F8-B552») y en `public-error.test.ts`.
+
+## F8-B551 — El celular recibe solo los datos públicos de los proveedores
+
+- `GET /provider` y `GET /config/providers` salen hacia el celular con una lista de campos permitidos. Antes se quitaban nombres concretos (`apiKey`, `token`, `headers`…) y pasaban los demás: `clientSecret`, opciones del modelo, contenido de las variantes y direcciones con usuario, contraseña o firma.
+- Se conservan nombres, modelos, nombres de variantes, tarifas, límites, capacidades y estado. La clasificación gratis, de pago o desconocida no cambia. Una dirección propia se sustituye por `private:` para que no parezca la oficial.
+- Un error del motor en esas dos listas sale solo con su nombre: el de una configuración mal escrita cita el archivo entero.
+- La validación del modelo al enviar sigue usando la lista completa en el equipo.
+- Pruebas en `src/main/remote/engine-proxy.test.ts` («listas de proveedores»).
+
+## F8-B550 — Candidata 2.0.0-rc.1 sin alcance al canal estable
+
+- `package.json` y `package-lock.json` pasan a `2.0.0-rc.1`. No cambian la firma, la identidad ni las reglas del actualizador instalado en 1.9.2.
+- **Canal estable:** la 1.9.2 descarta la candidata aunque se publique sin marcar como prerelease, y tampoco instala su manifiesto en Mac ni en Windows. Desde la candidata solo se pasa sola a 2.0.0; otra candidata se instala a mano.
+- **Publicación:** `publish-github.mjs` añade `--prerelease` a toda etiqueta con sufijo. `publish-vps.mjs` la rechaza, porque ese servidor solo tiene `latest`. `release.sh` sigue sin admitir candidatas.
+- **Motor:** `verificar-pin-motor.mjs` impide empaquetar o publicar Lazunox 2 con un motor que no sea el aprobado. No basta la etiqueta, que varias candidatas de prueba comparten: reconstruye desde el pin la huella de `release.json` y la coteja con `scripts/fork-motor/motor-aprobado.json`, que se escribe a mano. Un ensayo con `localCandidate` se coteja con la huella de su preparación y nunca se distribuye. La CI de Windows ejecuta el control aunque omita el paquete por falta de las imágenes de WSL.
+- **Mac, ensayo y distribución por separado:** `npm run package` usa `--distribucion` y rechaza el pin de un ensayo, también desde `release.sh mac` y `release.yml`. `npm run package:mac:local` deja de reutilizarlo: exige `--sha256` con la huella recibida con el motor y no reenvía opciones al empaquetador. Conserva `--baseline` y `--migrate-adhoc`.
+- **Motores neutros:** `verificar-motor.mjs`, `publicar-motor.sh` y la preparación local rechazan un ejecutable con rutas personales de la cuenta. Verificar y publicar exigen además la huella aprobada.
+- Dos pruebas de Overdrive quedan al día con F8-B545 y F8-B546, sin cambiar la app: `RejectionNotices.test.tsx` usa una conexión y una solicitud nuevas en cada caso, y `detener-otra-superficie.test.ts` ya no depende de lo que tarden en cargar las dos ventanas.
+- Pruebas en `src/test/version-candidata.test.ts`, `src/main/update/checker.test.ts`, `src/test/release-script.test.ts`, `scripts/verificar-pin-motor.test.mjs`, `scripts/preparar-candidata.test.mjs`, `scripts/verificar-motor.test.mjs`, `scripts/publish-github.test.mjs` y `scripts/publish-vps.test.mjs`.
+
+## F8-B549 — Continuar tras permitir una carpeta, según qué se detuvo
+
+- Detener una tarea aislada que usaba el control del equipo ya no cancela la continuación de otra tarea a la que se acaba de permitir una carpeta. `computer:killState` indica en `requestedBy` qué tarea se detuvo; sin ese dato, la parada es global.
+- La parada global, o detener esa misma tarea desde otra superficie, descarta también la continuación que todavía no existe porque se está confirmando la interrupción o comprobando la carpeta. La carpeta queda permitida y no se reenvía nada.
+- Solo cuenta una parada recibida en ese momento. Volver a leer el estado de una parada anterior no cancela nada, y al permitir otra carpeta más tarde la tarea continúa sola.
+- Pruebas en `TasksWorkspace.reconexion.test.tsx`, `src/test/detener-a-no-afecta-b.test.ts` y `send-control-instruction.test.ts`, que además exige declarar a main los envíos de Control total.
+
+## F8-B548 — Detener una tarea aislada sin afectar a otra conversación
+
+- Detener una tarea que usaba el control del equipo invalida solo sus turnos, los de la tarea que tuviera el control y los de Control total, también con un envío en camino o el servidor sin respuesta. Las demás conversaciones conservan los suyos y sus permisos siguen llegando en las otras superficies.
+- La parada global no cambia: el botón, la píldora, el atajo, el bloqueo de la sesión y la retirada del consentimiento invalidan todos los turnos, tenga o no el control una tarea aislada.
+- Pruebas en `src/test/detener-a-no-afecta-b.test.ts`, con el servicio de control y el registro reales de main y ventanas de Mac y celular.
+
+## F8-B547 — Detener a la vista mientras Overdrive se reconecta
+
+- Al permitir otra carpeta, el motor aislado se reinicia y la tarea continúa sola. «Detener» sigue visible y activo desde que se permite hasta que el motor acepta la continuación, también en el inicio que se pinta sin tarea activa. Al pulsarlo no se reenvía nada.
+- Se detiene solo esa tarea. El control del equipo se corta únicamente si esa sesión lo estaba usando. La parada global cancela la continuación también mientras se vincula la carpeta o se prepara el envío.
+- «Nueva tarea», abrir otra tarea o cambiar de carpeta retiran la continuación pendiente. También mientras se comprueba la carpeta o se prepara el envío, aunque después se vuelva a la tarea. Detener otra tarea la conserva.
+- La continuación no usa ni vacía el borrador y los adjuntos que la persona tenga sin enviar.
+- Si la misma carpeta se conecta dos veces, vale la última conexión pedida aunque la primera conteste después.
+- Si se detiene mientras se vincula la carpeta, Overdrive se conecta igualmente al motor nuevo. Una parada que coincide con un envío en camino se repite cuando el motor lo acepta, salvo que la conversación ya vaya por un turno posterior, por ejemplo uno pedido desde el celular. Para saberlo se lee la conversación una vez, con 1,5 s como máximo, y cuentan también los permisos de ese turno que ya estén acreditados. Si nada lo demuestra, manda Detener.
+- Si los modelos de respaldo cambian y el envío estrena conexión, las paradas valen también en la nueva.
+- Pruebas en `TasksWorkspace.reconexion.test.tsx`, con la vista completa, y en `tasks-detener-reconexion.e2e.ts`, con la app y un reinicio real.
+
+## F8-B546 — Detener en un dispositivo y continuar en otro
+
+- En Chat, Code y Overdrive, un envío explícito posterior a la parada puede mostrar sus solicitudes de permiso en el otro dispositivo. Cada solicitud se comprueba por separado. La cola, los recordatorios y las rutinas no acreditan un envío nuevo de la persona.
+- En Code, Detener también interrumpe los envíos que se estaban preparando. La salida automática de una terminal anterior a la parada queda pendiente de revisión.
+- Si se corta la conexión después de enviar, la app consulta el mensaje por su identificador una vez. Overdrive conserva la tarea nueva si desconoce el resultado del envío.
+- Una segunda parada invalida las solicitudes anteriores, incluida la continuación de Overdrive al vincular otra carpeta.
+- Pruebas en `src/test/detener-otra-superficie.test.ts`, `src/renderer/src/lib/acuse-mensaje.test.ts`, `store.retry-send.test.ts` y `send-rollback.test.ts`.
+
+## F8-B545 — Detener y resolver permisos en la conversación correcta
+
+- Al detener Chat, Code u Overdrive se retiran las solicitudes de la conversación y de sus ayudantes conocidos. Las respuestas tardías de otra conexión se descartan y una solicitud caducada deja de bloquear la siguiente.
+- Code recupera el vínculo con los ayudantes al volver a abrir el proyecto, incluso si solo tienen preguntas o formularios pendientes. Una solicitud sin conversación identificada queda oculta hasta resolver su origen.
+- Overdrive conserva los permisos vigentes si falla la consulta y exige confirmación del motor antes de guardar una regla o carpeta de confianza.
+- Detener un ayudante mantiene activa a su tarea y a los demás ayudantes. Al detener durante un reintento se conserva el borrador. El proceso principal descarta revisiones y sondeos anteriores a la parada aunque ya haya llegado otro mensaje.
+- En los tres modos solo se recupera un permiso de ayudante detenido si se puede asociar a un nuevo encargo posterior a la parada. En Overdrive también se retiran las tarjetas pendientes al detener desde otro modo, editar, deshacer o cerrar el chat lateral.
+- El atajo global detiene también a la tarea aislada que controlaba el equipo. Las demás tareas aisladas siguen activas. El celular requiere identificar la conversación y su carpeta antes de permitir una acción.
+- Cobertura adicional en `TasksBackgroundJobs.test.tsx`, `BackgroundJobsConnectors.test.tsx` y `store.subagent-permisos.test.ts`.
+- Pruebas en `auto-approver.commands.test.ts`, `send-retry.test.ts`, `monitor.directory.test.ts`, `approvals.test.ts`, `actions.calidad-t2.test.ts`, `store.permisos.test.ts`, `CodeWorkspace.toolbar.render.test.tsx` y `subagent-permisos.test.tsx`.
+
+## F8-B544 — Avisos obligatorios en las respuestas de formato exacto
+
+- Overdrive conserva los avisos de seguridad y explica qué quedó sin verificar cuando falla una comprobación. La guía mantiene el motivo de la solicitud de permiso y los marcadores necesarios de la app.
+- Prueba en `src/main/tasks/agent-prompts.test.ts`.
+
+## F8-B543 — Plan por resultados en Code y Overdrive
+
+- La guía cuenta resultados independientes, incluso al editar varios archivos. Conserva la lista si se pide, se requiere aprobación o hay al menos tres resultados.
+- Permite agrupar el plan con lecturas independientes ya autorizadas y mantiene la verificación del resultado.
+- Pruebas en `src/shared/code-prompt.test.ts` y `src/main/tasks/agent-prompts.test.ts`.
+
+## F8-B542 — Formato de entrega en Overdrive
+
+- Cuando se pide solo el resultado, Overdrive evita el preámbulo y da prioridad al formato solicitado. La plantilla de resumen queda como opción por defecto.
+- Se mantienen la comprobación de datos, los permisos y el aviso de entregas incompletas.
+- Prueba en `src/main/tasks/agent-prompts.test.ts`.
+
+## F8-B541 — Planificación por resultados en Code y Overdrive
+
+- Leer, modificar y comprobar un resultado forman un mismo paso. Se mantienen los planes explícitos y los trabajos de tres o más hitos. Una corrección o una compactación por sí sola no exige una lista nueva.
+- Se sigue comprobando el resultado aunque no se muestre un plan. Se conservan los permisos y las instrucciones personalizadas.
+- Pruebas en `src/shared/code-prompt.test.ts` y `src/main/tasks/agent-prompts.test.ts`.
+
+## F8-B540 — Mantener el plan en el pedido que lo originó
+
+- Code y Overdrive comprueban a qué pedido pertenece cada actualización del plan. Si una verificación anterior termina tarde, su resultado ya no sustituye ni borra el plan del pedido actual.
+- Overdrive conserva los pasos al continuar tras una compactación automática. Al reabrir una conversación evita mostrar avisos de tareas pendientes si el historial identifica el plan de un pedido anterior.
+- Se mantiene la compatibilidad con eventos de motores anteriores sin identificador de turno. La lista de sesión de Code se conserva.
+- Pruebas en `src/renderer/src/features/tasks/impl/plan-result.test.tsx` para entrega tardía, retirada, carga de la sesión, compatibilidad y continuación automática.
+
+## F8-B539 — Captura según el alcance autorizado en Mac y Windows
+
+- El agente busca primero los controles accesibles. En el modo de aplicaciones, la guía le indica cómo ver solo la ventana autorizada. En control del equipo permite consultar la pantalla cuando haga falta y el plan esté aprobado.
+- Se mantienen las herramientas y la comprobación de permisos de cada acción.
+- Pruebas en `src/main/computer/mcp-instructions.test.ts` y en el contrato de inicialización de macOS.
+
+## F8-B538 — Mostrar el resultado del plan después de verificar
+
+- Chat, Code y Overdrive muestran los pasos que el motor confirmó. Una verificación fallida deja visibles los pasos pendientes, aunque el agente los haya solicitado como terminados.
+- La tarjeta fija de Code y el progreso de Overdrive conservan las actualizaciones que llegan durante la carga. Overdrive asocia cada actualización a la sesión y al turno en pantalla y respeta el retiro de una lista.
+- Pruebas en `src/renderer/src/features/tasks/impl/plan-result.test.tsx`.
+
+## F8-B537 — Escribir al pausar la compactación
+
+- Al pausar la compactación en Chat, Code, Overdrive o su consulta lateral, el cursor vuelve al final del borrador. Se conserva el foco de otra sesión, una confirmación o una ventana distinta.
+- `CompactionComposer.test.tsx` cubre los tres editores y una respuesta tardía. `pausa-compactacion.e2e.ts` comprueba la escritura en Chat sin un segundo clic.
+
+## F8-B536 — Guías de agentes al reinstalar la misma versión
+
+- Al preparar el perfil, Lazunox repone las guías incluidas que falten y actualiza las que cambiaron, incluso con el mismo número de versión.
+- La reparación conserva agentes adicionales y habilidades personales y omite las guías al día, los enlaces y los archivos compartidos.
+- Pruebas en `src/main/tasks/opencode-config.test.ts`.
+
+## F8-B535 — Control total comprueba la aprobación vigente antes de cada acción
+
+- Si falta la URL para consultar el plan, Control total solo permite planificar. Los demás modos sin URL mantienen su comportamiento.
+- La puerta consulta la aprobación de la sesión raíz en cada acción. Una revocación o un error de consulta bloquean la siguiente acción, incluso si el reloj retrocede.
+- `plan-gate.inheritance.test.ts` verifica estos casos con el plugin generado y servicios simulados.
+
+## F8-B533 — Menos trabajo al recibir texto en conversaciones largas
+
+- Chat, Code, Overdrive y las columnas de Comparar actualizan cada lista de mensajes una sola vez por lote. Cuando llega texto para la última respuesta, el cliente la localiza directamente, sin buscarla desde el inicio del historial.
+- Se mantiene el primer fotograma y se conserva el orden de los fragmentos aunque se recargue el historial, llegue un error o se interrumpa la respuesta.
+- Al minimizar la ventana, el vaciado de respaldo cancela los fotogramas pendientes para que no se acumulen hasta volver.
+- Pruebas en `src/test/deltas.batch.test.ts`, `src/renderer/src/lib/frame-queue.test.ts` y `src/renderer/src/features/compare/store.test.ts`.
+
+## F8-B532 — «Solo gratis» en Overdrive no decide con una tarifa atrasada
+
+- **Fallo:** cuando un modelo gratuito pasaba a cobrar, una tarea aislada de Overdrive podía seguir usándolo hasta 15 s con «Usar solo si sigue gratis» marcado, y esas llamadas se cobraban. Chat y Code no: leen el catálogo original.
+- **Causa:** el motor aislado decide con una copia del catálogo que la app renovaba cada 15 s.
+- **Ahora** la app pone la copia al día y lo confirma antes de cada envío y de cada compactación con el límite (`tasks:catalog:confirm`, `verifyTaskFree`). Si no puede confirmarlo, no envía y lo explica.
+- **Tarea en curso:** el motor vuelve a mirar la copia en cada llamada al modelo. La copia se renueva en cuanto cambia el original, y cada 2 s donde el sistema no avise. Queda ese margen: una llamada que empiece justo entonces, o que ya estuviera en marcha, sale con la tarifa anterior.
+- **Rutinas de Overdrive:** tenían el mismo hueco. Confirman la copia antes de mirar la tarifa y otra vez justo antes de enviar.
+- **Sin cambios** para quien elige un modelo de pago sin el límite, en la red ni en lo que la tarea puede leer o escribir: la copia es la misma, de solo lectura.
+- **Desbloqueo más rápido:** si un modelo volvía a ser gratis, la caja de escribir podía tardar hasta un minuto en habilitarse, porque la ventana solo preguntaba cada minuto. Ahora la app le avisa cuando cambia el archivo del catálogo (`opencode:catalog`). Volver a la ventana y la consulta de cada minuto siguen como respaldo; el celular no recibe este aviso.
+- **Todos los envíos con el límite** pasan por ahí: enviar, la nota, compactar, continuar en una tarea nueva, editar y reintentar y la consulta lateral.
+- Pruebas: `models-cache.test.ts`, `free-price.test.ts`, `compactar-solo-gratis.test.ts`, `sandbox.equivalence.test.ts`, `catalog-watch.test.ts`, `service.unattended.test.ts`.
+
+## F8-B531 — «Compactar» usa lo elegido en la conversación, con su límite
+
+- **Fallo en Overdrive:** «Compactar», «Continuar en una tarea nueva», «Editar y reintentar» y la consulta lateral partían del último mensaje o no miraban Ajustes. Con «Solo gratis» recién marcado y un modelo que ya cobraba, la petición salía sin el límite. Un modelo elegido sin enviar tampoco contaba al compactar.
+- **Fallo en Code:** compactar no usaba el modelo propio de Planear/Hacer. Tras elegir otro en Ajustes se veía uno y salía otro. Escribir o compactar antes de que cargara el historial usaba el modelo de la conversación anterior, sin el límite de esta. Un cambio de modelo hecho por el motor quitaba un «Solo gratis» aún sin enviar.
+- **Ahora** todo eso usa la elección vigente de cada conversación, la misma que el siguiente mensaje. Con «Solo gratis», si la tarifa ya no es cero o no se puede verificar, no sale nada y se explica. Sin el límite se compacta como siempre, también con un modelo de pago.
+- **Code lee el historial antes** de enviar o compactar si aún no lo tiene. Si no puede, no envía y muestra el motivo.
+- **Quitar el límite:** si la persona elige a mano un modelo sin él después de un turno «Solo gratis», la compactación lleva `freeOnly: false`. Sin esa elección el campo no viaja y el motor conserva el límite. El celular solo puede añadirlo.
+- **Una sola regla** (`shared/model-pick.ts`, F8-B530) dice en Code, en Overdrive y al compactar cuándo una elección ya se usó. Lo que añade el motor (compactar, continuar, una tarea programada) no la descarta.
+- **Overdrive** espera al historial de la tarea antes de enviar, compactar, continuarla o preguntar aparte. Si no se puede leer, no sale nada.
+- **También en Code:** con modelos propios de Planear y Hacer, el elegido sin enviar sigue al ir a otra conversación y volver; bifurcar conserva el modelo y el esfuerzo elegidos sin enviar, el modelo del paso elegido en una conversación nueva no pasa a la siguiente, y conectar una cuenta no cambia lo elegido en la abierta.
+- **Límites:** `freeOnly: false` necesita el motor de `fix/compactar-pago-explicito`; uno anterior lo acepta, pero sigue bloqueando y lo explica. La elección a mano no se recuerda tras reiniciar. Desmarcar la casilla en Ajustes no quita el límite de una conversación. Una compactación pausada sigue con el límite con que empezó. Con «Esperar a que termine», los mensajes en cola salen antes del cambio.
+- Pruebas: `features/compactar-solo-gratis.test.ts`, `store.model-change.test.ts`.
+
+## F8-B530 — Overdrive conserva el modelo elegido al cambiar de tarea
+
+- **Fallo:** elegir otro modelo o esfuerzo en una tarea, abrir otra antes de enviar y volver reponía el anterior sin avisar. El siguiente mensaje salía con ese modelo. Pasaba igual si la otra tarea estaba en otra carpeta.
+- **Causa:** al reabrir se repone el modelo del último mensaje guardado, que es anterior a la elección. Además, cambiar de carpeta borraba las elecciones.
+- **Ahora** la elección se conserva hasta que se usa. Un mensaje posterior de la persona o un cambio de modelo del motor vuelve a mandar, así que lo hecho desde el celular se sigue viendo. Lo que el motor añade por su cuenta con el modelo de antes (compactar, continuar, un trabajo de fondo) no la quita. Al reiniciar la app manda el historial, como antes.
+- **«Solo gratis»** marcado en Ajustes alcanza también a las tareas ya abiertas que usan ese modelo, como en Code. Un cambio de modelo del motor ya no quita ese límite.
+- La regla vive en `src/shared/model-pick.ts`.
+- Pruebas: `model-pick.test.ts` y `tasks/impl/store.model-change.test.ts`.
+
+
+## F8-B529 — Code no deshace el modelo recién elegido al resincronizar
+
+- **Fallo:** al elegir otro modelo en una conversación con mensajes, Code podía volver solo al anterior antes de enviar. Pasaba si la app recargaba la conversación en ese momento, por ejemplo cuando el motor avisa de precios nuevos. El cambio era silencioso y podía ir de uno gratis a uno de pago.
+- **Causa:** la recarga repone el modelo del último mensaje guardado, que es anterior a la elección.
+- **Ahora** la elección se conserva hasta que se usa. Después vuelve a mandar el historial, así que un cambio hecho desde el celular se sigue viendo.
+- Pruebas: `store.model-change.test.ts` y el recorrido de la app empaquetada, que lo encontró.
+
+## F8-B528 — «Solo gratis» también vale para las conversaciones de Code ya abiertas
+
+- **Fallo:** al marcar «Usar solo si sigue gratis» en Ajustes › Modelos › Code, una conversación abierta antes seguía sin el límite. Si el modelo pasaba a cobrar, el pedido salía sin aviso. Chat y Overdrive sí lo respetaban.
+- **Causa:** cada conversación de Code guarda su propio modelo, copiado antes de marcar la casilla.
+- **Ahora** hereda el límite si usa ese mismo modelo: al enviar, en los comandos, al compactar, en la revisión de código y en lo que muestra el selector. Elegir a mano un modelo de pago sigue siendo posible, y otro modelo elegido para esa conversación no se toca.
+- **Límite:** desmarcar la casilla no lo quita de una conversación que ya lo tenía. Hay que elegir otro modelo en ella.
+- Pruebas: `store.model-change.test.ts` y el recorrido de la app empaquetada.
+
+## F8-B527 — El selector muestra el precio y la disponibilidad que usa el motor
+
+- **Fallo:** la lista de modelos se cargaba una vez. Si el catálogo cambiaba con la app abierta, seguía diciendo gratis lo que ya cobraba, y un modelo que pasaba a gratis o aparecía después no se podía usar hasta reiniciar. El motor nuevo rehace su lista cuando cambia el catálogo; la app la sigue.
+- **Cuándo se pone al día:** con el aviso del motor, al reconectar, al volver a la ventana, cada minuto a la vista y al abrir el selector. Sin parpadeo: si falla o nada cambió, la lista queda igual. El celular no recibe el aviso ni sondea.
+- **Precio en cada fila** (selector de Chat, Code y Overdrive, y Ajustes › Modelos): «Gratis», «De pago» o «Precio sin confirmar». «Gratis» exige una tarifa cero vigente. Una caducada (`cost.stale`) o que el catálogo no respalda (`cost.unverified`) figura sin confirmar.
+- **Tarifa caducada con «solo gratis»:** la app no lo bloquea por su cuenta. El motor la renueva antes de enviar o no envía y lo explica.
+- **Sin el límite** se puede elegir cualquier modelo, como siempre.
+- **Overdrive aislado:** sigue sin red. Lee la copia de solo lectura del catálogo, que la app actualiza cada 15 s.
+- **Necesita el motor de `fix/catalogo-coherente-motor`** para los cambios en caliente. Con uno anterior la lista es la de su arranque.
+- Pruebas: `catalog-watch.test.ts`, `ModelPicker.shortcuts.test.tsx`, `ai-availability.test.ts` y, con Electron, `selector-precio.e2e.ts`.
+
+## F8-B526 — Una tarifa vencida no confirma que un modelo sea gratis
+
+- **Fallo:** si el catálogo de tarifas no se podía volver a descargar, «solo gratis» seguía aceptando la última tarifa conocida, sin límite de tiempo. El motor nuevo la acepta 60 minutos desde la última descarga buena; después renueva o no envía.
+- **Overdrive aislado:** la copia del catálogo se hacía una vez, al lanzar. Ahora sigue las descargas del motor principal mientras haya servidores aislados (cada 15 s, solo copia si cambió), conserva la hora de la descarga y se escribe con temporal + `rename`. La ruta se pasa aunque el archivo aún no exista. La carpeta sigue siendo de solo lectura para la tarea.
+- **Explicación:** el bloqueo tiene título y texto propios, en el idioma de la app, en Chat, Code, Overdrive, Comparar, Telegram y rutinas.
+- **Reintentar:** aparece en cualquier columna de Comparar con error y en los errores de Overdrive (con la confirmación de «Editar y reintentar», porque restaura archivos). En Code funciona también tras un `/comando` de ayudante, que antes no hacía nada. Conserva «solo gratis».
+- **Necesita el motor de `fix/tarifa-vencida-motor`.**
+- Pruebas: `models-cache.test.ts`, `sandbox-enlaces.real.test.ts`, `ai-errors.test.ts`, `compare/service.test.ts`, `CompareView.render.test.tsx`, `TaskConversation.free-retry.test.tsx`, `store.model-change.test.ts`, `actions.calidad-t2.test.ts`, `engine-link.free.test.ts`.
+
+## F8-B525 — «Solo gratis» en Comparar, en el primer /comando y al compactar
+
+- **Comparar (Chat y Code):** al lanzar se perdía la restricción y las columnas de pago o sin tarifa conocida se enviaban. Ahora manda la elección del compositor al enviar, y vale para todas las columnas: primer envío, reintento automático, botón Reintentar y comparación reabierta. Una columna que pueda cobrar termina con un error claro, sin envío ni reintento.
+- **Lanzador:** con «solo gratis» no se pueden marcar modelos sin tarifa cero verificada. Uno marcado antes se puede quitar. Sin la restricción se elige cualquiera, como siempre.
+- **/comando como primer mensaje:** la app comprobaba la tarifa, pero el motor no recibía la restricción para los pasos, reintentos y avisos siguientes. Ahora viaja como `freeOnly`. También en «Compactar», «Compactar hasta aquí» y «Revisar cambios».
+- **Reabrir o cambiar de modelo:** compactar, aprobar un plan o un cambio de modelo hecho por el motor ya no retiran la restricción en Code, Overdrive ni Telegram. La quita la persona al elegir otra cosa.
+- **Celular:** puede añadir `freeOnly`, no enviarlo con otro valor.
+- **Necesita el motor de `fix/solo-gratis-motor`.** Uno anterior ignora `freeOnly` y solo queda la comprobación previa al envío.
+- Pruebas: `compare/engine.free.test.ts`, `compare/service.test.ts`, `CompareControls.position.test.tsx`, `store.model-change.test.ts`, `store.compactar.test.ts`, `model-change.test.ts`, `policy.test.ts`.
+
+## F8-B522 — Los avisos de `bgshell` conservan el «solo gratis» de la conversación
+
+- **Fallo** (vía para motores sin `aviso-turno`, incluido el .41): el aviso y la nota salían sin la marca del límite y el motor los leía como un pedido nuevo sin límite. Si el último pedido era «solo gratis» y el modelo cobraba, el aviso hacía una petición de pago.
+- **El aviso y la nota llevan el límite del último pedido de la persona en esa conversación.** No cuentan como pedido suyo los avisos, las notas, el recordatorio de video ni lo que añade el motor al compactar. Sin límite no se añade.
+- **Si no se puede leer ese pedido, no se envía nada:** el aviso sigue guardado y se reintenta. Antes salía sin agente ni modelo.
+- **Textos sueltos de Code y Chat** (mensaje de commit, PR, revisión y traducción de PDF): tenían el mismo hueco. Ahora comprueban la tarifa y mandan la marca.
+- Pruebas: `src/main/opencode/shell-bg-free.test.ts`, `pr-ai.test.ts`.
+
+## F8-B521 — «Enviar ahora» saca solo el mensaje elegido
+
+- **Fallo** (anterior a F8-B520): con mensajes en cola, «Enviar ahora» y «Editar y reintentar» detienen el turno en marcha. El reposo de ese turno sacaba además el primero de la cola, antes o después del elegido.
+- **Solo sale el elegido.** Los demás conservan su orden y esperan a que acabe ese turno.
+- **De quién es cada reposo:** tras detener un turno, un reposo solo cierra el nuevo si el motor ya confirmó que empezó (`busy`). Si llega antes, se le pregunta al motor: el turno acabó si está en reposo y su respuesta está cerrada. No hay esperas fijas para decidirlo.
+- **La cola no se atasca** si falla la detención, se rechaza el envío, el turno es muy corto, falla antes de empezar o sus avisos se pierden (sigue al reconectar). Si el envío se rechaza, el motivo sigue a la vista.
+- **Dos «Enviar ahora» seguidos** salen en orden y una vez cada uno. El segundo no detiene al primero si aún no se había aceptado.
+- Chat y Overdrive no tienen cola: no se cambió nada.
+- Pruebas: `src/test/envio-turno-cola.test.ts`.
+
+## F8-B520 — Un envío pertenece a la conversación donde se pulsó
+
+- **Fallo** (auditoría de F8-B519; ya existía antes): en Code, si se cambiaba de proyecto o de chat mientras el motor contestaba, el mensaje salía con la carpeta, el agente, el modelo y los archivos de la conversación visible, o llegaba a ella. Overdrive cancelaba el envío. Chat ya lo hacía bien.
+- **Los tres modos mantienen el origen:** sesión, conexión, carpeta, agente, modelo, esfuerzo, adjuntos y referencias se fijan al pulsar. Los permisos son los de esa conversación al salir el mensaje. Vale para el envío directo, la cola, «Enviar ahora», comandos, editar y reintentar, compactar y Detener.
+- **Destino que ya no está** (conversación borrada, proyecto cerrado, otra conexión): no se detiene, actualiza ni envía nada. Se sabe porque la app lo anotó al soltarla; una conversación recién creada que aún no consta sí envía.
+- **«Sin enviar»:** el mensaje que no salió vuelve entero a la caja si está vacía del todo (texto, menciones, adjuntos y salida de terminal). Si no, queda aparte, encima de la caja, sin tocar el borrador. No sale solo: la persona lo recupera, lo envía o lo descarta.
+- **Cerrar un proyecto con mensajes en cola** ya no los descarta: esperan como «sin enviar». En Code sobreviven a reabrir el proyecto y a recargar la ventana (`sessionStorage`), no a cerrar la app. Si los adjuntos no caben al guardarlos, tras recargar se dice cuántos faltan.
+- **Chat:** cancelar una comparación ya no pisa lo escrito mientras tanto.
+- **Excepción:** mientras se espera un resumen en pausa, cambiar de conversación cancela el envío y conserva el borrador, como antes.
+- Pruebas: `src/test/envio-origen.test.ts`, `send-retry.test.ts` y `send-rollback.test.ts`. En estas dos cambió lo esperado: Overdrive ahora mantiene el origen en vez de cancelar.
+
+## F8-B519 — Un envío que el motor no guardó se explica y no se pierde
+
+- **Contexto:** el motor que guarda el pedido antes de confirmarlo contesta 400, 409, 503 o 504 con el motivo en `data.message`. Chat, Code y Overdrive ya lo enseñaban y devolvían el texto a la caja, salvo en tres casos.
+- **«Enviar ahora» en la cola de Code:** el mensaje salía de la cola antes de saber si se aceptaba y se perdía con sus adjuntos. Ahora vuelve a su sitio.
+- **Salida de terminal adjunta en Code:** no volvía con el texto. Ahora vuelve.
+- **Motivo oculto en los tres modos:** si la respuesta anterior había fallado, el rechazo se tomaba por el mismo error y no se veía. Ahora solo se omite cuando es el mismo.
+- Pruebas: `src/test/envio-rechazado.test.ts`, con el SDK y HTTP reales contra un motor simulado.
+
+## F8-B518 — Cada aviso de un trabajo en segundo plano pertenece al turno que lo lanzó
+
+- **Fallos** (auditoría de F8-B517, seis de quince casos): el aviso abría un turno con mensajes deshechos sin confirmar; al cruzarse con un pedido nuevo se detenía la conversación entera; con más de 2.000 mensajes o una parada sin marca se despertaba un turno detenido; y un reinicio durante la agrupación perdía el aviso.
+- **Turno exacto:** el motor le dice a `bgshell` qué turno llama (`_meta["lazunox/turno"]`) y cada línea de `events.jsonl` lo guarda.
+- **Motor que registra las detenciones** (`capacidades: ["aviso-turno"]` en `/global/health`): el escritorio manda el aviso con su turno y el motor decide en una sola operación si abre un turno, deja una nota, ya lo tenía o hay que esperar.
+- **Motor sin ese soporte** (el publicado): decide el escritorio con el historial completo, por páginas, y busca el trabajo por su id. Solo despierta con la conversación libre. Si no puede acreditar el turno deja una nota que lo dice.
+- **Nunca detiene una conversación** para corregir una carrera: se quitó esa vía.
+- **Detener, editar y reintentar:** al reintentar, el motor borra el mensaje donde se detuvo. El aviso del trabajo anterior queda en una sola nota, sin despertar ni cancelar el pedido nuevo, también si se repite o la app se reinicia. Los trabajos del pedido nuevo despiertan.
+- **Sin pérdidas:** cada aviso se guarda en `events.jsonl.pendientes` antes de clasificarlo y sale cuando está entregado. Los fallos repetidos ya no lo descartan: se reintenta cada minuto.
+- **Fallos del disco:** solo «no existe» cuenta como vacío. Con cualquier otro error no se escribe, vacía ni renombra encima; se reintenta y lo dañado se conserva.
+- **Primer arranque:** la bandeja solo se da por abierta cuando su archivo existe. Que falte ya no se toma por una actualización: cada aviso lleva `formato: 2`. Los que no lo llevan son de una versión anterior; no despiertan a nadie y se guardan en `events.jsonl.conservados`. `events.jsonl` nunca se vacía al arrancar.
+- **Conversación archivada:** nota, sin turno.
+- **Cortes que pide la app** (el vigilante de tareas y el relevo de una espera de reintento) van con `motivo=automatico`: no cuentan como Detener.
+- Reglas y casos contrastados con OpenCode v2.6.7 (MIT); el código es propio.
+- Pruebas: `shell-bg-turn.test.ts`, `shell-bg-inbox.test.ts`, `shell-bg-stop.test.ts`, `shell-bg-wake.test.ts`, `mcp-server.test.ts`.
+- Límites: con un motor sin soporte, un aviso que llega con el turno en marcha espera a que acabe, y tras reiniciar no se ve lo que se borró mientras la app estaba cerrada. Los fallos de Windows (`EPERM`, `EBUSY`) son simulados.
+
+## F8-B517 — Detener manda sobre los avisos de los trabajos en segundo plano
+
+- **Fallo:** al pulsar Detener, un trabajo de `bgshell` lanzado antes seguía su curso y, al terminar, su aviso abría un turno nuevo. La conversación detenida volvía a trabajar sola.
+- **Regla:** lo lanzado antes de una detención no despierta a nadie. Su aviso se guarda en la conversación como nota, sin pedir respuesta: la persona la ve y el agente la lee, una sola vez, con el siguiente mensaje.
+- **Turno nuevo en marcha:** la nota espera a que acabe; no lo interrumpe ni entra en él. Con mensajes deshechos que aún se pueden recuperar también espera.
+- **No cambia** nada sin Detener, ni en otras conversaciones, ni para los trabajos lanzados después.
+- **Cómo se sabe:** se lee del historial del motor justo antes de enviar, no de cada botón. Vale para cualquier vía que use la detención del motor (botón, Esc, celular, «Enviar ahora») y sobrevive a reinicios. El corte automático de una tarea por límites no cuenta como Detener.
+- **Carreras:** cubre el aviso que esperaba en la ventana o en reintentos. Si Detener se cruza con el envío, el turno que abrió el aviso se vuelve a detener, salvo que la persona ya haya escrito otra cosa.
+- **Reinicio:** lo que espera se guarda junto a los avisos (`events.jsonl.detenidos`); si la nota ya se escribió, no se repite.
+- «Reintentar», «Editar» y «Deshacer» siguen tomando el último mensaje de la persona, no la nota.
+- `api-routes.json` suma la huella de `POST /session/{sessionID}/message`, que la app no usaba. Es la misma en el motor fijado; las otras 50 no cambian.
+- La regla y tres casos de prueba siguen a OpenCode v2.6.7 (MIT); el código es propio.
+- Pruebas: `shell-bg-stop.test.ts`, `shell-bg-wake.test.ts`, `mcp-server.test.ts`, `ShellBgWakeNote.test.tsx`, `store.calidad-t2.test.ts`.
+- Límites: detener una orden `!comando` de la terminal no deja señal en el historial. Si la persona escribe en los milisegundos entre comprobar que la conversación está libre y guardar la nota, la nota puede entrar en ese turno. No se probó en Windows ni desde un celular real.
+
+## F8-B516 — El compositor vuelve a los colores de Lazunox
+
+- **Motivo:** F8-B515 cambió la distribución y también los colores. Solo se pedía la distribución.
+- **Ahora** la caja usa el material de antes de F8-B515: fondo del tema, borde y sombra originales, degradado leve del acento solo con vidrio, y borde y halo del acento al enfocar cualquier control. Sin gris fijo, violeta fijo ni desenfoque.
+- **Botones:** enviar sigue el acento elegido y detener usa el color del texto, también con un borrador en cola. Cada modo recupera su aspecto inactivo, al pasar el ratón y enviando.
+- **Textos:** el esfuerzo vuelve a ser atenuado; el modelo destaca en Chat y es atenuado en Code y Overdrive.
+- **No cambian** tamaño, radio, fila única, menús, teclado, permisos ni avisos. El celular, la nota flotante y Rutinas conservan sus estilos.
+- Se quitan las seis variables de color propias de F8-B515 (se conserva `--composer-width`) y la regla de transparencia reducida, que ya no hace falta: la caja es opaca.
+- **Comprobado** en Electron sobre macOS contra la versión anterior a F8-B515: 180 estados (tres modos, dos temas, dos acentos, tres niveles de vidrio) sin diferencias de color, y 36 más con el ratón encima y alto contraste. `compositor-simple.e2e.ts` compara la caja con los tokens del tema.
+- **Windows:** la auditoría probó los componentes en Edge real (12 de 12: paleta, escritura, teclado y menús).
+- Límites: no se abrió el ejecutable de Windows; el alto contraste es simulado.
+
+## F8-B515 — Un compositor simple e igual en Chat, Code y Overdrive
+
+- **Antes** cada modo tenía su propia caja, con hasta diez botones y cápsulas en la fila.
+- **Ahora**, en el escritorio, hay una sola caja de vidrio neutro de 736 × 98 px y radio 20 con una línea de texto. Arriba el texto, que crece hasta un tope y luego se desplaza. Abajo una fila: «+», permiso vigente, modelo y esfuerzo reales, voz y el botón redondo de enviar o detener. Sin modelo o sin niveles de esfuerzo no se muestra nada en su lugar.
+- **El «+»** reúne adjuntar, traducir un documento, mencionar archivos, Hacer/Planear, proyecto o carpeta, comparar modelos, espacio de la conversación y la ayuda de teclas. Los atajos no cambian.
+- **Siguen a la vista:** las peticiones de permiso, los avisos, la cola, la compactación, Planear cuando está puesto, la carpeta si es distinta de la abierta, el proyecto activo y el uso cuando pasa del 70 %. El error al adjuntar en Code, que en el escritorio no se veía, ahora sí.
+- **El permiso** se cambia desde la propia fila, también en el inicio de Overdrive. No cambian los permisos ni sus valores por defecto.
+- **Teclado:** el foco entra en el menú y en sus paneles, aunque todas las filas estén no disponibles, y vuelve al «+». El Esc que cierra el menú no detiene la tarea; sin menú abierto la detiene como siempre.
+- **Caja angosta (304 px):** se acorta primero el nombre del modelo, que sigue completo en la ayuda. Con Planear, trabajo en curso, borrador en cola y poco espacio a la vez, nada se pisa.
+- **Menos consultas:** Code pedía la rama de Git dos veces por cada cambio de archivos, también desde el celular, donde no se usa. Ahora la pide una vez y desde el celular ninguna.
+- Rutinas no se tocó. La nota flotante y el celular conservan su fila: `composer-celular-nota.test.tsx` la compara con la anterior, de la que solo faltan restos ocultos o vacíos.
+- **Comprobado** en Electron sobre macOS con motor falso y perfil temporal (`compositor-simple.e2e.ts`), que mide los rectángulos reales.
+- Límites: no se abrió la app en un Windows real y la captura de referencia no estaba disponible; se siguieron sus medidas escritas.
+
+## F8-B514 — La guía de Excel no manda citar un valor que nadie comprobó
+
+- **Contradicción:** la guía pedía usar en el resumen «el valor del archivo» si no coincidía con el declarado. Desde F8-B513 la revisión puede decir que ninguno de los dos está comprobado.
+- **Ahora** solo cuenta como comprobado el valor que la revisión recalcula. Si queda sin comprobar, se pide verificarlo por separado antes de citarlo o decir que no está comprobado.
+- Cambia una sola frase, igual en `chat.md`, `config.ts` y la skill `xlsx`. Sus huellas aprobadas no se actualizaron: la prueba revierte esa frase en memoria y exige que salga la huella anterior.
+- Límite: es una instrucción, no una garantía. Su efecto con modelos reales no está medido.
+
+## F8-B513 — El Excel guarda el resultado de sus fórmulas, y donde no hay resultado no pone una cifra
+
+- **Fallo 1:** sin GridCraft, solo las sumas llevaban su resultado real. `B5/$B$7` guardaba el redondeo del modelo (0,063273) y no 0,06327423051505224; una proporción mal hecha quedaba tal cual.
+- **Fallo 2:** ante una fórmula circular, GridCraft escribe 0 en el archivo y la revisión lo daba por calculado. Además, si el modelo no declaraba el resultado, el saneado ponía un 0 que el respaldo guardaba como si fuera la respuesta.
+- **Ahora** se resuelven números, referencias a una celda, `+ - * /`, signo, paréntesis, `%` detrás de un número y `SUM`, combinados y encadenados en cualquier orden, con un analizador propio que no ejecuta texto. El cociente no se recorta.
+- **División por cero demostrada:** se guarda `#DIV/0!`, como Excel y GridCraft. **Circular** (directa, indirecta, por rango o entre hojas) y lo que depende de ella: la celda queda vacía por las dos rutas. **Sin resultado declarado y sin poder calcularlo:** vacía, nunca 0.
+- **La revisión** vuelve a calcular con las celdas del archivo por las dos rutas. Lo circular es ✘; lo que podría serlo dentro de un `IF`, un aviso. Un porcentaje declarado con redondeo es un aviso, no un ✘.
+- **La marca de GridCraft ya no acredita nada:** es un dato del propio archivo. Antes bastaba para dar ✔ a dos cifras iguales y equivocadas, o para mandar usar la guardada aunque la buena fuera la declarada. Ahora solo lo recalculado aquí da ✔ o ✘ y dice qué valor usar. Lo demás queda «sin comprobar»; si lo declarado y lo guardado difieren, se muestran los dos sin elegir.
+- **Por qué esa diferencia es un aviso y no un ✘:** un ✘ manda rehacer el archivo y empuja a cambiar una cifra por la otra sin saber cuál vale. Los casos de `review.declared.test.ts` que exigían lo anterior se cambiaron porque cambió el requisito.
+- **Un texto «#DIV/0!»** que devuelve una fórmula sigue siendo texto en el archivo; error de Excel es solo la división por cero demostrada. La revisión marca los dos, porque quien abre el archivo ve lo mismo, y dice cuál es texto.
+- **Comprobado** en el `.xlsx` final por las dos rutas, con GridCraft 0.5.0 real como segundo calculador sobre 600 fórmulas generadas con semilla, y en el visor de la app con IA simulada (`chat-planilla-total`).
+- Límites: `IF`, `ROUND`, `AVERAGE` y demás funciones siguen sin recalcularse: sin GridCraft conservan lo que declaró el modelo, y en Chat no se avisa. La guía de Excel aún dice «usa el valor del archivo»: es texto aprobado y congelado por prueba, no se tocó. No se comparó con Excel.
+
+## F8-B512 — Overdrive prueba los casos límite de lo que calcula o programa
+
+- **Origen:** en un ejercicio real, dos entregas pasaban todas las pruebas y aun así perdían un peso en 20 de 101 porcentajes. Overdrive solo pedía comprobar que el archivo existiera, no estuviera vacío y tuviera el formato pedido.
+- **Ahora**, si la tarea crea o cambia un cálculo, una fórmula o un programa, las instrucciones piden probar los casos límite que esas operaciones hacen probables y comparar con un resultado obtenido por otra vía. No menciona precios ni ningún ejemplo.
+- El motor lleva la misma idea en el texto de los modelos sin instrucciones propias, pero solo llega a la app cuando se cambie de motor.
+- Límite: es una instrucción, no una garantía. Su efecto con modelos reales no está medido.
+
+## F8-B511 — La sonda del resumen distingue el resumen de las citas de la persona
+
+- **Fallo de la sonda, no del motor:** desde la .58 el motor guarda siempre, junto al resumen, el primer pedido y el último tal como los escribió la persona. Dos comprobaciones (`resumen (a)` y `(b)`) contaban esa parte como un segundo resumen y fallaban igual en Mac y en Windows.
+- **Ahora** exige un solo mensaje de resumen y, como mucho, una parte de citas con los pedidos exactos. Lo demás se comprueba igual que antes.
+- **Comprobado** con los motores .41, .56 y .63 en Mac y con la .63 en Windows: 7 de 7 en cada uno.
+
+## F8-B510 — El Excel de respaldo guarda la suma de verdad, no la cuenta del modelo
+
+- **Fallo:** sin GridCraft, el generador de respaldo copiaba el resultado que escribió el modelo. En una planilla de gastos, `SUM(B2:B6)` mostraba 713.190 y el rango sumaba 711.190. Excel lo recalcula al abrir, pero el visor de la app y las vistas previas mostraban la cifra mala, y Chat no pasa por la revisión.
+- **Ahora** las sumas que se pueden demostrar llevan su resultado real: `SUM` de celdas, rangos o columnas, también entre hojas y de subtotales. La fórmula y el formato no cambian; el redondeo es solo de lo que se ve.
+- **No se evalúa código:** se reconoce esa única forma y se suman números que ya están en el libro. Otra función, una operación, un ciclo o un rango con una celda sin comprobar conservan el valor declarado, y la revisión del documento dice cuántas quedaron sin comprobar.
+- **Revisión sin GridCraft:** vuelve a sumar con las celdas del archivo. Marca ✔ solo esas sumas, avisa si el modelo declaró otra cifra y falla si el valor guardado no es el de su rango.
+- **Comprobado** leyendo el `.xlsx` final como lo hace el visor, por las dos rutas (GridCraft 0.5.0 real), de 1 a 4.998 filas.
+- **En la app:** un E2E pide la planilla en Chat, la abre y lee el total en el visor (`chat-planilla-total`, con IA simulada).
+- Límite: en Chat, el visor no distingue los resultados sin comprobar (por ejemplo `B2/B5` o `ROUND`) cuando falta GridCraft.
+
+## F8-B509 — La medición de tiempos anota lo que se ve y quién respondió
+
+- **Visible** exige que el texto o la tarjeta estén a la vista con la ventana visible. Si aparece oculto o fuera de vista, espera y lo marca.
+- **Rechazos** aparte, con motivo (servidor, red o antes de enviar), fuera de las medianas.
+- **Modelo:** si el pedido no tiene cuota y responde otro, los tiempos se atribuyen al que respondió.
+- **Privacidad:** el nombre del modelo solo se escribe si el par proveedor y modelo está en el catálogo público, no fue configurado a mano y va al destino oficial. Lo demás sale como `otro`; una fecha configurada no lo acredita.
+- Límite: probado con pruebas y en una página mínima de Electron; falta un envío real desde la app.
+
+## F8-B508 — La revisión de un MP4 pertenece a ese archivo, y lo pendiente no sale en verde
+
+- **Fallo 1:** con dos miniaturas en curso, el tercer MP4 de Overdrive volvía sin datos y se mostraba como listo aunque tuviera avisos. Los avisos ya no dependen de la miniatura.
+- **Fallo 2:** los avisos se guardaban solo por ruta. Al reemplazar el archivo, o si fallaba el registro, la tarjeta heredaba el resultado anterior. Ahora se guarda la huella SHA-256 de lo publicado; un archivo distinto queda «Sin revisar».
+- **Cuatro estados** en Chat, Code y Overdrive: revisando, sin avisos, con avisos y sin revisar. Code no mostraba avisos de video.
+- El video se lee entero una sola vez por versión y solo si el tamaño coincide; no se vuelve a leer al repintar.
+- **Cambio de tarea:** el refresco de entregables se queda en la tarea que terminó el video, y una respuesta vieja no pisa a una nueva.
+- Límites: los MP4 entregados antes de este cambio quedan «Sin revisar» (el registro no se borra). Un reemplazo hecho fuera de la app se nota en la próxima consulta. Sin probar en Windows ni en discos con hora poco precisa.
+
+## F8-B507 — Dos versiones de un video no se confunden, y una corrección sin exportar se recuerda
+
+- **Versiones:** tras pedir «otra versión», «cambia el cierre» se seguía dirigiendo a un único video. Ahora la identidad de una entrega la da el archivo que publicó el exportador, no lo que escribió el modelo. Volver a exportar al mismo archivo es la misma entrega; con dos archivos, una versión aparte o una salida ilegible sigue el camino completo y no se indica cuál corregir.
+- **Recordatorio:** en un ensayo real, la corrección terminó prometiendo un MP4 que no se exportó y la app no lo recordó, porque el pedido no decía «video». Ahora se recuerda una vez, y dice que el MP4 anterior no incluye el cambio. No insiste si la persona pidió solo una vista previa, si el modelo pregunta algo o si se cambió de tema.
+- Límite: falta repetir el ensayo real desde la app; el día del cambio no había cuota gratuita.
+
+## F8-B506 — El render de video no espera el refresco de una pantalla que no existe
+
+- **Causa:** cada captura del Chromium sin ventana aguardaba el ritmo de 60 Hz, unos 35 ms aunque la imagen fuera de 8×14 píxeles. Un video de 8 s necesita más de 500 capturas entre revisar y codificar.
+- **Ahora** el proceso de render arranca con `--disable-frame-rate-limit`. No se quitó ninguna revisión, instante, captura ni cuadro, y no cambian resolución, fps ni codificación. Vale para vistas previas y MP4, en los tres modos.
+- **Medido en Mac** con el mismo HTML antes y después: entre un 21 y un 36 % menos por exportación.
+- **Cuadros decodificados**, diez piezas, varias exportaciones por versión: seis salen siempre idénticas. Tres ya variaban entre dos exportaciones sin el cambio. En la décima, 10 de 11 exportaciones con el cambio son idénticas a las 11 anteriores y una difiere en 29 de 600 cuadros (hasta 35 de 255 de luz, 0,013 de media).
+- **Avisos:** los mismos. En algunas piezas, el borde de un tramo de «imagen quieta» se mueve 0,25 s o más entre revisiones. Ya pasaba antes; en una pieza es más frecuente con el cambio.
+- Límite: sin medir en Windows, donde Chromium usa otro camino de dibujo.
+
+## F8-B505 — Medición optativa de tiempos, solo en este equipo
+
+- Con `LAZUNOX_MEDIR_LATENCIA=/ruta/medicion.jsonl`, la app anota cuándo ocurre cada hito: clic, envío, admisión, vueltas, reintentos, primer texto, primera herramienta, primer contenido pintado, fases del video, MP4 publicado y tarjeta visible. `node scripts/latencia/resumen.mjs` da medianas y p90.
+- Apagada por defecto. No escribe textos, rutas, claves ni títulos; las sesiones salen como contadores. Tope de 5 MB, sin red.
+- La admisión HTTP nunca cuenta como respuesta. Límite: no se registran transporte, clase de servicio ni la salida real de la petición, porque el motor no los informa. En Code, el video no se puede ligar a su turno.
+
+## F8-B504 — El MP4 aparece apenas está listo
+
+- **Chat:** la tarjeta esperaba la miniatura (dos pasadas de ffmpeg, de 2 a 3,5 s por video y en serie). Ahora sale con nombre, duración, avisos y botones, y la miniatura llega después. Una miniatura lenta o fallida no frena a las demás.
+- **Overdrive:** los entregables se actualizan al terminar `video_render`, sin esperar el cierre del turno.
+- Límite: en Chat la tarjeta sigue apareciendo al terminar la respuesta.
+
+## F8-B503 — Corregir un video no vuelve a cargar el manual de documentos
+
+- **Fallo:** en Chat, «cambia el cierre y pon el logo más grande» después de recibir un video no se reconocía como trabajo de video, y las instrucciones pasaban de unos 7.000 a 35.000 caracteres.
+- **Ahora** la corrección usa instrucciones breves (unos 3.800 caracteres) con las mismas reglas de revisar y entregar.
+- **Solo con un destino inequívoco:** una única pieza pedida y entregada en toda la conversación. Con dos videos, dos formatos, una referencia a otro («el primero», «el anterior»), una exportación fallida después o cambios sin exportar, sigue el camino completo y no se le dice al modelo cuál corregir. Repetir la exportación de la misma pieza no cuenta como otra.
+- Los pedidos mixtos, los cambios de tema, los documentos adjuntos y las conversaciones sin MP4 conservan el manual. Límite: es tamaño de instrucciones medido, no tiempo ni calidad con un modelo real.
+
+## F8-B502 — El aviso de un enlace externo es de su clic, y una pestaña nueva abre su página
+
+- **Aviso de `mailto:`/`tel:`:** se guardaba un solo aviso por conversación durante 5 s. Si el bloqueo llegaba después de la respuesta al clic, ese clic no lo contaba y lo heredaba el siguiente, aunque fuera inofensivo o en otra pestaña. Ahora cada acción cuenta solo lo bloqueado en su pestaña desde que empezó. La espera (máximo 1 s) existe solo al activar un enlace externo.
+- **Pestaña en blanco:** con el sitio ya aprobado, `new_page` pedía la dirección mientras la pestaña aún cargaba su `about:blank`; la dirección se perdía y se informaba como abierta. Ahora espera a que la pestaña esté lista.
+- La apertura externa sigue bloqueada, el panel sigue avisando y ni el registro ni el aviso llevan la dirección.
+- **Dos esquemas a la vez:** quien activa un `mailto:` solo cuenta un bloqueo de `mailto:`, aunque la página lance un `tel:` mientras se espera. El panel muestra lo último bloqueado, sea de quien sea.
+- Límite: si la página lanza un enlace por su cuenta, no se distingue de la acción en curso cuando es del mismo esquema, o cuando la acción no era un enlace externo (un botón cuyo código navega a `mailto:` se ve igual que un temporizador). No probado en Windows.
+
+## F8-B501 — Confirmar una compra depende de lo que se activa, no de lo que se señala
+
+- **Fallo:** solo se miraba el nombre del elemento pulsado. Con un icono dentro de «Comprar», Enter o Espacio sobre el botón, el envío de un formulario desde un campo o la tecla de envío de `type_text`, se compraba sin preguntar: 19 de 21 rutas probadas.
+- **Ahora** `activation.ts` calcula qué controles se activarían de verdad y todas las herramientas que pulsan algo pasan por ahí. También cuenta la ruta a la que envía el formulario («Continuar» que envía a `/pagar`).
+- **Una pregunta, una activación.** Si mientras se responde cambian el foco, el control, el destino o los datos del formulario, no se actúa. En una acción sensible el doble clic se queda en un clic y se dice.
+- **Diálogos de la página:** aceptar un `confirm` o `prompt` sensible se pregunta aparte, aunque el botón que lo abrió ya se hubiera confirmado.
+- **Diálogo abierto:** el clic y las teclas esperaban a que alguien respondiera y volvían como «tiempo agotado» (22 s), lo que invitaba a repetir la acción. Ahora vuelven enseguida diciendo qué diálogo hay y que se responde con `handle_dialog`; nadie lo responde solo.
+- **Menos preguntas de más:** pulsar un campo «Importe a pagar», «Apagar» o «Display» ya no pregunta.
+- La comprobación de contraseña de `type_text` también mira dentro de shadow DOM y de marcos del mismo origen.
+- 115 pruebas nuevas con Chromium real (se omiten sin `LAZUNOX_TEST_CHROMIUM`) y 4 en Electron.
+- Límites: ver `docs/SEGURIDAD.md`. No probado en Windows.
+
+## F8-B500 — El navegador integrado pulsa lo que dice que pulsa
+
+- **Clic:** tras el resaltado se vuelve a comprobar documento, elemento, nombre, estado, posición y qué hay debajo, y se pulsa en el punto nuevo. Si algo cambió o no deja de moverse, da error en vez de anunciar un clic. El segundo clic de un doble clic también se comprueba.
+- **Identidad:** un `uid` pertenece a un solo elemento de un solo documento y nunca se reutiliza, ni al reordenar, ni al recargar, ni al navegar.
+- **Estado:** la instantánea muestra siempre `disabled`, `checked`, `pressed`, `selected` y `expanded`. Un control desactivado no se pulsa.
+- **Páginas largas:** con los mismos topes (1.500 nodos y 60 KB) se da prioridad a lo que está en pantalla y se avisa de lo omitido.
+- **Otros errores corregidos:** con la página desplazada, la protección contra capas superpuestas miraba otro punto; `fill` añadía texto en vez de reemplazarlo; tras navegar, `type_text` podía saltarse la comprobación de contraseña; la captura de un elemento mostraba otra zona.
+- 44 pruebas nuevas, 37 de ellas con un Chromium real (`LAZUNOX_TEST_CHROMIUM`; sin esa variable se omiten).
+- Límites: probado con chrome-headless-shell en Mac, no en Electron ni en Windows. Quedan unos milisegundos entre la última comprobación y la pulsación. Un botón cuyo nombre cambia sin parar puede quedar sin pulsar.
+
+## F8-B499 — La app y los ensayos leen igual qué debe sonar en un video
+
+- «Un video hablado sin música» exigía pista en la app y la prohibía en el evaluador; «debe quedar en silencio» y «silencio total» no se entendían como silencio. Había tres lecturas del pedido; queda una, `src/shared/video-request.ts`, para las instrucciones, el rechazo del render, los avisos y el banco de ensayos.
+- «Con música sobre el silencio en la biblioteca», «leer en silencio» y «cine mudo» se leen como temas.
+- Límite: se comprueba que haya pista AAC, que la fuente sea audio válido y que dure lo que el video. En la voz que sintetiza la app, además, que cada frase traiga señal. No se mide el volumen de los archivos aportados ni de la mezcla final: **una pista presente no certifica que se oigan voz o música**, ni que sea lo pedido.
+
+## F8-B498 — Un solo responsable de los permisos entre Comparar y Chat
+
+- Si al elegir una columna fallaba el cierre, Comparar conservaba su permiso y podía contestar aunque en Chat estuviera «Solicitar aprobación»; en Automático salían dos respuestas. Ahora `approvalOwner` decide quién contesta y hay un único registro de respuestas.
+- Una columna detenida (cancelada, con error, terminada o interrumpida) no aprueba lo que llegue tarde ni pasa a Chat.
+- Al reconectar vuelven las solicitudes pendientes de las dos API, sin aprobarlas. También se revisan las que llegaron antes que su conversación, para no dejar tarjetas de algo ya resuelto.
+- El ayudante de un ayudante se muestra en su conversación, pero nunca se aprueba solo.
+- Límite: probado con el motor simulado. La solicitud tardía de una columna detenida queda sin tarjeta visible, como antes.
+
+## F8-B497 — El revisor de video entiende mejor el audio pedido y las listas numeradas
+
+- **Audio:** la app y los ensayos leen el pedido con la misma regla (`expectedAudio`). «Sin voz ni música» es silencio; «narración, sin música» exige pista; «con música sobre el silencio» ya no se toma como un pedido de silencio.
+- **Listas:** los consejos numerados escritos todo en minúsculas o todo en mayúsculas dejan de avisarse como datos inventados cuando la persona pidió una lista. Las cantidades («1 kWh», «2 motos») y las cifras inventadas dentro de un consejo se siguen avisando.
+- Límite: en ese estilo, un título que empieza con un sustantivo en plural («3 ventanas abiertas») se sigue avisando, porque no se distingue de una cantidad.
+
+## F8-B496 — Los ensayos de video no se quedan esperando a macOS
+
+- El programa de ensayos copia `rg` junto a la app de prueba. Antes lo enlazaba bajo `~/Documents`, y un ensayo de Overdrive quedó detenido 13 minutos con `rg` parado al abrir su propio archivo.
+- Con la app empaquetada, el ensayo sigue desde «Preparando Lazunox» con «Más tarde», sin conceder permisos ni instalar nada.
+- El evaluador ya no exige silencio si el pedido no lo dice: la app pone música en las promociones.
+- Sin cambios en la app. El motor candidato `.51` tampoco espera sin límite a `rg` al cargar una guía.
+
+## F8-B495 — Cuatro pruebas que dependían de la velocidad del equipo
+
+- `mcp-bridge-effect.test.ts`: el acceso se retiraba a los 450 ms de reloj; con carga eso ocurría antes de escribir. Ahora se retira cuando empieza la segunda lectura.
+- Mismo archivo: la relectura de texto en menos de 500 ms toma la mejor de hasta tres medidas; el límite no cambia.
+- `EngineExperimentsSection.test.tsx`: se espera a que termine el cálculo de la huella antes de mirar el aviso.
+- `mcp-server.recreate.test.ts`: límite de 30 s en todo el archivo, porque crea documentos de Word reales.
+- Sin cambios en la app ni en lo que exigen las pruebas.
+
+## F8-B494 — Overdrive confirma el paso a Acceso completo solo donde lo hacía
+
+- El selector pedía confirmar siempre, también en el modo antiguo de Overdrive, donde el consentimiento es único. Ahora confirma cada vez solo en el modo unificado, donde se sale del aislamiento. Lo encontró `control-total.e2e.ts`.
+- `routines-terms.e2e.ts`, `calidad-rc.e2e.ts` y `own-auth.e2e.ts` esperaban textos anteriores a la 1.9.0: el aviso de Zen y Go en Rutinas, el del motor externo en el asistente y el nombre de la tarjeta «Go». Se actualizan los textos, con las mismas comprobaciones.
+
+## F8-B493 — Los ensayos de video guardan por qué cambió el modelo
+
+- Cuando el modelo gratuito pedido no responde y contesta otro, el registro del ensayo guarda el motivo que da el motor: cuota, sobrecarga o sin respuesta. Solo herramientas de prueba; no cambia la app.
+
+## F8-B492 — El revisor de video avisa cuando un texto cruza el borde de su tarjeta
+
+- **Causa:** cada texto se medía contra su propio elemento, contra un contenedor que recorta y contra el lienzo. En un video entregado, dos pies y una palabra cruzaban el borde visible de su tarjeta y nada avisó.
+- **Arreglo:** también se mide contra la tarjeta más cercana con borde o fondo a la vista. Quedan fuera los fondos de escena, las franjas de lado a lado, los rótulos con fondo propio, un texto puesto entero fuera y los degradados recortados a las letras.
+- **Tarjeta «vacía» que no lo estaba:** un dibujo hecho con cajas de CSS no contaba como contenido. En un ensayo real la IA gastó cuatro intentos en una tarjeta que mostraba una planta. Ahora cuentan tres o más piezas opacas que se tocan; los adornos sueltos siguen sin contar.
+- Medido en 201 versiones guardadas de composiciones reales con las tipografías de la app: solo añade avisos en desbordes que se ven. Pruebas en `inspect-frame.test.ts`.
+
+## F8-B491 — Las tres opciones de aprobación dejan de bloquear lo que ya funcionaba
+
+- **Ayudante web de Chat:** vuelve a arrancar en los tres modos. Sus consultas siguen el modo de la conversación madre: en Aprobar por mí se aprueba lo mismo, en Solicitar aprobación la tarjeta sale en la madre y en Acceso completo no pregunta. Vale también en Comparar y en Rutinas.
+- **Conversaciones de una rutina:** se pueden continuar en Chat y cambiar de modo. Si sus reglas no se reconocen, se tratan como Solicitar aprobación y se conservan las prohibiciones que ya tuvieran.
+- **Rutinas de Chat y Code:** se puede elegir Acceso completo, que es lo que hacían antes del selector y no concede el equipo. Las nuevas nacen en Aprobar por mí. Cada receta trae elegido el modo que necesita. Una rutina antigua muestra lo que hace de verdad.
+- **Resultado de una rutina:** si algo se rechazó porque no había nadie, el resultado lo dice con palabras corrientes y explica cómo permitirlo. Al guardar desde el celular, la confirmación muestra los permisos con los que queda.
+- **Direcciones y búsquedas:** el filtro detecta claves partidas, datos personales y datos en el subdominio, y deja pasar búsquedas corrientes que rechazaba. En Code, una página solo se abre sola si su dirección exacta la escribió la persona o salió en una búsqueda de esa sesión.
+- **Avisos:** un permiso pendiente en otra conversación de Chat avisa y deja su marca en la lista y en el Dock.
+- **Overdrive:** pasar a Acceso completo con el selector se confirma siempre, aunque el consentimiento ya estuviera dado.
+- **Textos:** una comparación elegida en Chat sigue el modo que muestra. Solicitar aprobación en Code vuelve a nombrar los ayudantes, los archivos `.env` y salir de la carpeta.
+- Pruebas en `service.recetas.test.ts`, `actions.rutina.test.ts`, `approvals.test.ts`, `subagent-guard.test.ts`, `approval-mode.test.ts`, `store.permisos.test.ts`, `RoutineEditor.approvals.test.tsx`, `policy.test.ts` y `actions.approval.test.ts`.
+
+## F8-B490 — Tres opciones de aprobación en el escritorio
+
+Chat, Code, Overdrive y Rutinas comparten **Solicitar aprobación**, **Aprobar por mí** y **Acceso completo**. El menú explica el alcance en cada espacio. Planear sigue en el selector de trabajo de Code. Los perfiles de proyecto mantienen sus carpetas, conectores y permisos específicos.
+
+- Al recibir dos veces la misma solicitud se evita una segunda decisión. Una respuesta que el motor rechaza conserva la opción de resolverla a mano.
+- Chat comprueba la elección de la conversación antes de enviar y la aplica también al comparar modelos. Los chats nuevos empiezan con Aprobar por mí. Acceso completo en Chat abarca sus propias herramientas.
+- En Overdrive, elegir el nivel de aprobación de una conversación ya no concede permiso a todas las tareas de su carpeta. Las rutinas existentes conservan sus reglas y el acceso al equipo sigue requiriendo consentimiento y aprobación del plan.
+- Pruebas en `ApprovalModeChip.test.tsx`, `approvals.test.ts`, `store.permisos.test.ts`, `actions.approval.test.ts`, `service.unattended.test.ts`, `modos-aprobacion.e2e.ts` y `chat.e2e.ts`.
+
+## F8-B483 — Documentos con nombre abreviado de Windows y sondas que no aprueban en falso
+
+- **Nombres abreviados:** Windows puede llamar `INFORM~1.DOC` a un `.docx`. La app decide ahora por la ruta real, así que Code lo muestra y no repite la tarjeta de un mismo archivo. Un `.doc`, `.xls` o `.ppt` de verdad se sigue rechazando.
+- **Galería:** dos formas de escribir la misma ruta se juntan sin perder el título ni la conversación. Lo que se quitó de la lista sigue fuera.
+- **Sondas del motor:** un error HTTP ya no cuenta como arranque, los mensajes duplicados hacen fallar el veredicto y una selección vacía da error. Cada línea lleva su número fijo para contar pruebas distintas. La sonda de reinicio vuelve a terminar con Node.
+
+## F8-B482 — El revisor de video mira lo que se ve y avisa si no pudo leer el pedido
+
+- **Textos tapados:** la revisión cuenta la opacidad de los filtros, la escala con la que se ve cada elemento y las capas dentro de componentes aislados. Una etiqueta invisible ya no genera avisos, y un recuadro que esconde letras a media escala sí.
+- **Pedido ilegible:** si el motor no entrega el texto del pedido al empezar, la app vuelve a consultarlo al terminar. Si tampoco puede, lo dice como revisión parcial y no da el video por limpio. El MP4 se entrega igual, con la nota.
+- **Adjuntos pesados:** un archivo grande enviado antes ya no desplaza el precio que la persona acaba de escribir. Lo escrito tiene reservada la mitad del espacio y lo más reciente va primero.
+
+## F8-B481 — Tres cantidades seguidas no son una lista de pasos
+
+- El revisor de video daba por índices «1 kWh», «2 kWh» y «3 kWh» repartidos en tres escenas, y dejaba pasar esos datos inventados. Ahora, además de la secuencia, exige que detrás de cada número haya un título: con mayúscula y distinto en cada paso, o repetido solo si la persona pidió consejos o pasos. Vale igual cuando el número abre el texto. Los consejos numerados siguen sin avisos falsos.
+
+## F8-B480 — Ensayos de video con la app ya empaquetada
+
+- El programa de ensayos puede abrir un `Lazunox.app` armado, con su propio motor y un perfil limpio (`BANCO_APP_EMPAQUETADA`). Así se prueba lo mismo que recibe la persona. Solo en Chat: Code y Overdrive piden la carpeta en un diálogo nativo. No cambia la app.
+
+## F8-B479 — Videos: los consejos numerados no son datos inventados
+
+- Con «4 consejos para gastar menos luz», cada escena mostraba «Ahorra luz en casa», el número y el consejo. La app tomaba el 1, el 2 y el 3 por cifras inventadas: la IA gastó cuatro revisiones y entregó un video correcto como si tuviera avisos graves.
+- Ahora se aceptan como índices si el encabezado es idéntico, cada número está en su propia escena y forman 1, 2, 3… en orden. El resto del texto se comprueba igual: «ahorra 80 %» se sigue avisando.
+
+## F8-B478 — Videos: avisa de una etiqueta que esconde letras
+
+- La revisión solo avisaba de un texto tapado si se cubría más de la mitad. En un video real, una burbuja «O₂» dejó «Alimento» en «imento» hasta el final y el MP4 salió sin avisos. Ahora basta con que algo opaco esconda el ancho de unas dos letras durante más de un segundo.
+- No cuentan los velos translúcidos, las líneas finas, las viñetas, lo que solo roza el pie de las letras ni las imágenes. Medido en Chrome: 13 casos de 13, y ningún aviso falso en las composiciones de ensayos anteriores hechas por la IA.
+
+## F8-B477 — Videos: una tarea larga no pierde el pedido ni un render ya hecho
+
+- Para saber qué pidió la persona, la app relee la conversación. Una revisión de cuadros con siete imágenes pesa unos 2 MB: a partir de ahí leía de un mensaje en uno y se rendía a los 128. Una tarea larga se quedaba sin comprobar los datos del pedido. Ahora la página vuelve a crecer y no hay ese tope.
+- Una foto adjunta solo se buscaba en los últimos 100 mensajes. Ahora se busca en toda la conversación.
+- Mientras exporta, la app pregunta al motor si la tarea sigue activa. Una sola consulta sin respuesta, por ejemplo con el equipo muy cargado, cancelaba el render entero. Ahora hacen falta tres seguidas. Si la tarea cambia de verdad se cancela igual que antes.
+- Si al terminar no se puede confirmar el pedido, lo dice y pide repetir la llamada. Antes decía «El pedido cambió», y no era cierto.
+
+## F8-B476 — Videos: avisos que no se pierden y exportación a tiempo
+
+- **Texto casi ilegible:** el revisor y la app usan el mismo criterio de gravedad, y una prueba impide que diverjan. Al recortar se conservan primero los bloqueos. Si alguno no cabe, la app no da el video por limpio.
+- **Datos:** lo que falta se añade y lo inventado se comprueba, en puntos distintos del plan. Al detenerse o exportar ya no se envían correcciones.
+- **Precios tras un contador:** las cifras que se quedan en pantalla van antes que las de paso, y se dice cuántas quedaron sin comprobar.
+- **Exportar a tiempo:** desde la segunda revisión sin bloqueos, la app manda exportar esa versión. Si después aparecen bloqueos que no se cierran, manda exportar la última versión limpia que siga intacta. En un ensayo real hubo cinco revisiones limpias y ningún MP4.
+- Límite: en Code y Overdrive, si la IA edita siempre el mismo archivo, la versión limpia anterior queda sobrescrita y no se puede ofrecer.
+
+## F8-B475 — Las sondas de reinicio comprueban que contesta el motor nuevo
+
+- Daban un reinicio por bueno aunque el proceso anterior no hubiera salido y siguiera contestando en el mismo puerto. Ahora exigen que salga y que el proceso nuevo anuncie que escucha.
+- Si el arranque o una prueba fallan, cierran el motor que lanzaron. Si no sale, lo dicen.
+- La pregunta de control de la sesión larga pide el objetivo del primer pedido. «Objetivo» a secas se entendía como la tarea del momento cuando el inicial ya estaba cumplido. Los controles de esta versión no se comparan uno a uno con los anteriores.
+
+## F8-B474 — La galería reconoce los perfiles anteriores y respeta lo que se quitó
+
+- Desde F8-B470 la galería usa la ruta real del disco, pero lo guardado antes conservaba la grafía anterior (nombre corto de Windows u otras mayúsculas). Al actualizar podía duplicarse una ficha, volver una que la persona quitó u ofrecerse un DOCX que el visor rechazaba. Ahora las fichas y los descartes se pasan a la forma del disco al cargar.
+- Si dos fichas son el mismo archivo queda una, con su título, permiso y sesión. Lo que la persona quitó sigue fuera.
+- Lo que no se puede comprobar (archivo borrado, disco sin montar) se conserva y se reintenta al abrir la galería. Un perfil al día no se reescribe.
+- Un entregable de Overdrive quitado de la galería volvía cada vez que la app consultaba los de esa tarea. Ya no.
+- Límite: si una carpeta se mudó y en su lugar quedó un enlace, no se sigue.
+
+## F8-B473 — Los ensayos de video abren la app como corresponde
+
+- El banco de ensayos abría `out/main/index.js` en vez de la carpeta de la app. Electron tomaba `out/main` como raíz, no aparecía el `rg` incluido y en Overdrive fallaba la carga de toda guía («ripgrep execution failed»). Los ensayos anteriores de Overdrive se hicieron sin la guía de video.
+- Solo cambia el banco. La app empaquetada busca `rg` en `Contents/Resources`.
+
+## F8-B472 — Videos: siete fallos hallados en la auditoría externa
+
+- **Mucho texto en pantalla:** la respuesta del revisor podía pasar de 64 KiB y la app detenía la exportación. Ahora se ajusta a ese tope, reparte lo leído por todo el video y declara lo recortado: un dato que quedó fuera de la lectura se informa como «no se pudo comprobar», nunca como ausente. El tope no cambió y ahora se cumple aunque el proceso termine antes de que la app lo detenga, como pasaba en Windows.
+- **Volver a una versión anterior:** la app podía mandar a una versión que otro intento ya había reescrito. Ahora solo remite a la última versión de cada ruta y comprueba su huella en disco.
+- **«Todo el video es texto»:** cuentan también las escenas sin texto, como una foto a pantalla completa. Si la app ordena detenerse, ya no pide a la vez otra corrección.
+- **Datos inventados:** la exención de los números de paso vale para esa aparición, no para todo lo que pase por el mismo elemento. «Viernes a lunes» exige que la persona diera los cuatro días.
+- **Esfuerzo bajo automático:** el turno lleva una marca, y al reabrir Code u Overdrive ya no parece una elección de la persona. Límites: la política remota rechaza metadatos nuevos, así que los mensajes enviados desde el celular no la llevan, y los turnos guardados antes tampoco.
+- **Textos citados:** un negocio llamado «El Vacío» ya no vuelve grave un aviso informativo.
+- **Tope de 256 archivos:** las carpetas que crea la app no gastan el presupuesto de la persona. El recorrido tiene su propio tope de 4096.
+
+Pruebas en `respuesta-acotada.test.ts`, `composition.test.ts`, `mcp-server.test.ts`, `refinement-ciclo.test.ts`, `content-review*.test.ts`, `design-diagnosis.test.ts`, `model-change.test.ts` y `store.model-change.test.ts`. Un MP4 real de 30 s con texto que cambia cada 0,25 s fallaba antes y ahora se exporta.
+
+## F8-B471 — Ajustes explica bien los respaldos gratuitos
+
+- El límite de modelos vale solo para la lista elegida a mano, y ahora el texto lo dice. En automático se muestran los primeros por preferencia: el motor puede probar más si el rechazo es por cuota.
+- Las sondas del motor cierran el árbol completo de procesos con una sola función, también en Windows.
+
+## F8-B470 — Documentos con nombre corto de Windows
+
+- Un archivo abierto por su nombre corto (`INFORM~1.DOC`) se ofrecía para ver y luego se rechazaba. La app resuelve la ruta y el nombre reales antes de decidir, y sigue bloqueando un ejecutable aunque solo lo sea por el nombre pedido.
+- La galería y los avisos de video guardados usan esa misma ruta. Los avisos guardados antes con otra forma de la ruta dejan de encontrarse.
+
+Prueba en `chat-files-alias.test.ts`, `gallery.test.ts` y `review-store.test.ts`; también en un Windows real con la carpeta temporal en nombre corto.
+
+## F8-B469 — Aviso de texto ilegible cuando la letra es casi del color del fondo
+
+El aviso de contraste de F8-B468 comparaba el cuadro con y sin letras. Si el color de la letra era casi el del fondo, no veía diferencia y la tomaba por un espacio: se escapaba lo más ilegible. Pasó en un ensayo real (invitación a una junta: «Cuándo y dónde» en verde sobre verde, con 0 avisos). Ahora una tercera captura dice dónde hay letras. Los textos que el autor hizo tenues o de solo contorno no se marcan, y los rellenos con degradado también se miden.
+
+Prueba en `text-legibility.test.ts`; comprobado en Chromium con la invitación real y seis controles.
+
+## F8-B468 — Videos: menos rechazos falsos, avisos que faltaban y salidas a los atascos
+
+El revisor acepta los datos de la persona aunque el video los escriba de otra forma (días en plural o en rango, horas con cero delante, «6to» y «6.º», los números de una cuenta regresiva) y los índices de un tutorial repartido en escenas. Los datos que no dio se siguen avisando. Un adorno tipográfico suelto («✦», «★») ya no cuenta como texto tapado o cortado.
+
+Un dibujo que se mueve dentro de un `<svg>` pequeño y se corta en su borde genera un aviso con la corrección, sin impedir la exportación. El plan de corrección pone primero lo que impide exportar, y los avisos informativos solo desempatan entre versiones.
+
+Cinco avisos nuevos: un nombre, precio, teléfono o frase entre comillas del pedido que el video nunca muestra, una línea del dibujo que tacha un texto, un texto que se confunde con la ilustración o el degradado que tiene detrás (medido en píxeles, con y sin letras; si se pierde la mitad o más, frena el primer render como un texto tapado; los demás no lo impiden), un elemento que la timeline anima pero que no pinta nada, y un video entero de texto sin dibujo o con una única figura simple. Si falta un dato o el dibujo, la vista previa ya no manda exportar sin más: pide completarlo una vez, salvo que el pedido lo quiera así. Los rechazos de `grafica` por un color corto o por una paleta sin contraste dicen ahora qué escribir, y las instrucciones aclaran que `grafica` no dibuja productos, lugares ni personajes.
+
+En Chat, cuando un cambio cita un texto que no está en la composición, el error devuelve las líneas más parecidas de esa versión: el modelo no puede leer el archivo y antes repetía el mismo cambio a ciegas. También acepta la clave «después» con tilde y explica que `cambios` es una lista cuando llega como texto. Por lo mismo, cuando la app rechaza una exportación o manda volver a una versión anterior, adjunta su HTML. Un color sin comillas en el script se explica como tal. El HTML se sirve siempre como UTF-8: sin `<meta charset>`, «años» salía «aÃ±os» en el video. El recordatorio automático ya no confunde con una aclaración un «¿Qué hacer ahora?» con caminos técnicos (opción A o B, también en tabla o en lista).
+
+En Code y Overdrive, con el `index.html` en la raíz del proyecto, la app pedía exportar «la mejor versión» y luego rechazaba esa misma exportación: el archivo ya estaba sobrescrito y los cuadros que ella guardaba cambiaban la huella. Ahora la orden vale para la versión que queda en disco y esos cuadros no cuentan.
+
+En los pedidos de video, los modelos con un límite de respuesta de 32 000 tokens o menos usan el nivel de esfuerzo bajo si lo ofrecen y la persona no eligió otro: el razonamiento sale del mismo límite que la composición.
+
+El respaldo automático prueba `iceman` antes que `flint`, según las entregas de video medidas por modelo que respondió.
+
+Pruebas en `content-review.test.ts`, `content-review-secuencias.test.ts`, `requested-data.test.ts`, `nearest-lines.test.ts`, `mcp-server.test.ts`, `inspect-frame.test.ts`, `text-legibility.test.ts`, `render-timeline.test.ts`, `design-diagnosis.test.ts`, `motion-graphics.test.ts`, `refinement-ciclo.test.ts`, `ai-availability.test.ts`, `video-intent.test.ts` y `actions.effort.test.ts`.
+
+## F8-B467 — La primera comprobación de salud del motor podía no contestarse nunca
+
+- El motor abre el puerto un instante antes de registrar quién atiende; una petición en ese hueco quedaba abierta para siempre. La app ya se protege con un tope de 2 s por intento, así que solo alargaba algunos arranques. La prueba real de `rg` esperaba sin tope y se colgaba 180 s: ahora usa el mismo.
+- La corrección de fondo está en el motor (rama `fix/continuidad-sesiones`, `25dec01`) y llegará cuando la app use un motor posterior a la .41. Con carga: 9 cuelgues en 40 arranques con la .41 y 0 en 160 con el arreglo.
+
+## F8-B466 — Pruebas del túnel y del motor que se colgaban con el repositorio en Documentos
+
+- En macOS, el túnel remoto y el motor de Overdrive se lanzan sin heredar los permisos de la app. En las pruebas esos programas estaban dentro del repositorio: si este vive en `~/Documents`, macOS les pide permiso propio y los deja detenidos hasta que alguien contesta. Fallaban a ratos hasta 38 pruebas por tiempo agotado.
+- Las pruebas usan ahora una copia en su carpeta temporal. Sin cambios en el producto: en la app instalada esos programas no están en Documentos. Verificado en el registro de permisos del sistema: ya no hay peticiones de `node` ni de `opencode`.
+
+## F8-B465 — La sonda del nombre de archivo hostil también en Windows
+
+- La comprobación «cambios (d)» crea un archivo cuyo nombre parte la línea e imita una marca del sistema. Windows no admite ese nombre (ni salto de línea ni «<» «>»), así que fallaba al crearlo sin llegar a probar el motor.
+- En Windows usa ahora el separador de línea Unicode, que el sistema sí admite y parte la línea igual. En los dos sistemas la revisión del resultado también cuenta ese separador. Verificado con el motor real en ambos: 6 de 6.
+
+## F8-B464 — Programas disfrazados con un nombre que Windows cambia
+
+- En Windows, un archivo llamado `x.exe.` (o con un espacio final) se ofrecía para abrir en Chat, Code y Overdrive, pero Windows quita ese
+  final y habría abierto el programa `x.exe` que estuviera al lado. Lo mismo con `x.exe::$DATA` en Overdrive. Ahora esos nombres solo
+  permiten «Mostrar en la carpeta», y un nombre corto (`AJUSTE~1.SET`) ya no esconde la extensión real.
+
+## F8-B463 — Sondas del motor también en Windows
+
+- Las sondas de sesiones largas medían la memoria con `ps`, que no existe en Windows: tres de las diez comprobaciones de continuidad se
+  detenían ahí sin llegar a probar el motor. La lectura de procesos queda en un solo módulo (`scripts/engine-probe/procesos.mjs`) para
+  macOS, Linux y Windows. No cambia la aplicación.
+
+## F8-B462 — Rutas escritas de otra forma en Windows y macOS
+
+Windows puede entregar una misma carpeta en forma corta (`C:\Users\RUNNER~1\…`), por ejemplo en `%TEMP%` cuando el nombre de usuario es largo o lleva espacios. Parte del código comparaba esa forma con la larga y rechazaba archivos legítimos: el visor no reproducía el MP4, la tarjeta de video quedaba sin duración ni miniatura, una presentación importada no se abría y cada corrección de un documento o video dejaba otra copia «(2)». En macOS ocurría al escribir una carpeta con otra caja.
+
+`src/main/util/real-path.ts` separa las dos preguntas que se mezclaban: `hasNoLinks` detecta enlaces y junctions sin depender de cómo se escribió la ruta, y `canonicalPath` / `isInsideCanonical` comparan sitios en la forma del disco. Las guardas contra enlaces, sustitución de carpetas y salida de la carpeta permitida se mantienen; una revisión independiente detectó dos debilidades en la primera versión (una carrera al autorizar archivos y las junctions por GUID de volumen), corregidas con su prueba. Las fotos de un HTML de Code usan la misma comparación. `viewer/scheme.ts` y `viewer/session.ts` pasan a la lista vigilada de zonas sensibles. En Chat y Code, el nombre reservado y la extensión se juzgan también sobre el nombre completo, no sobre el corto.
+
+Pruebas en `file-scope-race.test.ts`, `artifact-photos.test.ts` y `real-path.test.ts`, que usa nombres 8.3 reales en Windows y otra caja en macOS, además de las existentes del visor, video, documentos y presentaciones. Las de borrado propio preparan la carpeta como la entrega la app (`normalizeFolder`).
+
 ## F8-B461 — Nota con escritura durante el control del equipo
 
 La ventana acompaña la tarea con una nota flotante. Muestra la acción y, si el agente ha publicado un plan, sus pasos completados. Permite cambiar de lado, detener el control, dictar, adjuntar y enviar una instrucción al mismo turno. Al abrir el chat o recibir una pregunta se conserva el borrador. Al terminar se recupera la ventana original.

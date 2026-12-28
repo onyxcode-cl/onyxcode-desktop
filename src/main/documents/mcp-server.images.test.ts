@@ -4,6 +4,7 @@ import { request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { enlaceDeArchivo } from '../../test/platform'
 import { DocumentsMcpServer } from './mcp-server'
 import type { ChatDocInput } from './engine'
 import type { ImageMap } from './image-files'
@@ -128,16 +129,21 @@ describe('crear con imágenes', () => {
     expect(readdirSync(tmpBase)).toEqual([])
   })
 
-  it('un archivo que no es imagen o un enlace simbólico se rechazan', async () => {
+  it('rechaza un archivo que no es una imagen', async () => {
     writeFileSync(join(folder, 'img', 'falsa.png'), Buffer.from('%PDF-1.7 nada de imagen'))
+    const { token, port } = await server.clientFor({ folder })
+    const a = await call(port, token, { tipo: 'pptx', nombre: 'A', spec: PPTX('img/falsa.png') })
+    expect(a.isError).toBe(true)
+    expect(a.text).toMatch(/no es una imagen/)
+    expect(seen).toHaveLength(0)
+  })
+
+  it('rechaza un enlace simbólico a una imagen externa', async ({ skip }) => {
     const outside = mkdtempSync(join(tmpdir(), 'lzx-mcpimg-out-'))
     try {
       writeFileSync(join(outside, 'x.png'), PNG)
-      symlinkSync(join(outside, 'x.png'), join(folder, 'img', 'enlace.png'))
+      enlaceDeArchivo(() => symlinkSync(join(outside, 'x.png'), join(folder, 'img', 'enlace.png'), 'file'), skip)
       const { token, port } = await server.clientFor({ folder })
-      const a = await call(port, token, { tipo: 'pptx', nombre: 'A', spec: PPTX('img/falsa.png') })
-      expect(a.isError).toBe(true)
-      expect(a.text).toMatch(/no es una imagen/)
       const b = await call(port, token, { tipo: 'docx', nombre: 'B', spec: DOCX('img/enlace.png') })
       expect(b.isError).toBe(true)
       expect(b.text).toMatch(/enlace/)

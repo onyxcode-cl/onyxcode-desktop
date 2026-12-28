@@ -85,16 +85,16 @@ export class WinUpdateInstaller extends UpdateInstaller {
       if (this.cancelled) throw new InstallError('unknown', 'cancelado')
 
       // 2. Espacio en el volumen del destino (el staging es hermano de la carpeta instalada).
-      const free = await this.w.fs.freeBytes(dirname(this.w.installDir))
+      const volume = dirname(this.w.installDir)
+      const free = await this.w.fs.freeBytes(volume)
       if (free < total * 1.5 + FIXED_EXTRA_SPACE) throw new InstallError('space', 'espacio insuficiente en la carpeta de instalación')
+      if (this.cancelled) throw new InstallError('unknown', 'cancelado')
 
       // 3. Extracción con tar.exe (bsdtar de System32) en el staging hermano; argumentos en array, nunca una shell.
       await this.w.fs.rmrf(staged)
       await this.w.fs.mkdirp(staged, 0o700)
       const tar = win32.join(this.w.systemRoot, 'System32', 'tar.exe')
-      const ex = await this.d.run(tar, ['-x', '-f', zipPath, '-C', staged, '--strip-components', '1'])
-      if (ex.code !== 0) throw new InstallError('zip', 'no se pudo extraer el ZIP')
-      if (this.cancelled) throw new InstallError('unknown', 'cancelado')
+      await this.extractZip(tar, ['-x', '-f', zipPath, '-C', staged, '--strip-components', '1'], volume)
 
       this.expected = { app: staged, exp }
       await this.verifyApp(staged, m)

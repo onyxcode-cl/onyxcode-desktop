@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { AutoApprover, type AutoServer } from './auto-approver'
+import { markUnattended } from './unattended'
 
 const server: AutoServer = { folder: '/work/f', fullAccess: false, baseUrl: 'http://127.0.0.1:1', authorization: 'Basic x' }
 let dir = ''
@@ -62,6 +63,18 @@ const ls = (id: string, sessionID: string): P => ({
 const sessions = { root: undefined, kid: 'root', grandkid: 'kid' }
 
 describe('AutoApprover: peticiones de hijas', () => {
+  it('el permiso de una rutina lo decide su planificador, no el automático de la carpeta', async () => {
+    const m = make({ sessions: { ...sessions, routine: undefined } })
+    const finish = markUnattended(server.folder, () => {}, 'routine')
+    try {
+      await m.a.considerPermissions(server, [ls('r1', 'root'), ls('run1', 'routine')])
+      expect(m.replies).toEqual(['r1'])
+    } finally {
+      finish()
+    }
+    await m.a.considerPermissions(server, [ls('r2', 'routine')])
+    expect(m.replies).toEqual(['r1', 'r2'])
+  })
   it('la raíz con una petición permitida (bash de solo lectura) se sigue aprobando', async () => {
     const m = make({ sessions })
     await m.a.considerPermissions(server, [ls('r1', 'root')])

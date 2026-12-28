@@ -83,6 +83,7 @@
         "es": "Busca en la web las noticias más importantes de las últimas 24 horas sobre estos temas: {{ask:temas}}. Escribe un resumen en español de 5 a 8 viñetas (una o dos frases cada una), agrupadas por tema, y pon el enlace a la fuente de cada noticia. Si no encuentras algo fiable sobre un tema, dilo en vez de inventarlo. Termina con una línea «Para seguir de cerca» con el tema que más podría cambiar hoy.",
         "en": "Search the web for the most important news from the last 24 hours on these topics: {{ask:temas}}. Write a summary of 5 to 8 bullets (one or two sentences each), grouped by topic, and include a link to the source of each story. If you cannot find anything reliable on a topic, say so instead of making something up. End with a line \"Keep an eye on\" naming the topic most likely to change today."
       },
+      "approvalMode": "bypass",
       "sessionMode": "fresh",
       "onAsk": "reject",
       "allow": [],
@@ -164,6 +165,7 @@
         "es": "Revisa SOLO esta carpeta (no entres en otras). Lista los archivos que llegaron o cambiaron en las últimas 24 horas, usando la fecha de modificación. Resume en una lista corta: cuántos son, de qué tipo (documentos, imágenes, instaladores, comprimidos, otros), los más pesados y los que parecen duplicados (nombres con « (1)» o «copia»). Si no hay nada nuevo, dilo en una línea. No abras ni ejecutes instaladores ni programas. No modifiques, muevas, renombres ni borres nada y no crees archivos: escribe todo en tu respuesta final.",
         "en": "Check ONLY this folder (do not go into others). List the files that arrived or changed in the last 24 hours, using the modification date. Summarize in a short list: how many there are, what type (documents, images, installers, archives, other), the biggest ones and the likely duplicates (names with \" (1)\" or \"copy\"). If nothing is new, say so in one line. Do not open or run installers or programs. Do not modify, move, rename or delete anything and do not create files: write everything in your final reply."
       },
+      "approvalMode": "manual",
       "sessionMode": "fresh",
       "onAsk": "reject",
       "allow": [
@@ -247,6 +249,7 @@
         "es": "Revisa los archivos sueltos en la raíz de esta carpeta (no entres en subcarpetas). Propón cómo ordenarlos en subcarpetas por tipo: Documentos, Imágenes, Instaladores, Comprimidos y Otros; marca aparte lo que parece duplicado y lo que dejarías para que la persona lo revise. Presenta la propuesta como una tabla con tres columnas: archivo, carpeta sugerida y motivo. SOLO PROPONES: no muevas, renombres, borres ni copies nada, y no crees carpetas ni archivos. Escribe todo en tu respuesta final; la persona decidirá qué hacer al leerla. Termina con un resumen de dos líneas: cuántos archivos hay y cuántos irían a cada carpeta.",
         "en": "Review the loose files at the top level of this folder (do not go into subfolders). Propose how to sort them into subfolders by type: Documents, Images, Installers, Archives and Other; flag separately what looks like a duplicate and what you would leave for the person to review. Present the proposal as a table with three columns: file, suggested folder and reason. YOU ONLY PROPOSE: do not move, rename, delete or copy anything, and do not create folders or files. Write everything in your final reply; the person will decide what to do after reading it. End with a two-line summary: how many files there are and how many would go to each folder."
       },
+      "approvalMode": "manual",
       "sessionMode": "fresh",
       "onAsk": "reject",
       "allow": [
@@ -337,6 +340,7 @@
         "es": "Llegaron archivos nuevos a esta carpeta: {{archivos}}. Para cada uno, ábrelo solo para leerlo (documento, planilla, PDF o texto), resume en una o dos frases de qué trata y di si parece urgente o qué haría falta hacer con él. Si no puedes leer un archivo (formato raro o protegido), dilo sin inventar su contenido. No modifiques, muevas, renombres ni borres ningún archivo y no crees archivos: escribe todo en tu respuesta final. Ordena la lista con lo más urgente primero.",
         "en": "New files arrived in this folder: {{archivos}}. For each one, open it only to read it (document, spreadsheet, PDF or text), summarize in a sentence or two what it is about and say whether it looks urgent or what would need to be done with it. If you cannot read a file (unusual or protected format), say so without inventing its contents. Do not modify, move, rename or delete any file and do not create files: write everything in your final reply. Order the list with the most urgent first."
       },
+      "approvalMode": "manual",
       "sessionMode": "fresh",
       "onAsk": "reject",
       "allow": [
@@ -468,6 +472,7 @@
         "es": "Abre la planilla «{{ask:planilla}}» que está en esta carpeta, solo para leerla. Es un registro de gastos: detecta las columnas de fecha, descripción, categoría y monto (si no hay categorías, agrúpalas tú con criterio y dilo). Resume los últimos 7 días: total gastado, gasto por categoría de mayor a menor, los 3 gastos más grandes y, si hay datos, la comparación con los 7 días anteriores. Fíjate especialmente en: {{ask:foco}}. Usa los montos tal como están en la planilla y no inventes datos que no estén; si no puedes leerla, explica por qué. No modifiques la planilla ni ningún otro archivo y no crees archivos: escribe todo en tu respuesta final.",
         "en": "Open the sheet \"{{ask:planilla}}\" in this folder, only to read it. It is a spending log: detect the date, description, category and amount columns (if there are no categories, group them yourself sensibly and say so). Summarize the last 7 days: total spent, spending by category from highest to lowest, the 3 biggest expenses and, if there is data, the comparison with the previous 7 days. Pay special attention to: {{ask:foco}}. Use the amounts exactly as they appear in the sheet and do not invent data that is not there; if you cannot read it, explain why. Do not modify the sheet or any other file and do not create files: write everything in your final reply."
       },
+      "approvalMode": "manual",
       "sessionMode": "fresh",
       "onAsk": "reject",
       "allow": [
@@ -597,6 +602,7 @@
         "es": "Planifica las comidas de la próxima semana para esta cantidad de personas: {{ask:personas}}. Presupuesto: {{ask:presupuesto}}. Preferencias o restricciones: {{ask:preferencias}}. Usa ingredientes fáciles de encontrar en un supermercado corriente. Entrega: 1) un menú de almuerzo y cena de lunes a domingo, simple y con platos que se repitan para ahorrar; 2) una lista de compras agrupada por sección (verduras y frutas, carnes y pescados, lácteos, despensa, otros) con cantidades aproximadas. No inventes precios exactos: si das una estimación, di que es aproximada. No compras ni pides nada: solo propones.",
         "en": "Plan next week's meals for this number of people: {{ask:personas}}. Budget: {{ask:presupuesto}}. Preferences or restrictions: {{ask:preferencias}}. Use ingredients that are easy to find in an ordinary supermarket. Deliver: 1) a lunch and dinner menu from Monday to Sunday, simple, with dishes that repeat to save money; 2) a shopping list grouped by section (fruit and vegetables, meat and fish, dairy, pantry, other) with approximate amounts. Do not invent exact prices: if you give an estimate, say it is approximate. You do not buy or order anything: you only propose."
       },
+      "approvalMode": "manual",
       "sessionMode": "fresh",
       "onAsk": "reject",
       "allow": [],
@@ -692,6 +698,7 @@
         "es": "Lee los apuntes de esta carpeta, solo para leerlos. Tema a repasar: {{ask:tema}}. Prepara un repaso de unos 10 minutos con tres partes: 1) las ideas clave en 5 a 8 viñetas; 2) seis preguntas de práctica sobre esos apuntes, de la más fácil a la más difícil; 3) las respuestas, al final y bajo el título «Respuestas». Basa todo SOLO en los apuntes; si no hay apuntes que leer o no puedes leerlos, dilo. No modifiques ningún archivo, no muevas ni borres nada y no crees archivos: escribe todo en tu respuesta final.",
         "en": "Read the notes in this folder, only to read them. Topic to review: {{ask:tema}}. Prepare a review of about 10 minutes in three parts: 1) the key ideas in 5 to 8 bullets; 2) six practice questions about those notes, from easiest to hardest; 3) the answers, at the end under the heading \"Answers\". Base everything ONLY on the notes; if there are no notes to read or you cannot read them, say so. Do not modify any file, do not move or delete anything and do not create files: write everything in your final reply."
       },
+      "approvalMode": "manual",
       "sessionMode": "fresh",
       "onAsk": "reject",
       "allow": [
@@ -777,6 +784,7 @@
         "es": "Busca en la web las novedades de la última semana sobre este tema: {{ask:tema}}. Resume lo más importante en 5 viñetas con el enlace de cada fuente, explica qué cambió respecto de lo habitual y qué conviene mirar la semana próxima. Si no hay novedades fiables, dilo en vez de inventarlas.",
         "en": "Search the web for the last week's news on this topic: {{ask:tema}}. Summarize the most important points in 5 bullets with a link to each source, explain what changed compared with the usual and what is worth watching next week. If there is no reliable news, say so instead of making it up."
       },
+      "approvalMode": "bypass",
       "sessionMode": "fresh",
       "onAsk": "reject",
       "allow": [],
@@ -893,6 +901,7 @@
         "es": "Arma un plan de entrenamiento para la próxima semana. Objetivo: {{ask:objetivo}}. Días disponibles por semana: {{ask:dias}}. Nivel: {{ask:nivel}}. Entrega día por día qué hacer, cuánto dura y cómo saber si va bien; incluye calentamiento y días de descanso. Sé prudente: no propongas nada extremo. Cierra recordando que esto no es consejo médico y que, si hay dolor, una lesión o una condición de salud, conviene consultar a un profesional.",
         "en": "Build a training plan for next week. Goal: {{ask:objetivo}}. Days available per week: {{ask:dias}}. Level: {{ask:nivel}}. Give day by day what to do, how long it takes and how to tell it is going well; include a warm-up and rest days. Be cautious: do not suggest anything extreme. Close by reminding that this is not medical advice and that, with pain, an injury or a health condition, it is wise to see a professional."
       },
+      "approvalMode": "manual",
       "sessionMode": "fresh",
       "onAsk": "reject",
       "allow": [],
@@ -971,6 +980,7 @@
         "es": "Trabaja en tres pasos. 1) REVISA: analiza la actividad de este repositorio en los últimos 7 días con comandos de solo lectura de git (git log --since=\"7 days ago\", git shortlog, git diff --stat). 2) RESUME: commits destacados, áreas con más cambios y TODO o FIXME nuevos. 3) AVISA: riesgos y próximos pasos razonables. Escribe el reporte en Markdown en tu respuesta final. No modifiques ningún archivo, no hagas commit, ramas, etiquetas ni push y no crees archivos.",
         "en": "Work in three steps. 1) REVIEW: analyze this repository's activity over the last 7 days with read-only git commands (git log --since=\"7 days ago\", git shortlog, git diff --stat). 2) SUMMARIZE: notable commits, areas with the most changes and new TODOs or FIXMEs. 3) FLAG: risks and reasonable next steps. Write the report in Markdown in your final reply. Do not modify any file, do not commit, branch, tag or push, and do not create files."
       },
+      "approvalMode": "bypass",
       "sessionMode": "fresh",
       "onAsk": "reject",
       "allow": [],
@@ -1075,6 +1085,7 @@
         "es": "Prepara un borrador de notas de versión a partir del historial de git de este repositorio, desde: {{ask:desde}}. Usa solo comandos de lectura de git (git log, git diff, git show). Agrupa los cambios en Novedades, Mejoras, Arreglos y Otros, con una frase llana por cambio (sin jerga interna) y el identificador corto del commit entre paréntesis. Si un commit no se entiende, ponlo en «Por revisar» sin inventar su efecto. No modifiques archivos ni el repositorio, no hagas commit, etiquetas ni push y no crees archivos: escribe las notas en tu respuesta final.",
         "en": "Prepare a draft of release notes from this repository's git history, since: {{ask:desde}}. Use only read-only git commands (git log, git diff, git show). Group the changes into New, Improvements, Fixes and Other, with one plain sentence per change (no internal jargon) and the short commit id in parentheses. If a commit is unclear, put it under \"To review\" without inventing its effect. Do not modify files or the repository, do not commit, tag or push, and do not create files: write the notes in your final reply."
       },
+      "approvalMode": "bypass",
       "sessionMode": "fresh",
       "onAsk": "reject",
       "allow": [],
@@ -1153,6 +1164,7 @@
         "es": "Busca en este proyecto los comentarios TODO, FIXME y HACK (con grep, ignorando carpetas de dependencias y de compilación como node_modules, dist y build). Agrúpalos por carpeta, indica archivo y línea, resume cada uno en una frase y marca los que parecen más urgentes. Si es fácil averiguarlo con git log o git blame (solo lectura), indica cuáles llevan más tiempo. No modifiques ningún archivo, no cambies el repositorio y no crees archivos: escribe todo en tu respuesta final.",
         "en": "Search this project for TODO, FIXME and HACK comments (with grep, ignoring dependency and build folders such as node_modules, dist and build). Group them by folder, give file and line, summarize each in one sentence and flag the ones that look most urgent. If it is easy to find out with git log or git blame (read only), say which have been there the longest. Do not modify any file, do not change the repository and do not create files: write everything in your final reply."
       },
+      "approvalMode": "bypass",
       "sessionMode": "fresh",
       "onAsk": "reject",
       "allow": [],

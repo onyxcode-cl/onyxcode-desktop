@@ -85,7 +85,7 @@ describe('botones de acento deshabilitados (escritorio)', () => {
   const src = (p: string): string => readFileSync(join(__dirname, '..', p), 'utf8')
   for (const file of [
     'components/Button.tsx',
-    'features/code/impl/Composer.tsx',
+    'components/composer/ComposerBar.tsx',
     'features/code/impl/panels/ChangesPanel.tsx',
     'features/tasks/impl/TasksComposer.tsx',
     'features/tasks/impl/SideChat.tsx'
@@ -94,6 +94,36 @@ describe('botones de acento deshabilitados (escritorio)', () => {
       expect(src(file)).toContain(DISABLED)
     })
   }
+})
+
+/**
+ * Compositor de escritorio (F8-B516): usa los colores de Lazunox, que siguen el tema y el acento de la persona. El contraste de
+ * esos tokens se mide arriba; aquí, que la caja los use y que nadie le ponga una paleta propia.
+ */
+describe('compositor de escritorio: colores del tema', () => {
+  const read = (p: string): string => readFileSync(join(__dirname, p), 'utf8')
+  const desk = read('desktop/conversation.css')
+  const bar = read('../components/composer/ComposerBar.tsx')
+  const block = desk.slice(desk.indexOf('/* El cuadro de escritura'), desk.indexOf('@media (forced-colors: active)'))
+  it('fondo, borde, sombra, degradado y foco salen de los tokens', () => {
+    expect(block).toContain('background-color: var(--bg-elevated);')
+    expect(block).toContain('--composer-edge: color-mix(in srgb, var(--fg) 10%, transparent);')
+    expect(block).toContain('inset 0 1px var(--glass-edge, var(--composer-edge)), var(--shadow-md)')
+    expect(block).toContain('linear-gradient(135deg, color-mix(in srgb, var(--accent) 3%, transparent), transparent 40%)')
+    expect(block).toContain('border-color: color-mix(in srgb, var(--accent) 54%, transparent);')
+    expect(block).toContain('0 0 0 3px color-mix(in srgb, var(--accent) 13%, transparent)')
+  })
+  it('no hay colores fijos ni desenfoque en la caja, el esfuerzo o los botones', () => {
+    expect(block).not.toMatch(/#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(|backdrop-filter/i)
+    expect(read('desktop/tokens.css')).not.toMatch(/--(composer-(bg|edge|send)|effort)\b/)
+    expect(read('../components/EffortPicker.tsx')).not.toContain('--effort')
+  })
+  it('enviar usa el acento; detener, el texto sobre el fondo, y se lee en los dos temas', () => {
+    expect(bar).toContain('bg-accent text-accent-fg hover:opacity-90')
+    expect(bar).toContain('bg-accent text-accent-fg opacity-70')
+    expect(bar).toContain('bg-fg text-bg hover:opacity-85')
+    for (const t of Object.values(THEMES)) expect(contrast(t['fg'], t['bg'])).toBeGreaterThanOrEqual(4.5)
+  })
 })
 
 /**

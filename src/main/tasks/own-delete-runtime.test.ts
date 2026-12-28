@@ -1,8 +1,9 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync, existsSync, symlinkSync, readFileSync } from 'node:fs'
+import { lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync, existsSync, symlinkSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { toSandboxPath } from '@shared/wsl-paths'
+import { enlaceDeArchivo } from '../../test/platform'
 import { createOwnDeleteRuntimeHandler, OWN_DELETE_TICKET_TTL_MS, type OwnDeleteRuntimeOptions } from './own-delete-runtime'
 
 const enginePath = (path: string): string => {
@@ -57,7 +58,8 @@ const partMessages = () =>
         }
       ]
 beforeEach(() => {
-  dir = realpathSync(mkdtempSync(join(tmpdir(), 'lzx-own-runtime-')))
+  // Como en la app: la carpeta de una tarea llega ya en la forma del disco (`normalizeFolder`), sin nombres cortos 8.3, que WSL rechaza.
+  dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'lzx-own-runtime-')))
   folder = join(dir, 'task')
   mkdirSync(folder)
   writeFileSync(join(folder, 'nuevo'), 'propio')
@@ -306,7 +308,38 @@ describe('rutas y opciones sin ampliar el aislamiento', () => {
     expect(await remove(h, ticket, [p])).toEqual({ deleted: [false] })
     expect(existsSync(p)).toBe(true)
   })
-  it.each(['outside', 'cwd-link', 'parent-link', 'file-link', 'hardlink-excluded', 'cwd-ancestor'])('rechaza %s', async (kind) => {
+  it('rechaza un enlace final de carpeta y borra solo el archivo propio de la misma petición', async () => {
+    const destino = join(folder, 'destino')
+    const enlace = join(folder, 'enlace')
+    const propio = join(folder, 'nuevo')
+    mkdirSync(destino)
+    writeFileSync(join(destino, 'dato'), 'intacto')
+    const h = createOwnDeleteRuntimeHandler(opts)
+    const ticket = (await issue(h))!
+    symlinkSync(destino, enlace, 'junction')
+    const result = await remove(h, ticket, [enlace, propio], {
+      options: { recursive: true, directory: false, force: false, verbose: true }
+    })
+    expect(result).toEqual({ deleted: [false, true], removed: [{ path: enginePath(propio), isDirectory: false }] })
+    expect(existsSync(propio)).toBe(false)
+    expect(lstatSync(enlace).isSymbolicLink()).toBe(true)
+    expect(readFileSync(join(destino, 'dato'), 'utf8')).toBe('intacto')
+  })
+  it('rechaza file-link', async ({ skip }) => {
+    const target = join(folder, 'nuevo')
+    const link = join(folder, 'enlace')
+    enlaceDeArchivo(() => symlinkSync(target, link, 'file'), skip)
+    const h = createOwnDeleteRuntimeHandler(opts)
+    const ticket = (await issue(h))!
+    const result = await remove(h, ticket, [link], {
+      cwd: folder,
+      options: { recursive: true, directory: false, force: false, verbose: false }
+    })
+    expect(result).toEqual({ deleted: [false] })
+    expect(lstatSync(link).isSymbolicLink()).toBe(true)
+    expect(readFileSync(target, 'utf8')).toBe('propio')
+  })
+  it.each(['outside', 'cwd-link', 'parent-link', 'hardlink-excluded', 'cwd-ancestor'])('rechaza %s', async (kind) => {
     let target = join(folder, 'nuevo'),
       cwd = folder
     if (kind === 'outside') {
@@ -320,10 +353,6 @@ describe('rutas y opciones sin ampliar el aislamiento', () => {
     if (kind === 'parent-link') {
       symlinkSync(folder, join(folder, 'enlace'), 'junction')
       target = join(folder, 'enlace', 'nuevo')
-    }
-    if (kind === 'file-link') {
-      symlinkSync(target, join(folder, 'enlace'))
-      target = join(folder, 'enlace')
     }
     if (kind === 'hardlink-excluded') opts.excluded = [target]
     if (kind === 'cwd-ancestor') {

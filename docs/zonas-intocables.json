@@ -24,14 +24,16 @@
     "src/main/tasks/backends/wsl.ts": "5ecefa80bc2c1b30a73779faf3f66997aa80404267c27ddaf20849ca0bae46c5",
     "src/main/tasks/folder-policy-win.ts": "5483ac4eedc3a8ac1c38a30b87a936995a8ac85bda6cb6ef4225d1cfabb52f41",
     "src/main/tasks/folder-policy.ts": "e88ab3a59150aaa6fdc72762136c9195a578e60f9c1c3d3572cf03230c63262f",
-    "src/main/tasks/opencode-config.ts": "fdf9b1fd3f478f520d93d0d78f3455b1dd3997b278407a10bc18aae40dac3bf5",
+    "src/main/tasks/opencode-config.ts": "06cd7d65fe966dff840093dedaf427f9297d6a2784a650d32cfbfcf3be53e383",
     "src/main/tasks/provider-egress.ts": "b583eee1a78a18524b3b89b19f0cd1b4533731b31ba1e8aa56310ffe9247f20e",
     "src/main/tasks/proxy-policy.ts": "af8f39d6172c0f187af542162ab790382f232d0ffc869d5d4cd567f2c1afa3f3",
     "src/main/tasks/proxy.ts": "f568b7cfd6c003d834f142efbfe0a3c0984126681d085b406c56db0b4c918f39",
     "src/main/tasks/sandbox-profile.ts": "ed04821ddff1b9c9897bc114e88b005303a5029aace4025b0a954ddd896665c2",
-    "src/main/tasks/sandbox.ts": "1a6b2a707221b997336fc210896316130ad72a6c2174c84d06ff1244b673a84e",
+    "src/main/tasks/sandbox.ts": "3de7c88b2170665e7b26e7c1f296b2f08b15efe45e5d6687d933fd1ab4ca2e22",
     "src/main/tasks/ui-path.ts": "3d27bc53fdd9cf8e8c7d975f7779de8126fa9b420837a6442126248a31900810",
     "src/main/tasks/win-context.ts": "bc77e5ad444bc40fc3113798cc71eb65955f239221acd1991f3117cc9653d485",
+    "src/main/viewer/scheme.ts": "8e10c1e19aab2564b68886cde543e4a58a1f07f3444ffcc42617301ab00a9a1a",
+    "src/main/viewer/session.ts": "99b80c21cfbac9a04e57cebd87d19cefefa0ef9c74423af84a86840b21d403b8",
     "src/preload/assist.ts": "b51cbf39a22698cc16d9a4b2a2dc830b9806a652b71c5b498bc65261fa1147fc",
     "src/preload/browser-host.ts": "e93723b3eae93e3a0f7771a55835f3ab4ec492a34550776a1ad739d7e6aa314a",
     "src/preload/overlay.ts": "c53499ee83abda4d434aa1831124b7a5cf35767ca00868dd84ef4bb5ff0e4d51",
@@ -408,6 +410,43 @@
       "motivo": "F8-B365. Se retira Live y se restaura el ayudante original de Control del PC. Revisión independiente de retirar_principal sobre los cinco comandos exclusivos y las capturas de Overdrive.",
       "cambiados": [
         "resources/computer-use/helper.swift"
+      ],
+      "nuevos": [],
+      "desaparecidos": []
+    },
+    {
+      "fecha": "2026-12-22",
+      "motivo": "Visor: la guarda contra enlaces del MP4 acepta la misma ruta en 8.3 u otra caja sin dejar de detectar enlaces ni junctions; se vigilan además scheme.ts y session.ts, que AGENTS.md ya declaraba zona",
+      "cambiados": [],
+      "nuevos": [
+        "src/main/viewer/scheme.ts",
+        "src/main/viewer/session.ts"
+      ],
+      "desaparecidos": []
+    },
+    {
+      "fecha": "2026-12-25",
+      "motivo": "El servidor aislado mantiene al día la copia del catálogo de tarifas (F8-B526); revisión independiente: aprobado con observaciones, corregidas las que afectan a la copia",
+      "cambiados": [
+        "src/main/tasks/sandbox.ts"
+      ],
+      "nuevos": [],
+      "desaparecidos": []
+    },
+    {
+      "fecha": "2026-12-26",
+      "motivo": "Control total exige aprobación vigente para cada acción y mantiene disponible la planificación si no hay conexión con el servicio de aprobación.",
+      "cambiados": [
+        "src/main/tasks/opencode-config.ts"
+      ],
+      "nuevos": [],
+      "desaparecidos": []
+    },
+    {
+      "fecha": "2026-12-26",
+      "motivo": "Reparar guías de agentes de la misma versión preservando archivos extra, enlaces y permisos",
+      "cambiados": [
+        "src/main/tasks/opencode-config.ts"
       ],
       "nuevos": [],
       "desaparecidos": []

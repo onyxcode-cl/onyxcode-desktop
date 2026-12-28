@@ -24,10 +24,12 @@ export const notices = {
   'notices.engine.bundled': 'incluido',
   'notices.engine.cli': 'tu CLI',
   'notices.engine.custom': 'ruta elegida',
+  'notices.engine.env': 'fijado fuera de la app',
   'notices.engine.older':
     'Estás usando un motor de IA instalado aparte (versión {version}). {app} funciona mejor con el motor incluido (versión {sdk}).',
   'notices.engine.newer':
     'Estás usando un motor de IA instalado aparte, más nuevo que el probado (versión {version}). Suele funcionar bien; si algo falla, puedes volver al motor incluido (versión {sdk}).',
+  'notices.engine.untested': 'La versión {version} no es la probada con {app}, que es la {sdk}.',
   'notices.engine.use': 'Usar el motor incluido',
   'notices.engine.later': 'Ahora no',
   'notices.engine.busy': 'Hay trabajo en marcha. Cambiar de motor lo reinicia y lo interrumpe. ¿Cambiar ahora?',

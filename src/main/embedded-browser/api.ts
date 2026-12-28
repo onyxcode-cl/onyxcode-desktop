@@ -19,11 +19,15 @@ export interface AgentActor {
   owner: BrowserOwner
   sandboxed: boolean
   label?: string
+  /** Detenciones del navegador que había al empezar la llamada (`startCall`). Si ahora hay más, la llamada ya no puede actuar. */
+  stops?: number
 }
 
 /** Concesión de una acción del agente sobre una pestaña. Liberar siempre en un `finally`. */
 export interface AgentLease {
   tabId: string
+  /** Navegaciones bloqueadas en esa pestaña antes de empezar: lo que pase de ahí es de esta acción. */
+  blockedBefore: number
   release(): void
 }
 
@@ -80,11 +84,24 @@ export interface CdpSession {
   on<T = unknown>(event: string, fn: (params: T) => void): () => void
   /** Mundo aislado del frame principal (crea uno si no existe todavía, vía `Page.createIsolatedWorld`). */
   isolatedContext(): Promise<number>
+  /** Diálogo de JavaScript abierto ahora mismo en la pestaña (`alert`, `confirm`, `prompt`), o null. */
+  dialog(): PageDialog | null
+  /** Dice si la última acción del agente era sensible: los diálogos que abra, ahora o más tarde, también lo son. */
+  markSensitive(on: boolean): void
+}
+
+export interface PageDialog {
+  type: string
+  message: string
+  /** Lo abrió una acción sensible (aunque su texto parezca inocente). */
+  sensitive: boolean
 }
 
 export interface EmbeddedBrowserApi {
   init(deps: { getMainWindow(): BrowserWindow | null; getMainConnection(): Promise<OpencodeConnection> }): void
   mainConnection(): Promise<OpencodeConnection>
+  /** Al empezar cada llamada a una herramienta: la ata a este momento, para que «Detener» la corte aunque luego se reanude. */
+  startCall(actor: AgentActor): AgentActor
   listTabs(owner: BrowserOwner): BrowserTab[]
   agentTabId(owner: BrowserOwner): string | null
   selectAgentTab(actor: AgentActor, tabId: string): void
@@ -100,8 +117,11 @@ export interface EmbeddedBrowserApi {
   ): Promise<{ url: string; title: string }>
   /** Lanza `BrowserBusyError` si el owner está pausado, ocupado por otra tarea o el usuario está activo. */
   beginAgentAction(actor: AgentActor, tabId: string, kind: 'read' | 'input'): AgentLease
-  /** Respaldo tras cada acción: host no permitido → about:blank/atrás + texto de error. */
-  verifyAfterAction(actor: AgentActor, tabId: string): Promise<string | null>
+  /**
+   * Respaldo tras cada acción: host no permitido → about:blank/atrás + texto de error; enlace externo bloqueado → aviso.
+   * `external`: esquema del enlace que se acaba de activar (`mailto:`…), para esperar a que llegue su bloqueo.
+   */
+  verifyAfterAction(actor: AgentActor, tabId: string, opts: { blockedBefore: number; external?: string }): Promise<string | null>
   confirmSensitive(actor: AgentActor, tabId: string, summary: string): Promise<boolean>
   cdp(tabId: string): Promise<CdpSession>
   webContentsOf(tabId: string): WebContents | null

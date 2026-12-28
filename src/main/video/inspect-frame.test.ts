@@ -2,8 +2,9 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Window } from 'happy-dom'
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
-import { contentWarnings } from './content-review'
+import { contentWarnings, seriousWarning } from './content-review'
 import { qualityComposition } from './fixtures/quality'
+import { repairAdvice, warningCategory } from './refinement'
 
 // Executes the exact browser function shipped with the worker, without a separate copy of its algorithm.
 const source = readFileSync(join(__dirname, '../../../resources/video/inspect-frame.mjs'), 'utf8').replace(/export function /g, 'function ')
@@ -46,6 +47,7 @@ const {
     issues: string[]
     details: { message: string; selector: string; excess?: Partial<Record<'left' | 'right' | 'top' | 'bottom', number>> }[]
     visibleText: number
+    unreadData: number
     coverage: number
     lowerText: number
   }
@@ -128,6 +130,21 @@ describe('reloj de la captura', () => {
 })
 describe('revisión automática de composiciones', () => {
   it('una composición limpia no genera avisos', () => expect(scene('clean')().issues).toEqual([]))
+  it('cuenta los textos con datos que no llega a leer en un instante; los que no tienen datos no ocupan sitio', () => {
+    const review = scene('clean')
+    const section = document.querySelector('section')!
+    const add = (text: string): void => {
+      const row = document.createElement('p')
+      row.textContent = text
+      section.append(row)
+    }
+    expect(review().unreadData).toBe(0)
+    for (const name of ['uno', 'dos', 'tres']) add('texto ' + name)
+    for (let i = 0; i < 42; i++) add('$' + (1000 + i))
+    const full = review()
+    expect(full.details.filter((d) => d.message.startsWith('@video-text:'))).toHaveLength(40)
+    expect(full.unreadData).toBe(2)
+  })
   it('avisa de texto fuera del lienzo y de su caja', () => {
     const review = scene('overflow')
     const el = document.querySelector('p')!
@@ -176,6 +193,83 @@ describe('revisión automática de composiciones', () => {
     cover.style.height = '80px'
     label.appendChild(cover)
     expect(review().issues.join(' ')).toContain('"HORARIO" queda tapado')
+  })
+  // «Alimento (glucosa)» con una burbuja «O₂» opaca encima se leía «imento (glucosa)» hasta el final del video.
+  it.each([
+    ['etiqueta opaca sobre dos letras', 'left:80px;top:60px;width:90px;height:90px;background-color:rgb(255, 255, 255)', true],
+    ['velo translúcido', 'left:80px;top:60px;width:90px;height:90px;background-color:rgba(255, 255, 255, 0.4)', false],
+    ['etiqueta casi invisible', 'left:80px;top:60px;width:90px;height:90px;background-color:rgb(255, 255, 255);opacity:0.2', false],
+    ['viñeta más angosta que una letra', 'left:95px;top:60px;width:24px;height:90px;background-color:rgb(255, 165, 0)', false],
+    ['línea fina que tacha', 'left:80px;top:98px;width:300px;height:5px;background-color:rgb(255, 0, 0)', false],
+    ['tarjeta que roza el pie de las letras', 'left:80px;top:125px;width:300px;height:90px;background-color:rgb(255, 255, 255)', false]
+  ])('letras escondidas en un renglón largo: %s', (_, css, hidden) => {
+    const review = scene('clean')
+    const stage = document.querySelector('[data-composition-id]')!
+    stage.innerHTML = '<p style="position:absolute;left:100px;top:70px;width:800px;height:60px;font-size:48px">Alimento (glucosa)</p>'
+    const label = document.createElement('div')
+    label.id = 'o2'
+    label.style.cssText = 'position:absolute;pointer-events:none;' + css
+    stage.append(label)
+    const text = review().issues.join(' ')
+    if (hidden) expect(text).toContain('"Alimento (glucosa)" queda tapado en parte por otro elemento (#o2)')
+    else expect(text).not.toContain('tapado')
+    expect(label.style.pointerEvents).toBe('none')
+  })
+  // Las cajas ya traen la escala aplicada y font-size no: el ancho de una eme se mide con lo que se ve.
+  const label = (width: number, css = '') =>
+    `<div id="o2" style="position:absolute;left:80px;top:60px;width:${width}px;height:90px;background-color:rgb(255, 255, 255);${css}"></div>`
+  const line = '<p style="position:absolute;left:100px;top:70px;width:400px;height:60px;font-size:48px">Alimento (glucosa)</p>'
+  const wrap = (css: string, html: string) => `<div style="${css}">${html}</div>`
+  it.each([
+    ['filtro que la hace invisible', line + label(90, 'filter:opacity(0)'), false],
+    ['filtro en porcentaje junto a otra función', line + label(90, 'filter:blur(1px) opacity(20%)'), false],
+    ['filtro invisible en un ancestro', line + wrap('filter:opacity(0)', label(90)), false],
+    ['opacidad y filtro que juntos la dejan en un velo', line + wrap('opacity:0.7', label(90, 'filter:opacity(0.7)')), false],
+    ['filtro que no la vuelve transparente', line + label(90, 'filter:brightness(0.9) opacity(1)'), true],
+    ['tarjeta entera invisible por filtro', line + label(700, 'filter:opacity(0)'), false],
+    ['a media escala, dos letras', wrap('transform:matrix(0.5, 0, 0, 0.5, 0, 0)', line + label(55)), true],
+    ['media escala repartida en dos ancestros', wrap('transform:matrix(0.7, 0, 0, 0.7, 0, 0)', wrap('scale:0.7', line + label(55))), true],
+    ['sin escala, menos de una eme', line + label(55), false],
+    ['al doble de escala, menos de una eme', wrap('transform:matrix(2, 0, 0, 2, 0, 0)', line + label(90)), false]
+  ])('letras escondidas según lo que se ve: %s', (_, html, hidden) => {
+    const review = scene('clean')
+    document.querySelector('[data-composition-id]')!.innerHTML = html
+    const text = review().issues.join(' ')
+    if (hidden) expect(text).toContain('"Alimento (glucosa)" queda tapado en parte por otro elemento (#o2)')
+    else expect(text).not.toContain('tapado')
+  })
+  it('en una escena montada en un shadow root cuentan el filtro y la escala de fuera', () => {
+    const review = scene('clean')
+    const stage = document.querySelector('[data-composition-id]')!
+    const mount = (css: string, html: string) => {
+      stage.innerHTML = wrap(css, '<section></section>')
+      const root = stage.querySelector('section')!.attachShadow({ mode: 'open' })
+      root.innerHTML = html
+      const inside = [...root.querySelectorAll('*')].reverse()
+      Object.assign(root, {
+        elementsFromPoint: (x: number, y: number) =>
+          inside.filter((e) => {
+            const r = e.getBoundingClientRect()
+            return r.left <= x && r.right >= x && r.top <= y && r.bottom >= y
+          })
+      })
+      return review().issues.join(' ')
+    }
+    expect(mount('transform:matrix(0.5, 0, 0, 0.5, 0, 0)', line + label(55))).toContain('tapado en parte por otro elemento (#o2)')
+    expect(mount('', line + label(55))).not.toContain('tapado')
+    expect(mount('', line + label(90))).toContain('tapado en parte')
+    expect(mount('filter:opacity(0)', line + label(90))).not.toContain('tapado')
+  })
+  it('el borde de un marco reducido tapa lo que mide en pantalla', () => {
+    const review = scene('clean')
+    const frame =
+      '<div style="position:absolute;left:90px;top:60px;width:420px;height:80px;border:36px solid red;background-color:rgba(0, 0, 0, 0)"></div>'
+    const show = (css: string) => {
+      document.querySelector('[data-composition-id]')!.innerHTML = wrap(css, line + frame)
+      return review().issues.join(' ')
+    }
+    expect(show('')).toContain('tapado')
+    expect(show('transform:matrix(0.25, 0, 0, 0.25, 0, 0)')).not.toContain('tapado')
   })
   it('detecta contenido en una franja angosta', () => {
     const review = scene('narrow')()
@@ -451,6 +545,60 @@ it('un SVG a pantalla completa con un círculo arriba mide la figura y no el vie
   expect(review().coverage).toBeCloseTo(660 / 1520)
 })
 
+it('un adorno tipográfico que asoma por el borde no es un texto cortado; una cifra o una palabra sí', () => {
+  const review = scene('clean')
+  const p = document.querySelector('p') as HTMLElement
+  p.style.left = '-60px'
+  for (const text of ['✦', '★ ★', '→', '🎈']) {
+    p.textContent = text
+    expect(review().issues.join(' ')).not.toContain('área segura')
+  }
+  for (const text of ['#1', '$', '★ Oferta', '7']) {
+    p.textContent = text
+    expect(review().issues.join(' ')).toContain('área segura')
+  }
+})
+
+describe('dibujo cortado por el marco de su propio svg', () => {
+  const draw = (frame: string, shape: string, extra = ''): string => {
+    const review = scene('clean')
+    const stage = document.querySelector('[data-composition-id]')!
+    stage.insertAdjacentHTML(
+      'beforeend',
+      `<svg id="nave" style="position:absolute;left:600px;top:700px;width:300px;height:500px;${frame}">${extra}<g id="cuerpo"><polygon style="position:absolute;${shape}"></polygon></g></svg>`
+    )
+    return review()
+      .details.filter((d) => /cortado por el borde de su propio <svg>/.test(d.message))
+      .map((d) => `${d.selector} ${JSON.stringify(d.excess)}`)
+      .join()
+  }
+  it('avisa cuando la figura sube por encima del svg y se corta en el aire', () => {
+    expect(draw('', 'left:650px;top:500px;width:200px;height:400px')).toBe('#nave {"top":200}')
+  })
+  it('no avisa si el svg deja ver lo que sale o la figura cabe', () => {
+    expect(draw('overflow:visible', 'left:650px;top:500px;width:200px;height:400px')).toBe('')
+    expect(draw('', 'left:650px;top:710px;width:200px;height:400px')).toBe('')
+  })
+  it('no avisa si el svg es una ventana con fondo ni si la figura ya salió entera', () => {
+    expect(draw('background-color:rgb(20, 30, 40)', 'left:650px;top:500px;width:200px;height:400px')).toBe('')
+    expect(draw('', 'left:650px;top:100px;width:200px;height:400px')).toBe('')
+  })
+  it('no avisa de un fondo a pantalla completa que la cámara desplaza', () => {
+    const fondo = 'left:-30px;top:30px;width:1080px;height:1920px'
+    expect(draw(fondo, 'left:-200px;top:-90px;width:1500px;height:400px')).toBe('')
+  })
+  it('no avisa de una viñeta cuyo fondo es una figura que llena el svg', () => {
+    const fondo = '<rect style="position:absolute;left:600px;top:700px;width:300px;height:500px"></rect>'
+    expect(draw('', 'left:650px;top:500px;width:200px;height:400px', fondo)).toBe('')
+  })
+  it('es informativo: aconseja sin impedir exportar', () => {
+    const aviso = '9.5–11 s: el dibujo queda cortado por el borde de su propio <svg>; haz visible lo que sobresale de ese svg [#nave]'
+    expect(seriousWarning(aviso)).toBe(false)
+    expect(warningCategory(aviso)).toBe('visibilidad')
+    expect(repairAdvice([aviso])?.join()).toContain('overflow:visible')
+  })
+})
+
 it('un círculo de relleno tenue de fondo no llena el alto útil', () => {
   const review = scene('gap')
   ;(document.querySelector('section') as HTMLElement).style.opacity = '0'
@@ -526,4 +674,67 @@ it('mide el apoyo visual inferior sin contar una tarjeta con texto como producto
   expect(lower()).toBeCloseTo(640 / 1920)
   product.textContent = 'Una tarjeta de texto'
   expect(lower()).toBe(0)
+})
+// En un video entregado, los pies «Lleva tu botella…» cruzaban el borde inferior de su tarjeta y «comprada» el derecho, sin aviso:
+// cada texto cabía en su propio elemento, nada lo recortaba y todo quedaba dentro del lienzo.
+describe('texto que cruza el borde de su tarjeta', () => {
+  const card = 'left:100px;top:400px;width:440px;height:500px;'
+  const border = 'border:3px solid rgba(126, 230, 200, 0.55);'
+  const inside = 'left:130px;top:460px;width:300px;height:80px'
+  const low = 'left:130px;top:850px;width:300px;height:80px'
+  const right = 'left:300px;top:460px;width:300px;height:80px'
+  it.each([
+    ['pie que cruza el borde inferior', card + border, low, true],
+    ['palabra que cruza el borde derecho', card + border, right, true],
+    ['tarjeta de fondo pleno sin borde', card + 'background-color:rgb(20, 90, 80);', low, true],
+    ['texto dentro de su tarjeta', card + border, inside, false],
+    ['texto puesto entero fuera, como el pie de un círculo', card + border, 'left:130px;top:920px;width:300px;height:80px', false],
+    ['caja sin borde ni fondo a la vista', card, low, false],
+    ['borde casi invisible', card + 'border:3px solid rgba(126, 230, 200, 0.1);', low, false],
+    ['una sola línea divisoria', card + 'border-top:3px solid rgb(126, 230, 200);', low, false],
+    ['franja de lado a lado', 'left:0;top:0;width:1080px;height:880px;background-color:rgb(20, 90, 80);', low, false],
+    [
+      'fondo de escena casi completo',
+      'left:20px;top:0;width:1040px;height:1740px;' + border,
+      'left:130px;top:1700px;width:300px;height:80px',
+      false
+    ],
+    [
+      'degradado recortado a las letras',
+      card + 'background-color:rgb(20, 90, 80);background-clip:text;-webkit-background-clip:text;',
+      low,
+      false
+    ]
+  ])('%s', (_name, cardStyle, textStyle, expected) => {
+    const review = scene('clean')
+    const stage = document.querySelector('[data-composition-id]')!
+    stage.innerHTML = `<div style="${cardStyle}"><p style="font-size:30px;color:white;${textStyle}">Lleva tu botella</p></div>`
+    expect(review().issues.some((i) => i.includes('se sale de su caja'))).toBe(expected)
+  })
+  it('un rótulo a caballo del borde se mide contra su propio fondo', () => {
+    const review = scene('clean')
+    document.querySelector('[data-composition-id]')!.innerHTML =
+      `<div style="${card + border}"><p style="font-size:30px;color:white;background-color:rgb(200, 30, 60);${low}">Lleva tu botella</p></div>`
+    expect(review().issues.join(' ')).not.toContain('se sale de su caja')
+  })
+})
+// La planta de una guía estaba dibujada con cajas de CSS dentro de su tarjeta y la revisión pidió cuatro veces rellenar una tarjeta «vacía».
+describe('tarjeta con un dibujo de CSS y su texto todavía oculto', () => {
+  const box = (left: number, top: number, width: number, height: number, extra = 'background-color:rgb(201, 124, 92);'): string =>
+    `<i style="left:${left}px;top:${top}px;width:${width}px;height:${height}px;${extra}"></i>`
+  const pot = [box(400, 1100, 240, 40), box(420, 1140, 200, 140), box(510, 900, 14, 200), box(400, 950, 115, 60)]
+  it.each([
+    ['maceta de cuatro piezas que se tocan', pot.join(''), false],
+    ['sin dibujo', '', true],
+    ['un filete y una burbuja sueltos', box(120, 820, 800, 6) + box(800, 1200, 120, 120), true],
+    ['tres adornos separados', box(120, 820, 60, 60) + box(500, 820, 60, 60) + box(800, 1200, 120, 120), true],
+    ['piezas casi transparentes', pot.join('').replaceAll('rgb(201, 124, 92)', 'rgba(201, 124, 92, 0.1)'), true],
+    ['tres puntos minúsculos juntos', box(500, 1000, 10, 10) + box(510, 1000, 10, 10) + box(520, 1000, 10, 10), true]
+  ])('%s', (_name, drawing, empty) => {
+    const review = scene('clean')
+    document.querySelector('[data-composition-id]')!.innerHTML =
+      `<div style="left:100px;top:800px;width:880px;height:700px;background-color:rgb(250, 250, 245)">${drawing}` +
+      '<p style="left:400px;top:1150px;width:200px;height:60px;font-size:40px;opacity:0">:)</p></div>'
+    expect(review().issues.some((i) => i.includes('tarjeta sin contenido visible'))).toBe(empty)
+  })
 })

@@ -14,6 +14,7 @@ const script = join(root, 'scripts', 'release.sh')
 const isMac = process.platform === 'darwin'
 let tmp = ''
 let ghLog = ''
+let winLog = ''
 
 function run(args: string[], input?: string): { code: number; out: string } {
   const r = spawnSync('bash', ['scripts/release.sh', ...args], {
@@ -33,11 +34,26 @@ function run(args: string[], input?: string): { code: number; out: string } {
 
 const calls = (): string => readFileSync(ghLog, 'utf8')
 
+/** Doble de verify-update.mjs: anota sus argumentos (una línea JSON por llamada) y termina con `code`. */
+function fakeWinVerifier(code: 0 | 1): void {
+  writeFileSync(
+    join(tmp, 'scripts/verify-update.mjs'),
+    `import { appendFileSync } from 'node:fs'
+appendFileSync(${JSON.stringify(winLog)}, JSON.stringify(process.argv.slice(2)) + '\\n')
+${code ? "console.error('WINDOWS_RECHAZADO')" : ''}
+process.exit(${code})
+`
+  )
+}
+const winCalls = (): string => readFileSync(winLog, 'utf8')
+const winArgs = (tag: string): string => `${JSON.stringify(['--platform', 'win32-x64', '--dir', 'dist/github', '--tag', tag])}\n`
+
 // El script es de macOS (usa sed -i '', ditto, shasum): se prueba donde corre la release.
 describe.skipIf(!isMac)('scripts/release.sh', () => {
   beforeAll(() => {
     tmp = mkdtempSync(join(tmpdir(), 'lazunox-release-test-'))
     ghLog = join(tmp, 'gh.log')
+    winLog = join(tmp, 'verify-update.log')
     for (const dir of ['scripts', 'src/shared', 'site/lazunox', 'dist/github']) mkdirSync(join(tmp, dir), { recursive: true })
     copyFileSync(script, join(tmp, 'scripts/release.sh'))
     writeFileSync(join(tmp, 'src/shared/brand.ts'), "export const RELEASES_REPO = 'prueba/simulacion'\n")
@@ -59,7 +75,10 @@ esac
   })
   beforeEach(() => {
     writeFileSync(ghLog, '')
+    writeFileSync(winLog, '')
     writeFileSync(join(tmp, 'scripts/verify-release.mjs'), "console.error('RECHAZO_SIMULADO'); process.exit(1)")
+    writeFileSync(join(tmp, 'scripts/verificar-pin-motor.mjs'), 'process.exit(0)')
+    fakeWinVerifier(0)
   })
   afterAll(() => rmSync(tmp, { recursive: true, force: true }))
 
@@ -69,6 +88,24 @@ esac
       const r = run(args)
       expect(r.code, `release.sh ${args.join(' ')} → ${r.out.slice(0, 400)}`).toBe(2)
     }
+  })
+
+  it('no admite candidatas: publicar por aquí las marcaría como la última versión', () => {
+    for (const phase of ['prepare', 'mac', 'win', 'draft', 'publish']) {
+      const r = run(['--dry-run', phase, '2.0.0-rc.1'])
+      expect(r.code, r.out.slice(0, 400)).toBe(2)
+      expect(r.out).toContain('Versión no válida')
+    }
+    expect(calls()).toBe('')
+  })
+
+  it.each(['prepare', 'draft', 'publish'])('%s se detiene antes de GitHub si el pin apunta a un motor antiguo', (phase) => {
+    writeFileSync(join(tmp, 'scripts/verify-release.mjs'), 'process.exit(0)')
+    writeFileSync(join(tmp, 'scripts/verificar-pin-motor.mjs'), "console.error('MOTOR_ANTIGUO'); process.exit(1)")
+    const { code, out } = run([phase, '2.0.0'])
+    expect(code).toBe(1)
+    expect(out).toContain('MOTOR_ANTIGUO')
+    expect(calls()).toBe('')
   })
 
   it('--dry-run mac imprime la cadena completa y en orden, con verify:bundled DESPUÉS de publish-update', () => {
@@ -122,11 +159,22 @@ esac
     expect(calls()).toBe('')
   })
 
+  it('publish se detiene antes de contactar con GitHub si se rechaza el ZIP de Windows', () => {
+    writeFileSync(join(tmp, 'scripts/verify-release.mjs'), 'process.exit(0)')
+    fakeWinVerifier(1)
+    const { code, out } = run(['publish', '0.5.35'], 'publicar v0.5.35\n')
+    expect(code, out.slice(0, 400)).toBe(1)
+    expect(out).toContain('WINDOWS_RECHAZADO')
+    expect(winCalls()).toBe(winArgs('v0.5.35'))
+    expect(calls()).toBe('')
+  })
+
   it('publish sin terminal interactivo no publica aunque se le pase la frase por la entrada', () => {
     writeFileSync(join(tmp, 'scripts/verify-release.mjs'), 'process.exit(0)')
     const r = run(['publish', '0.5.35'], 'publicar v0.5.35\n')
     expect(r.code).not.toBe(0)
     expect(r.out).toContain('publish exige un terminal interactivo')
+    expect(winCalls()).toBe(winArgs('v0.5.35'))
     expect(calls()).not.toMatch(/release edit/)
   })
 

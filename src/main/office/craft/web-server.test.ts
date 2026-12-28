@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { request } from 'node:http'
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { realpathSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { enlaceDeArchivo } from '../../../test/platform'
 import { inlineScriptHashes, startWebServer, webCsp, type WebServer } from './web-server'
 
 const INLINE = "import init from './app.js'; await init()"
@@ -40,7 +41,6 @@ beforeEach(async () => {
   mkdirSync(join(dir, 'sub'))
   writeFileSync(join(dir, 'sub', 'a.txt'), 'hola')
   writeFileSync(join(outside, 'secreto.txt'), 'NO DEBE SALIR')
-  symlinkSync(join(outside, 'secreto.txt'), join(dir, 'enlace.txt'))
   server = await startWebServer(dir)
 })
 afterEach(async () => {
@@ -75,17 +75,26 @@ describe('web-server (prueba Craft)', () => {
     expect(webCsp([])).toContain("script-src 'self' 'wasm-unsafe-eval'")
   })
 
-  it.each([
-    '/../secreto.txt',
-    '/%2e%2e/secreto.txt',
-    '/sub/../../secreto.txt',
-    '//etc/passwd',
-    '/%00index.html',
-    '/enlace.txt',
-    '/no-existe.js',
-    '/sub'
-  ])('no sirve nada fuera de la carpeta ni enlaces: %s', async (p) => {
-    const r = await get(p)
+  it.each(['/../secreto.txt', '/%2e%2e/secreto.txt', '/sub/../../secreto.txt', '//etc/passwd', '/%00index.html', '/no-existe.js', '/sub'])(
+    'no sirve nada fuera de la carpeta ni enlaces: %s',
+    async (p) => {
+      const r = await get(p)
+      expect([400, 404]).toContain(r.status)
+      expect(r.body).not.toContain('NO DEBE SALIR')
+    }
+  )
+
+  it('no sirve archivos a través de un enlace de carpeta externa', async () => {
+    symlinkSync(outside, join(dir, 'alias'), 'junction')
+    expect(realpathSync(join(dir, 'alias', 'secreto.txt'))).toBe(realpathSync(join(outside, 'secreto.txt')))
+    const r = await get('/alias/secreto.txt')
+    expect([400, 404]).toContain(r.status)
+    expect(r.body).not.toContain('NO DEBE SALIR')
+  })
+
+  it('no sirve el destino externo de un enlace simbólico de archivo', async ({ skip }) => {
+    enlaceDeArchivo(() => symlinkSync(join(outside, 'secreto.txt'), join(dir, 'enlace.txt'), 'file'), skip)
+    const r = await get('/enlace.txt')
     expect([400, 404]).toContain(r.status)
     expect(r.body).not.toContain('NO DEBE SALIR')
   })

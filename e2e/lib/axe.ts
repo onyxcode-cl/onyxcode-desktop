@@ -13,6 +13,21 @@ export interface AxeViolation {
   nodes: { target: string; html: string; why: string }[]
 }
 
+/**
+ * Espera a que terminen las transiciones y entradas en curso (cambio de tema, botón que se habilita): con el equipo cargado duran
+ * más que una pausa fija y axe leería un color intermedio que nadie llega a ver. Las animaciones infinitas (cargando) no cuentan.
+ * Si a los 5 s algo sigue moviéndose, se mide igual: nunca se omite una comprobación.
+ */
+async function settled(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    const limit = performance.now() + 5000
+    const moving = (): boolean =>
+      document.getAnimations().some((a) => a.playState === 'running' && Number.isFinite(Number(a.effect?.getComputedTiming().endTime)))
+    for (let quiet = 0; quiet < 3 && performance.now() < limit; quiet = moving() ? 0 : quiet + 1)
+      await new Promise((done) => requestAnimationFrame(done))
+  })
+}
+
 /** Ejecuta axe sobre la página en claro y oscuro; devuelve las violaciones por esquema. */
 export async function runAxe(page: Page, scope = 'body'): Promise<Record<'light' | 'dark', AxeViolation[]>> {
   source ??= readFileSync(require.resolve('axe-core/axe.min.js'), 'utf8')
@@ -20,6 +35,7 @@ export async function runAxe(page: Page, scope = 'body'): Promise<Record<'light'
   for (const scheme of ['light', 'dark'] as const) {
     await page.emulateMedia({ colorScheme: scheme })
     await page.waitForTimeout(350)
+    await settled(page)
     if (!(await page.evaluate(() => 'axe' in window))) await page.evaluate(source)
     out[scheme] = await page.evaluate(async (ctx) => {
       const w = window as unknown as { axe: { run: (c: string, o: unknown) => Promise<{ violations: Array<Record<string, unknown>> }> } }

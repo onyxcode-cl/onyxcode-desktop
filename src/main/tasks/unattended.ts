@@ -12,15 +12,15 @@ import { resolve } from 'node:path'
 /** Anota en la ejecución de la rutina lo que se negó. */
 export type UnattendedNote = (what: { permission: string; detail: string }) => void
 
-const active = new Map<string, Set<UnattendedNote>>()
+const active = new Map<string, Map<UnattendedNote, string | undefined>>()
 const keyOf = (folder: string): string => resolve(folder).replace(/[\\/]+$/, '') || folder
 
 /** Marca la carpeta como desatendida mientras dure la ejecución. Devuelve la función que la desmarca. */
-export function markUnattended(folder: string, note: UnattendedNote): () => void {
+export function markUnattended(folder: string, note: UnattendedNote, sessionId?: string): () => void {
   const k = keyOf(folder)
   let set = active.get(k)
-  if (!set) active.set(k, (set = new Set()))
-  set.add(note)
+  if (!set) active.set(k, (set = new Map()))
+  set.set(note, sessionId)
   return () => {
     const s = active.get(k)
     if (!s) return
@@ -29,12 +29,18 @@ export function markUnattended(folder: string, note: UnattendedNote): () => void
   }
 }
 
+/** Los permisos del motor sí indican la sesión. Solo el planificador responde por ella. */
+export function isRoutineSession(folder: string, id: string): boolean {
+  const runs = active.get(keyOf(folder))
+  return runs !== undefined && [...runs.values()].includes(id)
+}
+
 /** Si hay una rutina corriendo en esa carpeta: la función que lo anota en todas ellas; si no, null. */
 export function unattendedFor(folder: string): UnattendedNote | null {
   const set = active.get(keyOf(folder))
   if (!set?.size) return null
   return (what) => {
-    for (const n of set) {
+    for (const n of set.keys()) {
       try {
         n(what)
       } catch {

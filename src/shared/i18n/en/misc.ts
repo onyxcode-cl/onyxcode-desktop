@@ -108,7 +108,7 @@ export const misc = {
   'misc.auto.desc':
     'Automatically approves only low-risk actions: read-only terminal commands, read-only tools from connectors, and “View only” for a handful of known apps. Everything else always asks. What leaves a task’s protected space (commands on your computer and connectors set to “ask for each tool”) is always your call: automatic approval doesn’t approve it, and in a routine with nobody watching it’s declined.',
   'misc.auto.orgOff': 'Your organization turned off automatic approval: even if you turn it on here, it will keep asking every time.',
-  'misc.auto.master': 'Automatic approval (low-risk actions only)',
+  'misc.auto.master': 'Approve for me in Overdrive',
   'misc.auto.masterDesc': 'Master switch: off by default. With it off, everything asks as usual.',
   'misc.auto.neverTitle': 'What automatic approval NEVER approves on its own',
   'misc.auto.never1': 'Folders outside the task, repeated loops, and browser or Mac control tools.',
@@ -124,7 +124,7 @@ export const misc = {
   'misc.auto.foldersTitle': 'Folders with the mode on',
   'misc.auto.noFolders': 'No work folders yet',
   'misc.auto.noFoldersDesc': 'Authorize a folder from Overdrive to be able to turn it on here.',
-  'misc.auto.folderAria': 'Automatic approval in {name}',
+  'misc.auto.folderAria': 'Approve for me in {name}',
   'misc.auto.tasksTitle': 'Specific tasks with the mode on',
   'misc.auto.taskFallback': 'Task',
   'misc.auto.appsTitle': 'Apps it can view without asking',

@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { symlinkSync } from 'node:fs'
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
 import { DocumentsMcpServer, type DocumentsBinding } from './mcp-server'
+import { enlaceDeArchivo } from '../../test/platform'
 import { CODE_BINDING_FOLDER } from '@shared/documents-permissions'
 
 class Harness extends DocumentsMcpServer {
@@ -93,10 +95,29 @@ describe('exportar_pdf conserva el original en seguimientos', () => {
     expect((await server.invoke(binding, { ruta })).isError).toBe(true)
     expect(convert).not.toHaveBeenCalled()
   })
-  it('rechaza enlace aunque apunte dentro de la tarea', async () => {
-    await symlink(join(root, 'Informe.docx'), join(root, 'Enlace.docx'))
+  it('rechaza enlace aunque apunte dentro de la tarea', async ({ skip }) => {
+    enlaceDeArchivo(() => symlinkSync(join(root, 'Informe.docx'), join(root, 'Enlace.docx'), 'file'), skip)
     expect((await server.invoke(binding, { ruta: 'Enlace.docx' })).isError).toBe(true)
     expect(convert).not.toHaveBeenCalled()
+  })
+  it('rechaza una carpeta enlazada dentro de la tarea y permite exportar el mismo original por su ruta directa', async () => {
+    const docs = join(root, 'documentos')
+    const alias = join(root, 'alias')
+    await mkdir(docs)
+    await writeFile(join(docs, 'Fuente.docx'), original)
+    symlinkSync(docs, alias, process.platform === 'win32' ? 'junction' : 'dir')
+    expect(await realpath(join(alias, 'Fuente.docx'))).toBe(await realpath(join(docs, 'Fuente.docx')))
+
+    const result = await server.invoke(binding, { ruta: 'alias/Fuente.docx' })
+    expect(result.isError).toBe(true)
+    expect(text(result)).toMatch(/enlace/)
+    expect(convert).not.toHaveBeenCalled()
+    expect(await readdir(docs)).toEqual(['Fuente.docx'])
+    expect((await readdir(root)).filter((name) => name.endsWith('.pdf'))).toEqual([])
+
+    expect((await server.invoke(binding, { ruta: 'documentos/Fuente.docx' })).isError).toBeUndefined()
+    expect(convert).toHaveBeenCalledWith('docx', original)
+    expect(await readFile(join(docs, 'Fuente.docx'))).toEqual(original)
   })
   it.each(['motor', 'pdf-invalido', 'paginas', 'sin-motor', 'cancelada'] as const)('no entrega un PDF parcial: %s', async (failure) => {
     if (failure === 'motor') convert.mockRejectedValue(new Error('motor falló'))

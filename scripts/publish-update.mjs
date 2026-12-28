@@ -4,11 +4,14 @@
 // update.json y su firma Ed25519 update.json.sig. NO sube nada y NO hace peticiones de red.
 //
 //   LAZUNOX_UPDATE_KEY_FILE=~/.lazunox-keys/update.pem node scripts/publish-update.mjs [--app dist/mac-arm64/Lazunox.app] [--out dist/update]
-//   node scripts/publish-update.mjs --platform win32-x64 [--app dist/win-unpacked] [--out dist/update-win]
+//   node scripts/publish-update.mjs --platform win32-x64 [--app dist/win-unpacked] [--out dist/update-win] [--motor <zip>]
 //
 // `--platform win32-x64`: el ZIP de la carpeta win-unpacked (raíz `Lazunox/`) se arma en JS puro (orden y fecha fijos), así que
 // corre también en el Mac; genera update-win32-x64.json (+ .sig) y Lazunox-X.Y.Z-win32-x64.zip. El manifiesto lleva
 // `platform` dentro de lo firmado: un manifiesto de Windows no sirve en el Mac ni al revés.
+//
+// Desde 2.x, Windows exige además el motor aprobado: `--motor` es el lazunox-motor-windows-x64.zip de esa entrega (por defecto,
+// dist/motor/). Ver scripts/motor-empaquetado.mjs. Sin motor aprobado o sin ese archivo se detiene antes de leer la clave.
 //
 // La clave privada se lee del archivo indicado (fuera del repo, permisos 0600) y nunca se imprime.
 //
@@ -37,6 +40,7 @@ import {
   spkiBase64,
   verifyBytes
 } from './update-lib.mjs'
+import { winMotorReference } from './motor-empaquetado.mjs'
 
 const defaultRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -47,6 +51,7 @@ export async function publish({
   keyFile,
   manifestOnly = false,
   platform = 'darwin-arm64',
+  motorZip,
   root = defaultRoot,
   now = () => new Date()
 }) {
@@ -58,6 +63,7 @@ export async function publish({
   const pub = decodePublicKey(brand.publicKey)
   if (!pub) throw new Error('UPDATE_PUBLIC_KEY de brand.ts no es una clave Ed25519 válida.')
 
+  const motor = isWin ? winMotorReference({ root, version: pkg.version, motorZip }) : undefined
   const priv = manifestOnly ? null : readPrivateKey(keyFile, root)
   // Que la privada corresponda a la pública que lleva la app: si no, nadie podría verificar la actualización.
   if (priv && spkiBase64(publicKeyOf(priv)) !== spkiBase64(pub))
@@ -69,7 +75,7 @@ export async function publish({
     )
   const version = pkg.version
   const tag = `v${version}`
-  const info = isWin ? checkWinApp(appPath, { version }) : checkBundle(appPath, { appId: brand.appId, version })
+  const info = isWin ? checkWinApp(appPath, { version, motor }) : checkBundle(appPath, { appId: brand.appId, version })
 
   mkdirSync(outDir, { recursive: true })
   const zipName = spec.zipName(version)
@@ -80,7 +86,7 @@ export async function publish({
   // entradas AppleDouble bajo __MACOSX/Lazunox.app/…; el cliente las admite (ditto -x las aplica como metadatos, no crea nada fuera).
   if (isWin) {
     buildWinZip(appPath, zipPath)
-    info.push(...checkWinZip(zipPath, { version }))
+    info.push(...checkWinZip(zipPath, { version, motor }))
   } else {
     const z = run('/usr/bin/ditto', ['-c', '-k', '--sequesterRsrc', '--keepParent', appPath, zipPath])
     if (z.status !== 0) throw new Error(`ditto -c -k falló: ${(z.stderr || '').trim()}`)
@@ -136,6 +142,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     appPath: resolve(arg('--app') ?? join(defaultRoot, win ? 'dist/win-unpacked' : 'dist/mac-arm64/Lazunox.app')),
     outDir: resolve(arg('--out') ?? join(defaultRoot, win ? 'dist/update-win' : 'dist/update')),
     keyFile: process.env.LAZUNOX_UPDATE_KEY_FILE,
+    motorZip: arg('--motor') ? resolve(arg('--motor')) : undefined,
     manifestOnly: process.argv.includes('--manifest-only')
   })
     .then((r) => {

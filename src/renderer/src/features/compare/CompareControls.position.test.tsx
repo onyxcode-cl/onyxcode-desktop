@@ -1,13 +1,16 @@
 // @vitest-environment jsdom
 import { vi } from 'vitest'
 vi.hoisted(() => vi.unstubAllGlobals())
-import { act } from 'react'
+import { act, useRef, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { Provider } from '@opencode-ai/sdk/v2/client'
+import { useLang } from '../../lib/i18n'
 import { useProviders } from '../../stores/providers'
-import { CompareControls } from './CompareControls'
+import { ComposerPlus } from '../../components/composer/ComposerPlus'
+import { CompareControls, useCompareAction } from './CompareControls'
 import { ctxKey, useCompare } from './store'
+import { mkCol, mkManifest } from './testkit'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 Element.prototype.scrollIntoView = () => undefined
@@ -17,7 +20,33 @@ let root: Root
 let anchor: DOMRect
 const trigger = (): HTMLButtonElement => host.querySelector('button')!
 const panel = (): HTMLDivElement | null => document.body.querySelector('[data-testid="compare-launcher"]')
-const open = (): void => act(() => trigger().click())
+const menu = (): HTMLElement | null => document.body.querySelector('[data-testid="composer-menu"]')
+const row = (): HTMLButtonElement => menu()!.querySelector('[data-action="compare"]')!
+/** El camino real: «+» → «Comparar modelos…». */
+const open = (): void => {
+  act(() => trigger().click())
+  act(() => row().click())
+}
+/** Como en Chat y Code: la acción vive en el «+» y el lanzador se ancla a ese botón. */
+function Harness({ modelID, align, freeOnly }: { modelID: string; align?: 'left' | 'right'; freeOnly?: true }): React.JSX.Element {
+  const anchor = useRef<HTMLButtonElement>(null)
+  const [shown, setShown] = useState(false)
+  const action = useCompareAction(() => setShown(true))
+  return (
+    <>
+      <ComposerPlus anchor={anchor} actions={action ? [action] : []} onOpen={() => setShown(false)} />
+      <CompareControls
+        mode="chat"
+        directory={null}
+        current={{ providerID: 'p', modelID, ...(freeOnly ? { freeOnly } : {}) }}
+        align={align}
+        open={shown}
+        onClose={() => setShown(false)}
+        anchor={anchor}
+      />
+    </>
+  )
+}
 const press = (key: string): void =>
   act(() => {
     panel()!
@@ -27,6 +56,7 @@ const press = (key: string): void =>
 
 beforeEach(() => {
   Object.assign(window, { api: { platform: 'win32', code: { compare: { list: vi.fn(), start: vi.fn() } } } })
+  useLang.setState({ lang: 'es' })
   useCompare.setState({ armed: {}, manifests: {} })
   useProviders.setState({
     providers: [
@@ -65,7 +95,7 @@ beforeEach(() => {
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
-  act(() => root.render(<CompareControls mode="chat" directory={null} current={{ providerID: 'p', modelID: 'm0' }} align="right" />))
+  act(() => root.render(<Harness modelID="m0" align="right" />))
 })
 
 afterEach(() => {
@@ -100,7 +130,7 @@ describe('Comparar: selector dentro de la ventana', () => {
   })
 
   it('reabre vacío con el cursor en el modelo actual, aunque no sea el primero', () => {
-    act(() => root.render(<CompareControls mode="chat" directory={null} current={{ providerID: 'p', modelID: 'm25' }} />))
+    act(() => root.render(<Harness modelID="m25" />))
     open()
     const input = panel()!.querySelector('input')!
     act(() => {
@@ -139,5 +169,65 @@ describe('Comparar: selector dentro de la ventana', () => {
     press('Escape')
     expect(panel()).toBeNull()
     expect(document.activeElement).toBe(trigger())
+  })
+
+  it('con «solo gratis» no deja añadir modelos que pueden cobrar, pero sí quitar uno marcado antes', () => {
+    const cost = (n: number): object => ({ input: n, output: n, cache: { read: 0, write: 0 } })
+    const models = { m0: cost(0), m1: cost(0), m2: cost(1), m3: undefined }
+    useProviders.setState({
+      providers: [
+        { id: 'p', name: 'P', models: Object.fromEntries(Object.entries(models).map(([id, c]) => [id, { id, name: id, cost: c }])) }
+      ] as unknown as Provider[]
+    })
+    useCompare.setState({
+      armed: {
+        [ctxKey('chat', null)]: [
+          { providerID: 'p', modelID: 'm0' },
+          { providerID: 'p', modelID: 'm2' }
+        ]
+      }
+    })
+    act(() => root.render(<Harness modelID="m0" freeOnly />))
+    open()
+    const option = (id: string): HTMLElement => panel()!.querySelector(`[role="option"][title^="${id} "]`)!
+    const submit = (): HTMLButtonElement => [...panel()!.querySelectorAll('button')].at(-1)!
+    const marked = (): string[] =>
+      [...panel()!.querySelectorAll<HTMLElement>('[role="option"][aria-selected="true"]')].map((o) => o.title.slice(0, 2))
+    expect(submit().disabled).toBe(true)
+    expect(panel()!.textContent).toContain('solo modelos gratuitos')
+    act(() => option('m2').click())
+    act(() => option('m2').click())
+    act(() => option('m3').click())
+    expect(marked()).toEqual(['m0'])
+    expect(option('m2').getAttribute('aria-disabled')).toBe('true')
+    act(() => option('m1').click())
+    expect(marked()).toEqual(['m0', 'm1'])
+    expect(submit().disabled).toBe(false)
+  })
+
+  it('la fila del «+» anuncia que abre un diálogo y se bloquea, con su motivo, mientras hay una comparación en marcha', () => {
+    act(() => trigger().click())
+    expect(row().textContent).toContain('Comparar modelos…')
+    expect(row().getAttribute('aria-haspopup')).toBe('dialog')
+    act(() => useCompare.setState({ manifests: { x: mkManifest({}, [mkCol(0)]) } }))
+    expect(row().getAttribute('aria-disabled')).toBe('true')
+    expect(row().title).not.toBe('')
+    act(() => row().click())
+    expect(panel()).toBeNull()
+  })
+
+  it.each(['ratón', 'teclado'])('con el lanzador abierto, volver a pulsar «+» (%s) nunca deja los dos globos a la vez', (via) => {
+    open()
+    expect(panel()).not.toBeNull()
+    expect(menu()).toBeNull()
+    act(() => {
+      if (via === 'ratón') trigger().dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+      trigger().click()
+    })
+    expect(menu()).not.toBeNull()
+    expect(panel()).toBeNull()
+    act(() => row().click())
+    expect(menu()).toBeNull()
+    expect(panel()).not.toBeNull()
   })
 })

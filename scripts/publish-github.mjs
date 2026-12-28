@@ -37,6 +37,8 @@ const sha256 = (p) => createHash('sha256').update(readFileSync(p)).digest('hex')
 export function publishGithub({ tag, outDir, files, prerelease = false, root = defaultRoot }) {
   if (!TAG_RE.test(tag)) throw new Error(`--tag debe ser vX.Y.Z (recibí «${tag}»)`)
   if (!files.length) throw new Error('Faltan archivos que publicar')
+  // Una etiqueta con sufijo (-rc.1, -beta.2) sale siempre como prerelease: así GitHub no la marca «Latest» y el canal estable no la ve.
+  const pre = prerelease || tag.includes('-')
   const repo = readReleasesRepo(root)
   const stage = resolve(outDir)
   rmSync(stage, { recursive: true, force: true })
@@ -55,7 +57,7 @@ export function publishGithub({ tag, outDir, files, prerelease = false, root = d
   writeFileSync(join(stage, 'SHA256SUMS'), sumFiles.map((n) => `${sha256(join(stage, n))}  ${n}`).join('\n') + '\n')
   names.push('SHA256SUMS')
   const assets = names.map((n) => `"${join(stage, n)}"`).join(' ')
-  const command = `gh release create ${tag} ${assets} --repo ${repo} --draft --title "Lazunox ${tag.slice(1)}" --notes-file CHANGELOG.md${prerelease ? ' --prerelease' : ''}`
+  const command = `gh release create ${tag} ${assets} --repo ${repo} --draft --title "Lazunox ${tag.slice(1)}" --notes-file CHANGELOG.md${pre ? ' --prerelease' : ''}`
   return { stage, names, command }
 }
 

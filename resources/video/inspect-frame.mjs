@@ -54,12 +54,17 @@ export function inspectFrame({ width, height }) {
     }
   }
   visit(stage)
+  // Lo que se ve de una capa es su opacidad por la de cada función opacity() de su filtro.
+  const ownOpacity = (s) => [...(s.filter ?? '').matchAll(/(?:^|\s)opacity\(\s*([\d.]+)(%?)\s*\)/g)]
+    .reduce((total, [, value, unit]) => total * Math.min(1, Number(value) / (unit ? 100 : 1)), Number(s.opacity || '1'))
   const visible = (el) => {
+    // La visibilidad se hereda y un hijo puede recuperarla: solo cuenta la ya calculada del propio elemento.
+    if (['hidden', 'collapse'].includes(getComputedStyle(el).visibility)) return false
     let opacity = 1
     for (let p = el; p; p = parent(p)) {
       const s = getComputedStyle(p)
-      if (s.display === 'none' || ['hidden', 'collapse'].includes(s.visibility)) return false
-      opacity *= Number(s.opacity || '1')
+      if (s.display === 'none') return false
+      opacity *= ownOpacity(s)
       const inset = s.clipPath?.match(/^inset\(([^)]+)\)/)
       if (inset) {
         const values = inset[1].split(/\s+round\s+/)[0].trim().split(/\s+/)
@@ -140,7 +145,97 @@ export function inspectFrame({ width, height }) {
   }
   const safe = width < height ? { left: 90, right: width - 90, top: 200, bottom: height - 200 } : { left: 54, right: width - 54, top: 54, bottom: height - 54 }
   const shapes = shown.filter(painted)
+  // «✦», «★» o «→» sueltos son dibujo hecho con una letra: que asomen por el borde o pasen detrás de un título no corta ninguna lectura.
+  const ornament = /^[\u2190-\u2bff\p{Extended_Pictographic}\ufe0f\u200d\s]+$/u
+  // Una etiqueta opaca puede esconder dos letras de un renglón largo sin llegar a la mitad: «Alimento» se lee «imento».
+  // Cuenta solo lo que tapa de alto a bajo la zona de lectura, seguido y al menos el ancho de una eme. No cuentan los velos,
+  // las líneas finas ni las imágenes, cuya transparencia no se conoce desde aquí.
+  const opaque = (el) => {
+    if (/^(IMG|IMAGE|CANVAS|VIDEO|SVG)$/.test(el.tagName.toUpperCase())) return false
+    let opacity = 1
+    for (let p = el; p; p = parent(p)) opacity *= ownOpacity(getComputedStyle(p))
+    const s = getComputedStyle(el)
+    if (/^(PATH|RECT|CIRCLE|POLYGON|ELLIPSE)$/.test(el.tagName.toUpperCase()))
+      return s.fill !== 'none' && opacity * colorAlpha(s.fill) * Number(s.fillOpacity || '1') >= 0.6
+    const image = s.backgroundImage
+    const stops = /gradient/.test(image) && !/url\(/.test(image) ? image.match(/rgba?\([^)]*\)|transparent/g) ?? [] : []
+    return opacity * Math.max(colorAlpha(s.backgroundColor), stops.length ? Math.min(...stops.map(colorAlpha)) : 0) >= 0.6
+  }
+  // Escala horizontal y vertical con la que se ve un elemento. font-size y los bordes se calculan sin ella, pero las cajas ya la traen.
+  const scaleOf = (el) => {
+    let axes = [[1, 0], [0, 1]]
+    const apply = (a, b, c, d) => { axes = axes.map(([x, y]) => [a * x + c * y, b * x + d * y]) }
+    for (let p = el; p; p = parent(p)) {
+      // En un SVG la matriz de pantalla ya reúne viewBox y todas las transformaciones de sus ancestros.
+      const m = p.getScreenCTM?.()
+      if (m) { apply(m.a, m.b, m.c, m.d); break }
+      const s = getComputedStyle(p)
+      const matrix = /^matrix(3d)?\(([^)]+)\)/.exec(s.transform ?? '')
+      if (matrix) {
+        const v = matrix[2].split(',').map(Number)
+        if (matrix[1]) apply(v[0], v[1], v[4], v[5])
+        else apply(v[0], v[1], v[2], v[3])
+      }
+      const [x, y = x] = /^[\d.-]/.test(s.scale ?? '') ? s.scale.split(/\s+/).map(Number) : [1]
+      apply(x, 0, 0, y)
+    }
+    const zoom = el.currentCSSZoom ?? 1
+    return axes.map(([x, y]) => Math.hypot(x, y) * zoom)
+  }
+  // ¿Se pinta `other` encima de `el` en ese punto? Cada shadow root solo ve lo suyo y lo de fuera: una capa de otro se busca por su host.
+  const isOver = (other, el, x, y) => {
+    const at = (e) => {
+      const root = e.getRootNode()
+      return (root.elementsFromPoint ? root : document).elementsFromPoint(x, y)
+    }
+    const stack = at(el), below = stack.indexOf(el)
+    if (below < 0 || !(stack.includes(other) || at(other).includes(other))) return false
+    let layer = other
+    while (layer && !stack.includes(layer)) layer = layer.getRootNode()?.host
+    return !!layer && stack.indexOf(layer) < below
+  }
+  const hidesLetters = (el, em, rects, other, b) => {
+    const near = rects.filter((r) => Math.min(r.right, b.right) - Math.max(r.left, b.left) >= em * 0.9 && b.top < r.top + r.height * 0.4 && b.bottom > r.top + r.height * 0.6)
+    if (!em || !near.length || !opaque(other)) return false
+    const saved = [el, other].map((e) => [e, e.style.getPropertyValue('pointer-events'), e.style.getPropertyPriority('pointer-events')])
+    for (const [e] of saved) e.style.setProperty('pointer-events', 'auto', 'important')
+    const step = Math.max(2, em * 0.15)
+    const hidden = near.some((r) => {
+      let run = 0
+      for (let x = Math.max(r.left, b.left, 0) + 1; x < Math.min(r.right, b.right, width); x += step) {
+        const over = [0.4, 0.5, 0.6].every((fy) => isOver(other, el, x, r.top + r.height * fy))
+        run = over ? run + step : 0
+        if (run >= em * 0.9) return true
+      }
+      return false
+    })
+    for (const [e, value, priority] of saved) {
+      if (value) e.style.setProperty('pointer-events', value, priority)
+      else e.style.removeProperty('pointer-events')
+    }
+    return hidden
+  }
+  // La tarjeta de un texto es su primer ancestro con un borde o un fondo que se ve. Un rótulo a caballo del borde trae su propio fondo y se
+  // mide contra él. No cuentan los fondos de escena ni un texto puesto entero fuera, como el pie de un círculo.
+  const cardExcess = (el, rects, em) => {
+    for (let p = el; p && p !== stage; p = parent(p)) {
+      const s = getComputedStyle(p)
+      const b = p.getBoundingClientRect()
+      const border = ['Top', 'Right', 'Bottom', 'Left'].filter((side) =>
+        parseFloat(s[`border${side}Width`]) >= 1 && s[`border${side}Style`] !== 'none' && colorAlpha(s[`border${side}Color`]) >= 0.25).length >= 3
+      // Un degradado recortado a las letras (`background-clip: text`) pinta el texto, no una tarjeta.
+      if (!border && (!opaque(p) || (s.webkitBackgroundClip ?? s.backgroundClip) === 'text' || s.backgroundClip === 'text')) continue
+      if (b.width >= width * 0.9 && b.height >= height * 0.9) return
+      // Una franja o media pantalla de lado a lado divide la escena: un título a caballo de ella es diseño, no un desborde.
+      if ((b.left <= 2 && b.right >= width - 2) || (b.top <= 2 && b.bottom >= height - 2)) return
+      if (!rects.some((r) => Math.min(r.right, b.right) - Math.max(r.left, b.left) > em * 0.5 && Math.min(r.bottom, b.bottom) - Math.max(r.top, b.top) > em * 0.5)) return
+      // La caja de la fuente reserva aire por encima y por debajo de las letras.
+      const ink = rects.map((r) => ({ left: r.left, right: r.right, top: r.top + em * 0.2, bottom: r.bottom - em * 0.25 }))
+      return excessByEdge(ink, b, 3)
+    }
+  }
   for (const { el, rects, text } of texts) {
+    if (ornament.test(text)) continue
     currentElement = el
     const voseo = text.match(/(?:^|[^a-záéíóúñ])(vení|pasá|probalo|tenés|querés|podés|hacé|vos)(?=$|[^a-záéíóúñ])/i)
     if (voseo) add(`posible voseo en el texto "${text}": si la persona no lo usó, corrige a español neutro con tú`)
@@ -151,7 +246,8 @@ export function inspectFrame({ width, height }) {
     const overflow = (el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 3) ||
       (el.clientHeight > 0 && lineHeight * lines > el.clientHeight + 3)
     // Range mide la caja de la fuente, que sobresale de line-height ajustados sin recortar ningún glifo.
-    const boxExcess = excessByEdge(rects, box, 3, true)
+    const em = (parseFloat(style.fontSize) || 0) * scaleOf(el)[0]
+    const boxExcess = excessByEdge(rects, box, 3, true) ?? cardExcess(el, rects, em)
     if (overflow || boxExcess) add(`el texto "${text}" se sale de su caja`, boxExcess)
     // Un zoom de cámara recorta el mundo por diseño; no es un error de maquetación del texto.
     let cameraZoom = false
@@ -184,11 +280,12 @@ export function inspectFrame({ width, height }) {
       const veil = colors.length >= 2 && colors.every((c) => colorAlpha(c) < 0.9) && !other.textContent.trim()
       const clearBackground = colorAlpha(style.backgroundColor) === 0 && (!image || image === 'none' || veil)
       let covered = false
+      const [scaleX, scaleY] = clearBackground ? scaleOf(other) : [1, 1]
       const paintedAt = (x, y) => {
         if (clearBackground && !/^(IMG|IMAGE|CANVAS|VIDEO|PATH|RECT|CIRCLE|LINE|POLYGON|ELLIPSE)$/.test(other.tagName.toUpperCase()) &&
           !texts.some((t) => t.el === other)) {
-          return x - b.left <= parseFloat(style.borderLeftWidth) || b.right - x <= parseFloat(style.borderRightWidth) ||
-            y - b.top <= parseFloat(style.borderTopWidth) || b.bottom - y <= parseFloat(style.borderBottomWidth)
+          return x - b.left <= parseFloat(style.borderLeftWidth) * scaleX || b.right - x <= parseFloat(style.borderRightWidth) * scaleX ||
+            y - b.top <= parseFloat(style.borderTopWidth) * scaleY || b.bottom - y <= parseFloat(style.borderBottomWidth) * scaleY
         }
         return true
       }
@@ -202,9 +299,7 @@ export function inspectFrame({ width, height }) {
           if (x < 0 || y < 0 || x >= width || y >= height) continue
           inside++
           if (x < b.left || x > b.right || y < b.top || y > b.bottom || !paintedAt(x, y)) continue
-          const stack = document.elementsFromPoint(x, y)
-          const above = stack.indexOf(other), below = stack.indexOf(el)
-          if (above >= 0 && below >= 0 && above < below) blocked++
+          if (isOver(other, el, x, y)) blocked++
         }
         for (const [e, value, priority] of saved) {
           if (value) e.style.setProperty('pointer-events', value, priority)
@@ -213,7 +308,39 @@ export function inspectFrame({ width, height }) {
         if (inside && blocked / inside > 0.5) { covered = true; break }
       }
       if (covered) { add(`el texto "${text}" queda tapado por otro elemento (${selector(other)})`); break }
+      if (hidesLetters(el, em, rects, other, b)) { add(`el texto "${text}" queda tapado en parte por otro elemento (${selector(other)})`); break }
     }
+  }
+  // Un <svg> recorta por defecto lo que sale de su marco: una figura que se mueve dentro de un svg pequeño se corta en el aire.
+  // No cuenta si el corte coincide con el borde del lienzo, si el svg es una ventana (fondo o marco propio) ni si hay un recorte declarado.
+  const cutDrawings = new Set()
+  for (const el of shapes) {
+    const frame = el.ownerSVGElement
+    if (!frame || cutDrawings.has(frame) || cutDrawings.size >= 3) continue
+    const style = getComputedStyle(frame)
+    if ([style.overflowX, style.overflowY].includes('visible') || style.overflow === 'visible') continue
+    const f = frame.getBoundingClientRect(), r = el.getBoundingClientRect()
+    // Un svg del tamaño del lienzo es un fondo: una cámara lo desplaza unos píxeles sin que se note el corte.
+    if (f.width >= width * 0.9 && f.height >= height * 0.9) continue
+    if (!(f.width > 0 && f.height > 0) || r.right <= f.left || r.left >= f.right || r.bottom <= f.top || r.top >= f.bottom) continue
+    const edge = Math.min(width, height) * 0.02
+    const inner = { left: f.left > edge ? f.left : -Infinity, right: f.right < width - edge ? f.right : Infinity, top: f.top > edge ? f.top : -Infinity, bottom: f.bottom < height - edge ? f.bottom : Infinity }
+    const excess = excessByEdge([r], inner, Math.min(width, height) * 0.03)
+    if (!excess) continue
+    let framed = colorAlpha(style.backgroundColor) !== 0 || (style.backgroundImage && style.backgroundImage !== 'none') || parseFloat(style.borderTopWidth) > 0
+    for (let p = el; p && p !== frame && !framed; p = p.parentElement) {
+      const s = getComputedStyle(p)
+      framed = [s.clipPath, s.maskImage, p.getAttribute('clip-path'), p.getAttribute('mask')].some((v) => v && v !== 'none')
+    }
+    // Una figura que llena el svg es el fondo de una viñeta: ahí el corte es el marco de la imagen.
+    if (framed || shapes.some((o) => {
+      if (o.ownerSVGElement !== frame) return false
+      const b = o.getBoundingClientRect()
+      return b.left <= f.left + 2 && b.top <= f.top + 2 && b.right >= f.right - 2 && b.bottom >= f.bottom - 2
+    })) continue
+    cutDrawings.add(frame)
+    currentElement = frame
+    add('el dibujo queda cortado por el borde de su propio <svg>; haz visible lo que sobresale de ese svg, amplía su viewBox o mueve el svg entero en vez de su interior', excess)
   }
   // Reúne palabras o letras animadas por separado; solo nodos visibles, sin scripts ni texto oculto.
   const blocks = new Map()
@@ -250,6 +377,7 @@ export function inspectFrame({ width, height }) {
     } else sequences.delete(row.parentElement)
   }
   const dataTexts = new Set()
+  let unreadData = 0
   for (const [el, items] of blocks) {
     const letters = /^(P|H[1-6]|ADDRESS|LI|BUTTON)$/.test(el.tagName) && items.every((item) => item.text.length === 1)
     const indexes = []
@@ -262,8 +390,12 @@ export function inspectFrame({ width, height }) {
     }
     text = text.slice(0, 200)
     const markers = indexes.length ? ' ord=' + indexes.join(',') : ''
-    if (dataTexts.has(text + markers) || dataTexts.size >= 40) continue
+    if (dataTexts.has(text + markers)) continue
     if (/\d|todos? los dias|cada dia|diariamente|a diario|lunes|martes|miercoles|jueves|viernes|sabados?|domingos?|@/i.test(text.normalize('NFD').replace(/[\u0300-\u036f]/g, ''))) {
+      if (dataTexts.size >= 40) {
+        unreadData++
+        continue
+      }
       dataTexts.add(text + markers)
       details.push({ code: 'visible-text', selector: selector(el), message: '@video-text:' + JSON.stringify(text) + markers })
     }
@@ -322,6 +454,28 @@ export function inspectFrame({ width, height }) {
   }
   currentElement = stage
   if (!content.length) add('cuadro casi vacío: no hay contenido visible dentro del lienzo')
+  // Un dibujo hecho con cajas de CSS (una maceta: borde, cuerpo, tallo y hojas) también es contenido: tres o más piezas opacas y sin texto
+  // que se tocan entre sí. Una barra, un filete o una burbuja sueltos siguen siendo adorno.
+  const drawnInside = (card, box) => {
+    const cardArea = box.width * box.height
+    const pieces = shapes
+      .filter((s) => s !== card && card.contains(s) && !s.textContent.trim() && opaque(s))
+      .map((s) => s.getBoundingClientRect())
+      .filter((r) => r.width * r.height < cardArea * 0.6)
+      .slice(0, 80)
+    while (pieces.length >= 3) {
+      const group = [pieces.pop()]
+      for (let i = 0; i < group.length; i++)
+        for (let j = pieces.length - 1; j >= 0; j--) {
+          const a = group[i], b = pieces[j]
+          if (a.left <= b.right + 2 && b.left <= a.right + 2 && a.top <= b.bottom + 2 && b.top <= a.bottom + 2) group.push(...pieces.splice(j, 1))
+        }
+      const w = Math.max(...group.map((r) => r.right)) - Math.min(...group.map((r) => r.left))
+      const h = Math.max(...group.map((r) => r.bottom)) - Math.min(...group.map((r) => r.top))
+      if (group.length >= 3 && w * h >= cardArea * 0.04) return true
+    }
+    return false
+  }
   // Una tarjeta con fondo puede tener mucha variación de color y aun así no mostrar su contenido.
   for (const el of shapes) {
     if (el === stage || /^(IMG|SVG|CANVAS|VIDEO|PATH|RECT|CIRCLE|LINE|POLYGON|ELLIPSE)$/.test(el.tagName.toUpperCase())) continue
@@ -331,7 +485,7 @@ export function inspectFrame({ width, height }) {
     const hasText = texts.some((t) => el === t.el || el.contains(t.el))
     const hasMedia = shown.some((child) => child !== el && el.contains(child) && /^(IMG|SVG|CANVAS|VIDEO)$/.test(child.tagName.toUpperCase()))
     const expectedContent = el.textContent.trim() || el.querySelector('img,svg,canvas,video')
-    if (expectedContent && !hasText && !hasMedia) { currentElement = el; add('tarjeta sin contenido visible durante el cambio de escena') }
+    if (expectedContent && !hasText && !hasMedia && !drawnInside(el, r)) { currentElement = el; add('tarjeta sin contenido visible durante el cambio de escena') }
   }
   if (content.length && coverage < 0.6) add(`el contenido ocupa solo el ${Math.round(coverage * 100)} % del alto útil; revisa el espacio vacío`)
   // Hechos de diseño medidos (no son avisos): explican un cuadro pobre con cifras que el modelo puede corregir.
@@ -349,8 +503,29 @@ export function inspectFrame({ width, height }) {
     const line = Math.max(...rects.map((r) => r.height)) / 1.2
     font = Math.max(font, Math.min(size > 0 ? Math.max(size, line) : line, height))
   }
-  const design = { font: Math.round(font), area: grid.reduce((n, v) => n + v, 0) / 576, texts: new Set(texts.map((t) => t.el)).size, shapes: shapes.filter(meaningfulShape).length }
-  return { issues, details, visibleText: texts.length, coverage, lowerCoverage, lowerText, design }
+  const design = { font: Math.round(font), area: grid.reduce((n, v) => n + v, 0) / 576, texts: new Set(texts.map((t) => t.el)).size, shapes: shapes.filter(meaningfulShape).length, pictures: shapes.filter((el) => /^(IMG|CANVAS|VIDEO)$/i.test(el.tagName) || /^url\(/.test(getComputedStyle(el).backgroundImage ?? '')).length }
+  return { issues, details, unreadData, visibleText: texts.length, coverage, lowerCoverage, lowerText, design }
+}
+
+/** Hechos de diseño de un instante, saneados: la página no es de confianza. `null` si no se pudieron medir. */
+export function designSample(design) {
+  if (!design || typeof design !== 'object') return null
+  return Object.fromEntries(['font', 'area', 'texts', 'shapes', 'pictures'].map((key) => [key, Number(design[key])]))
+}
+
+/**
+ * Todo el clip es texto sobre el fondo, sin ilustración, o con una única figura simple (un círculo, una barra) y ninguna imagen en ningún
+ * momento. Las escenas sin texto también cuentan: una foto a pantalla completa entre dos títulos es una imagen del video.
+ * Leve: un pedido tipográfico o minimalista lo quiere así.
+ */
+export function textOnlyNote(samples) {
+  const valid = samples.filter((s) => s && Number.isFinite(s.shapes))
+  const shapes = Math.max(0, ...valid.map((s) => s.shapes))
+  if (valid.filter((s) => s.texts > 0).length < 4 || shapes > 1 || valid.some((s) => s.pictures > 0)) return ''
+  const seen = shapes
+    ? 'Todo el video es texto y una sola figura simple: no llega a ser una ilustración.'
+    : 'Todo el video es texto sobre el fondo: no hay ninguna ilustración, forma ni imagen.'
+  return `${seen} Si el pedido no es solo tipográfico o minimalista, dibuja de qué trata (producto, lugar o personaje) con un <svg> grande de figuras rellenas y con detalles que lo hagan reconocible, y reparte el contenido en más de un momento.`
 }
 
 /**
@@ -627,11 +802,63 @@ export function textSamples({ width, height }) {
   style.textContent = '*{pointer-events:auto!important}'
   document.head.appendChild(style)
   const out = []
+  // Líneas dibujadas (separadores, horizontes, conectores): un trazo fino y largo, con sus dos extremos en pantalla.
+  const segmentOf = (el) => {
+    const s = getComputedStyle(el)
+    if (el.tagName.toLowerCase() === 'line') {
+      const m = el.getScreenCTM?.()
+      const w = m ? (parseFloat(s.strokeWidth) || 0) * Math.sqrt(Math.abs(m.a * m.d - m.b * m.c)) : 0
+      if (!(w >= 1.5 && w <= 14) || alphaOf(s.stroke === 'none' ? '' : s.stroke) * Number(s.strokeOpacity || '1') * opacityOf(el) < 0.5) return null
+      const at = (x, y) => [m.a * x + m.c * y + m.e, m.b * x + m.d * y + m.f]
+      return [...at(el.x1.baseVal.value, el.y1.baseVal.value), ...at(el.x2.baseVal.value, el.y2.baseVal.value)]
+    }
+    if (el.ownerSVGElement && el.tagName.toLowerCase() !== 'rect') return null
+    const b = el.getBoundingClientRect()
+    if (!(b.height >= 1.5 && b.height <= 14 && b.width >= b.height * 12)) return null
+    const border = Math.max(...['Top', 'Bottom'].map((k) => parseFloat(s[`border${k}Width`]) > 0 && s[`border${k}Style`] !== 'none' ? alphaOf(s[`border${k}Color`]) : 0))
+    const paint = el.ownerSVGElement ? alphaOf(s.fill === 'none' ? '' : s.fill) * opacityOf(el) : Math.max(coverOf(el), border * opacityOf(el))
+    return paint >= 0.5 ? [b.left, b.top + b.height / 2, b.right, b.top + b.height / 2] : null
+  }
+  // ¿Alguna línea tacha este renglón? Solo cuenta la franja de las letras (ni subrayados ni líneas sobre el texto), si cubre
+  // al menos medio renglón, sobresale de él (un tachado a propósito, como el del precio anterior, mide lo mismo que su texto)
+  // y se ve: ni la tapa otra capa ni el fondo del propio texto.
+  const crossedBy = (el, r) => {
+    const top = r.top + r.height * 0.3, bottom = r.top + r.height * 0.74
+    for (const { line, seg: [x1, y1, x2, y2] } of lines) {
+      if (line.contains(el) || el.contains(line)) continue
+      if (Math.abs(x2 - x1) <= r.width * 1.3) continue
+      const yAt = (x) => y1 + (y2 - y1) * (x - x1) / (x2 - x1)
+      let hits = 0
+      for (let i = 0; i < 12; i++) {
+        const x = r.left + r.width * (i + 0.5) / 12, y = yAt(x)
+        if (x < Math.min(x1, x2) || x > Math.max(x1, x2) || y < top || y > bottom || x < 0 || x >= width || y < 0 || y >= height) continue
+        const stack = document.elementsFromPoint(x, y), at = stack.indexOf(line)
+        if (at >= 0 && stack.slice(0, at).every((above) => coverOf(above) < 0.5)) hits++
+      }
+      // Un trazo discontinuo solo se encuentra en sus rayas: basta con un tercio de los puntos.
+      if (hits >= 4) return line.id ? '#' + line.id.slice(0, 60) : line.classList?.[0] ? '.' + line.classList[0].slice(0, 60) : line.tagName.toLowerCase()
+    }
+    return ''
+  }
+  let lines = [], cut = false
   try {
+    lines = [...stage.querySelectorAll('*')].slice(0, 2000).flatMap((line) => {
+      const seg = segmentOf(line)
+      return seg ? [{ line, seg }] : []
+    }).slice(0, 60)
+    // En el orden en que se leen: «Ra<span>í</span>z» son tres nodos, y visitados por elemento salían como «Ra z í».
     const nodes = []
-    for (const parent of [stage, ...stage.querySelectorAll('*')].slice(0, 2000))
-      for (const child of parent.childNodes) if (child.nodeType === 3 && nodes.length < 400) nodes.push(child)
-    for (let i = 0, n = 0; i < nodes.length && n < 120; i++) {
+    const collect = (parent) => {
+      for (const child of parent.childNodes) {
+        if (child.nodeType === 1) collect(child)
+        else if (child.nodeType === 3 && child.textContent.trim()) {
+          if (nodes.length >= 400) { cut = true; return }
+          nodes.push(child)
+        }
+      }
+    }
+    collect(stage)
+    for (let i = 0, n = 0; i < nodes.length; i++) {
       const node = nodes[i]
       const text = node.textContent.replace(/\s+/g, ' ').trim()
       const el = node.parentElement
@@ -642,7 +869,9 @@ export function textSamples({ width, height }) {
       range.selectNodeContents(node)
       const rects = [...range.getClientRects()].filter((r) => r.width > 1 && r.height > 1 && r.right > 0 && r.bottom > 0 && r.left < width && r.top < height).slice(0, 6)
       if (!rects.length) continue
+      if (n >= 120) { cut = true; break }
       n++
+      if (text.length > 600) cut = true
       const box = el.getBoundingClientRect()
       const scale = el.offsetWidth > 0 ? box.width / el.offsetWidth : 1
       const size = (parseFloat(getComputedStyle(el).fontSize) || 0) * (Number.isFinite(scale) && scale > 0 ? scale : 1)
@@ -658,8 +887,10 @@ export function textSamples({ width, height }) {
       let id = ''
       for (let p = el; p && p !== stage; p = p.parentElement) if (p.id) { id = '#' + p.id.slice(0, 60); break }
       const block = el.closest('p,h1,h2,h3,h4,h5,h6,li,button') ?? el
+      const line = visible >= 0.5 && rects.reduce((found, r) => found || crossedBy(el, r), '')
       out.push({
-        text: text.slice(0, 60), sel: id || el.tagName.toLowerCase(), block: (block.id || '') + ':' + [...(block.parentElement?.children ?? [])].indexOf(block) + ':' + block.tagName,
+        ...(line && { line }),
+        text: text.slice(0, 600), sel: id || el.tagName.toLowerCase(), block: (block.id || '') + ':' + [...(block.parentElement?.children ?? [])].indexOf(block) + ':' + block.tagName,
         size: Math.round(size * 10) / 10, alpha: Math.round(visible * 100) / 100,
         rects: rects.map((r) => [Math.round(r.left), Math.round(r.top), Math.round(r.right), Math.round(r.bottom)])
       })
@@ -667,6 +898,8 @@ export function textSamples({ width, height }) {
   } finally {
     style.remove()
   }
+  // Algún tope dejó textos fuera: quien los lea no puede afirmar que uno falta.
+  if (cut) out.push({ cut })
   return out
 }
 
@@ -677,9 +910,16 @@ export function cleanTextSamples(raw) {
   const num = (v) => typeof v === 'number' && Number.isFinite(v) ? v : NaN
   return raw.slice(0, 120).flatMap((t) => {
     const rects = Array.isArray(t?.rects) ? t.rects.slice(0, 6).filter((r) => Array.isArray(r) && r.length === 4 && r.every((v) => Number.isFinite(v))) : []
-    const item = { text: str(t?.text, 60), sel: str(t?.sel, 80), block: str(t?.block, 80), size: num(t?.size), alpha: num(t?.alpha), rects }
-    return item.text && rects.length && Number.isFinite(item.size) && Number.isFinite(item.alpha) ? [item] : []
+    const item = { text: str(t?.text, 600), sel: str(t?.sel, 80), block: str(t?.block, 80), size: num(t?.size), alpha: num(t?.alpha), rects }
+    const line = str(t?.line, 80)
+    return item.text && rects.length && Number.isFinite(item.size) && Number.isFinite(item.alpha) ? [line ? { ...item, line } : item] : []
   })
+}
+
+/** Textos de un instante. `cut`: la medición no llegó a leerlo todo (o no pudo leer nada). */
+export function textSample(time, raw) {
+  const cut = !Array.isArray(raw) || raw.some((t) => t?.cut === true)
+  return { time, items: cleanTextSamples(raw), ...(cut && { cut }) }
 }
 
 /** Letras sueltas, símbolos y cifras de un carácter animados por separado no son un texto que leer. */
@@ -751,4 +991,171 @@ export function crossingTextFindings(samples) {
       message: `${round(start)}–${round(end)} s: los textos ${q(first)} y ${q(second)} se ven a la vez en el mismo sitio y se mezclan. Si es un cambio de escena, que uno termine de salir antes de que entre el otro (o ponlos en zonas distintas); si conviven, sepáralos [${first.sel}]`
     }
   })
+}
+
+/**
+ * Una línea del dibujo (horizonte, separador, conector) que cruza las letras de un texto en reposo: medio segundo seguido o más.
+ * Leve: no bloquea. Los subrayados, los tachados a propósito y las líneas tapadas por el fondo del texto no llegan aquí.
+ */
+export function crossedByLineFindings(samples) {
+  const seen = new Map()
+  for (const { time, items } of [...samples].sort((a, b) => a.time - b.time)) for (const t of items ?? []) {
+    if (!t.line || !readable(t.text)) continue
+    const key = t.sel + '|' + t.text
+    const spans = seen.get(key) ?? []
+    const last = spans.at(-1)
+    if (last && time - last.end <= 0.26) last.end = time
+    else spans.push({ item: t, start: time, end: time })
+    seen.set(key, spans)
+  }
+  const round = (n) => Number(n.toFixed(2))
+  return [...seen.values()].flat().filter((s) => s.end - s.start >= 0.5 - 1e-9).sort((a, b) => a.start - b.start).slice(0, 3).map(({ item, start, end }) => ({
+    code: 'linea-sobre-texto',
+    message: `${round(start)}–${round(end)} s: una línea del dibujo (${item.line}) cruza las letras de "${item.text.slice(0, 40)}" y parece tachado. Mueve el texto o la línea, o dale al texto un fondo sólido [${item.sel}]`
+  }))
+}
+
+/**
+ * Instantes en los que medir el contraste real: los menos posibles que muestren cada texto asentado (opaco y quieto entre dos
+ * muestras seguidas). Un texto que entra o sale no se mide.
+ */
+export function contrastTimes(samples, limit = 5) {
+  const ordered = [...samples].sort((a, b) => a.time - b.time)
+  const keyOf = (t) => t.sel + '|' + t.text
+  const still = ordered.map(({ time, items }, i) => {
+    const next = new Map((ordered[i + 1]?.items ?? []).map((t) => [keyOf(t), t]))
+    return { time, items: (items ?? []).filter((t) => {
+      const n = next.get(keyOf(t))
+      return n && readable(t.text) && t.alpha >= 0.9 && n.alpha >= 0.9 && t.rects.length === n.rects.length &&
+        t.rects.every((r, k) => r.every((v, c) => Math.abs(v - n.rects[k][c]) <= 4))
+    }) }
+  })
+  const pending = new Set(still.flatMap((s) => s.items.map(keyOf)))
+  const chosen = []
+  while (pending.size && chosen.length < limit) {
+    const best = still.map((s) => ({ time: s.time, items: s.items.filter((t) => pending.has(keyOf(t))) })).reduce((a, b) => b.items.length > a.items.length ? b : a)
+    if (!best.items.length) break
+    chosen.push(best)
+    for (const t of best.items) pending.delete(keyOf(t))
+  }
+  return chosen
+}
+
+/**
+ * Corre en la página: con `true` oculta solo las letras (y su sombra) para fotografiar lo que tienen detrás; con `'molde'` las pinta de un
+ * color imposible para saber dónde están aunque su color sea el del fondo; con `false` las devuelve. El molde no pinta lo que el autor hizo
+ * tenue o solo de contorno: eso es una marca de agua o un estilo, no un texto perdido.
+ */
+export function toggleTextInk(mode) {
+  document.getElementById('lzx-sin-letras')?.remove()
+  for (const el of document.querySelectorAll('[data-lzx-tinta]')) el.removeAttribute('data-lzx-tinta')
+  if (!mode) return
+  const alphaOf = (color) => {
+    if (!color || color === 'none' || color === 'transparent') return 0
+    const alpha = /(?:,[^,]*,[^,]*,|\/)\s*(\d*\.?\d+)(%?)\s*\)$/.exec(color)
+    return alpha ? Number(alpha[1]) / (alpha[2] ? 100 : 1) : 1
+  }
+  for (const el of document.querySelectorAll('[data-composition-id] *')) {
+    if (![...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())) continue
+    const s = getComputedStyle(el)
+    const clipped = s.webkitBackgroundClip === 'text' || s.backgroundClip === 'text' // letras rellenas con un degradado
+    const solid = el.ownerSVGElement ? alphaOf(s.fill) * Number(s.fillOpacity || '1') : alphaOf(s.webkitTextFillColor || s.color)
+    if (clipped) el.setAttribute('data-lzx-tinta', 'recorte')
+    else if (solid < 0.5) el.setAttribute('data-lzx-tinta', 'tenue')
+  }
+  const all = '[data-composition-id],[data-composition-id] *'
+  const paint = (color, not = '') => `:is(${all})${not}{color:${color}!important;-webkit-text-fill-color:${color}!important}` +
+    `:is([data-composition-id] text,[data-composition-id] tspan)${not}{fill:${color}!important}`
+  const style = document.createElement('style')
+  style.id = 'lzx-sin-letras'
+  style.textContent = `:is(${all}){transition:none!important;-webkit-text-stroke-color:transparent!important;text-shadow:none!important}` +
+    ':is([data-composition-id] text,[data-composition-id] tspan){stroke:transparent!important}' +
+    '[data-lzx-tinta=recorte]{background:none!important}' + paint('transparent') +
+    (mode === 'molde' ? paint('#f0f', ':not([data-lzx-tinta=tenue])') : '')
+  document.head.append(style)
+}
+
+/**
+ * Contraste real de un texto con lo que tiene detrás, sea fondo, degradado, foto o dibujo: compara el cuadro con y sin letras.
+ * Devuelve la parte del texto (0 a 1) cuyo contraste WCAG no llega a 1,5:1. `ink`, `back` y `mold` son RGB de `width`×`height`; `mold`
+ * (opcional) dice dónde hay letras cuando su color es casi el del fondo y no se distinguen de un espacio.
+ */
+export function paleShare({ ink, back, mold, width, height, scale = 1 }, rects) {
+  const linear = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4 }
+  const luminance = (px, i) => 0.2126 * linear(px[i]) + 0.7152 * linear(px[i + 1]) + 0.0722 * linear(px[i + 2])
+  let cells = 0, pale = 0
+  for (const rect of rects) {
+    const [left, top, right, bottom] = rect.map((v) => Math.round(v * scale))
+    const step = Math.max(6, Math.round((bottom - top) * 0.6))
+    for (let x0 = left; x0 < right; x0 += step) {
+      const ratios = []
+      let seen = 0, lost = 0
+      for (let y = Math.max(0, top); y < Math.min(height, bottom); y++) for (let x = Math.max(0, x0); x < Math.min(width, right, x0 + step); x++) {
+        const i = (y * width + x) * 3
+        seen++
+        if (Math.max(Math.abs(ink[i] - back[i]), Math.abs(ink[i + 1] - back[i + 1]), Math.abs(ink[i + 2] - back[i + 2])) < 24) {
+          if (mold && Math.max(Math.abs(mold[i] - back[i]), Math.abs(mold[i + 1] - back[i + 1]), Math.abs(mold[i + 2] - back[i + 2])) >= 96) lost++
+          continue
+        }
+        const a = luminance(ink, i), b = luminance(back, i)
+        ratios.push((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05))
+      }
+      // Un espacio entre palabras no tiene tinta: no cuenta. Una letra del color del fondo tampoco la muestra, pero sí deja molde.
+      if (!seen || ratios.length < seen * 0.03) {
+        if (seen && lost >= seen * 0.08) { cells++; pale++ }
+        continue
+      }
+      cells++
+      ratios.sort((a, b) => a - b)
+      if (ratios[Math.floor(ratios.length * 0.9)] < 1.5) pale++
+    }
+  }
+  return pale >= 3 ? pale / cells : 0
+}
+
+/** Textos asentados que se pierden sobre el dibujo que tienen detrás. Leve, salvo que se pierda la mitad del texto: «casi ilegible» frena el primer render. */
+export function paleTextFindings(shots) {
+  return shots.flatMap(({ time, items, ...frame }) => items.flatMap((t) => {
+    const share = paleShare(frame, t.rects)
+    return share < 0.3 ? [] : [{ time, share, code: 'contraste-dibujo', message: `el texto "${t.text.slice(0, 40)}" ${share >= 0.5 ? 'queda casi ilegible: ' : ''}se confunde con lo que tiene detrás en el ${Math.round(share * 100)} % de sus letras. Cambia su color, muévelo o ponle un fondo sólido [${t.sel}]` }]
+  })).sort((a, b) => b.share - a.share).slice(0, 3).map(({ share, ...finding }) => finding)
+}
+
+/**
+ * Lo que se lee en cada instante, en el orden del documento, para compararlo con los datos del pedido. `limit` es el tamaño máximo de la
+ * lista ya escrita en JSON (con sus escapes). Un instante contenido en el anterior o en el siguiente (un texto que se escribe poco a poco)
+ * no se repite. Si no cabe todo, conserva los textos que cada instante estrena, repartidos por todo el clip, y lo dice en `recortado`:
+ * lo que falte en una lista recortada no se puede dar por ausente del video.
+ */
+export function readableText(samples, limit = 32 * 1024) {
+  const fits = (list) => JSON.stringify(list).length <= limit
+  const shown = samples.map(({ items }) => (items ?? []).filter((t) => t.alpha >= 0.5).map((t) => t.text)).filter((texts) => texts.length)
+  let recortado = samples.some((s) => s.cut === true)
+  const whole = []
+  for (const text of shown.map((texts) => texts.join(' '))) {
+    const last = whole.at(-1)
+    if (last?.includes(text)) continue
+    if (last !== undefined && text.includes(last)) whole.pop()
+    whole.push(text)
+  }
+  let textos = [...new Set(whole)]
+  if (fits(textos)) return { textos, recortado }
+  recortado = true
+  for (let step = 1; ; step *= 2) {
+    const seen = new Set()
+    textos = shown.filter((_, i) => i % step === 0 || i === shown.length - 1).flatMap((texts) => {
+      const fresh = texts.filter((t) => !seen.has(t))
+      for (const t of fresh) seen.add(t)
+      return fresh.length ? [fresh.join(' ')] : []
+    })
+    if (fits(textos)) return { textos, recortado }
+    if (step >= shown.length) break
+  }
+  // Ni el primer y el último instante caben enteros.
+  while (textos.length && !fits(textos)) textos = textos.map((t) => t.slice(0, Math.floor(t.length / 2))).filter(Boolean)
+  return { textos, recortado }
+}
+/** Solo la lista, con su tope por defecto. */
+export function readableFrames(samples) {
+  return readableText(samples).textos
 }

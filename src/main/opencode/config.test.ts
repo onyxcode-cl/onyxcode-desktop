@@ -184,13 +184,13 @@ describe('Chat: subagentes (F8-B206)', () => {
     expect(rest).toEqual(chatPerm(false))
   })
 
-  it('el ayudante tiene EXACTAMENTE los permisos del Chat salvo `question` (no escala nada) y no lanza subagentes', () => {
+  it('el ayudante tiene los permisos del Chat salvo `question`, con la web en `ask` (no escala nada en ningún modo), y no lanza subagentes', () => {
     const head = helperMd
       .split('\n---\n')[0]!
       .replace(/\s*#.*$/gm, '')
       .replace(/\s+/g, ' ')
     expect(head).toContain('mode: subagent')
-    expect(head).toContain(`permission: "*": deny webfetch: allow websearch: allow read: "*": deny "${CHAT_READ_SENTINEL}": allow`)
+    expect(head).toContain(`permission: "*": deny webfetch: ask websearch: ask read: "*": deny "${CHAT_READ_SENTINEL}": allow`)
     expect(head).not.toMatch(/\b(task|bash|edit|write|question|glob|grep|list):/)
     expect(CHAT_HELPER_AGENT).toBe('lazunox-chat-helper')
   })

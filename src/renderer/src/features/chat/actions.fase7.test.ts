@@ -96,7 +96,58 @@ describe('F7-B10: syncChatRunStatus limpia entradas busy huérfanas', () => {
 })
 
 describe('F7-B14: al reconectar el stream, loaded=false salvo la conversación activa', () => {
-  it('invalida las de Chat (origen principal), no la activa ni las de Tasks', async () => {
+  beforeEach(({ onTestFinished }) => {
+    streamOpts.onOpen = undefined
+    const start = fakeApi.on.mock.calls.length
+    onTestFinished(server.useServer.getState().init())
+    const calls = fakeApi.on.mock.calls.slice(start) as unknown as [string, (c: unknown) => void][]
+    const onConn = calls.find((c) => c[0] === 'opencode:connection')?.[1] as (c: unknown) => void
+    onConn(connection)
+    expect(streamOpts.onOpen).toBeTypeOf('function')
+  })
+
+  it('al reabrir el mismo stream no reaparecen las tarjetas de una lectura anterior aunque la nueva falle', async ({ onTestFinished }) => {
+    const { useChat } = await import('./store')
+    st().upsertSession(makeSession('s1', D))
+    let endQuestions!: (value: { data: unknown[] }) => void
+    const list = vi
+      .fn()
+      .mockReturnValueOnce(new Promise((resolve) => (endQuestions = resolve)))
+      .mockRejectedValue(new Error('sin red'))
+    server.useServer.setState({ client: { question: { list } } as never })
+    let endForms!: (response: Response) => void
+    const request = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementationOnce(() => new Promise<Response>((resolve) => (endForms = resolve)))
+      .mockImplementation(async () => Response.json({}, { status: 404 }))
+    onTestFinished(() => request.mockRestore())
+    const first = Promise.all([A.loadChatQuestions(), A.loadChatElicitations()])
+    await Promise.resolve()
+    streamOpts.onOpen!()
+    await Promise.resolve()
+    expect(list).toHaveBeenCalledTimes(2)
+    expect(request).toHaveBeenCalledTimes(2)
+    endQuestions({ data: [{ id: 'q1', sessionID: 's1', questions: [] }] })
+    endForms(
+      Response.json([
+        {
+          id: 'eli_1',
+          sessionID: 's1',
+          server: 'crm',
+          message: 'Dato',
+          fields: [{ name: 'nombre', type: 'string', required: true, maxLength: 50 }],
+          expiresAt: Date.now() + 60_000
+        }
+      ])
+    )
+    await first
+    expect(useChat.getState().questions).toEqual({})
+    expect(useChat.getState().elicitations).toEqual({})
+  })
+
+  it('invalida las de Chat (origen principal), no la activa ni las de Tasks', async ({ onTestFinished }) => {
+    const request = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json([]))
+    onTestFinished(() => request.mockRestore())
     const chat = await import('./store')
     for (const [id, src] of [
       ['a', undefined],
@@ -107,12 +158,8 @@ describe('F7-B14: al reconectar el stream, loaded=false salvo la conversación a
       S.useSessions.setState((s) => ({ loaded: { ...s.loaded, [id]: true } }))
     }
     chat.useChat.getState().setActive('b')
-    // Conecta (registra el stream falso) y simula que el stream (re)abre.
-    server.useServer.getState().init()
-    const calls = fakeApi.on.mock.calls as unknown as [string, (c: unknown) => void][]
-    const onConn = calls.find((c) => c[0] === 'opencode:connection')?.[1] as (c: unknown) => void
-    onConn(connection)
-    streamOpts.onOpen?.()
+    installServer({})
+    streamOpts.onOpen!()
     expect(st().loaded).toEqual({ a: false, b: true, c: true })
   })
 })

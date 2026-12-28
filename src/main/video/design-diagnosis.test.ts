@@ -9,7 +9,10 @@ import { warningCategory, warningKey } from './refinement'
 // Caso real: banco/despues-chat-nemotron-3.5-lightning-free, vista previa 53267 y exportación 116081:
 // tres frases de 48 px sobre #111 en 1080×1920, con posiciones "+=5" y "+=10" que llevan la timeline a 25 s.
 const read = (file: string): string => readFileSync(join(__dirname, '../../../resources/video', file), 'utf8').replace(/export /g, '')
-const frame = new Function(read('inspect-frame.mjs') + ';return {inspectFrame,sparseDesignNote,averageColor,colorVariation}')() as {
+const frame = new Function(
+  read('inspect-frame.mjs') + ';return {inspectFrame,sparseDesignNote,averageColor,colorVariation,textOnlyNote}'
+)() as {
+  textOnlyNote: (samples: ({ texts: number; shapes: number; pictures?: number } | null)[]) => string
   inspectFrame: (size: { width: number; height: number }) => {
     visibleText: number
     design: { font: number; area: number; texts: number; shapes: number }
@@ -189,6 +192,10 @@ describe('timeline más larga que el video', () => {
   })
 })
 
+it('el HTML se sirve como UTF-8 aunque el modelo olvide declararlo: «7 años» salía «7 aÃ±os» en el video', () => {
+  expect(read('render-worker.mjs')).toContain("'.html': 'text/html; charset=utf-8'")
+})
+
 describe('raíz en el documento', () => {
   it('el worker explica la causa de root_missing_* cuando data-composition-id está en <html> o <body> (banco/calidad-1 y calidad-5)', () => {
     const worker = read('render-worker.mjs')
@@ -296,4 +303,50 @@ describe('ocupación del lienzo por franjas (miniaturas grises 64×64 a 4 fps)',
     // Un cuadro realmente vacío (un renglón centrado, menos de un tercio del alto) sigue avisando en todos.
     for (const format of [vertical, square, landscape]) expect(emptyBands(clip(6, [28, 36]), 6, 0.25, format)?.grave).toBe(true)
   })
+})
+
+it('un video entero de texto sin ninguna forma se avisa sin bloquear; con una sola escena dibujada, no', () => {
+  const bare = { texts: 2, shapes: 0 }
+  const note = frame.textOnlyNote([null, bare, bare, bare, bare])
+  expect(note).toContain('no hay ninguna ilustración, forma ni imagen')
+  expect(note).toContain('Si el pedido no es solo tipográfico')
+  expect(seriousWarning(note)).toBe(false)
+  expect(frame.textOnlyNote([bare, bare, bare, { texts: 1, shapes: 3 }])).toBe('')
+  expect(frame.textOnlyNote([bare, bare])).toBe('')
+})
+
+it('un círculo y un texto en todo el clip tampoco son una ilustración; una foto o una escena, sí', () => {
+  const single = { texts: 1, shapes: 1, pictures: 0 }
+  const note = frame.textOnlyNote([single, single, { texts: 1, shapes: 0 }, single])
+  expect(note).toContain('una sola figura simple')
+  expect(note).toContain('tipográfico o minimalista')
+  expect(seriousWarning(note)).toBe(false)
+  expect(frame.textOnlyNote([single, single, single, { texts: 1, shapes: 1, pictures: 1 }])).toBe('')
+  expect(frame.textOnlyNote([single, single, single, { texts: 1, shapes: 2 }])).toBe('')
+})
+
+it('una escena sin texto cuenta: las fotos intercaladas entre títulos son imágenes del video', () => {
+  const title = { texts: 1, shapes: 0, pictures: 0 }
+  const four = [title, title, title, title]
+  expect(frame.textOnlyNote([...four, { texts: 0, shapes: 2, pictures: 1 }])).toBe('')
+  expect(frame.textOnlyNote([...four, { texts: 0, shapes: 5, pictures: 0 }])).toBe('')
+  // Un instante vacío o sin medir no aporta imágenes ni sustituye a los cuatro con texto.
+  const blank = { texts: 0, shapes: 0, pictures: 0 }
+  expect(frame.textOnlyNote([...four, blank, null])).toContain('no hay ninguna ilustración')
+  expect(frame.textOnlyNote([title, title, title, blank, blank])).toBe('')
+})
+
+it('el worker entrega a la nota todos los instantes, también los que no tienen texto', () => {
+  const worker = read('render-worker.mjs')
+  expect(worker).toContain('scenes.push(designSample(review.design))')
+  expect(worker).toContain('textOnlyNote(scenes)')
+  const sample = new Function(read('inspect-frame.mjs') + ';return designSample')() as (design: unknown) => unknown
+  expect(sample({ font: 0, area: 0.9, texts: 0, shapes: 1, pictures: 1, ajeno: 'x' })).toEqual({
+    font: 0,
+    area: 0.9,
+    texts: 0,
+    shapes: 1,
+    pictures: 1
+  })
+  expect(sample(undefined)).toBeNull()
 })

@@ -2,15 +2,18 @@
  * Permisos y preguntas de sesiones HIJAS (subagentes): llegan con el `sessionID` de la hija mientras la raíz figura `idle`.
  * La conversación raíz los muestra, responde contra la hija correcta, «siempre» no amplía nada y cuenta como «ocupada».
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  assistantMessage,
   makeSession,
   msgUpdated,
   partUpdated,
+  permAsked,
   resetEventIds,
   sessionCreated,
   statusBusy,
   statusIdle,
+  textPart,
   type TraceEvent,
   userMessage,
   toolPart
@@ -76,16 +79,155 @@ function openWithHelper(): void {
   useCode.setState({ activeSessionID: 'root' })
 }
 
-const ask = (id: string, sessionID: string, permission = 'bash', command = 'npm run build'): void =>
+const ask = (
+  id: string,
+  sessionID: string,
+  permission = 'bash',
+  command = 'npm run build',
+  tool?: { messageID: string; callID: string }
+): void =>
   st().applyEvent(
     {
       type: 'permission.asked',
-      properties: { id, sessionID, permission, patterns: [command], metadata: { command }, always: [command] }
+      properties: { id, sessionID, permission, patterns: [command], metadata: { command }, always: [command], tool }
     } as never,
     D
   )
 
+describe('reconexión de ayudantes', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  function engine(permissions: string[], questions: string[] = [], forms: string[] = []) {
+    install()
+    const client = useServer.getState().client!
+    const get = vi.fn(async ({ sessionID }: { sessionID: string }) => ({
+      data: makeSession(sessionID, sessionID === 'ajena' ? '/otro' : D, { parentID: sessionID.startsWith('nieta') ? 'madre' : 'root' })
+    }))
+    Object.assign(client.session, { list: async () => ({ data: [makeSession('root', D)] }), get })
+    Object.assign(client.permission, {
+      list: async () => ({
+        data: permissions.map((sessionID) => ({ id: 'p_' + sessionID, sessionID, permission: 'edit', patterns: ['a'], always: [] }))
+      })
+    })
+    Object.assign(client.question, {
+      list: async () => ({ data: questions.map((sessionID) => ({ id: 'q_' + sessionID, sessionID, questions: [] })) })
+    })
+    useServer.setState({ connection: { baseUrl: 'http://motor.invalid', authorization: 'test', chatDirectory: '/chat' } as never })
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      Response.json(
+        forms.map((sessionID) => ({
+          id: 'eli_' + sessionID,
+          sessionID,
+          server: 'crm',
+          message: 'Dato',
+          fields: [{ name: 'nombre', type: 'string', required: true, maxLength: 50 }],
+          expiresAt: Date.now() + 60_000
+        }))
+      )
+    )
+    return get
+  }
+
+  it('recupera preguntas y formularios sin permiso y el formulario que comparte hija con un permiso', async () => {
+    const get = engine(['ambos'], ['pregunta', 'ajena'], ['formulario', 'ambos', 'ajena'])
+    await st().loadSessions(D)
+    expect(Object.keys(st().questions)).toEqual(['q_pregunta'])
+    expect(Object.keys(st().elicitations).sort()).toEqual(['eli_ambos', 'eli_formulario'])
+    expect(st().permissions.p_ambos?.sessionID).toBe('ambos')
+    expect(st().sessions.ajena).toBeUndefined()
+    expect(get).toHaveBeenCalledTimes(4)
+  })
+
+  it('conserva a las dos nietas que recuperan a la vez a la misma madre', async () => {
+    const get = engine(['nieta1', 'nieta2'])
+    await st().loadSessions(D)
+    expect(Object.keys(st().permissions).sort()).toEqual(['p_nieta1', 'p_nieta2'])
+    expect(st().sessions.madre?.parentID).toBe('root')
+    expect(get.mock.calls.filter(([request]) => request.sessionID === 'madre')).toHaveLength(1)
+  })
+})
+
 describe('permisos de un subagente (sesión hija)', () => {
+  it('al reanudar la raíz Auto rechaza permisos nuevos del turno detenido y admite los del encargo siguiente', async () => {
+    const { reply } = install()
+    ;(await import('./permission-rules')).setFolderMcp(D, { items: [], complete: true, globalConfigRules: [] })
+    const root = makeSession('root', D, { permission: rulesetFor('auto') })
+    Object.assign(useServer.getState().client!.session, { command: async () => ({ data: {} }), update: async () => ({ data: root }) })
+    apply(sessionCreated(root))
+    apply(sessionCreated(makeSession('kid', D, { parentID: 'root' })))
+    useCode.setState({ activeSessionID: 'root', sessionPermissionModes: { root: 'auto' } })
+    function turn(id: string, created: number) {
+      const time = { created }
+      const messageID = 'a_' + id
+      const callID = 'c_' + id
+      apply(msgUpdated(userMessage(id, 'kid', { time }), D))
+      apply(partUpdated(textPart('t_' + id, id, 'kid', 'Revisa la carpeta'), D))
+      apply(msgUpdated(assistantMessage(messageID, 'kid', { parentID: id, time }), D))
+      apply(partUpdated(toolPart('b_' + id, messageID, 'kid', 'bash', { status: 'running', input: { command: 'ls -la' } }, callID), D))
+      return { messageID, callID }
+    }
+    const old = turn('antes', Date.now() - 100)
+    await st().abort()
+    expect(await st().runCommand('revisa', '')).toBe(true)
+    ask('tardío', 'kid', 'bash', 'ls -la', old)
+    ask('actual', 'kid', 'bash', 'ls -la', turn('después', Date.now() + 1))
+    apply(sessionCreated(makeSession('nueva', D, { parentID: 'root' })))
+    ask('otra', 'nueva', 'bash', 'ls -la')
+    expect(reply).toHaveBeenCalledWith({ requestID: 'tardío', reply: 'reject', directory: D })
+    for (const requestID of ['actual', 'otra']) expect(reply).toHaveBeenCalledWith({ requestID, reply: 'once', directory: D })
+    expect(reply).toHaveBeenCalledTimes(3)
+  })
+
+  it('task_id permite otro encargo tras Detener sin reabrir permisos del anterior', async () => {
+    const { reply } = install()
+    openWithHelper()
+    const permiso = (id: string, messageID: string) => apply(permAsked({ id, sessionID: 'kid', tool: { messageID, callID: id } }, D))
+    await st().abortHelper(useServer.getState().client, 'kid', D, 'root')
+    apply(statusIdle('kid', D))
+    apply(statusBusy('kid', D))
+    permiso('sin-turno', 'anterior')
+    apply(msgUpdated(userMessage('u0', 'kid'), D))
+    apply(partUpdated(textPart('t0', 'u0', 'kid', 'Antes'), D))
+    apply(msgUpdated(assistantMessage('anterior', 'kid', { parentID: 'u0' }), D))
+    const time = { created: Date.now() + 1 }
+    apply(msgUpdated(userMessage('aviso', 'kid', { time }), D))
+    apply(partUpdated(textPart('ta', 'aviso', 'kid', 'Aviso', { synthetic: true }), D))
+    apply(msgUpdated(assistantMessage('automático', 'kid', { parentID: 'aviso', time }), D))
+    permiso('sintético', 'automático')
+    apply(msgUpdated(userMessage('u1', 'kid', { time }), D))
+    apply(partUpdated(textPart('t1', 'u1', 'kid', 'Otro encargo'), D))
+    apply(msgUpdated(assistantMessage('actual', 'kid', { parentID: 'u1', time }), D))
+    permiso('nuevo', 'actual')
+    permiso('tardío', 'anterior')
+    permiso('sin-turno', 'actual')
+    expect(Object.keys(st().permissions)).toEqual(['nuevo'])
+    for (const requestID of ['sin-turno', 'sintético', 'tardío']) {
+      expect(reply).toHaveBeenCalledWith({ requestID, reply: 'reject', directory: D })
+    }
+    await st().replyPermission(st().permissions.nuevo!, 'once')
+    expect(reply).toHaveBeenCalledWith({ requestID: 'nuevo', reply: 'once', directory: D })
+  })
+
+  it('detener una hija deja activa a su hermana y detener la raíz respeta el otro proyecto', async () => {
+    const { reply } = install()
+    openWithHelper()
+    useCode.setState({ openDirectories: [D, '/otro'] })
+    apply(sessionCreated(makeSession('hermana', D, { parentID: 'root' })))
+    apply(sessionCreated(makeSession('otra', '/otro', { permission: rulesetFor('manual') })))
+    apply(sessionCreated(makeSession('ajena', '/otro', { parentID: 'otra' })))
+    await st().abortHelper(useServer.getState().client, 'kid', D, 'root')
+    ask('p_hermana', 'hermana')
+    expect(st().permissions.p_hermana?.sessionID).toBe('hermana')
+    await st().abort()
+    apply(permAsked({ id: 'p_ajena', sessionID: 'ajena' }, '/otro'))
+    expect(st().sessionProject.ajena).toBe('/otro')
+    expect(st().permissions.p_ajena?.sessionID).toBe('ajena')
+    expect(reply).toHaveBeenCalledTimes(1)
+    expect(reply).toHaveBeenCalledWith({ requestID: 'p_hermana', reply: 'reject', directory: D })
+  })
+
   it('el permiso de la hija queda guardado con el sessionID de la hija y se atribuye a la conversación raíz', async () => {
     install()
     openWithHelper()

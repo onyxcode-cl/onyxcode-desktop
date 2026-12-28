@@ -21,7 +21,7 @@
             "name": "lazunox-computer",
             "version": "0.2.0"
           },
-          "instructions": "Controla el Mac del usuario. Empieza siempre con screenshot; las coordenadas son píxeles de la última captura."
+          "instructions": "Controla el Mac del usuario. Con los permisos vigentes, prioriza la accesibilidad (computer_app_find). En modo de apps, captura solo la ventana autorizada con computer_app_screenshot. En «El computador completo» con plan aprobado, usa computer_screenshot si necesitas ver la pantalla. Para x/y usa píxeles de la última captura válida de tu modo."
         }
       },
       "helper": [],

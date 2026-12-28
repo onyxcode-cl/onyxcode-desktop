@@ -16,11 +16,14 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
+import type { Message, Part } from '@opencode-ai/sdk/v2/client'
 import type { AutoApprovalRecord, AutoModeSettings, AutoModeState, AutoRuleId } from '@shared/ipc-tasks'
+import { shellBgWakeOf } from '@shared/shell-bg-wake-marker'
 import type { AutoAccessQuery, AutoAccessVerdict } from '../computer/service'
 import { classifyAccess, classifyPermission, defaultAutoViewApps } from './auto-mode'
 import { ReviewTracker, blockMessage, requestReview, type ReviewDecision } from '@shared/auto-review'
 import type { RawPerm } from './monitor'
+import { isRoutineSession } from './unattended'
 
 /** Servidor vivo de Tareas tal como lo entrega `TasksManager.liveServers()` (mismos campos). */
 export interface AutoServer {
@@ -48,7 +51,7 @@ export interface AutoApproverDeps {
   now?: () => number
   fetch?: typeof fetch
   /** Nombres de los MCP del usuario marcados "Disponible en Tareas" (nunca `computer`/`browser`). */
-  mcpServers: () => string[]
+  mcpServers: (permission: string) => string[]
   /** true si `managed.json` desactiva el Modo auto para toda la organización. */
   policyDisabled: () => boolean
   onApproved: (r: AutoApprovalRecord) => void
@@ -72,6 +75,10 @@ const MAX_DEDUPE = 4000
 const HTTP_TIMEOUT_MS = 4000
 const ACCESS_HTTP_TIMEOUT_MS = 1200
 const ROOT_CACHE_TTL_MS = 5 * 60_000
+const TOOL_RETRY_MS = 100
+
+type PermissionMessage = { info?: Message; parts?: Part[] }
+type Turn = { epoch: number; stopped: boolean; stoppedAt: number }
 
 const RULE_IDS: ReadonlySet<AutoRuleId> = new Set(['mcp-readonly', 'bash-readonly', 'computer-view'])
 
@@ -101,15 +108,52 @@ function defaultPersisted(): Persisted {
 
 export class AutoApprover {
   private data: Persisted | null = null
-  /** Deduplica por id de petición ya respondida en esta sesión de la app (evita doble respuesta entre el sondeo y la vía rápida). */
-  private readonly seen = new Set<string>()
   private readonly rootCache = new Map<string, { root: string; at: number }>()
   /** V29: bloqueos del revisor por tarea raíz, decisiones ya tomadas (no se revisa dos veces) y revisiones en curso. */
   private readonly tracker = new ReviewTracker()
   private readonly decided = new Map<string, AutoConsideration>()
   private readonly inflight = new Map<string, Promise<AutoConsideration>>()
 
+  // Una revisión puede tardar más que un turno. Un turno nuevo nunca valida trabajo previo a Detener.
+  private epoch = 0
+  private computerStop?: Turn
+  private readonly turns = new Map<string, Turn>()
+
   constructor(private readonly deps: AutoApproverDeps) {}
+
+  permissionEpoch(): number {
+    return this.epoch
+  }
+
+  setComputerStopped(stopped: boolean): void {
+    if (!!this.computerStop?.stopped === stopped) return
+    if (stopped) this.computerStop = { stopped, epoch: ++this.epoch, stoppedAt: this.now() }
+    else if (this.computerStop) this.resume(this.computerStop)
+  }
+
+  private resume(turn: Turn): void {
+    // También puede seguir en vuelo una lista iniciada DURANTE la parada.
+    turn.epoch = ++this.epoch
+    turn.stopped = false
+  }
+
+  setTurn(turn: { folder: string; fullAccess: boolean; sessionId: string; stopped: boolean }): void {
+    const server = this.deps.servers().find((s) => s.folder === turn.folder && s.fullAccess === turn.fullAccess)
+    if (!server) return
+    const key = this.permissionKey(server, turn.sessionId)
+    const last = this.turns.get(key)
+    if (!turn.stopped) {
+      if (last?.stopped) this.resume(last)
+      return
+    }
+    this.turns.set(key, { epoch: ++this.epoch, stopped: true, stoppedAt: this.now() })
+  }
+
+  private interrupted(server: AutoServer, id: string, epoch: number): boolean {
+    if (server.fullAccess && this.computerStop && (this.computerStop.stopped || this.computerStop.epoch > epoch)) return true
+    const current = this.turns.get(this.permissionKey(server, id))
+    return !!current && (current.stopped || current.epoch > epoch)
+  }
 
   private now(): number {
     return this.deps.now ? this.deps.now() : Date.now()
@@ -133,7 +177,7 @@ export class AutoApprover {
               : {},
           tasks: Array.isArray(raw.tasks) ? raw.tasks.filter((x): x is string => typeof x === 'string') : [],
           viewApps:
-            Array.isArray(raw.viewApps) && raw.viewApps.length > 0 && raw.viewApps.every((x) => typeof x === 'string')
+            Array.isArray(raw.viewApps) && raw.viewApps.every((x) => typeof x === 'string')
               ? [...new Set(raw.viewApps as string[])]
               : [...defaultAutoViewApps()],
           log: Array.isArray(raw.log) ? raw.log.filter(isValidRecord) : []
@@ -147,13 +191,13 @@ export class AutoApprover {
     return data
   }
 
-  private persist(): void {
-    const data = this.load()
+  private persist(data = this.load()): void {
     data.log = data.log.slice(-MAX_LOG)
     const file = this.deps.file
     mkdirSync(dirname(file), { recursive: true })
     writeFileSync(`${file}.tmp`, JSON.stringify(data, null, 2), 'utf8')
     renameSync(`${file}.tmp`, file)
+    this.data = data
   }
 
   // ───────────────────────────── estado para Ajustes ─────────────────────────────
@@ -176,7 +220,15 @@ export class AutoApprover {
     task?: { sessionId: string; on: boolean }
     viewApps?: string[]
   }): AutoModeState {
-    const data = this.load()
+    if (this.deps.policyDisabled()) return this.state()
+    // Activar desde una conversación o una carpeta no debe reactivar las demás que se veían
+    // en Manual. Una sola escritura y, si falla, tampoco se conceden permisos en memoria.
+    const data = { ...this.load() }
+    if (!data.enabled && req.enabled && (req.task?.on || req.folder?.on)) {
+      data.folders = []
+      data.taskModes = Object.fromEntries([...data.tasks, ...Object.keys(data.taskModes)].map((id) => [id, false]))
+      data.tasks = []
+    }
     if (typeof req.enabled === 'boolean') data.enabled = req.enabled
     if (req.folder && typeof req.folder.path === 'string') {
       const { path, on } = req.folder
@@ -184,13 +236,13 @@ export class AutoApprover {
     }
     if (req.task && typeof req.task.sessionId === 'string') {
       const { sessionId, on } = req.task
-      data.taskModes[sessionId] = on
+      data.taskModes = { ...data.taskModes, [sessionId]: on }
       data.tasks = on ? [...new Set([...data.tasks, sessionId])] : data.tasks.filter((t) => t !== sessionId)
     }
     if (Array.isArray(req.viewApps)) {
       data.viewApps = [...new Set(req.viewApps.filter((x): x is string => typeof x === 'string' && x.trim() !== ''))]
     }
-    this.persist()
+    this.persist(data)
     return this.state()
   }
 
@@ -222,7 +274,7 @@ export class AutoApprover {
 
   private optedIn(folder: string, rootSessionId: string | null): boolean {
     const data = this.load()
-    if (!data.enabled) return false
+    if (!data.enabled || (rootSessionId && isRoutineSession(folder, rootSessionId))) return false
     if (rootSessionId && Object.hasOwn(data.taskModes, rootSessionId)) return data.taskModes[rootSessionId]!
     if (data.folders.includes(folder)) return true
     if (rootSessionId && data.tasks.includes(rootSessionId)) return true
@@ -241,11 +293,6 @@ export class AutoApprover {
       this.deps.log?.('[tasks] modo auto: onApproved:', err)
     }
     return rec
-  }
-
-  private markSeen(key: string): void {
-    if (this.seen.size >= MAX_DEDUPE) this.seen.clear()
-    this.seen.add(key)
   }
 
   // ───────────────────────────── HTTP contra el servidor de OpenCode ─────────────────────────────
@@ -288,9 +335,10 @@ export class AutoApprover {
   }
 
   private async fetchSessionParent(server: AutoServer, id: string, timeoutMs: number): Promise<{ parentID?: string } | null> {
-    const data = await this.fetchJson<{ parentID?: string }>(server, `/session/${encodeURIComponent(id)}`, timeoutMs)
-    if (!data || typeof data !== 'object') return null
-    return { parentID: typeof data.parentID === 'string' && data.parentID ? data.parentID : undefined }
+    const data = await this.fetchJson<{ id: string; parentID?: string }>(server, `/session/${encodeURIComponent(id)}`, timeoutMs)
+    if (!id || data?.id !== id) return null
+    if (data.parentID !== undefined && (typeof data.parentID !== 'string' || !data.parentID)) return null
+    return { parentID: data.parentID }
   }
 
   /** Sube por `parentID` hasta la raíz (máx. 6 niveles), con caché. `null` si no se pudo resolver. */
@@ -318,6 +366,10 @@ export class AutoApprover {
     this.tracker.personApproved(sessionId)
   }
 
+  private permissionKey(server: AutoServer, id: string): string {
+    return `${server.baseUrl}\u0000${server.folder}\u0000${server.fullAccess}\u0000${id}`
+  }
+
   private remember(key: string, result: AutoConsideration): AutoConsideration {
     if (this.decided.size >= MAX_DEDUPE) this.decided.delete(this.decided.keys().next().value!)
     this.decided.set(key, result)
@@ -333,17 +385,50 @@ export class AutoApprover {
     )
   }
 
-  private async tryApprovePermission(server: AutoServer, p: RawPerm): Promise<AutoConsideration> {
-    if (this.deps.policyDisabled()) return { auto: false }
+  private permissionMessage(server: AutoServer, sessionID: string, id: string): Promise<PermissionMessage | null> {
+    return this.fetchJson(server, `/session/${encodeURIComponent(sessionID)}/message/${encodeURIComponent(id)}`, HTTP_TIMEOUT_MS)
+  }
+
+  // Una lista nueva puede traer por primera vez una petición antigua. Comprobar el pedido de origen,
+  // no solo la fecha de la respuesta, que puede seguir escribiéndose después de pulsar Detener.
+  private async afterStop(server: AutoServer, p: RawPerm, at: number, loaded?: PermissionMessage): Promise<boolean> {
+    const { tool, sessionID } = p
+    if (typeof tool?.messageID !== 'string' || !tool.messageID || typeof tool.callID !== 'string' || !tool.callID) return false
+    const answer = loaded ?? (await this.permissionMessage(server, sessionID, tool.messageID))
+    const info = answer?.info
+    if (info?.role !== 'assistant' || info.id !== tool.messageID || info.sessionID !== sessionID || info.summary) return false
+    if (!Number.isFinite(info.time?.created) || info.time.created <= at || typeof info.parentID !== 'string' || !info.parentID) return false
+    if (!Array.isArray(answer?.parts)) return false
+    const call = answer.parts.find((part) => part?.type === 'tool' && part.callID === tool.callID)
+    if (call?.type !== 'tool' || call.state?.status !== 'running') return false
+    if (call.tool !== p.permission && !(p.permission === 'bash' && call.tool === 'todowrite')) return false
+    const parent = await this.permissionMessage(server, sessionID, info.parentID)
+    const user = parent?.info
+    if (user?.role !== 'user' || user.id !== info.parentID || user.sessionID !== sessionID) return false
+    if (!Number.isFinite(user.time?.created) || user.time.created <= at || user.time.created > info.time.created) return false
+    const parts = parent?.parts
+    if (!Array.isArray(parts) || !parts.every((part) => !!part) || shellBgWakeOf(parts)) return false
+    return parts.some(
+      (part) =>
+        part.type === 'text' &&
+        !part.synthetic &&
+        !part.ignored &&
+        !part.metadata?.lazunoxDeAgente &&
+        typeof part.text === 'string' &&
+        !!part.text.trim()
+    )
+  }
+
+  private async tryApprovePermission(server: AutoServer, p: RawPerm, epoch = this.epoch): Promise<AutoConsideration> {
+    if (this.deps.policyDisabled() || isRoutineSession(server.folder, p.sessionID)) return { auto: false }
     if (!this.load().enabled) return { auto: false }
-    const key = `${server.baseUrl}\u0000${server.folder}\u0000${server.fullAccess}\u0000${p.id}`
-    if (this.seen.has(key)) return { auto: false }
-    const done = this.decided.get(key)
-    if (done) return done
-    // El sondeo y la vía rápida pueden llegar a la vez: una sola revisión por petición.
-    const running = this.inflight.get(key)
-    if (running) return running
-    const work = this.considerPermission(server, p, key)
+    const key = this.permissionKey(server, p.id)
+    // Un POST en curso aún puede fallar. Las dos vías comparten su resultado, incluso si ya terminó.
+    const known = this.decided.get(key) ?? this.inflight.get(key)
+    if (known) return known
+    const canceled = (): boolean => this.interrupted(server, p.sessionID, epoch)
+    if (canceled()) return this.remember(key, { auto: false })
+    const work = this.considerPermission(server, p, key, canceled)
     this.inflight.set(key, work)
     try {
       return await work
@@ -352,46 +437,75 @@ export class AutoApprover {
     }
   }
 
-  private async considerPermission(server: AutoServer, p: RawPerm, key: string): Promise<AutoConsideration> {
+  private async considerPermission(server: AutoServer, p: RawPerm, key: string, canceled: () => boolean): Promise<AutoConsideration> {
     const rootId = await this.resolveRoot(server, p.sessionID)
+    if (canceled()) return this.remember(key, { auto: false })
     if (!this.optedIn(server.folder, rootId)) return { auto: false }
     // Una petición de una HIJA (subagente) nunca se aprueba sola: el opt-in es de la tarea raíz y lo que
     // pide un subagente lo decide la persona. Si la raíz no se pudo resolver, tampoco (podría ser una hija).
     if (rootId !== p.sessionID) return { auto: false }
     let metadata = p.metadata
+    let loaded: PermissionMessage | undefined
     // MCP pregunta con metadata:{} y patrón '*': la entrada vive en la parte enlazada por tool.
-    if (p.permission === 'bgshell_start' || (p.permission === 'bash' && p.tool)) {
+    if (p.permission === 'bgshell_start' || (p.permission === 'bash' && p.tool !== undefined)) {
       if (!p.tool || typeof p.tool.messageID !== 'string' || typeof p.tool.callID !== 'string') return { auto: false }
-      const message = await this.fetchJson<{
-        parts?: Array<{ type?: string; tool?: string; callID?: string; state?: { input?: Record<string, unknown> } }>
-      }>(server, `/session/${encodeURIComponent(p.sessionID)}/message/${encodeURIComponent(p.tool.messageID)}`, HTTP_TIMEOUT_MS)
-      const part = Array.isArray(message?.parts)
-        ? message.parts.find(
-            (part) =>
-              part?.type === 'tool' &&
-              (part.tool === p.permission || (p.permission === 'bash' && part.tool === 'todowrite')) &&
-              part.callID === p.tool!.callID
-          )
-        : undefined
-      const input = part?.state?.input
-      const verification = part?.tool === 'todowrite' && Array.isArray(input?.todos)
+      const { messageID, callID } = p.tool
+      if (!messageID || !callID) return { auto: false }
+      const loadPart = async () => {
+        loaded = (await this.permissionMessage(server, p.sessionID, messageID)) ?? undefined
+        const part = Array.isArray(loaded?.parts) ? loaded.parts.find((part) => part?.type === 'tool' && part.callID === callID) : undefined
+        return part?.type === 'tool' ? part : undefined
+      }
+      let part = await loadPart()
+      // permission.asked puede adelantarse a la escritura del mensaje. Solo se relee esa llamada;
+      // nunca se responde basándose en los patrones o en una entrada todavía incompleta.
+      if (!part || part.state?.status === 'pending') {
+        await new Promise((resolve) => setTimeout(resolve, TOOL_RETRY_MS))
+        part = await loadPart()
+      }
+      if (!part || (part.state?.status !== undefined && part.state.status !== 'running')) return { auto: false }
+      if (part.tool !== p.permission && !(p.permission === 'bash' && part.tool === 'todowrite')) return { auto: false }
+      const input = part.state?.input
+      const verification = part.tool === 'todowrite'
+      if (verification && !Array.isArray(input?.todos)) return { auto: false }
       const command = verification ? metadata?.command : input?.command
       if (typeof command !== 'string' || (p.permission === 'bgshell_start' && typeof input?.cwd !== 'string')) return { auto: false }
       if (p.permission === 'bash' && command !== metadata?.command) return { auto: false }
       metadata = {
         ...metadata,
         command,
-        workdir: p.permission === 'bgshell_start' ? input?.cwd : verification ? metadata?.workdir : input?.workdir
+        workdir: p.permission === 'bgshell_start' ? input?.cwd : verification ? metadata?.workdir : (input?.workdir ?? metadata?.workdir)
       }
     }
-    const verdict = classifyPermission(
-      { permission: p.permission, patterns: p.patterns ?? [], metadata },
-      { mcpServers: this.deps.mcpServers(), projectRoot: server.directory ?? server.folder }
-    )
+    if (canceled()) return this.remember(key, { auto: false })
+    if (this.deps.policyDisabled() || !this.optedIn(server.folder, rootId)) return { auto: false }
+    const classify = () =>
+      classifyPermission(
+        { permission: p.permission, patterns: p.patterns ?? [], metadata },
+        {
+          mcpServers: p.permission === 'bash' || p.permission === 'bgshell_start' ? [] : this.deps.mcpServers(p.permission),
+          projectRoot: server.directory ?? server.folder
+        }
+      )
+    const verdict = classify()
     if (verdict.decision === 'ask') return this.remember(key, { auto: false })
+    const local = this.turns.get(this.permissionKey(server, rootId))
+    const global = server.fullAccess ? this.computerStop : undefined
+    if (local || global) {
+      const at = Math.max(local?.stoppedAt ?? 0, global?.stoppedAt ?? 0)
+      if (
+        !(await this.afterStop(server, p, at, loaded)) ||
+        canceled() ||
+        this.deps.policyDisabled() ||
+        !this.optedIn(server.folder, rootId)
+      )
+        return this.remember(key, { auto: false })
+      // En la espera se pudo retirar el conector o cambiar a «Preguntar cada herramienta».
+      if (verdict.decision === 'allow' && verdict.rule === 'mcp-readonly' && classify().decision !== 'allow')
+        return this.remember(key, { auto: false })
+    }
     let rule: AutoRuleId
     let summary: string
-    let reviewed = false
     if (verdict.decision === 'review') {
       let result: ReviewDecision
       try {
@@ -400,18 +514,16 @@ export class AutoApprover {
         result = { decision: 'unavailable', reason: '' }
       }
       // I4: la revisión tarda hasta 20 s; si en ese rato se apagó el Modo auto o la carpeta, la decide la persona.
-      if (this.deps.policyDisabled() || !this.load().enabled || !this.optedIn(server.folder, rootId))
+      if (canceled() || this.deps.policyDisabled() || !this.load().enabled || !this.optedIn(server.folder, rootId))
         return this.remember(key, { auto: false })
       if (result.decision === 'unavailable') return this.remember(key, { auto: false })
       if (result.decision === 'block') {
         if (this.tracker.onBlock(rootId) === 'card') return this.remember(key, { auto: false, note: result.reason || undefined })
-        this.markSeen(key)
-        if (await this.replyOnce(server, p.id, { reply: 'reject', message: blockMessage(result.reason) })) return { auto: true }
-        this.seen.delete(key)
+        if (await this.replyOnce(server, p.id, { reply: 'reject', message: blockMessage(result.reason) }))
+          return this.remember(key, { auto: true })
         return this.remember(key, { auto: false, note: result.reason || undefined })
       }
       this.tracker.reviewerAllowed(rootId)
-      reviewed = true
       rule = 'bash-readonly'
       const command = typeof metadata?.command === 'string' ? metadata.command : ''
       summary = `comando revisado por la IA: ${command.length > 140 ? `${command.slice(0, 140)}…` : command}`
@@ -419,37 +531,43 @@ export class AutoApprover {
       rule = verdict.rule
       summary = verdict.summary
     }
-    this.markSeen(key)
     const ok = await this.replyOnce(server, p.id)
-    if (!ok) {
-      this.seen.delete(key)
-      // M2: tras un `allow` del revisor, no repetir la llamada al modelo en cada sondeo si falló la respuesta.
-      return reviewed ? this.remember(key, { auto: false }) : { auto: false }
+    // Un fallo deja la tarjeta en manos de la persona. No repetir el envío en cada sondeo.
+    if (!ok) return this.remember(key, { auto: false })
+    const result = this.remember(key, { auto: true })
+    try {
+      this.record({
+        folder: server.folder,
+        sessionId: rootId,
+        kind: 'permission',
+        permission: p.permission,
+        patterns: p.patterns ?? [],
+        rule,
+        summary,
+        revocable: false
+      })
+    } catch (err) {
+      // El motor ya contestó: no volver a pedir permiso por un error al guardar el registro.
+      this.deps.log?.('[tasks] modo auto: registro:', err)
     }
-    this.record({
-      folder: server.folder,
-      sessionId: rootId,
-      kind: 'permission',
-      permission: p.permission,
-      patterns: p.patterns ?? [],
-      rule,
-      summary,
-      revocable: false
-    })
-    return { auto: true }
+    return result
   }
 
   /** Lo llama el monitor en cada sondeo (`MonitorDeps.onPermissions`) con la lista cruda de `GET /permission`. */
-  async considerPermissions(server: AutoServer, perms: RawPerm[]): Promise<void> {
-    if (this.deps.policyDisabled() || !this.load().enabled) return
+  async considerPermissions(server: AutoServer, perms: RawPerm[], epoch = this.epoch): Promise<ReadonlySet<string>> {
+    const handled = new Set<string>()
+    if (this.deps.policyDisabled() || !this.load().enabled) return handled
     // En paralelo: una revisión por IA (hasta 20 s) no debe frenar a las demás peticiones.
     await Promise.all(
-      perms.map((p) =>
-        this.tryApprovePermission(server, p).catch((err) => {
+      perms.map(async (p) => {
+        try {
+          if ((await this.tryApprovePermission(server, p, epoch)).auto) handled.add(p.id)
+        } catch (err) {
           this.deps.log?.('[tasks] modo auto (sondeo):', err)
-        })
-      )
+        }
+      })
     )
+    return handled
   }
 
   /**
@@ -460,11 +578,17 @@ export class AutoApprover {
     if (this.deps.policyDisabled() || !this.load().enabled) return { auto: false }
     const server = this.deps.servers().find((s) => s.folder === folder && s.fullAccess === fullAccess)
     if (!server) return { auto: false }
+    const epoch = this.epoch
+    const key = this.permissionKey(server, requestId)
+    const known = this.decided.get(key) ?? this.inflight.get(key)
+    if (known) return known
     const list = await this.fetchJson<
       Array<{ id?: string; sessionID?: string; permission?: string; patterns?: unknown; metadata?: unknown; tool?: RawPerm['tool'] }>
     >(server, '/permission', HTTP_TIMEOUT_MS)
     const found = Array.isArray(list) ? list.find((p) => p?.id === requestId) : null
-    if (!found || typeof found.sessionID !== 'string' || typeof found.permission !== 'string') return { auto: false }
+    // El sondeo pudo terminar mientras se leía la lista, de modo que el motor ya retiró la petición.
+    if (!found) return this.decided.get(key) ?? this.inflight.get(key) ?? { auto: false }
+    if (typeof found.sessionID !== 'string' || typeof found.permission !== 'string') return { auto: false }
     const perm: RawPerm = {
       id: requestId,
       sessionID: found.sessionID,
@@ -476,7 +600,7 @@ export class AutoApprover {
           ? (found.metadata as Record<string, unknown>)
           : undefined
     }
-    return this.tryApprovePermission(server, perm)
+    return this.tryApprovePermission(server, perm, epoch)
   }
 
   // ───────────────────────────── acceso a apps ("Solo ver") ─────────────────────────────
@@ -489,19 +613,21 @@ export class AutoApprover {
   async considerAccess(q: AutoAccessQuery): Promise<AutoAccessVerdict | null> {
     if (this.deps.policyDisabled() || !this.load().enabled) return null
     if (!q.sessionId) return null
+    const epoch = this.epoch
     const fullServers = this.deps.servers().filter((s) => s.fullAccess)
     let folder: string | null = null
     let rootId: string | null = null
     for (const s of fullServers) {
       const root = await this.resolveRoot(s, q.sessionId, ACCESS_HTTP_TIMEOUT_MS)
       if (root) {
+        if (this.interrupted(s, root, epoch)) return null
         folder = s.folder
         rootId = root
         break
       }
     }
     if (!folder) return null
-    if (!this.optedIn(folder, rootId)) return null
+    if (this.deps.policyDisabled() || !this.optedIn(folder, rootId)) return null
     // Igual que en los permisos: el acceso a apps que pide una hija no se concede solo.
     if (rootId !== q.sessionId) return null
     const verdict = classifyAccess({ apps: q.apps, plan: q.plan, kind: q.kind, reason: q.reason }, { viewApps: this.load().viewApps })

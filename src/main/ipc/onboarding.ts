@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { OPENCODE_LINKS, openCodeInstallCommand } from '@shared/opencode-links'
 import { getOpencodeInfo, validateOpencodeBin } from '../opencode/binary'
 import { useBundledEngine } from '../opencode/use-bundled'
-import { bundledOpencodePath, resolveOpencodeAsync } from '../opencode/server'
+import { bundledOpencodePath, resolveOpencodeAsync, type OpencodeServer } from '../opencode/server'
 import { settingsStore } from '../store'
 import { handle } from './handle'
 import { windowOfSender } from './sender-window'
@@ -21,9 +21,10 @@ function isExecutableFile(path: string): boolean {
 }
 
 /** Canales del asistente de primer uso. La app NUNCA ejecuta un instalador: el comando solo se copia. */
-export function registerOnboardingHandlers(ipcMain: IpcMain): void {
+export function registerOnboardingHandlers(ipcMain: IpcMain, server: Pick<OpencodeServer, 'getEngine'>): void {
   handle(ipcMain, 'app:opencodeInfo', async () => {
-    const resolved = await resolveOpencodeAsync()
+    // El que está en marcha, con la versión que declaró al arrancar: lo que cambie en el disco no cuenta hasta reiniciar.
+    const resolved = server.getEngine() ?? (await resolveOpencodeAsync())
     return getOpencodeInfo(() => resolved, bundledOpencodePath() !== null)
   })
 

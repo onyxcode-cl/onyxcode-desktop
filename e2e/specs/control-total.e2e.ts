@@ -17,7 +17,7 @@ import { MODE, type E2EApp } from '../lib/launch'
 import { shot as takeShot } from '../lib/shots'
 import { storeSet, storeState } from '../lib/stores'
 import { MODE_LABELS, UI_LABELS } from '../../src/shared/labels'
-import { TASKS_TERMS } from '../../src/shared/tasks-glossary'
+import type { ApprovalMode } from '../../src/shared/approval-mode'
 import { expectCount, expectVisible } from '../lib/wait'
 
 const DEV = MODE === 'dev'
@@ -75,10 +75,13 @@ interface Conn {
 }
 const conn = (page: Page): Promise<Conn | null> => storeState<Conn | null>(page, 'useTasks', 'conn')
 const phase = (page: Page): Promise<string> => storeState<string>(page, 'useTasks', 'phase')
-// Los modos de acceso se ven como «Una carpeta» / «El computador completo» (el glosario conserva los términos técnicos).
-const accessLabel = (name: string): string =>
-  name === TASKS_TERMS.sandbox ? 'Una carpeta' : name === TASKS_TERMS.fullControl ? 'El computador completo' : name
-const radio = (page: Page, name: string) => page.getByRole('radio', { name: accessLabel(name), exact: true })
+async function chooseApproval(page: Page, mode: ApprovalMode): Promise<void> {
+  await page.getByTestId('auto-mode-chip').click()
+  const options = page.getByRole('menuitemradio')
+  await expectCount(options, 3)
+  expect(await options.evaluateAll((items) => items.map((item) => item.getAttribute('data-option')))).toEqual(['manual', 'auto', 'bypass'])
+  await page.locator(`[role="menuitemradio"][data-option="${mode}"]`).click()
+}
 
 async function openSettings(app: E2EApp, section: string): Promise<void> {
   await app.page.keyboard.press('Meta+,')
@@ -101,10 +104,10 @@ describe.skipIf(!DEV)('Control total sin carpeta', () => {
     await expectVisible(page.getByRole('button', { name: 'Elegir carpeta' }).first().or(page.getByText('¿En qué trabajamos hoy?')))
 
     // El interruptor está habilitado aunque no haya carpeta.
-    const full = radio(page, TASKS_TERMS.fullControl)
+    const full = page.getByTestId('auto-mode-chip')
     await expectVisible(full)
     expect(await full.isDisabled()).toBe(false)
-    await full.click()
+    await chooseApproval(page, 'bypass')
 
     // Diálogo de consentimiento (sin selector de carpeta).
     const dlg = page.getByRole('alertdialog').first()
@@ -182,8 +185,9 @@ describe.skipIf(!DEV)('Control total sin carpeta', () => {
     // Mientras corre sin usar el ratón ni la pantalla NO hay banner de «Controlando tu Mac» (solo cuando el agente actúa de verdad);
     // el aviso de que no está confinado vive en el indicador de acceso de la cabecera de la tarea.
     await expectCount(page.getByTestId('control-banner-busy'), 0)
-    // El chip del alcance se llama «El computador completo» desde P8 (el nivel «Control total» de una app sigue existiendo en la tarjeta de permisos).
-    await expectVisible(page.getByText('El computador completo', { exact: false }).first(), 15_000)
+    const approval = page.getByTestId('auto-mode-chip')
+    await expectVisible(approval, 15_000)
+    expect(await approval.getAttribute('aria-label')).toContain('Acceso completo')
     await shot(a, 'tarea-corriendo')
     // El servidor recibió el directorio personal (cwd), no una carpeta autorizada.
     const reqs = await fake.requests({ limit: 200 })
@@ -262,13 +266,13 @@ describe.skipIf(!DEV)('Control total sin carpeta', () => {
   it('Sandbox sigue pidiendo carpeta; volver a Control total no repite el diálogo (consentimiento único)', async () => {
     const a = app()
     const { page, electronApp } = a
-    // Tras la tarea, de vuelta al inicio (el selector de modo vive en la pantalla de inicio).
+    // Tras la tarea, el inicio presenta el mismo selector de permisos que la conversación.
     await page
       .getByRole('button', { name: /^Nueva tarea/ })
       .first()
       .click()
     // A Sandbox: sin carpeta autorizada no hay a dónde volver → pide elegir una.
-    await radio(page, TASKS_TERMS.sandbox).click()
+    await chooseApproval(page, 'manual')
     await expect.poll(() => storeState(page, 'useTasks', 'folder'), { timeout: 30_000 }).toBeNull()
     expect(await conn(page)).toBeNull()
     await expectVisible(page.getByRole('button', { name: 'Elegir carpeta' }).first())
@@ -277,13 +281,13 @@ describe.skipIf(!DEV)('Control total sin carpeta', () => {
     await expect(invoke(page, 'tasks:approveFolder', { folder: fakeHome })).rejects.toThrow()
 
     // Sin diálogo: ya hay consentimiento en este equipo.
-    await radio(page, TASKS_TERMS.fullControl).click()
+    await chooseApproval(page, 'bypass')
     await expect.poll(() => phase(page), { timeout: 60_000 }).toBe('ready')
     expect(await page.getByRole('alertdialog').count()).toBe(0)
     expect((await conn(page))!.folder).toBe(fakeHome)
 
     // Sandbox con carpeta de verdad: elegir carpeta → «Permitir» → servidor sandbox.
-    await radio(page, TASKS_TERMS.sandbox).click()
+    await chooseApproval(page, 'manual')
     await expect.poll(() => storeState(page, 'useTasks', 'folder'), { timeout: 30_000 }).toBeNull()
     await stubDialog(electronApp, { openPaths: [work.dir] })
     await page.getByRole('button', { name: 'Elegir carpeta' }).first().click()
@@ -296,7 +300,7 @@ describe.skipIf(!DEV)('Control total sin carpeta', () => {
     expect(await page.getByTestId('full-workspace-note').count()).toBe(0)
 
     // Desde una carpeta autorizada, Control total trabaja en ESA carpeta (sin diálogo, sin pedir otra).
-    await radio(page, TASKS_TERMS.fullControl).click()
+    await chooseApproval(page, 'bypass')
     await expect.poll(async () => (await conn(page))?.fullAccess, { timeout: 60_000 }).toBe(true)
     expect((await conn(page))!.folder).toBe(work.dir)
     expect(await page.getByRole('alertdialog').count()).toBe(0)
@@ -325,7 +329,7 @@ describe.skipIf(!DEV)('Control total sin carpeta', () => {
     // La tarea que estaba en Control total en esa carpeta volvió a Sandbox; pedir Control total otra vez muestra el diálogo.
     await expect.poll(async () => (await conn(page))?.fullAccess, { timeout: 30_000 }).toBe(false)
     await expect.poll(() => phase(page), { timeout: 60_000 }).toBe('ready')
-    await radio(page, TASKS_TERMS.fullControl).click()
+    await chooseApproval(page, 'bypass')
     const dlg = page.getByRole('alertdialog').first()
     await expectVisible(dlg)
     await dlg.getByRole('button', { name: 'Cancelar' }).click()

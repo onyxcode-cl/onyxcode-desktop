@@ -67,6 +67,11 @@ export interface IpcInvokeContract {
   /** Badge del Dock (`app.dock.setBadge`); `count === 0` lo limpia. */
   'app:setAttention': { req: { count: number }; res: void }
 
+  /** Origen de los turnos entre superficies (F8-B546): id para un envío explícito, parada, y si un mensaje es un envío posterior a ella. */
+  'turns:start': { req: { sessionID: string; fullAccess?: boolean }; res: string }
+  'turns:stop': { req: { sessionID: string }; res: void }
+  'turns:check': { req: { sessionID: string; messageID: string }; res: boolean }
+
   /** Binario de OpenCode detectado (ejecuta `--version` en main). */
   'app:opencodeInfo': { req: void; res: OpencodeInfo }
   /** Acciones fijas del asistente: copiar el comando de instalación o abrir una página de OpenCode (lista blanca). */
@@ -121,7 +126,7 @@ export interface IpcInvokeContract {
   'budget:get': { req: { sessionID: string; directory?: string }; res: BudgetResult }
   'budget:set': { req: { sessionID: string; directory?: string; config: BudgetConfig }; res: BudgetResult }
   /** Lanza `/review` en la sesión (agente de solo lectura) y devuelve los hallazgos YA validados; el texto del modelo no pasa tal cual. */
-  'review:run': { req: { sessionID: string; directory?: string; model?: string }; res: ReviewResult }
+  'review:run': { req: { sessionID: string; directory?: string; model?: string; freeOnly?: true }; res: ReviewResult }
   /**
    * Ajustes › Ayudantes: carpeta elegida con el diálogo del sistema (main la recuerda como permitida), lista de `GET /agent`, lectura y
    * escritura del `.md` de `.opencode/agents/` (solo dentro de esa carpeta) y aviso de `.claude/agents`. Ver `helper-agents.ts`.
@@ -172,6 +177,8 @@ export interface IpcInvokeContract {
   'diag:export': { req: void; res: { saved: boolean } }
   /** La ventana avisa de un error suyo (error no capturado, fallo de render) para dejarlo en el registro de problemas. */
   'diag:problem': { req: { message: string; stack?: string; origin?: 'chat-doc' }; res: void }
+  /** Hito de latencia de la ventana (solo si se arrancó con `LAZUNOX_MEDIR_LATENCIA`). Sin texto: main lo sanea antes de escribirlo. */
+  'diag:latency': { req: import('./latencia').MarcaVentana; res: void }
   /** Valorar una respuesta de Code («buena»/«mala»; `value: null` la quita). Se guarda solo en el equipo, sin texto de la conversación. */
   'rating:set': { req: RatingInput; res: { saved: boolean } }
   /** Valoraciones ya guardadas de una conversación, para pintar el estado de los botones. */
@@ -199,6 +206,8 @@ export interface IpcInvokeContract {
 export interface IpcEventContract {
   'opencode:status': ServerStatus
   'opencode:connection': OpencodeConnection
+  /** Cambió el archivo del catálogo de modelos que lee el motor (precios y disponibilidad). */
+  'opencode:catalog': null
   'settings:changed': Settings
   /** Clic en una notificación (o "abrir" desde el Dock): el renderer cambia de modo y selecciona. */
   'app:openTarget': NotifyTarget
@@ -221,6 +230,9 @@ export const IPC_INVOKE_CHANNELS = [
   'app:relaunch',
   'app:notify',
   'app:setAttention',
+  'turns:start',
+  'turns:stop',
+  'turns:check',
   'app:opencodeInfo',
   'app:opencodeAction',
   'app:pickOpencodeBin',
@@ -271,6 +283,7 @@ export const IPC_INVOKE_CHANNELS = [
   'translate:pdfDiscard',
   'diag:export',
   'diag:problem',
+  'diag:latency',
   'rating:set',
   'rating:list',
   'settings:get',
@@ -286,6 +299,7 @@ export const IPC_INVOKE_CHANNELS = [
 export const IPC_EVENT_CHANNELS = [
   'opencode:status',
   'opencode:connection',
+  'opencode:catalog',
   'settings:changed',
   'app:openTarget',
   'app:updateState',

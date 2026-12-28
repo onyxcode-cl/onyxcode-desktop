@@ -155,7 +155,10 @@ function validate(schema: Field, v: unknown, key: string): void {
       key +
         ' requiere ' +
         (schema.enum?.join(', ') ?? (schema.pattern ? 'un color #RRGGBB' : 'texto de hasta ' + schema.maxLength + ' caracteres')) +
-        '.'
+        '.' +
+        (schema.pattern && typeof v === 'string' && /^#[0-9a-f]{3}$/i.test(v)
+          ? ` Escribe ${v.replace(/[^#]/g, '$&$&')} en vez de ${v}.`
+          : '')
     )
 }
 const palettes = {
@@ -170,6 +173,16 @@ function luminance(color: string) {
     return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4
   })
   return r! * 0.2126 + g! * 0.7152 + b! * 0.0722
+}
+const contrast = (a: string, b: string): number => {
+  const [x, y] = [luminance(a), luminance(b)]
+  return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05)
+}
+/** Tinta legible para un fondo: la que más contrasta de la propia paleta o, si ninguna llega a 4,5:1, blanco o casi negro. */
+const inkFor = (background: string, palette: readonly string[]): string => {
+  const best = (colors: readonly string[]): string => colors.reduce((a, b) => (contrast(background, b) > contrast(background, a) ? b : a))
+  const own = best(palette)
+  return contrast(background, own) >= 4.5 ? own : best(['#ffffff', '#000000'])
 }
 /** Sin separador de miles inventado: el número tal como llega, con coma decimal. */
 function formatValue(v: number): string {
@@ -193,10 +206,10 @@ export function parseGraphics(raw: unknown) {
       score.paleta ??
       ({ papel: 'solar', geometrico: 'perla', luz: 'cobalto', pulso: 'aurora', tipografia: 'perla' } as const)[style]
     const colors = Array.isArray(palette) ? palette : palettes[palette]
-    const l = luminance(colors[0]!),
-      r = luminance(colors[1]!)
-    if ((Math.max(l, r) + 0.05) / (Math.min(l, r) + 0.05) < 4.5)
-      throw Error('Aumenta el contraste entre fondo y tinta en la escena ' + (i + 1) + '.')
+    if (contrast(colors[0]!, colors[1]!) < 4.5)
+      throw Error(
+        `Aumenta el contraste entre fondo y tinta en la escena ${i + 1}. La paleta va en orden [fondo,tinta,primario,secundario]: con fondo ${colors[0]} usa tinta ${inkFor(colors[0]!, colors.slice(1))}.`
+      )
     const type = s.tipografia ?? score.tipografia ?? (style === 'luz' || style === 'papel' ? 'editorial' : 'palo')
     const transition = s.transicion ?? score.transicion ?? (style === 'luz' ? 'morfosis' : style === 'geometrico' ? 'barrido' : 'fundido')
     const shape = s.forma ?? (i === n - 1 && n > 1 ? 'halo' : shot.properties.forma.enum[i % 8])

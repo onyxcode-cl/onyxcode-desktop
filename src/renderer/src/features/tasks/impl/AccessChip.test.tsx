@@ -2,69 +2,128 @@
 import { vi } from 'vitest'
 
 vi.hoisted(() => vi.unstubAllGlobals())
-const setAccessMode = vi.hoisted(() => vi.fn())
-vi.mock('./actions', () => ({ setAccessMode }))
-import { act, createElement } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
+vi.mock('../../../lib/notify', () => ({ sendNotification: vi.fn(), setAttentionCount: vi.fn() }))
+const cw = vi.hoisted(() => vi.fn())
+vi.mock('../bridge', async (orig) => ({ ...(await orig<typeof import('../bridge')>()), cw }))
+
+import { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { setLang } from '@shared/i18n'
-import { useLang } from '../../../lib/i18n'
-import { AccessChip } from './AccessChip'
+import { mount, type Mounted } from '../../../../../test/dom-render'
+import { setI18nPlatform } from '@shared/i18n'
+import { applyLangPref } from '../../../lib/i18n'
+import { AutoModeChip } from './AutoModeChip'
 import { useTasks } from './store'
+import { useUnified } from './unified'
+import { FullAccessDialog } from './ComputerAccess'
 
-;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
-
-let host: HTMLDivElement
-let root: Root
-
+let mounted: Mounted
+const trigger = (): HTMLButtonElement => mounted.q<HTMLButtonElement>('[data-testid="auto-mode-chip"]')!
+const items = (): HTMLButtonElement[] => Array.from(mounted.host.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'))
+const options = (): void => act(() => trigger().click())
+const pick = async (id: string): Promise<void> => {
+  options()
+  await act(async () => mounted.q<HTMLButtonElement>(`[data-option="${id}"]`)!.click())
+}
 beforeEach(() => {
-  setLang('es')
-  useLang.setState({ lang: 'es' })
-  setAccessMode.mockReset()
-  useTasks.setState({ conn: null, phase: 'ready', fullAccess: false } as never)
-  host = document.createElement('div')
-  document.body.appendChild(host)
-  root = createRoot(host)
+  applyLangPref('es')
+  localStorage.clear()
+  cw.mockReset()
+  cw.mockResolvedValue({ home: '/home', workspace: '/home', disabled: false, consentAt: null })
+  useTasks.setState(useTasks.getInitialState())
+  useUnified.setState({ on: true, lastAuto: false, wantAuto: false, loaded: true })
+  Object.defineProperty(window, 'api', { configurable: true, value: { platform: 'darwin' } })
 })
 afterEach(() => {
-  act(() => root.unmount())
-  host.remove()
+  mounted?.unmount()
+  Reflect.deleteProperty(window, 'api')
+  vi.unstubAllGlobals()
 })
 
-const render = (props: { disabled?: boolean } = {}): void => act(() => root.render(createElement(AccessChip, props)))
-const trigger = (): HTMLButtonElement => host.querySelector('button[aria-haspopup="menu"]') as HTMLButtonElement
-const items = (): HTMLButtonElement[] => Array.from(host.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'))
-
-describe('AccessChip (Overdrive)', () => {
-  it('siempre muestra el modo de acceso (texto + nombre accesible) y el modo por defecto es una carpeta', () => {
-    render()
-    expect(trigger().textContent).toContain('Una carpeta')
-    expect(trigger().getAttribute('aria-label')).toBe('Modo de acceso: Una carpeta')
-    const label = Array.from(trigger().querySelectorAll('span')).find((s) => s.textContent === 'Una carpeta')!
-    expect(label.className).toContain('desk:@max-[34rem]:sr-only')
+describe('Permisos de Overdrive', () => {
+  it.each([true, false])('tres opciones en orden, sin depender del puente de apps (%s)', async (on) => {
+    useUnified.setState({ on })
+    mounted = mount(<AutoModeChip />)
+    expect(trigger().getAttribute('aria-label')).toBe('Modo de permisos: Solicitar aprobación')
+    options()
+    expect(items().map((item) => item.dataset.option)).toEqual(['manual', 'auto', 'bypass'])
+    expect(items().map((item) => item.getAttribute('aria-checked'))).toEqual(['true', 'false', 'false'])
+    expect(items()[0]!.textContent).toContain('Solicitar aprobación')
+    expect(items()[1]!.textContent).toContain('Aprobar por mí')
+    expect(items()[2]!.textContent).toContain('Acceso completo')
+    await act(async () => items()[1]!.click())
+    expect(trigger().textContent).toContain('Aprobar por mí')
+    expect(cw).not.toHaveBeenCalled()
+    await pick('manual')
+    expect(trigger().textContent).toContain('Solicitar aprobación')
+    expect(cw).not.toHaveBeenCalled()
   })
 
-  it('el menú ofrece las dos opciones con su frase y marca la actual', () => {
-    render()
-    act(() => trigger().click())
-    expect(items().map((i) => i.dataset.option)).toEqual(['sandbox', 'full'])
-    expect(items().map((i) => i.getAttribute('aria-checked'))).toEqual(['true', 'false'])
-    expect(items()[0]!.textContent).toContain('Carpeta aislada y obligatoria')
-    expect(items()[1]!.textContent).toContain('la carpeta es opcional')
+  it('cancelar el consentimiento deja intactos el estado y la elección del borrador', async () => {
+    mounted = mount(
+      <>
+        <AutoModeChip />
+        <FullAccessDialog />
+      </>
+    )
+    await pick('auto')
+    await pick('bypass')
+    expect(mounted.q('[role="alertdialog"]')).toBeTruthy()
+    expect(useTasks.getState().pendingFullAccess).toBe('/home')
+    expect(trigger().textContent).toContain('Aprobar por mí')
+    act(() => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    })
+    expect(useTasks.getState()).toMatchObject({ pendingFullAccess: null, fullAccess: false, folder: null })
+    expect(useUnified.getState().wantAuto).toBe(true)
+    expect(cw.mock.calls).toEqual([['tasks:fullAccess:state']])
   })
 
-  it('elegir Control total llama a la acción de siempre (setAccessMode(true)); no cambia nada por su cuenta', () => {
-    render()
-    act(() => trigger().click())
-    act(() => items()[1]!.click())
-    expect(setAccessMode).toHaveBeenCalledTimes(1)
-    expect(setAccessMode).toHaveBeenCalledWith(true)
+  it('la política bloquea las dos opciones sin quitar el selector', () => {
+    useTasks.setState({ policy: { source: 'managed.json', disableFullAccess: true, disableAutoMode: true } })
+    mounted = mount(<AutoModeChip />)
+    options()
+    expect(items().map((item) => item.disabled)).toEqual([false, true, true])
   })
 
-  it('con Control total activo el chip se marca de aviso y deshabilitado no abre', () => {
-    useTasks.setState({ fullAccess: true } as never)
-    render({ disabled: true })
-    expect(trigger().textContent).toContain('El computador completo')
+  it('sin Control del PC en Windows se conserva el tercer nivel deshabilitado', () => {
+    Object.defineProperty(window, 'api', { configurable: true, value: { platform: 'win32', capsFlags: { tasksWin: true } } })
+    mounted = mount(<AutoModeChip />)
+    options()
+    expect(items().map((item) => item.disabled)).toEqual([false, false, true])
+  })
+
+  it('con Control del PC en Windows, Acceso completo pide el consentimiento con textos del PC y cancelar no cambia nada', async () => {
+    Object.defineProperty(window, 'api', {
+      configurable: true,
+      value: { platform: 'win32', capsFlags: { tasksWin: true, computerWin: true } }
+    })
+    setI18nPlatform('win32')
+    try {
+      mounted = mount(
+        <>
+          <AutoModeChip />
+          <FullAccessDialog />
+        </>
+      )
+      await pick('bypass')
+      const dialog = mounted.q('[role="alertdialog"]')!
+      expect(dialog.querySelector('[data-testid="full-consent-once"]')).toBeTruthy()
+      expect(dialog.textContent).not.toContain('Mac')
+      act(() => {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+      })
+      expect(useTasks.getState()).toMatchObject({ pendingFullAccess: null, fullAccess: false, folder: null })
+      expect(cw.mock.calls.map(([channel]) => channel)).not.toContain('tasks:fullAccess:consent')
+    } finally {
+      setI18nPlatform('darwin')
+    }
+  })
+
+  it('en Acceso completo prevalece el estado real de la conexión sobre la preferencia automática', () => {
+    useUnified.setState({ wantAuto: true, lastAuto: true })
+    useTasks.setState({ conn: { fullAccess: true } as never })
+    mounted = mount(<AutoModeChip disabled />)
+    expect(trigger().textContent).toContain('Acceso completo')
     expect(trigger().className).toContain('text-warning')
     expect(trigger().disabled).toBe(true)
   })

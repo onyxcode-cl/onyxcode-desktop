@@ -68,6 +68,7 @@ import { bringToFront, consumeJustUpdated } from './update/front'
 import { handoffLegacyUpdate } from './update/legacy-console-win'
 import { applyE2eHeadless, E2E_HEADLESS, presentWindow } from './e2e-headless'
 import { describeError, initProblemLog, recordProblem } from './diagnostics/problem-log'
+import { initLatencia, latenciaArgs } from './diagnostics/latencia'
 
 app.setName(INTERNAL_NAME)
 
@@ -188,7 +189,7 @@ function createWindow(): BrowserWindow {
       devTools: !app.isPackaged,
       // Banderas de capacidades para el preload (solo la ventana principal; los preloads secundarios no las reciben).
       // prettier-ignore
-      additionalArguments: capsFlagsToArgs({ tasksWin: tasksWinOn, remoteWin: remoteWinOn, computerWin: computerWinOn, pythonWin: pythonWinOn, glass: glassSupported() })
+      additionalArguments: capsFlagsToArgs({ tasksWin: tasksWinOn, remoteWin: remoteWinOn, computerWin: computerWinOn, pythonWin: pythonWinOn, glass: glassSupported() }).concat(latenciaArgs())
     }
   })
   registerWindowRole(win.webContents, 'main')
@@ -272,6 +273,8 @@ function start(): void {
   }
   // Registro permanente de problemas (Ajustes › Diagnóstico): queda en disco aunque se cierre la app.
   initProblemLog({ dir: join(app.getPath('userData'), 'logs'), home: homedir() })
+  // Medición de latencia: apagada salvo que se arranque con LAZUNOX_MEDIR_LATENCIA (solo tiempos, solo en disco).
+  initLatencia()
   // `uncaughtExceptionMonitor` solo OBSERVA: no cambia lo que hace Electron con el error.
   process.on('uncaughtExceptionMonitor', (err) => recordProblem({ source: 'main', ...describeError(err) }))
   process.on('unhandledRejection', (reason) => {

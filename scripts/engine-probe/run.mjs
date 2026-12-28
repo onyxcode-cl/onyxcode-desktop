@@ -1126,21 +1126,33 @@ if (only === 'no-verificable') {
   for (const [que, porque] of NO_VERIFICABLE) console.log(`NO VERIFICABLE ${que}\n      → ${porque}`)
   process.exit(0)
 }
+checks.forEach((c, i) => (c.n = i))
 const selectedAll = only ? checks.filter((x) => (x.familia ? x.familia === only : x.name.includes(only) && !FAMILIAS_OLA3.includes(only) && !FAMILIAS_OLA6.includes(only) && !FAMILIAS_OLA7.includes(only) && !FAMILIAS_OLAA.includes(only) && !FAMILIAS_CONT.includes(only))) : checks
 // PROBE_SLICE=a-b: corre solo las comprobaciones a..b-1 (para repartir la corrida larga de Windows en tramos con tiempo máximo cada uno).
+if (process.env.PROBE_SLICE && !/^\d+-\d+$/.test(process.env.PROBE_SLICE)) {
+  console.error(`PROBE_SLICE debe ser a-b, no «${process.env.PROBE_SLICE}»`)
+  process.exit(2)
+}
 const selected = process.env.PROBE_SLICE ? selectedAll.slice(...process.env.PROBE_SLICE.split('-').map(Number)) : selectedAll
 if (process.env.PROBE_COUNT) { console.log(selectedAll.length); process.exit(0) }
+// Una tanda que no elige nada (rango vacío, invertido o fuera de la lista, o nombre que no existe) no es un éxito.
+if (!selected.length) {
+  console.error(`La selección no incluye ninguna comprobación (${selectedAll.length} disponibles${process.env.PROBE_SLICE ? `, PROBE_SLICE=${process.env.PROBE_SLICE}` : ''}).`)
+  process.exit(2)
+}
+// `[#n]`: lugar fijo en la lista completa, igual con PROBE_ONLY o PROBE_SLICE; al sumar varias tandas, cuenta las pruebas distintas.
+const nombre = (c) => `${c.name} [#${c.n}]`
 for (const c of selected) {
   // `gate: 'motor-viejo'`: necesita un binario de un motor anterior (PROBE_MOTOR_VIEJO=/ruta/al/opencode, p. ej. el lazunox.10 publicado) para fabricar una base antigua.
   if (c.gate === 'motor-viejo' && !process.env.PROBE_MOTOR_VIEJO) {
     skipped++
-    console.log(`SALTA ${c.name}\n      → falta PROBE_MOTOR_VIEJO=/ruta/al/opencode de un motor anterior (p. ej. lazunox.10)`)
+    console.log(`SALTA ${nombre(c)}\n      → falta PROBE_MOTOR_VIEJO=/ruta/al/opencode de un motor anterior (p. ej. lazunox.10)`)
     continue
   }
   if (c.gate === 'tool-search' && !hasToolSearch()) {
     skipped++
     console.log(
-      `SALTA ${c.name}\n      → este motor no trae LAZUNOX_TOOL_SEARCH (aún no tiene la búsqueda diferida); PROBE_FORCE_TOOL_SEARCH=1 la corre igual`
+      `SALTA ${nombre(c)}\n      → este motor no trae LAZUNOX_TOOL_SEARCH (aún no tiene la búsqueda diferida); PROBE_FORCE_TOOL_SEARCH=1 la corre igual`
     )
     continue
   }
@@ -1153,7 +1165,7 @@ for (const c of selected) {
       why = String(e?.message ?? e)
     }
     if (!ok) failed++
-    console.log(`${ok ? 'OK  ' : 'FALLA'} ${c.name}${ok ? '' : `\n      → ${why || 'no se cumplió'}`}`)
+    console.log(`${ok ? 'OK  ' : 'FALLA'} ${nombre(c)}${ok ? '' : `\n      → ${why || 'no se cumplió'}`}`)
     continue
   }
   const r = await runEngine(bin, c.sc)
@@ -1162,10 +1174,14 @@ for (const c of selected) {
   const ok = !!res && typeof res !== 'string'
   if (!ok) failed++
   console.log(
-    `${ok ? 'OK  ' : 'FALLA'} ${c.name}${ok ? '' : `\n      → ${r.error ?? (typeof res === 'string' ? res : JSON.stringify({ outcome: outcome(r), asked: r.asked, parts: r.toolParts }))}`}`
+    `${ok ? 'OK  ' : 'FALLA'} ${nombre(c)}${ok ? '' : `\n      → ${r.error ?? (typeof res === 'string' ? res : JSON.stringify({ outcome: outcome(r), asked: r.asked, parts: r.toolParts }))}`}`
   )
 }
 if (skipped) console.log(`\n${skipped} comprobación(es) saltada(s) (motor sin LAZUNOX_TOOL_SEARCH, o falta PROBE_MOTOR_VIEJO).`)
+if (skipped === selected.length) {
+  console.error('\nNo se ejecutó ninguna comprobación: todas las elegidas se saltaron.')
+  process.exit(2)
+}
 console.log(
   failed ? `\n${failed} comprobación(es) fallaron.` : `\nTodo OK (${selected.length - skipped}${skipped ? ` + ${skipped} saltadas` : ''}).`
 )

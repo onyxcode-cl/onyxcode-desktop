@@ -30,7 +30,7 @@ function ResolvedRow({ taskId, entry }: { taskId: string; entry: NetworkBlockedE
         className="!px-2.5 !py-1 text-xs"
         onClick={() => {
           dismissNetworkBlocked(taskId, entry.host)
-          void retryAfterNetworkAllow(taskId, entry.host)
+          void retryAfterNetworkAllow(taskId, entry.host).catch((err) => useTasks.setState({ error: errorMessage(err) }))
         }}
       >
         {t('tasksComputer.net.retry')}

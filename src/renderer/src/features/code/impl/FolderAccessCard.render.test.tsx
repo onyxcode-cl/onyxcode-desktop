@@ -18,7 +18,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { useLang } from '../../../lib/i18n'
 import { FolderAccessCard, TrustGate, type FolderAccessCardProps } from './ProjectPicker'
 import { openProjectTrusted } from './trust'
-import { setBlockedFolder } from './folder-access'
+import { getBlockedFolder, setBlockedFolder } from './folder-access'
+import { useUi } from '../../../stores/ui'
 import { useCode } from './store'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -206,5 +207,75 @@ describe('carpeta denegada por macOS', () => {
     expect(openProject).not.toHaveBeenCalled()
     await act(async () => root2.unmount())
     host2.remove()
+  })
+})
+
+describe('«Volver a preguntar a macOS» que contesta tarde en Code', () => {
+  const other = '/Users/yo/Documents/otro'
+  const flush = () => act(async () => void (await new Promise((r) => setTimeout(r, 0))))
+  const button = (label: string): HTMLElement => [...host.querySelectorAll('button')].find((b) => b.textContent === label)!
+  let reset: PromiseWithResolvers<{ result: string }>
+  let read: PromiseWithResolvers<{ status: string; canReset: boolean }>
+  const MOVES: Array<[string, () => void, string | null]> = [
+    ['abrir otro proyecto', () => useCode.setState({ directory: other }), null],
+    ['abrir otra conversación', () => useCode.setState({ activeSessionID: 'ses_b' }), null],
+    ['pasar a Overdrive', () => useUi.setState({ mode: 'tasks' }), null],
+    ['aparecer otra tarjeta', () => setBlockedFolder({ dir: other, reason: 'denied' }), other],
+    ['aparecer una de Overdrive', () => setBlockedFolder({ dir: other, reason: 'denied', owner: 'tasks' }), other]
+  ]
+  beforeEach(async () => {
+    reset = Promise.withResolvers()
+    read = Promise.withResolvers()
+    useUi.setState({ mode: 'code' })
+    useCode.setState({ directory: '/Users/yo/actual', activeSessionID: 'ses_a' })
+    native.dialog.resetFolderPermission.mockImplementation(() => reset.promise)
+    native.dialog.checkFolderAccess.mockImplementation(() => read.promise)
+    await act(async () => setBlockedFolder({ dir, reason: 'denied', canReset: true, cause: 'app' }))
+    await act(async () => button('Volver a preguntar a macOS').click())
+  })
+  it('control: sin moverse, comprueba otra vez y abre', async () => {
+    reset.resolve({ result: 'reset' })
+    read.resolve({ status: 'ok', canReset: false })
+    await flush()
+    expect(openProject).toHaveBeenCalledExactlyOnceWith(dir)
+    expect(getBlockedFolder()).toBeNull()
+  })
+  it('cerrar la tarjeta mientras se borra la decisión', async () => {
+    await act(async () => button('Cancelar').click())
+    reset.resolve({ result: 'reset' })
+    read.resolve({ status: 'ok', canReset: false })
+    await flush()
+    expect(native.dialog.checkFolderAccess).not.toHaveBeenCalled()
+    expect(openProject).not.toHaveBeenCalled()
+  })
+  it.each(MOVES)('%s mientras se borra la decisión', async (_name, go, left) => {
+    await act(async () => go())
+    reset.resolve({ result: 'reset' })
+    read.resolve({ status: 'ok', canReset: false })
+    await flush()
+    expect(native.dialog.checkFolderAccess).not.toHaveBeenCalled()
+    expect(openProject).not.toHaveBeenCalled()
+    expect(getBlockedFolder()?.dir ?? null).toBe(left)
+  })
+  it.each(MOVES.slice(0, 3).flatMap((m) => ['ok', 'denied'].map((s) => [m[0], s, m[1]] as const)))(
+    '%s mientras macOS vuelve a preguntar (%s)',
+    async (_name, status, go) => {
+      reset.resolve({ result: 'reset' })
+      await flush()
+      expect(native.dialog.checkFolderAccess).toHaveBeenCalledTimes(1)
+      await act(async () => go())
+      read.resolve({ status, canReset: true })
+      await flush()
+      expect(openProject).not.toHaveBeenCalled()
+      expect(getBlockedFolder()).toBeNull()
+    }
+  )
+  it('la tarjeta de Overdrive que aparece mientras macOS vuelve a preguntar no se borra', async () => {
+    reset.resolve({ result: 'reset' })
+    await flush()
+    await act(async () => setBlockedFolder({ dir: other, reason: 'denied', owner: 'tasks' }))
+    read.resolve({ status: 'ok', canReset: false })
+    await flush()
+    expect(getBlockedFolder()?.dir).toBe(other)
   })
 })

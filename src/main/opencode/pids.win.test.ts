@@ -22,9 +22,13 @@ const setPlatform = (p: string): void => {
 beforeEach(() => {
   userData = mkdtempSync(join(tmpdir(), 'lazunox-pids-win-'))
   exec.mockReset()
+  vi.spyOn(process, 'kill').mockImplementation(() => {
+    throw Object.assign(new Error('PID ausente'), { code: 'ESRCH' })
+  })
   setPlatform('win32')
 })
 afterEach(() => {
+  vi.restoreAllMocks()
   setPlatform(realPlatform)
   rmSync(userData, { recursive: true, force: true })
 })
@@ -47,8 +51,10 @@ describe('isOpencodeServe', () => {
 
 describe('parseWinProcesses / collectDescendants', () => {
   it('acepta un objeto suelto o una lista y tolera basura', () => {
-    expect(parseWinProcesses('{"ProcessId":5,"ParentProcessId":1,"CommandLine":"a b"}')).toEqual([{ pid: 5, ppid: 1, command: 'a b' }])
-    expect(parseWinProcesses('[{"ProcessId":5,"ParentProcessId":1,"CommandLine":null},{"x":1}]')).toEqual([
+    expect(parseWinProcesses('{"ProcessId":5,"ParentProcessId":1,"Created":"134114511876543210","CommandLine":"a b"}')).toEqual([
+      { pid: 5, ppid: 1, command: 'a b' }
+    ])
+    expect(parseWinProcesses('[{"ProcessId":5,"ParentProcessId":1,"Created":"134114511876543210","CommandLine":null},{"x":1}]')).toEqual([
       { pid: 5, ppid: 1, command: '' }
     ])
     expect(parseWinProcesses('')).toEqual([])
@@ -98,8 +104,9 @@ describe('killStaleServers en win32', () => {
       if (cmd === 'powershell.exe') {
         const script = args[args.length - 1]
         if (script.includes('ProcessId=4001'))
-          return '{"ProcessId":4001,"ParentProcessId":1,"CommandLine":"\\"C:\\\\a\\\\opencode.exe\\" serve --port 5000"}'
-        if (script.includes('ProcessId=4002')) return '{"ProcessId":4002,"ParentProcessId":1,"CommandLine":"C:\\\\Windows\\\\notepad.exe"}'
+          return '{"ProcessId":4001,"ParentProcessId":1,"Created":"134114511876543210","CommandLine":"\\"C:\\\\a\\\\opencode.exe\\" serve --port 5000"}'
+        if (script.includes('ProcessId=4002'))
+          return '{"ProcessId":4002,"ParentProcessId":1,"Created":"134114511876543210","CommandLine":"C:\\\\Windows\\\\notepad.exe"}'
       }
       return ''
     })
@@ -114,5 +121,145 @@ describe('killStaleServers en win32', () => {
   it('sin pids.json no consulta nada', () => {
     expect(killStaleServers()).toBe(0)
     expect(exec).not.toHaveBeenCalled()
+  })
+})
+
+describe('recuperación de identidad y cierre verificado en Windows', () => {
+  const entry = { pid: process.pid + 1, kind: 'main', startedAt: 1 }
+  const created = '134114511876543210'
+  const row = { ProcessId: entry.pid, ParentProcessId: 74, CommandLine: 'C:\\motor\\opencode.exe serve', Created: created }
+  const save = (...rows: object[]): void => writeFileSync(join(userData, 'pids.json'), JSON.stringify(rows))
+  const saved = (): unknown => JSON.parse(readFileSync(join(userData, 'pids.json'), 'utf8'))
+  const closures = (): string[] => exec.mock.calls.filter(([cmd]) => cmd === 'taskkill.exe').map(([, args]) => args[1])
+  const gone = (): never => {
+    throw Object.assign(new Error('ausente'), { code: 'ESRCH' })
+  }
+
+  beforeEach(() => {
+    save(entry)
+    vi.mocked(process.kill).mockReturnValue(true)
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+  })
+
+  it.each([
+    ['acceso denegado', new Error('0x80041003')],
+    ['plazo agotado', new Error('ETIMEDOUT')],
+    ['salida vacía', ''],
+    ['JSON incompleto', '{'],
+    ['PID vivo sin fila', '[]'],
+    ['PID inesperado', JSON.stringify({ ...row, ProcessId: entry.pid + 2 })],
+    ['PID textual', JSON.stringify({ ...row, ProcessId: String(entry.pid) })],
+    ['varias filas', JSON.stringify([row, row])],
+    ['línea ausente', JSON.stringify({ ...row, CommandLine: null })],
+    ['línea en blanco', JSON.stringify({ ...row, CommandLine: '  ' })],
+    ['sin creación', JSON.stringify({ ...row, Created: null })],
+    ['fecha redondeada', JSON.stringify({ ...row, Created: Number(created) })]
+  ] as const)('CIM indeterminado por %s conserva la entrada y no intenta cerrar', (_, value) => {
+    exec.mockImplementation(() => {
+      if (value instanceof Error) throw value
+      return value
+    })
+    expect(killStaleServers()).toBe(0)
+    expect(closures()).toEqual([])
+    expect(saved()).toEqual([{ ...entry, retryBefore: expect.any(Number) }])
+    expect(console.log).not.toHaveBeenCalled()
+    expect(vi.mocked(process.kill).mock.calls.every(([, signal]) => signal === 0)).toBe(true)
+  })
+
+  it('confirma la ausencia y descarta una entrada ya terminada sin contar un cierre', () => {
+    exec.mockReturnValue('[]')
+    vi.mocked(process.kill).mockImplementation(gone)
+    expect(killStaleServers()).toBe(0)
+    expect(closures()).toEqual([])
+    expect(saved()).toEqual([])
+  })
+
+  it.each(['fallo', 'vivo', 'EPERM', 'EACCES'])('taskkill con resultado %s no acredita salida y se revalida al reintentar', (estado) => {
+    exec.mockReturnValueOnce(JSON.stringify(row)).mockImplementationOnce(() => {
+      if (estado === 'fallo') throw new Error('timeout')
+      return ''
+    })
+    vi.mocked(process.kill).mockImplementation(() => {
+      if (estado.startsWith('E')) throw Object.assign(new Error('acceso'), { code: estado })
+      return true
+    })
+    expect(killStaleServers()).toBe(0)
+    expect(closures()).toEqual([String(entry.pid)])
+    expect(console.log).not.toHaveBeenCalled()
+    expect(saved()).toEqual([{ ...entry, retryCreated: created }])
+    expect(exec.mock.calls[0][1].at(-1)).toContain('-ErrorAction Stop')
+    expect(exec.mock.calls[0][1].at(-1)).toContain('CreationDate')
+    exec.mockReturnValueOnce(JSON.stringify([row])).mockReturnValueOnce('')
+    vi.mocked(process.kill).mockImplementation(gone)
+    expect(killStaleServers()).toBe(1)
+    expect(closures()).toEqual([String(entry.pid), String(entry.pid)])
+    expect(saved()).toEqual([])
+    expect(console.log).toHaveBeenCalledTimes(1)
+  })
+
+  it('un fallo de taskkill seguido de salida espontánea no es un cierre acreditado', () => {
+    exec.mockReturnValueOnce(JSON.stringify(row)).mockImplementationOnce(() => {
+      throw new Error('timeout')
+    })
+    vi.mocked(process.kill).mockImplementation(gone)
+    expect(killStaleServers()).toBe(0)
+    expect(closures()).toEqual([String(entry.pid)])
+    expect(saved()).toEqual([])
+    expect(console.log).not.toHaveBeenCalled()
+  })
+
+  it('conserva la fecha en una consulta fallida y rechaza un PID reciclado con idéntico comando', () => {
+    const retry = { ...entry, retryCreated: created }
+    save(retry)
+    exec.mockReturnValueOnce(JSON.stringify({ ...row, Created: null }))
+    expect(killStaleServers()).toBe(0)
+    expect(saved()).toEqual([retry])
+    exec.mockReturnValueOnce(JSON.stringify({ ...row, Created: '134114511876543211' }))
+    expect(killStaleServers()).toBe(0)
+    expect(closures()).toEqual([])
+    expect(saved()).toEqual([])
+  })
+
+  it('protege otra instancia y continúa tras una lectura fallida', () => {
+    const other = { ...entry, pid: entry.pid + 1, owner: entry.pid + 2 }
+    const next = { ...entry, pid: entry.pid + 3 }
+    save(entry, other, next)
+    vi.mocked(process.kill).mockImplementation((pid) => (pid === next.pid ? gone() : true))
+    exec
+      .mockReturnValueOnce('{')
+      .mockReturnValueOnce(JSON.stringify({ ...row, ProcessId: next.pid }))
+      .mockReturnValueOnce('')
+    expect(killStaleServers()).toBe(1)
+    expect(closures()).toEqual([String(next.pid)])
+    expect(saved()).toEqual([{ ...entry, retryBefore: expect.any(Number) }, other])
+  })
+
+  it('una consulta fallida no autoriza cerrar un proceso posterior registrado con el mismo PID', () => {
+    const first = 1700000000000
+    vi.spyOn(Date, 'now').mockReturnValue(first)
+    exec.mockReturnValueOnce('{')
+    expect(killStaleServers()).toBe(0)
+    vi.mocked(Date.now).mockReturnValue(first + 100)
+    exec.mockReturnValueOnce('{')
+    expect(killStaleServers()).toBe(0)
+    expect(saved()).toEqual([{ ...entry, retryBefore: first }])
+    exec.mockReturnValueOnce(JSON.stringify({ ...row, Created: '133444736000010000' }))
+    expect(killStaleServers()).toBe(0)
+    expect(closures()).toEqual([])
+    expect(saved()).toEqual([])
+  })
+
+  it.each([
+    { ParentProcessId: 99, Created: '133444736000000000', expected: 0 },
+    { ParentProcessId: 74, Created: '133444736000010000', expected: 0 },
+    { ParentProcessId: 74, Created: '133444736000009999', expected: 1 }
+  ])('confirma padre y fecha de la entrada de trackPid (%j)', ({ ParentProcessId, Created, expected }) => {
+    const tracked = { ...entry, owner: 74, startedAt: 1700000000000 }
+    save(tracked)
+    vi.mocked(process.kill).mockImplementation(gone)
+    exec.mockReturnValueOnce(JSON.stringify({ ...row, ParentProcessId, Created })).mockReturnValueOnce('')
+    expect(killStaleServers()).toBe(expected)
+    expect(closures()).toHaveLength(expected)
+    expect(saved()).toEqual([])
   })
 })

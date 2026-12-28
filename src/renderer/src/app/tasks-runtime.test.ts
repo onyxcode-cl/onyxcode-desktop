@@ -59,7 +59,7 @@ describe('abrir la conversación del control de pantalla', () => {
   it('abre la raíz del ayudante por la ruta del motor y recupera su modelo y esfuerzo', async () => {
     await openTasksTarget({ id: 'ayudante' })
     expect(connectFolder).not.toHaveBeenCalled()
-    expect(messages).toHaveBeenCalledExactlyOnceWith({ sessionID: 'raiz', directory: local.directory })
+    expect(messages).toHaveBeenCalledExactlyOnceWith({ sessionID: 'raiz', directory: local.directory }, { signal: expect.any(AbortSignal) })
     expect(useTasks.getState()).toMatchObject({ activeTaskId: 'raiz', taskModel: saved, taskVariant: 'high' })
     expect(useTasks.getState().unseen).toEqual({ otra: true })
   })
@@ -81,10 +81,10 @@ describe('abrir la conversación del control de pantalla', () => {
       activity: { at: 2, tasks: [{ ...task, state: 'question', since: 1 }], servers: [] },
       taskMeta: { raiz: { ...task, fullAccess: false, updatedAt: 1 } }
     })
-    connectFolder.mockImplementationOnce(async () => connected(other))
+    connectFolder.mockImplementationOnce(async () => (connected(other), true))
     await openTasksTarget({ id: 'ayudante' })
     expect(connectFolder).toHaveBeenCalledExactlyOnceWith(other.folder, true)
-    expect(messages).toHaveBeenCalledExactlyOnceWith({ sessionID: 'raiz', directory: other.directory })
+    expect(messages).toHaveBeenCalledExactlyOnceWith({ sessionID: 'raiz', directory: other.directory }, { signal: expect.any(AbortSignal) })
   })
 
   it.each([
@@ -101,7 +101,7 @@ describe('abrir la conversación del control de pantalla', () => {
 
   it('usa la carpeta de los metadatos y descarta el destino si al conectar se perdió el Control total', async () => {
     useTasks.setState({ taskMeta: { otra: { sessionId: 'otra', folder: '/otra', fullAccess: true, title: 'Otra', updatedAt: 1 } } })
-    connectFolder.mockImplementationOnce(async () => connected({ ...local, folder: '/otra', directory: '/otra' }))
+    connectFolder.mockImplementationOnce(async () => (connected({ ...local, folder: '/otra', directory: '/otra' }), true))
     await openTasksTarget({ id: 'otra' })
     expect(connectFolder).toHaveBeenCalledExactlyOnceWith('/otra', true)
     expect(messages).not.toHaveBeenCalled()
@@ -114,12 +114,16 @@ describe('abrir la conversación del control de pantalla', () => {
       connected(other)
       useSessions.getState().upsertSession(makeSession('reciente', other.directory), other.baseUrl)
       await sync.promise
+      return true
     })
     const first = openTasksTarget({ id: 'primera', directory: other.folder, fullAccess: true })
     await openTasksTarget({ id: 'reciente' })
     sync.resolve()
     await first
-    expect(messages).toHaveBeenCalledExactlyOnceWith({ sessionID: 'reciente', directory: other.directory })
+    expect(messages).toHaveBeenCalledExactlyOnceWith(
+      { sessionID: 'reciente', directory: other.directory },
+      { signal: expect.any(AbortSignal) }
+    )
     expect(useTasks.getState().activeTaskId).toBe('reciente')
   })
 
@@ -129,12 +133,16 @@ describe('abrir la conversación del control de pantalla', () => {
       useTasks.setState({ conn: null, activeTaskId: null, phase: 'starting' })
       await start.promise
       connected(other)
+      return true
     })
     const first = openTasksTarget({ id: 'primera', directory: other.folder, fullAccess: true })
     const second = openTasksTarget({ id: 'reciente', directory: other.folder, fullAccess: true })
     start.resolve()
     await Promise.all([first, second])
-    expect(messages).toHaveBeenCalledExactlyOnceWith({ sessionID: 'reciente', directory: other.directory })
+    expect(messages).toHaveBeenCalledExactlyOnceWith(
+      { sessionID: 'reciente', directory: other.directory },
+      { signal: expect.any(AbortSignal) }
+    )
     expect(useTasks.getState().activeTaskId).toBe('reciente')
   })
 })

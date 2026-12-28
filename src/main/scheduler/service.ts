@@ -9,8 +9,8 @@
  *   sesión quede inactiva sondeando `session.status` (NO `session.prompt` bloqueante: el `fetch`
  *   de Node corta a los 300 s — undici `headersTimeout` — y las rutinas largas fallaban, B1).
  *   Modo chat/code → sidecar principal; modo tasks → servidor sandboxeado de la carpeta.
- * - Ejecución desatendida: solo las reglas explícitas de la lista blanca de la rutina se aprueban
- *   solas (`approvals.ts`); el resto se rechaza (por defecto) o espera al usuario con una
+ * - Ejecución desatendida: reglas explícitas de la rutina (`approvals.ts`) y, solo con «Aprobar por mí»,
+ *   lecturas acotadas (`auto-approval.ts`). El resto se rechaza (por defecto) o espera al usuario con una
  *   notificación (`onAsk: 'wait'`). Todo lo aprobado/rechazado y los hosts bloqueados quedan en el
  *   historial de la ejecución. Las preguntas se rechazan siempre.
  * - Control total: exige consentimiento explícito al crear la rutina y la aprobación HUMANA del plan
@@ -22,16 +22,24 @@
  *   pone en la bandeja para que la persona decida. Nunca se acumulan.
  * - Bandeja «Resultados por revisar» (`inbox`): cada ejecución terminada deja un elemento para aprobar o descartar.
  */
-import { markUnattended } from '../tasks/unattended'
+import { isRoutineSession, markUnattended } from '../tasks/unattended'
 import { noteWork } from '../code/work-registry'
-import { getLang, t } from '@shared/i18n'
+import { freePriceMessage } from '@shared/ai-errors'
+import { getLang, t, type MsgKey } from '@shared/i18n'
 import { app, Notification, powerMonitor } from 'electron'
 import { EventEmitter } from 'node:events'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { createOpencodeClient, type AssistantMessage, type Message, type OpencodeClient, type Part } from '@opencode-ai/sdk/v2/client'
+import {
+  createOpencodeClient,
+  type AssistantMessage,
+  type Message,
+  type OpencodeClient,
+  type Part,
+  type PermissionRequest
+} from '@opencode-ai/sdk/v2/client'
 import type {
   RoutineAllowRule,
   RoutineFileSchedule,
@@ -56,7 +64,11 @@ import { stripSkillProposalBlock } from '@shared/skill-proposal'
 import { CHAT_AGENT_ID, COMPUTER_AGENT_ID, TASKS_AGENT_ID } from '@shared/agents'
 import { shouldRunUnattended } from '@shared/routines-terms'
 import { isProtectedPermission } from '@shared/protected-path'
+import { isSeenAddress, routineApprovalMode, savedRoutineApproval } from '@shared/approval-mode'
+import { chatApprovalRules } from '@shared/chat-approvals'
+import { rulesetForMode } from '@shared/permission-rules'
 import { decideUnattended } from './approvals'
+import { isRoutineAutoRequest } from './auto-approval'
 import { pickRoutineModel } from './model'
 import { nextRunAfter, missedRuns, validateSchedule } from './schedule'
 import { buildFilePrompt, isSameOrInside, parsePatterns, watchFolderReason } from './file-trigger'
@@ -120,6 +132,8 @@ export interface SchedulerDeps {
   declareTrust?: (directory: string) => Promise<unknown>
   /** Directorio del modo Chat (userData/chat-workspace). */
   chatDirectory: string
+  /** Pone al día la copia del catálogo que leen los motores aislados (`confirmConfigModels`). Sin ella, una rutina con «solo gratis» no se envía. */
+  confirmCatalog?: () => Promise<boolean>
   tasks: RoutineTasksPort
   /** false = esta plataforma no tiene modo Tareas: guardar o ejecutar una rutina en modo Tareas se rechaza (por defecto true). */
   tasksSupported?: boolean
@@ -160,6 +174,8 @@ interface SchedulerEvents {
 /** Estado de una ejecución en curso para responder permisos pendientes. */
 interface RunCtx {
   routineName: string
+  mode: RoutineMode
+  auto: boolean
   client: OpencodeClient
   /** Carpeta tal como la ve OpenCode (`?directory=`): en Windows, la ruta dentro de la distro; en macOS, la misma carpeta. */
   directory: string
@@ -173,8 +189,13 @@ interface RunCtx {
   record: RoutineRunRecord
   /** Peticiones en espera ya notificadas (una notificación por petición). */
   notified: Set<string>
+  /** Un listado atrasado no debe provocar una segunda respuesta al mismo permiso. */
+  answered: Set<string>
+  active: () => boolean
   /** Sesiones descendientes (subagentes) conocidas. */
   children: Set<string>
+  /** Chat en «Acceso completo»: su ayudante consulta la web sin preguntar, como la propia conversación. */
+  helperWeb: boolean
   polling: boolean
 }
 
@@ -182,6 +203,75 @@ const AGENT_BY_MODE: Record<RoutineMode, string> = {
   chat: CHAT_AGENT_ID,
   tasks: TASKS_AGENT_ID,
   code: 'build'
+}
+
+/**
+ * El selector nunca concede Control total por sí solo. Versiones anteriores usaban solo fullAccess. En Chat y Code «Acceso completo» no
+ * es el acceso al equipo: corre sin preguntar dentro de los límites de su agente, como las rutinas anteriores al selector.
+ */
+function routineFullAccess(r: RoutineInput): boolean {
+  const full = r.mode === 'tasks' && r.fullAccess === true
+  if (
+    r.approvalMode !== undefined &&
+    (!['manual', 'auto', 'bypass'].includes(r.approvalMode) ||
+      (r.mode === 'tasks' && (r.approvalMode === 'bypass') !== full) ||
+      (r.fullAccess === true && !full))
+  )
+    throw new Error(t('merr.routine.badMode'))
+  if (full && loadManagedPolicy()?.disableFullAccess) throw new Error(t('merr.task.orgNoFullControl'))
+  return full
+}
+
+/**
+ * «Continuar» nunca debe heredar una decisión abierta de la persona. Si no podemos descartar
+ * actividad previa (también de ayudantes o de la API v2), el turno tendrá una raíz nueva.
+ */
+async function idleRoutineRoot(client: OpencodeClient, directory: string, sessionID: string, signal: AbortSignal): Promise<boolean> {
+  try {
+    const opts = { signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]) }
+    const [session, children, permissions, questions, permissionsV2, questionsV2, status] = await Promise.all([
+      client.session.get({ sessionID, directory }, opts),
+      client.session.children({ sessionID, directory }, opts),
+      client.permission.list({ directory }, opts),
+      client.question.list({ directory }, opts),
+      client.v2.session.permission.list({ sessionID }, opts),
+      client.v2.session.question.list({ sessionID }, opts),
+      client.session.status({ directory }, opts)
+    ])
+    if (session.error || children.error || permissions.error || questions.error || permissionsV2.error || questionsV2.error || status.error)
+      return false
+    const root = session.data
+    if (
+      !root ||
+      root.id !== sessionID ||
+      root.directory !== directory ||
+      root.parentID !== undefined ||
+      root.time?.archived ||
+      root.time?.compacting ||
+      root.revert ||
+      (root.agent && root.agent !== TASKS_AGENT_ID)
+    )
+      return false
+    // El sondeo también contesta a las hijas. No adoptar el árbol de una conversación previa.
+    if (!Array.isArray(children.data) || children.data.length) return false
+    if (
+      ![permissions.data, questions.data].every(
+        (list) => Array.isArray(list) && list.every((p) => typeof p?.sessionID === 'string' && p.sessionID && p.sessionID !== sessionID)
+      )
+    )
+      return false
+    if (![permissionsV2.data?.data, questionsV2.data?.data].every((list) => Array.isArray(list) && list.length === 0)) return false
+    // session.status solo enumera las sesiones con actividad en algunos motores.
+    const states = status.data
+    return (
+      !!states &&
+      typeof states === 'object' &&
+      !Array.isArray(states) &&
+      (!Object.hasOwn(states, sessionID) || states[sessionID]?.type === 'idle')
+    )
+  } catch {
+    return false
+  }
 }
 
 function errMsg(err: unknown): string {
@@ -249,6 +339,41 @@ function logEntry(list: Array<{ permission: string; patterns: string[] }>, permi
 function describeEntries(list: Array<{ permission: string; patterns: string[] }>, max = 3): string {
   const shown = list.slice(0, max).map((e) => (e.patterns[0] ? `${e.permission} (${truncate(e.patterns[0], 40)})` : e.permission))
   return shown.join(', ') + (list.length > max ? `, ${t('merr.routine.moreCount', { count: list.length - max })}` : '')
+}
+
+/** Nombre llano de cada permiso. Los que faltan aquí son herramientas de conectores y se nombran tal cual. */
+const MISSED_ACTIONS: Record<string, MsgKey> = {
+  websearch: 'merr.routine.missed.websearch',
+  webfetch: 'merr.routine.missed.webfetch',
+  bash: 'merr.routine.missed.bash',
+  bgshell_start: 'merr.routine.missed.bash',
+  edit: 'merr.routine.missed.edit',
+  write: 'merr.routine.missed.edit',
+  apply_patch: 'merr.routine.missed.edit',
+  read: 'merr.routine.missed.read',
+  external_directory: 'merr.routine.missed.external',
+  task: 'merr.routine.missed.task',
+  question: 'merr.routine.missed.question'
+}
+/** Ni «Acceso completo» abre esto: proponerlo sería engañoso. */
+const ALWAYS_ASKED = ['read', 'external_directory', 'question', 'doom_loop']
+
+/** Frase para la persona con lo que se rechazó porque no había nadie, o vacía si no se rechazó nada. */
+export function rejectionNotice(r: RoutineInput, rejected: ReadonlyArray<{ permission: string; patterns: string[] }>): string {
+  if (rejected.length === 0) return ''
+  const byAction = new Map<string, string[]>()
+  for (const { permission, patterns } of rejected) {
+    const key = MISSED_ACTIONS[permission]
+    const action = key ? t(key) : t('merr.routine.missed.other', { name: permission })
+    const details = byAction.get(action) ?? []
+    if (patterns[0] && patterns[0] !== '*') details.push(truncate(patterns[0].replace(/\s+/g, ' '), 80))
+    byAction.set(action, details)
+  }
+  const items = [...byAction].slice(0, 4).map(([action, d]) => (d[0] ? `${action} (${d[0]}${d.length > 1 ? ', …' : ''})` : action))
+  if (byAction.size > 4) items.push(t('merr.routine.moreCount', { count: byAction.size - 4 }))
+  const said = t('merr.routine.missed.notice', { items: items.join('; ') })
+  const fixable = rejected.some((x) => !ALWAYS_ASKED.includes(x.permission)) && routineApprovalMode(r) !== 'bypass'
+  return fixable ? `${said} ${t(r.mode === 'tasks' ? 'merr.routine.missed.fixRules' : 'merr.routine.missed.fixMode')}` : said
 }
 
 export class SchedulerService extends EventEmitter<SchedulerEvents> {
@@ -479,6 +604,8 @@ export class SchedulerService extends EventEmitter<SchedulerEvents> {
     if (!name) throw new Error(t('merr.routine.needsName'))
     if (!prompt) throw new Error(t('merr.routine.needsPrompt'))
     if (!['chat', 'tasks', 'code'].includes(input.mode)) throw new Error(t('merr.routine.badMode'))
+    const fullAccess = routineFullAccess(input)
+    if (input.approvalMode === 'auto' && loadManagedPolicy()?.disableAutoMode) throw new Error(t('misc.auto.orgOff'))
     if (input.mode === 'tasks' && this.deps.tasksSupported === false) throw new Error(t('merr.routine.platformUnsupported'))
     if (!input.model?.providerID || !input.model?.modelID) throw new Error(t('merr.routine.pickModel'))
     let schedule: RoutineInput['schedule'] = input.schedule
@@ -491,17 +618,14 @@ export class SchedulerService extends EventEmitter<SchedulerEvents> {
       if (!folder) throw new Error(t('merr.routine.needsFolder'))
       if (!this.isDirectory(folder)) throw new Error(t('merr.task.noFolder', { folder }))
       // Control total no confina a una carpeta: no exige que esté autorizada para Sandbox (sí el consentimiento del equipo).
-      if (input.mode === 'tasks' && input.fullAccess !== true && !this.deps.tasks.isApproved(folder)) {
+      if (input.mode === 'tasks' && !fullAccess && !this.deps.tasks.isApproved(folder)) {
         throw new Error(t('merr.routine.folderNotAuthorized'))
       }
     }
 
     if (schedule.kind === 'file') {
       // La carpeta vigilada pasa por la misma validación que la de la rutina (autorizada, dentro de la de trabajo, política).
-      const problem = this.fileFolderProblem(
-        { ...({} as ScheduledRoutine), mode: input.mode, folder, fullAccess: input.fullAccess === true && input.mode === 'tasks' },
-        schedule
-      )
+      const problem = this.fileFolderProblem({ ...({} as ScheduledRoutine), mode: input.mode, folder, fullAccess }, schedule)
       if (problem) throw new Error(problem)
     }
 
@@ -510,6 +634,7 @@ export class SchedulerService extends EventEmitter<SchedulerEvents> {
     const idx = input.id ? data.routines.findIndex((r) => r.id === input.id) : -1
     const prev = idx >= 0 ? data.routines[idx] : null
     const isTasks = input.mode === 'tasks'
+    const approvalMode = savedRoutineApproval(input, prev, !loadManagedPolicy()?.disableAutoMode)
 
     // Campos de Lote B (solo tienen sentido en modo Tareas; en otros modos se limpian).
     const sessionMode = input.sessionMode === 'continue' && isTasks ? 'continue' : 'fresh'
@@ -518,7 +643,6 @@ export class SchedulerService extends EventEmitter<SchedulerEvents> {
 
     // Control total: consentimiento explícito + concesión vigente de la carpeta. La aprobación del
     // plan sigue siendo humana en cada ejecución, así que estas rutinas no son 100 % desatendidas.
-    const fullAccess = isTasks && input.fullAccess === true
     // Control total no usa el proxy del sandbox: los sitios permitidos no aplican.
     const allowHosts = isTasks && !fullAccess ? sanitizeHosts(input.allowHosts) : []
     let fullAccessConsentAt: number | null = null
@@ -545,6 +669,7 @@ export class SchedulerService extends EventEmitter<SchedulerEvents> {
         name,
         prompt,
         mode: input.mode,
+        approvalMode,
         folder: input.mode === 'chat' ? null : folder,
         model: input.model,
         schedule,
@@ -558,7 +683,10 @@ export class SchedulerService extends EventEmitter<SchedulerEvents> {
         fullAccess,
         fullAccessConsentAt,
         // Si cambia la carpeta o el modo, la sesión anterior ya no corresponde.
-        lastSessionId: prev.folder === folder && prev.mode === input.mode ? (prev.lastSessionId ?? null) : null,
+        lastSessionId:
+          prev.folder === folder && prev.mode === input.mode && (prev.fullAccess === true) === fullAccess
+            ? (prev.lastSessionId ?? null)
+            : null,
         updatedAt: now
       }
       data.routines[idx] = routine
@@ -568,6 +696,7 @@ export class SchedulerService extends EventEmitter<SchedulerEvents> {
         name,
         prompt,
         mode: input.mode,
+        approvalMode,
         folder: input.mode === 'chat' ? null : folder,
         model: input.model,
         schedule,
@@ -857,6 +986,7 @@ export class SchedulerService extends EventEmitter<SchedulerEvents> {
             // sin lista de archivos: el resumen basta
           }
         }
+        this.explainRejections(r, record)
         this.watch.runFinished(r.id)
         const current = this.load().routines.find((x) => x.id === r.id)
         if (current) current.lastResult = { ...record }
@@ -870,6 +1000,14 @@ export class SchedulerService extends EventEmitter<SchedulerEvents> {
         this.notify(record)
       })
     return { ...record }
+  }
+
+  /** Lo que no se hizo por falta de permiso se dice en el resultado (bandeja, historial, aviso y celular), no solo en el registro. */
+  private explainRejections(r: ScheduledRoutine, record: RoutineRunRecord): void {
+    const notice = rejectionNotice(r, record.rejected ?? [])
+    if (!notice || record.error === 'Cancelada') return
+    if (record.status === 'success') record.summary = [notice, record.summary].filter(Boolean).join('\n\n')
+    else record.error = [record.error, notice].filter(Boolean).join('\n')
   }
 
   private async perform(
@@ -887,9 +1025,14 @@ export class SchedulerService extends EventEmitter<SchedulerEvents> {
     if (r.mode !== 'chat' && !existsSync(directory)) throw new Error(t('merr.task.noFolder', { folder: directory }))
 
     const isTasks = r.mode === 'tasks'
-    const fullAccess = isTasks && r.fullAccess === true
+    const fullAccess = routineFullAccess(r)
     if (fullAccess) {
-      if (!r.fullAccessConsentAt) {
+      if (
+        !r.fullAccessConsentAt ||
+        !Number.isFinite(r.fullAccessConsentAt) ||
+        r.fullAccessConsentAt <= 0 ||
+        r.fullAccessConsentAt > Date.now() + 60_000
+      ) {
         throw new Error(t('merr.routine.noConsent'))
       }
       if (!this.deps.tasks.canStartFullAccess(directory)) {
@@ -917,30 +1060,68 @@ export class SchedulerService extends EventEmitter<SchedulerEvents> {
     })
     const agent = fullAccess ? COMPUTER_AGENT_ID : r.mode === 'code' ? (this.deps.codeAgent ?? AGENT_BY_MODE.code) : AGENT_BY_MODE[r.mode]
 
-    // Sesión: 'continue' reutiliza la de la última ejecución (o la de origen) si sigue existiendo.
+    // El motor aislado decide la tarifa con una copia del catálogo: al día y confirmada antes de mirarla y otra vez justo antes de enviar.
+    const confirmFree = async (): Promise<void> => {
+      if (!isTasks || fullAccess || !r.model.freeOnly) return
+      if ((await this.deps.confirmCatalog?.()) !== true) throw new Error(t('errors.freePrice'))
+      signal.throwIfAborted()
+    }
+    await confirmFree()
+
+    // Consultar el catálogo antes de comprobar la raíz. Puede tardar y todavía no somos
+    // propietarios de ningún turno ni de las decisiones de una conversación anterior.
+    const provs = await (async () => {
+      try {
+        const { data, error } = await client.config.providers(
+          { directory: ocDirectory },
+          { signal: AbortSignal.any([signal, AbortSignal.timeout(RUN_TIMEOUT_MS)]) }
+        )
+        return error ? null : (data ?? null)
+      } catch {
+        return null
+      }
+    })()
+    signal.throwIfAborted()
+    const model = pickRoutineModel(modelChoice(r.model), provs)
+    if (!model) throw new Error(t(r.model.freeOnly ? 'errors.freePrice' : 'merr.routine.noAi'))
+
+    // Sesión: 'continue' reutiliza solo una raíz libre y verificada.
     // Control total siempre empieza una tarea nueva: así la aprobación del plan nunca se arrastra.
     let sessionID: string | null = null
-    if (r.sessionMode === 'continue' && !fullAccess) {
+    if (isTasks && r.sessionMode === 'continue' && !fullAccess) {
       const candidate = r.lastSessionId ?? r.originSessionId ?? null
-      if (candidate) {
-        try {
-          const got = await client.session.get({ sessionID: candidate, directory: ocDirectory })
-          if (!got.error && got.data) sessionID = candidate
-        } catch {
-          // no existe o el servidor no responde: se crea una nueva
-        }
-      }
+      // Dos rutinas pueden terminar la comprobación a la vez. Se vuelve a mirar al final,
+      // sin ningún await entre la comprobación y markUnattended si se reutiliza esta sesión.
+      if (
+        candidate &&
+        !isRoutineSession(dirForSession, candidate) &&
+        (await idleRoutineRoot(client, ocDirectory, candidate, signal)) &&
+        !isRoutineSession(dirForSession, candidate)
+      )
+        sessionID = candidate
+      signal.throwIfAborted()
     }
     if (!sessionID) {
       // Las reglas de la lista blanca NO se pasan a `session.create`: si OpenCode las aplicara solo,
       // nunca pediría permiso y no quedaría constancia de lo aprobado. Se responden desde aquí
       // (`handlePending`), que además funciona igual en sesiones reutilizadas.
+      // Chat y Code en «Solicitar aprobación» o «Aprobar por mí» dejan la decisión al planificador. Sin el marcador
+      // de Chat interactivo y sin añadir ningún allow. No se reescriben los permisos de Overdrive.
+      const permission =
+        isTasks || routineApprovalMode(r) === 'bypass'
+          ? undefined
+          : r.mode === 'chat'
+            ? chatApprovalRules('manual').slice(1)
+            : rulesetForMode('manual').filter((rule) => rule.action === 'ask')
       const created = await client.session.create({
         directory: ocDirectory,
         title: `⏰ ${r.name}`,
+        ...(permission ? { permission } : {}),
         agent
       })
-      if (created.error || !created.data) throw new Error(t('merr.routine.sessionFailed', { detail: errMsg(created.error) }))
+      signal.throwIfAborted()
+      if (created.error || !created.data?.id || (isTasks && isRoutineSession(dirForSession, created.data.id)))
+        throw new Error(t('merr.routine.sessionFailed', { detail: errMsg(created.error) }))
       sessionID = created.data.id
     }
     record.sessionId = sessionID
@@ -967,29 +1148,38 @@ export class SchedulerService extends EventEmitter<SchedulerEvents> {
       offBlocked = () => this.deps.tasks.off('networkBlocked', onBlocked)
     }
 
+    let active = true
     const run: RunCtx = {
       routineName: r.name,
+      mode: r.mode,
+      auto: r.approvalMode === 'auto' && !fullAccess,
+      helperWeb: r.mode === 'chat' && routineApprovalMode(r) === 'bypass',
       client,
       directory: ocDirectory,
       folder: dirForSession,
       root: sessionID,
-      allow: r.allow ?? [],
-      onAsk: r.onAsk === 'wait' ? 'wait' : 'reject',
+      allow: isTasks ? (r.allow ?? []) : [],
+      onAsk: isTasks && r.onAsk === 'wait' ? 'wait' : 'reject',
       fullAccess,
       record,
       notified: new Set(),
+      answered: new Set(),
+      active: () => active && !signal.aborted && !record.error,
       children: new Set(),
       polling: false
     }
     // Nadie mirando: lo que necesita a la persona en main (`equipo`, conectores «preguntar») se niega al momento y se anota aquí.
     const offUnattended = isTasks
-      ? markUnattended(dirForSession, ({ permission, detail }) => {
-          logEntry((record.rejected ??= []), permission, detail ? [detail] : [])
-          this.touch(record)
-        })
+      ? markUnattended(
+          dirForSession,
+          ({ permission, detail }) => {
+            logEntry((record.rejected ??= []), permission, detail ? [detail] : [])
+            this.touch(record)
+          },
+          sessionID
+        )
       : null
-    // Responde (o rechaza) permisos/preguntas de esta sesión: nadie está mirando.
-    const poll = setInterval(() => void this.handlePending(run), PERMISSION_POLL_MS)
+    let poll: NodeJS.Timeout | undefined
     const onAbort = (): void => {
       void client.session.abort({ sessionID: run.root, directory: ocDirectory })
     }
@@ -1033,17 +1223,7 @@ export class SchedulerService extends EventEmitter<SchedulerEvents> {
         unattended: true,
         lang: getLang()
       })
-      // Las tarifas pueden haber cambiado desde que se programó la rutina.
-      const provs = await (async () => {
-        try {
-          const { data, error } = await client.config.providers({ directory: ocDirectory })
-          return error ? null : (data ?? null)
-        } catch {
-          return null
-        }
-      })()
-      const model = pickRoutineModel(modelChoice(r.model), provs)
-      if (!model) throw new Error(t(r.model.freeOnly ? 'errors.freePrice' : 'merr.routine.noAi'))
+      await confirmFree()
       noteWork(ocDirectory)
       const res = await client.session.promptAsync({
         sessionID,
@@ -1054,10 +1234,15 @@ export class SchedulerService extends EventEmitter<SchedulerEvents> {
         parts: freeRequestParts(model, [{ type: 'text', text: this.promptFor(r, fileCtx, dirForSession) }])
       })
       if (res.error) throw new Error(errMsg(res.error))
+      // La sesión ya aceptó el turno. Nunca contestar mientras se prepara o se intenta enviar.
+      if (run.active()) poll = setInterval(() => void this.handlePending(run), PERMISSION_POLL_MS)
       const final = await this.waitForCompletion(client, ocDirectory, sessionID, sentAt, signal, () => !!record.error)
       if (record.error) throw new Error(record.error)
       if (!final) throw new Error(t('merr.routine.noReply'))
-      if (final.info.error) throw new Error(errMsg(final.info.error))
+      if (final.info.error) {
+        const message = errMsg(final.info.error)
+        throw new Error(freePriceMessage(message) ?? message)
+      }
       const rawText = extractText(final.parts)
       // Requisito de seguridad (no un detalle visual): el resumen nunca lleva los bloques crudos de
       // propuesta, en NINGÚN modo, los proponga o no la memoria aprendida — `record.summary` llega a
@@ -1076,6 +1261,7 @@ export class SchedulerService extends EventEmitter<SchedulerEvents> {
       }
       return truncate(text || t('merr.routine.noText'), SUMMARY_MAX)
     } finally {
+      active = false
       clearInterval(poll)
       clearTimeout(timeout)
       signal.removeEventListener('abort', onAbort)
@@ -1225,12 +1411,20 @@ export class SchedulerService extends EventEmitter<SchedulerEvents> {
 
       const perms = await client.permission.list({ directory })
       for (const p of perms.data ?? []) {
-        if (!mine(p.sessionID)) continue
+        if (!run.active()) return
+        if (!mine(p.sessionID) || run.answered.has(p.id)) continue
         const patterns = Array.isArray(p.patterns) ? p.patterns : []
         // Ruta protegida del motor: ninguna regla de la rutina la aprueba sola.
-        if (!isProtectedPermission(p.metadata) && decideUnattended({ permission: p.permission, patterns }, run.allow) === 'allow') {
+        const allowed =
+          !isProtectedPermission(p.metadata) &&
+          (decideUnattended({ permission: p.permission, patterns }, run.allow) === 'allow' ||
+            (run.helperWeb && p.sessionID !== run.root && (p.permission === 'webfetch' || p.permission === 'websearch')) ||
+            (await this.autoAllows(run, p)))
+        if (!run.active()) return
+        if (allowed) {
           const res = await client.permission.reply({ requestID: p.id, directory, reply: 'once' })
-          if (!res.error) {
+          if (!res.error && res.data === true) {
+            run.answered.add(p.id)
             logEntry((record.approved ??= []), p.permission, patterns)
             changed = true
           }
@@ -1251,7 +1445,8 @@ export class SchedulerService extends EventEmitter<SchedulerEvents> {
             reply: 'reject',
             message: t('merr.routine.unattendedReject')
           })
-          if (!res.error) {
+          if (!res.error && res.data === true) {
+            run.answered.add(p.id)
             logEntry((record.rejected ??= []), p.permission, patterns)
             changed = true
           }
@@ -1260,9 +1455,11 @@ export class SchedulerService extends EventEmitter<SchedulerEvents> {
 
       const qs = await client.question.list({ directory })
       for (const q of qs.data ?? []) {
-        if (!mine(q.sessionID)) continue
+        if (!run.active()) return
+        if (!mine(q.sessionID) || run.answered.has(q.id)) continue
         const res = await client.question.reject({ requestID: q.id, directory })
-        if (!res.error) {
+        if (!res.error && res.data === true) {
+          run.answered.add(q.id)
           logEntry(
             (record.rejected ??= []),
             'question',
@@ -1285,6 +1482,18 @@ export class SchedulerService extends EventEmitter<SchedulerEvents> {
     }
   }
 
+  /**
+   * «Aprobar por mí»: la raíz y, en Chat, su ayudante web, que sigue el modo de la conversación. En Code el modelo ve archivos del
+   * proyecto, así que una página solo se abre sola si su dirección ya estaba en la instrucción o en una búsqueda de esta ejecución.
+   */
+  private async autoAllows(run: RunCtx, p: PermissionRequest): Promise<boolean> {
+    if (!run.auto || loadManagedPolicy()?.disableAutoMode || (p.sessionID !== run.root && run.mode !== 'chat')) return false
+    if (!isRoutineAutoRequest(p, run)) return false
+    if (run.mode !== 'code' || p.permission !== 'webfetch') return true
+    const { data } = await run.client.session.messages({ sessionID: run.root, directory: run.directory })
+    return isSeenAddress(p.patterns[0], data)
+  }
+
   /** Notificación nativa; al hacer clic abre la tarea en la ventana principal. */
   private notifyPlain(title: string, body: string, target?: NotifyTarget): void {
     if (this.deps.notificationsEnabled && !this.deps.notificationsEnabled()) return
@@ -1304,7 +1513,8 @@ export class SchedulerService extends EventEmitter<SchedulerEvents> {
     const ok = record.status === 'success'
     const rejected = record.rejected ?? []
     const extras: string[] = []
-    if (rejected.length > 0) {
+    // El resumen de una ejecución correcta ya empieza diciendo qué se rechazó; en un error el aviso va delante para que no se corte.
+    if (rejected.length > 0 && !ok) {
       extras.push(`${t('merr.notif.routineRejected', { count: rejected.length })}: ${describeEntries(rejected)}.`)
     }
     if ((record.blockedHosts?.length ?? 0) > 0) {

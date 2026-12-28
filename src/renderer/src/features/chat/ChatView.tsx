@@ -1,30 +1,33 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { displayTitle } from '@shared/session-title'
 import { BookOpen, Languages, Lightbulb, ListChecks, PenLine, type LucideIcon } from 'lucide-react'
 import { ApprovalNotice } from '../../app/mobile/ApprovalNotice'
-import { ChatComposer } from './ChatComposer'
+import { ChatComposer, type ChatComposerTools } from './ChatComposer'
 import { TranslateJobs } from '../translate-pdf/TranslateJobs'
 import { SessionsBackgroundJobs } from '../code/impl/BackgroundJobsConnectors'
 import { rootOf } from '../../lib/session-root'
 import { ErrorNotice } from '../../components/conversation/ErrorNotice'
 import { LogoMark } from '../../components/Logo'
 import { ChatMessageList } from './ChatMessageList'
+import { shownChatApproval } from '@shared/chat-approvals'
+import { ChatApprovalChip, ChatApprovalRequest } from './ChatApproval'
+import { useChatApprovals } from './approvals'
 import { ModelPicker } from '../../components/ModelPicker'
 import { EffortPicker } from '../../components/EffortPicker'
 import { NoAiBanner } from '../../components/NoAiBanner'
 import { TranscriptLoader } from '../../components/TranscriptLoader'
-import { UsageMeter } from '../../components/UsageMeter'
+import { UsageMeter, useUsageAction } from '../../components/UsageMeter'
 import { t as tr, type MsgKey } from '@shared/i18n'
 import { isRemoteSurface } from '../../lib/platform'
 import { useAiGate } from '../../lib/ai-gate'
 import { useT } from '../../lib/i18n'
 import { useFaseCompactacion } from '../../lib/compactacion'
 import { useRetryLabel } from '../../lib/retry-info'
-import { onStreamReconnect, useServer } from '../../stores/server'
+import { useServer } from '../../stores/server'
 import { ExportMenuButton } from '../../components/ExportConversation'
 import { exportChatConversation } from './export'
 import { useSessions, type MessageEntry } from '../../stores/sessions'
-import { useModeModel } from '../settings/preferences'
+import { useAutomaticMode, useModeModel } from '../settings/preferences'
 import type { ChatAttachment } from '../../lib/attachments'
 import {
   CompareConfirmDialog,
@@ -33,6 +36,7 @@ import {
   RecoveryBanner,
   requestCompare,
   useCompare,
+  useCompareAction,
   useCompareBoot,
   useShownCompare
 } from '../compare'
@@ -61,7 +65,7 @@ import { ChatProgressHud } from './ChatProgressHud'
 import { ChatHomeBlocks, useChatHome } from './ChatHomeBlocks'
 import { HomeIdeas } from '../../components/HomeBlocks'
 import { useChatDocPanel } from './useChatDocPanel'
-import { ProjectChip } from '../projects/ProjectChip'
+import { ProjectChip, useProjectAction } from '../projects/ProjectChip'
 import { ProjectView } from '../projects/ProjectView'
 import { useProjects } from '../projects/store'
 import { chatSendFiles } from './office-overdrive'
@@ -101,6 +105,7 @@ function useNarrowRoot(): [(el: HTMLDivElement | null) => void, boolean] {
 export function ChatView(): React.JSX.Element {
   const t = useT()
   const ready = useServer((s) => s.status.state === 'ready' && !!s.client)
+  const savingApproval = useChatApprovals((s) => s.saving)
   const activeId = useChat((s) => s.activeSessionId)
   const session = useSessions((s) => (activeId ? s.sessions[activeId] : undefined))
   const allQuestions = useChat((s) => s.questions)
@@ -139,43 +144,33 @@ export function ChatView(): React.JSX.Element {
   const model = useModeModel('chat')
   const variant = useChat((s) => (s.activeSessionId ? (s.variants[s.activeSessionId] ?? null) : s.lastVariant))
   const providers = useProviders((s) => s.providers)
-  const { effective, gate, free, unavailable } = useAiGate(model, { strict: true })
+  const { effective, gate, free, unavailable } = useAiGate(model, { strict: true, automatic: useAutomaticMode('chat') })
   useEffect(() => {
     if (effective) reconcileChatVariant(effective)
   }, [effective, activeId, providers])
   const [sendError, setSendError] = useState<unknown>(null)
-  const [insert, setInsert] = useState<{ text: string; key: number; attachments?: ChatAttachment[] } | null>(null)
+  const [insert, setInsert] = useState<{ text: string; key: number } | null>(null)
   // «Comparar modelos» (solo texto): activo únicamente en escritorio.
   useCompareBoot()
   const compareId = useShownCompare('chat', null)
   const home = useChatHome()
   const projectViewId = useProjects((s) => s.viewId)
-
-  // Si la conversación abierta se eliminó (aquí o desde otro cliente), volver a "nueva".
-  const listLoading = useChat((s) => s.listLoading)
-  useEffect(() => {
-    if (activeId && !session && !listLoading) useChat.getState().setActive(null)
-  }, [activeId, session, listLoading])
-
-  // Tras reconectar el stream, recargar los mensajes de la conversación abierta.
-  useEffect(
-    () =>
-      onStreamReconnect(() => {
-        const id = useChat.getState().activeSessionId
-        const { client, connection } = useServer.getState()
-        if (id && client && connection) void useSessions.getState().loadMessages(client, id, connection.chatDirectory)
-      }),
-    []
-  )
+  const pendingProject = useProjects((s) => s.pendingId)
 
   /** `false` = no se envió: el compositor restaura el borrador. */
   const send = async (text: string, files: ChatAttachment[] = []): Promise<boolean> => {
     setSendError(null)
     // Con una comparación armada el envío lo hace la comparación (con su diálogo previo); si se cancela, el borrador vuelve.
     if (!compacting && useCompare.getState().armed['chat:']) {
-      const started = await requestCompare({ mode: 'chat', directory: null, text, attachments: files })
-      if (!started) setInsert({ text, key: Date.now(), attachments: files })
-      return started
+      // `false`: el compositor devuelve el mensaje a SU conversación, sin pisar lo que haya ahora en la caja.
+      return await requestCompare({
+        mode: 'chat',
+        directory: null,
+        text,
+        attachments: files,
+        permissionMode: activeId ? shownChatApproval(session?.permission) : useChatApprovals.getState().draft,
+        freeOnly: shownModel.freeOnly
+      })
     }
     const id = useChat.getState().activeSessionId
     try {
@@ -205,26 +200,68 @@ export function ChatView(): React.JSX.Element {
   const compact = useCallback(() => guarded((id) => compactChat(id)), [guarded])
   const edit = useCallback((messageID: string, text: string) => guarded((id) => resendFromMessage(id, messageID, text)), [guarded])
 
-  const picker = (
+  const shownModel = effective ?? model
+  const plusRef = useRef<HTMLButtonElement>(null)
+  const [comparing, setComparing] = useState(false)
+  const projectAction = useProjectAction()
+  const compareAction = useCompareAction(() => setComparing(true))
+  const usageAction = useUsageAction(entries, shownModel)
+  const remote = isRemoteSurface()
+  const picker = remote ? (
     <div className="flex w-full items-center">
-      <ProjectChip />
-      <CompareControls mode="chat" directory={null} current={effective ?? model} />
-      <ModelPicker value={effective ?? model} unavailable={unavailable} onChange={setChatModel} />
-      <EffortPicker model={effective ?? model} variant={variant} onChange={setChatVariant} />
+      <ModelPicker value={shownModel} unavailable={unavailable} onChange={setChatModel} />
+      <EffortPicker model={shownModel} variant={variant} onChange={setChatVariant} />
       <span className="ml-auto" />
-      <UsageMeter messages={entries} model={effective ?? model} />
+      <UsageMeter messages={entries} model={shownModel} />
     </div>
-  )
+  ) : undefined
+  const tools: ChatComposerTools | undefined = remote
+    ? undefined
+    : {
+        plusRef,
+        onPlusOpen: () => setComparing(false),
+        actions: [projectAction, compareAction, usageAction].filter((a) => a !== null),
+        access: (
+          <ChatApprovalChip key={JSON.stringify([activeId, projectViewId, pendingProject])} id={activeId} disabled={busy || compacting} />
+        ),
+        context: (
+          <>
+            <ProjectChip onlyActive />
+            <CompareControls
+              mode="chat"
+              directory={null}
+              current={shownModel}
+              open={comparing}
+              onClose={() => setComparing(false)}
+              anchor={plusRef}
+            />
+          </>
+        ),
+        model: (
+          <>
+            <UsageMeter messages={entries} model={shownModel} onlyHigh />
+            <ModelPicker value={shownModel} unavailable={unavailable} onChange={setChatModel} plain />
+            <EffortPicker
+              model={shownModel}
+              variant={variant}
+              onChange={setChatVariant}
+              collapseClass="inline desk:@max-[24rem]:sr-only"
+              plain
+            />
+          </>
+        )
+      }
   const composerEl = (hero: boolean): React.JSX.Element => (
     <>
       <CompareConfirmDialog mode="chat" directory={null} />
       {!hero && <ChatBackgroundJobs sessionId={activeId} />}
+      {activeId && <ChatApprovalRequest id={activeId} />}
       <TranslateJobs />
       <ChatComposer
         onSend={send}
         onAbort={() => activeId && void abortChat(activeId)}
         busy={busy}
-        disabled={!ready || gate.blocked}
+        disabled={!ready || gate.blocked || !!savingApproval}
         placeholder={
           !ready
             ? t('chat.placeholder.connecting')
@@ -235,6 +272,7 @@ export function ChatView(): React.JSX.Element {
                 : t('chat.placeholder.message')
         }
         footer={picker}
+        tools={tools}
         autoFocusKey={activeId}
         showAttach
         insert={insert}

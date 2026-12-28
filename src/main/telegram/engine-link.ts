@@ -10,8 +10,10 @@
  * `not-found` para que el puente diga «ya respondido en el computador».
  */
 import { noteWork } from '../code/work-registry'
+import { turnOrigins } from '../opencode/turn-origin'
 import { createOpencodeClient, type OpencodeClient } from '@opencode-ai/sdk/v2/client'
 import { CHAT_AGENT, type ModelRef, type OpencodeConnection } from '@shared/types'
+import { freePriceMessage } from '@shared/ai-errors'
 import { freeRequestParts, verifyFreeRequest } from '@shared/free-request'
 import { modelSelection } from '@shared/model-change'
 import {
@@ -144,7 +146,8 @@ export function describeEngineError(err: unknown): string {
   const o = rec(err)
   if (!o) return typeof err === 'string' ? err : ''
   const data = rec(o.data)
-  return str(data?.message) ?? str(o.message) ?? str(o.name) ?? ''
+  const message = str(data?.message) ?? str(o.message) ?? str(o.name) ?? ''
+  return freePriceMessage(message) ?? message
 }
 
 /** Convierte un evento global del motor (`{directory, payload}`) en lo que el puente entiende; `null` si no le interesa. */
@@ -529,6 +532,7 @@ export function createEngineLink(deps: EngineLinkDeps): EngineLink {
         noteWork(directory)
         res = (await client.session.promptAsync({
           sessionID: id,
+          messageID: turnOrigins.start(id),
           directory,
           agent: input.agent,
           model: input.model ? { providerID: input.model.providerID, modelID: input.model.modelID } : undefined,

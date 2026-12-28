@@ -8,8 +8,9 @@
 import { createOpencodeClient, type GlobalEvent, type OpencodeClient } from '@opencode-ai/sdk/v2/client'
 import type { OpencodeConnection } from '@shared/types'
 import { t } from '@shared/i18n'
-import { isFolderNotTrusted } from '@shared/engine/errors'
+import { isBareConfigError, isFolderNotTrusted } from '@shared/engine/errors'
 import type { SummarizeConn } from '@shared/compaction'
+import { latenciaEvento } from './latencia'
 import { desconectarCompactaciones, eventoCompactacion, reconectarCompactaciones } from './compactacion'
 
 export type { OpencodeClient }
@@ -60,6 +61,7 @@ export function startEventStream(
           if (stopped) return
         }
         if (hooks.connection) eventoCompactacion(hooks.connection, ev.directory, ev.payload)
+        latenciaEvento(ev.payload)
         onEvent(ev.payload, ev.directory)
       }
     } catch (err) {
@@ -100,12 +102,14 @@ function sdkMessage(err: unknown): string {
   if (!err) return t('common.error.unknown')
   // Motor con confianza obligatoria: una carpeta sin confianza no es un fallo, es un aviso en lenguaje simple.
   if (isFolderNotTrusted(err)) return t('common.error.folderNotTrusted')
+  if (isBareConfigError(err)) return t('errors.config.message')
   if (typeof err === 'string') return err
   if (err instanceof Error) return err.message
   if (typeof err === 'object') {
     const o = err as { data?: { message?: unknown }; message?: unknown; name?: unknown }
     if (o.data && typeof o.data.message === 'string') return o.data.message
     if (typeof o.message === 'string') return o.message
+    if (o.name === 'UnknownError') return t('common.error.unknown')
     if (typeof o.name === 'string') return o.name
   }
   try {

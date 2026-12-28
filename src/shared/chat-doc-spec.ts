@@ -97,6 +97,7 @@ export type XlsxColumnFormat = 'currency' | 'integer' | 'decimal' | 'percent'
  * archivo. `value` es el resultado YA calculado (el agente lo sabe: armó los datos de la fórmula) —
  * sirve para que la vista previa interna muestre algo de inmediato; Excel de verdad recalcula solo
  * al abrir o editar, así que `value` nunca queda "pisando" lo que Excel calcule después.
+ * Vacío (`''`) = el modelo no lo declaró: el archivo no debe mostrar una cifra en su lugar.
  */
 export interface XlsxFormulaCell {
   formula: string

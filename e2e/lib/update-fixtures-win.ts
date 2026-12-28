@@ -81,29 +81,33 @@ function toyApp(dir: string, contentVersion: string, padding: number): string {
   return app
 }
 
-/** ZIP «stored» con entradas vacías (nombres peligrosos que buildWinZip no crearía). */
-function storedZip(names: string[]): Buffer {
+/** ZIP «stored» con el mismo contenido en cada entrada, vacío por defecto (nombres peligrosos que buildWinZip no crearía). */
+function storedZip(names: string[], data: Buffer = Buffer.alloc(0)): Buffer {
   const parts: Buffer[] = []
   const central: Buffer[] = []
   let offset = 0
-  const empty = crc32(Buffer.alloc(0))
+  const crc = crc32(data)
   for (const n of names) {
     const nb = Buffer.from(n)
     const local = Buffer.alloc(30)
     local.writeUInt32LE(0x04034b50, 0)
     local.writeUInt16LE(20, 4)
-    local.writeUInt32LE(empty, 14)
+    local.writeUInt32LE(crc, 14)
+    local.writeUInt32LE(data.length, 18)
+    local.writeUInt32LE(data.length, 22)
     local.writeUInt16LE(nb.length, 26)
-    parts.push(local, nb)
+    parts.push(local, nb, data)
     const c = Buffer.alloc(46)
     c.writeUInt32LE(0x02014b50, 0)
     c.writeUInt16LE(20, 4)
     c.writeUInt16LE(20, 6)
-    c.writeUInt32LE(empty, 16)
+    c.writeUInt32LE(crc, 16)
+    c.writeUInt32LE(data.length, 20)
+    c.writeUInt32LE(data.length, 24)
     c.writeUInt16LE(nb.length, 28)
     c.writeUInt32LE(offset, 42)
     central.push(c, nb)
-    offset += 30 + nb.length
+    offset += 30 + nb.length + data.length
   }
   const cd = Buffer.concat(central)
   const end = Buffer.alloc(22)
@@ -113,6 +117,44 @@ function storedZip(names: string[]): Buffer {
   end.writeUInt32LE(cd.length, 12)
   end.writeUInt32LE(offset, 16)
   return Buffer.concat([...parts, cd, end])
+}
+
+/** Desde 2.x publish-update exige el motor aprobado: aprueba uno de juguete, solo dentro de la raíz falsa. */
+async function approveToyMotor(root: string, app: string): Promise<void> {
+  const { files, releaseAssets, releaseSha256 } = (await import(
+    pathToFileURL(join(__dirname, '..', '..', 'scripts', 'fork-motor', 'verificar-motor.mjs')).href
+  )) as {
+    files: Record<string, string>
+    releaseAssets: (release: unknown, base: { version: string }) => Record<string, { url: string; size: number; sha256: string }>
+    releaseSha256: (pin: unknown) => string
+  }
+  const put = (base: string, rel: string, data: Buffer | string): void => {
+    mkdirSync(join(base, rel, '..'), { recursive: true })
+    writeFileSync(join(base, rel), data)
+  }
+  const sha = (data: Buffer): string => createHash('sha256').update(data).digest('hex')
+  const version = '1.19.0'
+  const tag = `v${version}-lazunox.99`
+  const toy = Buffer.from('juguete')
+  const zip = storedZip(['opencode.exe'], readFileSync(join(app, 'resources', 'opencode', 'opencode.exe')))
+  const asset = (key: string, data: Buffer): { file: string; size: number; sha256: string } => ({
+    file: files[key]!,
+    size: data.length,
+    sha256: sha(data)
+  })
+  const assets = { 'darwin-arm64': asset('darwin-arm64', toy), 'win32-x64': asset('win32-x64', zip), 'linux-x64': asset('linux-x64', toy) }
+  const pin = {
+    version,
+    // Las URL las arma el script de producción: aquí no se repite el repositorio del motor.
+    assets: releaseAssets({ tag, version, assets }, { version }),
+    'wsl-rootfs': { version: '0', size: toy.length, sha256: sha(toy) }
+  }
+  put(root, 'resources/opencode-bin/pin.json', JSON.stringify(pin))
+  put(root, 'scripts/fork-motor/motor-aprobado.json', JSON.stringify({ tag, releaseSha256: releaseSha256(pin) }))
+  put(root, `dist/motor/${files['win32-x64']}`, zip)
+  put(app, 'resources/wsl/pin.json', JSON.stringify(pin))
+  put(app, `resources/wsl/images/${files['linux-x64']}`, toy)
+  put(app, 'resources/wsl/images/lazunox-rootfs-0-x64.tar.gz', toy)
 }
 
 type Publish = (o: {
@@ -136,6 +178,7 @@ export async function buildWinFixture(keys: Keys, o: WinFixtureOptions = {}): Pr
     `export const AUTHOR_ALIAS = '${APP_ID.split('.')[1]}'\nexport const UPDATE_PUBLIC_KEY = '${keys.publicKey}'\nexport const UPDATE_KEY_ID = '${UPDATE_KEY_ID}'\n`
   )
   const app = toyApp(join(dir, 'src'), contentVersion, o.padding ?? 0)
+  await approveToyMotor(root, app)
   const { publish } = (await import(pathToFileURL(join(__dirname, '..', '..', 'scripts', 'publish-update.mjs')).href)) as {
     publish: Publish
   }

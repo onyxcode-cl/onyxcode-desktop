@@ -15,3 +15,18 @@ export async function expectCount(loc: Locator, n: number, timeout = T): Promise
 export async function expectAttr(loc: Locator, name: string, value: string | null, timeout = T): Promise<void> {
   await expect.poll(() => loc.first().getAttribute(name), { timeout, message: `atributo ${name} de ${loc}` }).toBe(value)
 }
+
+/** El selector compacto antepone el nombre y, en ocasiones, su estado. La referencia debe ser exacta. */
+export async function expectModelRef(loc: Locator, expected: string): Promise<void> {
+  await expect
+    .poll(
+      async () => {
+        const title = await loc.first().getAttribute('title')
+        const parts = title?.split(' · ')
+        if (parts && parts.length > 1 && !parts[0]?.trim()) return null
+        return parts?.at(-1)
+      },
+      { timeout: T, message: 'modelo de ' + loc }
+    )
+    .toBe(expected)
+}

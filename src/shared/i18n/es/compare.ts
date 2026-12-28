@@ -7,6 +7,7 @@ export const compare = {
   'compare.launcher.goLimit': 'máx. 2 a la vez',
   'compare.launcher.submit': 'Comparar ({count})',
   'compare.launcher.note': 'Cada modelo trabaja por separado: el uso se multiplica por el número de modelos.',
+  'compare.launcher.freeOnly': 'Elegiste usar solo modelos gratuitos: los que pueden cobrar no se pueden comparar.',
   'compare.launcher.max': 'Máximo 4 modelos',
   'compare.launcher.min': 'Elige al menos 2 modelos',
   'compare.launcher.empty': 'No hay modelos disponibles.',

@@ -22,6 +22,8 @@ export const ARCHIVOS = [
   'src/main/tasks/win-context.ts',
   'src/shared/wsl-paths.ts',
   'src/main/security/app-protocol.ts',
+  'src/main/viewer/scheme.ts',
+  'src/main/viewer/session.ts',
   'src/renderer/index.html',
   'src/main/remote/remote-win-flag.ts',
   'src/preload/quick.ts',

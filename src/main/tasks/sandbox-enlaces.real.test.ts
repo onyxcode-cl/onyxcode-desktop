@@ -75,7 +75,7 @@ describe.skipIf(!HAS_SBX)('Seatbelt real: enlaces en la carpeta privada y en la 
     const xdg = join(dir, 'xdg-cache')
     mainCache = join(xdg, 'opencode')
     mkdirSync(join(mainCache, 'bin'), { recursive: true })
-    writeFileSync(join(mainCache, 'models.json'), '{"catalogo":true}')
+    writeFileSync(join(mainCache, 'models.json'), '{"prov":{"models":{}}}')
     writeFileSync(join(mainCache, 'bin', 'rg'), '#!/bin/sh\necho rg\n')
     process.env.XDG_CACHE_HOME = xdg
     seatbeltBackend.prepare!({ privateDir, userData })
@@ -202,8 +202,8 @@ echo x > "${victimDir}/desde-dentro" 2>/dev/null && echo ESCRIBE-FUERA`
       // Arranque normal: `prepare` y, en `launch`, el catálogo va a la config de la app (`seedConfigModels`), no a la caché privada.
       seatbeltBackend.prepare!({ privateDir, userData })
       const catalog = seedConfigModels(join(userData, 'opencode-config'))
-      expect(catalog).toBe(join(userData, 'opencode-config', 'catalogo', 'models.json'))
-      expect(readFileSync(catalog!, 'utf8')).toBe('{"catalogo":true}')
+      expect(catalog).toBe(join(userData, 'opencode-config', 'catalogo-motor', 'models.json'))
+      expect(readFileSync(catalog!, 'utf8')).toBe('{"prov":{"models":{}}}')
       expect(readFileSync(victim, 'utf8')).toBe('DOCUMENTO IMPORTANTE\n')
       expect(readdirSync(victimDir)).toEqual([])
       // Lo que dejó la tarea en su caché queda como lo dejó (es suyo): el proceso principal no lo toca.
@@ -214,9 +214,20 @@ echo x > "${victimDir}/desde-dentro" 2>/dev/null && echo ESCRIBE-FUERA`
     it('desde dentro el catálogo de la config se puede leer pero no escribir', () => {
       const catalog = seedConfigModels(join(userData, 'opencode-config'))!
       const out = inside(`cat "${catalog}"; echo pisado > "${catalog}" && echo ESCRIBE-CATALOGO; echo fin`)
-      expect(out).toContain('{"catalogo":true}')
+      expect(out).toContain('{"prov":{"models":{}}}')
       expect(out).toContain('fin')
       expect(out).not.toContain('ESCRIBE-CATALOGO')
+    })
+
+    it('si el catálogo aún no existe, desde dentro tampoco se puede crear (su ruta ya va en el entorno del motor)', () => {
+      const cfg = join(userData, 'opencode-config')
+      rmSync(join(cfg, 'catalogo-motor'), { recursive: true, force: true })
+      const out = inside(
+        `mkdir -p "${cfg}/catalogo-motor"; echo '{}' > "${cfg}/catalogo-motor/models.json" && echo CREA-CATALOGO; echo fin`
+      )
+      expect(out).toContain('fin')
+      expect(out).not.toContain('CREA-CATALOGO')
+      expect(existsSync(join(cfg, 'catalogo-motor'))).toBe(false)
     })
   })
 

@@ -86,9 +86,17 @@ class SettingsStore {
 
   set(patch: Partial<Settings>): Settings {
     const current = this.get()
+    // Solo deshacer desde una alternativa protegida puede restaurar la fábrica en modo automático restringido.
+    const restoring =
+      patch.defaultModelChosen === false &&
+      current.defaultModel.freeOnly === true &&
+      patch.defaultModel?.providerID === DEFAULT_SETTINGS.defaultModel.providerID &&
+      patch.defaultModel.modelID === DEFAULT_SETTINGS.defaultModel.modelID &&
+      !patch.defaultModel.freeOnly
     const next = normalize({
       ...current,
       ...patch,
+      defaultModelChosen: patch.defaultModel ? !restoring : current.defaultModelChosen,
       // Cada movimiento manda solo su modo: conserva el otro incluso si el renderer aún no se hidrató.
       summaryCardOrder: { ...current.summaryCardOrder, ...patch.summaryCardOrder }
     })
@@ -144,6 +152,9 @@ function normalize(s: Settings): Settings {
       : ''
   return {
     defaultModel,
+    ...(typeof s.defaultModelChosen === 'boolean' && dm && typeof dm.providerID === 'string' && typeof dm.modelID === 'string'
+      ? { defaultModelChosen: s.defaultModelChosen }
+      : {}),
     theme,
     sidebarGlass,
     summaryCardOrder,

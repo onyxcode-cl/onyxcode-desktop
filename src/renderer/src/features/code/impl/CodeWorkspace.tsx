@@ -557,7 +557,7 @@ function Toolbar({ directory }: { directory: string }): React.JSX.Element {
             <button
               type="button"
               aria-label={t('code.toolbar.stop')}
-              onClick={() => void abort()}
+              onClick={() => void abort(activeSessionID)}
               className="no-drag flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium text-danger hover:bg-danger/10"
             >
               <Square size={10} fill="currentColor" />
@@ -704,8 +704,9 @@ function EmptySession({ directory, error }: { directory: string; error: ConvErro
 }
 
 function belongs(sessions: Record<string, Session>, sessionID: string, active: string): boolean {
+  // La petición puede llegar antes que su sesión o una de sus madres. Queda pendiente hasta conocer la raíz.
   const root = rootSessionID(sessions, sessionID)
-  return root === active || !sessions[root]
+  return root === active && sessions[root]?.id === root && !sessions[root].parentID
 }
 
 /**
@@ -750,7 +751,7 @@ function PlanApprovalCard({ sessionID }: { sessionID: string }): React.JSX.Eleme
           onClick={() => {
             setDismissedFor(lastAssistant.info.id)
             setAgent('build')
-            void send(t('code.plan.proceed'))
+            void send(t('code.plan.proceed'), [], [], sessionID)
           }}
           className={`shrink-0 whitespace-nowrap rounded-md bg-accent px-2.5 py-1 text-xs font-medium text-accent-fg hover:opacity-90 ${isRemoteSurface() ? 'min-h-11 flex-1 px-4 text-[13px]' : ''}`}
         >
@@ -781,7 +782,6 @@ function ChatColumn({ directory }: { directory: string }): React.JSX.Element {
   const noticesAll = useCode(useShallow((s) => Object.values(s.elicitationNotices)))
   const sessions = useCode((s) => s.sessions)
   const permissions = useMemo(
-    // Permisos de sesiones desconocidas (subagentes aún no listados) se muestran en la sesión activa.
     () => permissionsAll.filter((p) => !!sid && belongs(sessions, p.sessionID, sid)),
     [permissionsAll, sessions, sid]
   )

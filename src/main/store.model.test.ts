@@ -26,6 +26,41 @@ afterEach(() => {
 const LUNA = { providerID: 'opencode-go', modelID: 'gpt-5.6-luna' }
 
 describe('settings: defaultModel (modelo de Chat)', () => {
+  it('recupera el origen automático solo al restaurar la fábrica desde un respaldo gratuito y al reiniciar', async () => {
+    const dir = userData()
+    const store = await openStore(dir)
+    const factory = store.get().defaultModel
+    const free = { providerID: 'zeta', modelID: 'gratis', freeOnly: true as const }
+    store.set({ defaultModel: free })
+    store.set({ defaultModel: factory, defaultModelChosen: false })
+    store.set({ theme: 'dark' })
+    const reopened = await openStore(dir)
+    expect(reopened.get().defaultModelChosen).toBe(false)
+    reopened.set({ defaultModel: factory })
+    expect(reopened.get().defaultModelChosen).toBe(true)
+    reopened.set({ defaultModelChosen: false })
+    expect(reopened.get().defaultModelChosen).toBe(true)
+    reopened.set({ defaultModel: free })
+    reopened.set({ defaultModel: { providerID: 'otra', modelID: 'de-pago' }, defaultModelChosen: false })
+    expect(reopened.get().defaultModelChosen).toBe(true)
+  })
+
+  it('distingue una selección manual con los mismos identificadores de fábrica incluso al reabrir', async () => {
+    // La selección manual debe sobrevivir a otras escrituras.
+    const dir = userData()
+    const store = await openStore(dir)
+    const factory = store.get().defaultModel
+    expect(store.get().defaultModelChosen).toBeUndefined()
+    store.set({ theme: 'light' })
+    expect((await openStore(dir)).get().defaultModelChosen).toBeUndefined()
+    store.set({ defaultModel: { ...factory } })
+    store.set({ theme: 'dark' })
+    const reopened = (await openStore(dir)).get()
+    expect(reopened.defaultModel).toEqual(factory)
+    expect(reopened.defaultModelChosen).toBe(true)
+    expect(Object.keys(reopened.defaultModel).sort()).toEqual(['modelID', 'providerID'])
+  })
+
   it('recuerda la elección gratuita global y de cada modo al reiniciar sin convertir elecciones manuales del mismo modelo', async () => {
     const dir = userData()
     const model = { providerID: 'opencode', modelID: 'modelo' }
@@ -52,6 +87,20 @@ describe('settings: defaultModel (modelo de Chat)', () => {
     writeFileSync(join(dir, 'extras.json'), JSON.stringify({ modelsByMode: { code: raw } }))
     expect((await openStore(dir)).get().defaultModel).toEqual(model)
     expect((await import('./extras/prefs')).extrasPrefs.get().modelsByMode).toEqual({ code: model })
+  })
+
+  it('un error al grabar extras no contamina la caché ni la siguiente escritura en disco', async () => {
+    const dir = userData()
+    await openStore(dir)
+    const { extrasPrefs } = await import('./extras/prefs')
+    const prev = extrasPrefs.get()
+    const tmp = join(dir, 'extras.json.tmp')
+    mkdirSync(tmp)
+    expect(() => extrasPrefs.set({ modelsByMode: { chat: LUNA } })).toThrow()
+    expect(extrasPrefs.get()).toEqual(prev)
+    rmSync(tmp, { recursive: true })
+    extrasPrefs.set({ soundEnabled: false })
+    expect(JSON.parse(readFileSync(join(dir, 'extras.json'), 'utf8')).modelsByMode).toEqual(prev.modelsByMode)
   })
 
   it('si falla el disco, ni la caché ni un cambio posterior conservan el valor rechazado', async () => {

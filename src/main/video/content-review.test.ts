@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { contentWarnings, coverageWarnings, needsMusic, seriousWarning, unsupportedData, visibleFacts } from './content-review'
+import { contentWarnings, coverageWarnings, seriousWarning, unsupportedData, visibleFacts } from './content-review'
 
 it.each(['ABRIMOS CADA DÍA', 'Todos los días de 8:00 a 20:00', 'Lunes a viernes', 'Sábados y domingos'])(
   'detecta datos no dados: %s',
@@ -129,24 +129,9 @@ it('la cobertura exige más de dos segundos continuos; no une escenas separadas'
     ])
   ).toEqual([])
 })
-it('música solo obligatoria en promos/reels sin petición de silencio', () => {
-  for (const request of ['Una promo', 'Reel para mi panadería', 'Anuncio de una cafetería', 'Un video para anunciar una cafetería'])
-    expect(needsMusic(request)).toBe(true)
-  for (const text of ['sin música', 'sin audio', 'mudo', 'en silencio', 'no pongas sonido'])
-    expect(needsMusic('Una promo ' + text)).toBe(false)
-  expect(needsMusic('Un tutorial')).toBe(false)
-})
-
 it('un porcentaje no se autoriza por coincidir con una hora o con parte de otra cifra', () => {
   expect(unsupportedData('20 %', 'De 8 a 20 h')).toBe(true)
   expect(unsupportedData('742', 'Dirección 17420')).toBe(true)
-})
-it('una corrección puede pedir música después de un reel mudo y volver a pedir silencio', () => {
-  expect(needsMusic('Un reel sin música\nAhora que la música sea alegre')).toBe(true)
-  expect(needsMusic('Un reel con música\nMejor déjalo sin audio')).toBe(false)
-  expect(needsMusic('Una promo sin música o audio')).toBe(false)
-  expect(needsMusic('Haz un reel sin voz ni música')).toBe(false)
-  expect(needsMusic('Make a reel without music')).toBe(false)
 })
 
 describe('seriousWarning y la revisión oficial', () => {
@@ -253,5 +238,160 @@ describe('cobertura del lienzo con el mismo criterio en todos los formatos', () 
       expect(warning).toContain('lienzo casi vacío en buena parte del alto')
       expect(seriousWarning(warning!)).toBe(true)
     }
+  })
+})
+
+// Avisos falsos leídos en ensayos guardados: el modelo mostraba lo pedido y la app le decía que lo había inventado.
+describe('datos dados con otra forma de escribirlos', () => {
+  const salon = 'historia con el horario de mi peluqueria: lunes a viernes 10 a 19, sabado 10 a 14, domingo cerrado. que dure 12 segundos'
+  it.each([
+    ['LUNES A VIERNES 10:00 – 19:00', salon],
+    ['SÁBADOS 10:00 – 14:00 ABIERTO', salon],
+    ['CERRADO DOMINGOS', salon],
+    ['08:00 – 20:00', 'Abierto de 8:00 a 20:00'],
+    ['Ventas 120 180 260 Enero Febrero Marzo', 'vendimos 120 en enero, 180 en febrero y 260 en marzo'],
+    ['DE LUNES A VIERNES', 'menú: lunes lentejas, martes pollo, miércoles porotos, jueves pescado, viernes lasaña'],
+    ['7', 'una cuenta regresiva del 10 al 1 y que despegue un cohete'],
+    ['4', 'make a countdown from 5 for our launch'],
+    ['7', 'una cuenta regresiva de 10 segundos con un cohete'],
+    ['6.º BÁSICO', 'para una clase de 6to basico'],
+    ['6° básico', 'para una clase de sexto básico']
+  ])('no avisa «%s»', (text, evidence) => expect(unsupportedData(text, evidence)).toBe(false))
+  it.each([
+    ['LUNES A VIERNES 10:00 – 20:00', salon],
+    ['LUNES A SÁBADO 9:00', salon],
+    ['Lunes a domingo', salon],
+    ['DE LUNES A SÁBADO', 'menú: lunes lentejas, martes pollo, miércoles porotos, jueves pescado, viernes lasaña'],
+    ['DE LUNES A VIERNES', 'menú: lunes lentejas, martes pollo, jueves pescado, viernes lasaña'],
+    ['120 180 999', 'vendimos 120 en enero, 180 en febrero y 260 en marzo'],
+    ['600 700 800', 'una tienda nueva'],
+    ['12', 'una cuenta regresiva del 10 al 1'],
+    ['7', 'una cuenta regresiva para mi local, 12 segundos'],
+    ['19:00', 'sábado 14 a las 18:00 en la sede'],
+    ['7.º básico', 'para una clase de 6to basico'],
+    ['2 clientes', 'el segundo local de la marca']
+  ])('sigue avisando «%s»', (text, evidence) => expect(unsupportedData(text, evidence)).toBe(true))
+})
+
+describe('rangos de días', () => {
+  it.each([
+    ['Viernes a Lunes', 'Lunes'],
+    ['Viernes a Lunes', 'Abrimos viernes y lunes'],
+    ['Viernes a Lunes', 'Viernes, sábado y lunes'],
+    ['Viernes – Lunes', 'Viernes y lunes'],
+    ['Viernes a Domingos', 'Solo los viernes'],
+    ['Sábado a Martes', 'Sábado, domingo y martes'],
+    ['Lunes a Lunes', 'Lunes'],
+    ['Lunes a Viernes', 'Lunes y viernes']
+  ])('«%s» no se respalda con «%s»', (shown, request) => expect(unsupportedData(shown, request)).toBe(true))
+  it.each([
+    ['Viernes a Lunes', 'De viernes a lunes'],
+    ['Viernes a Lunes', 'Abrimos viernes, sábado, domingo y lunes'],
+    ['Sábado a Lunes', 'De viernes a martes'],
+    ['Domingo', 'De viernes a lunes'],
+    ['Viernes a Lunes', 'Viernes - lunes, desde la mañana'],
+    ['Lunes a Viernes', 'Lunes, martes, miércoles, jueves y viernes'],
+    ['Miércoles', 'De lunes a viernes']
+  ])('«%s» se respalda con «%s»', (shown, request) => expect(unsupportedData(shown, request)).toBe(false))
+})
+
+describe('la gravedad depende del tipo de aviso, no de lo que cita', () => {
+  it.each([
+    'El pedido menciona "El Vacío" y no aparece escrito en ningún momento del video. Si la persona espera verlo, añádelo a un tamaño legible.',
+    'El pedido menciona "Se sale", "Todo tapado" y no aparece escrito en ningún momento del video.',
+    'texto demasiado pequeño para leerlo en un teléfono: "Envasado al vacío" (20 px). El mínimo es 40 px en este lienzo [textos]',
+    'posible voseo en el texto "Tenés un vacío": si la persona no lo usó, corrige a español neutro con tú [#recortado]'
+  ])('informativo: %s', (warning) => {
+    expect(seriousWarning(warning)).toBe(false)
+  })
+  it.each([
+    'el texto "El Vacío" queda tapado por otro elemento (#b) [#a]',
+    'el texto "Hola" queda recortado por su contenedor [#a]',
+    'Dato que la persona no dio: "20 %" (0–3 s) [#a]',
+    '3 s: cuadro casi vacío: no hay contenido visible dentro del lienzo [#main]',
+    '0–15 s: promo o reel sin pista de audio; agrega música o respeta el pedido de silencio [audio].'
+  ])('grave: %s', (warning) => expect(seriousWarning(warning)).toBe(true))
+})
+
+describe('índices tras un encabezado repetido en cada escena', () => {
+  const pedido = 'haz un video vertical de 20 segundos con 4 consejos para gastar menos luz en la casa, con dibujos simples'
+  const tips = [
+    'Apaga la luz Al salir de una pieza, apaga la luz.',
+    'Usa luz natural Abre cortinas.',
+    'Cambia a LED Consumen menos.',
+    'Desenchufa Si no lo usas.'
+  ]
+  const scene = (n: number, tip: string, at = n * 5, id = n): string =>
+    `@video-text:"Ahorra luz en casa ${n} ${tip}" (${at}–${at + 4} s) [#scene${id}]`
+  it('los consejos numerados que pidió la persona no son datos inventados', () => {
+    const all = tips.map((tip, i) => scene(i + 1, tip))
+    expect(contentWarnings(all, pedido)).toEqual([])
+    // Una escena que se revela por etapas repite su índice.
+    expect(contentWarnings([scene(1, 'Apaga la luz', 4.5), ...all], pedido)).toEqual([])
+    // El número asoma antes que su título.
+    expect(contentWarnings(['@video-text:"Ahorra luz en casa 2" (9–9.8 s) [#scene2]', ...all], pedido)).toEqual([])
+    expect(contentWarnings(['@video-text:"Ahorra luz en casa 2" (9–9.8 s) [#otro]', ...all], pedido)).toHaveLength(1)
+  })
+  it('dos consejos pueden empezar con el mismo verbo', () => {
+    const all = ['Usa luz natural', 'Usa ampolletas LED', 'Aleja el refrigerador del horno'].map((t, i) => scene(i + 1, t))
+    expect(contentWarnings(all, pedido)).toEqual([])
+  })
+  it.each(['kWh', 'UF', 'bicicletas vendidas'])('tres cifras seguidas al inicio con «%s» son datos, no pasos', (unit) => {
+    const all = [1, 2, 3].map((n) => `@video-text:"${n} ${unit}" (${n * 4}–${n * 4 + 4} s) [#scene${n}]`)
+    expect(contentWarnings(all, pedido)).toHaveLength(3)
+    const steps = tips.map((tip, i) => `@video-text:"${i + 1} ${tip}" (${i * 4}–${i * 4 + 4} s) [#scene${i}]`)
+    expect(contentWarnings(steps, pedido)).toEqual([])
+  })
+  describe.each([
+    ['minúsculas', (t: string) => t.toLowerCase()],
+    ['minúsculas, salvo las siglas', (t: string) => t.toLowerCase().replace(/\bled\b/g, 'LED')],
+    ['mayúsculas', (t: string) => t.toUpperCase()]
+  ])('todo en %s', (_, style) => {
+    const headed = (titles: string[]): string[] =>
+      titles.map((t, i) => `@video-text:"${style(`Ahorra luz en casa ${i + 1} ${t}`)}" (${i * 4}–${i * 4 + 3} s) [#scene${i}]`)
+    const plain = (titles: string[]): string[] =>
+      titles.map((t, i) => `@video-text:"${style(`${i + 1} ${t}`)}" (${i * 4}–${i * 4 + 3} s) [#scene${i}]`)
+    it.each([
+      [['Usa luz natural', 'Usa luces LED', 'Usa temporizadores']],
+      [['Apaga la luz', 'Luz natural', 'Desenchufa el cargador']],
+      [['Cerrar cortinas', 'Abrir ventanas', 'No dejes nada en espera']]
+    ])('los consejos pedidos son índices: %s', (titles) => {
+      expect(contentWarnings(headed(titles), pedido)).toEqual([])
+      expect(contentWarnings(plain(titles), pedido)).toEqual([])
+    })
+    it.each([
+      [['kWh', 'kWh', 'kWh']],
+      [['UF enero', 'UF febrero', 'UF marzo']],
+      [['bicicleta', 'motos', 'autos']],
+      [['cliente nuevo', 'clientes nuevos', 'clientes felices']]
+    ])('las cantidades se siguen avisando: %s', (titles) => {
+      expect(contentWarnings(headed(titles), pedido).length).toBeGreaterThan(0)
+    })
+    it('sin una lista en el pedido no se dan por buenos', () => {
+      expect(
+        contentWarnings(headed(['Usa luz natural', 'Usa luces LED', 'Usa temporizadores']), 'un video de mi tienda').length
+      ).toBeGreaterThan(0)
+    })
+    it('una cifra inventada dentro de un consejo se avisa', () => {
+      expect(contentWarnings(headed(['Usa luz natural', 'Usa LED y ahorra 80 %', 'Usa temporizadores']), pedido)).toHaveLength(1)
+    })
+  })
+  it('un dato inventado dentro de un consejo se sigue avisando', () => {
+    const all = [scene(1, tips[0]!), scene(2, tips[1]!), scene(3, 'Cambia a LED y ahorra 80 %')]
+    expect(contentWarnings(all, pedido)).toEqual([expect.stringContaining('ahorra 80 %')])
+  })
+  it.each([
+    ['huecos en la secuencia', [scene(1, tips[0]!), scene(3, tips[1]!), scene(7, tips[2]!)]],
+    ['solo dos escenas', [scene(1, tips[0]!), scene(2, tips[1]!)]],
+    ['un contador en el mismo elemento', [1, 2, 3].map((n) => scene(n, 'Focos', n * 5, 1))],
+    ['todas a la vez, como una tabla', [1, 2, 3].map((n) => scene(n, 'Focos', 5, n))],
+    ['cantidades', [1, 2, 3].map((n) => scene(n, 'horas menos'))],
+    ['una unidad con sigla', [1, 2, 3].map((n) => scene(n, 'kWh'))],
+    ['una unidad en mayúsculas', [1, 2, 3].map((n) => scene(n, 'UF'))],
+    ['una unidad con su fecha', ['UF Enero', 'UF Febrero', 'UF Marzo'].map((t, i) => scene(i + 1, t))],
+    ['lo que se cuenta', [1, 2, 3].map((n) => scene(n, 'bicicletas vendidas'))],
+    ['lo que se cuenta, distinto en cada escena', ['bicicletas', 'motos', 'autos'].map((t, i) => scene(i + 1, t))]
+  ])('no acepta como índices: %s', (_, captions) => {
+    expect(contentWarnings(captions, 'consejos para gastar menos luz').length).toBeGreaterThan(0)
   })
 })

@@ -20,9 +20,14 @@
 
 :root[data-shell='desktop'] .chat-home-block {
   width: 100%;
-  max-width: calc(var(--measure-prose) + 48px);
+  max-width: calc(var(--composer-width) + 48px);
   margin-inline: auto;
   padding-inline: 1.5rem;
+}
+
+/* Aire entre la caja de escribir y lo que sigue (recientes o sugerencias). */
+:root[data-shell='desktop'] .chat-home-scroll [data-effort-scope] {
+  margin-bottom: 14px;
 }
 
 :root[data-shell='desktop'] .chat-home-greeting {

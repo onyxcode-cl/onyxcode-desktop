@@ -58,7 +58,10 @@ describe.skipIf(MODE === 'prod')('Compactación en el editor de Chat', () => {
       await pausa.click()
       await expectVisible(page.locator('[data-compaction="pausada"]'), 10_000)
       expect(await box.inputValue()).toBe('Conserva las columnas')
-      await box.fill(texto)
+      // Escribe sin volver a enfocar el editor. fill() ocultaría una pérdida de foco al pausar.
+      expect(await box.evaluate((el) => el.ownerDocument.activeElement === el)).toBe(true)
+      await page.keyboard.insertText(' y agrega el total')
+      expect(await box.inputValue()).toBe(texto)
       await captura('pausada')
       await box.press('Enter')
       await expectVisible(page.locator('[data-compaction="reanudando"]'), 10_000)
@@ -108,7 +111,15 @@ describe.skipIf(MODE === 'prod')('Compactación en el editor de Chat', () => {
       const texto = 'Mantén el nombre original de la tabla'
       await box.fill(texto)
       await box.press('Enter')
+      // El servidor de esta prueba sigue confirmando «activa» al consultar tras el error.
+      // El aviso y el borrador deben persistir durante el bloqueo y al terminar el resumen.
+      const activa = page.locator('[data-compaction="activa"]')
+      await expectVisible(activa.getByRole('alert'), 10_000)
+      expect(await activa.locator('textarea').isDisabled()).toBe(true)
+      expect(await activa.locator('textarea').inputValue()).toBe(texto)
+      await fake.emit({ type: 'session.idle', directory, properties: { sessionID } })
       await expectVisible(page.locator('[data-compaction="error"] [role="alert"]'), 10_000)
+      expect(await box.isEditable()).toBe(true)
       expect(await box.inputValue()).toBe(texto)
       const requests = await fake.requests({ method: 'POST' })
       expect(requests.some((r) => r.path.endsWith('/prompt_async') && JSON.stringify(r.body).includes(texto))).toBe(false)

@@ -17,11 +17,12 @@ const pedido = 'hazme un video vertical de 15 segundos de una semilla que se con
 const model = { providerID: 'opencode', modelID: 'gratis-free' }
 const FREE = { input: 0, output: 0, cache: { read: 0, write: 0 } }
 
-function conversation(agent = 'tasks', free = true): ReminderMessage[] {
+function conversation(agent = 'tasks', free = true, effort?: 'app' | 'persona'): ReminderMessage[] {
+  const metadata = { ...(free ? { lazunox_free_only: true } : {}), ...(effort === 'app' ? { lazunox_auto_variant: true } : {}) }
   return [
     {
-      info: { id: 'u1', role: 'user', agent, model, system: 'SISTEMA-ORIGINAL' },
-      parts: [{ type: 'text', text: pedido, ...(free ? { metadata: { lazunox_free_only: true } } : {}) }]
+      info: { id: 'u1', role: 'user', agent, model: { ...model, ...(effort ? { variant: 'low' } : {}) }, system: 'SISTEMA-ORIGINAL' },
+      parts: [{ type: 'text', text: pedido, ...(Object.keys(metadata).length ? { metadata } : {}) }]
     },
     {
       info: { id: 'a1', role: 'assistant', finish: 'stop', time: { completed: Date.now() } },
@@ -39,6 +40,8 @@ interface Opts {
   permissions?: unknown[]
   /** El pedido no venía marcado como «solo gratuito» (modelo de pago): por defecto no se recuerda (`REMINDER_PAID_MODELS`). */
   unmarked?: boolean
+  /** El pedido salió con esfuerzo `low`, puesto por la app o elegido por la persona. */
+  effort?: 'app' | 'persona'
 }
 
 const idle = { type: 'session.idle', properties: { sessionID: SID } } as OcEvent
@@ -64,7 +67,7 @@ async function setup(o: Opts = {}) {
   const sandboxCatalog = catalogOf(o.providers ?? ['opencode'])
   const client = {
     session: {
-      messages: vi.fn(async () => ({ data: conversation(o.agent, !o.unmarked) })),
+      messages: vi.fn(async () => ({ data: conversation(o.agent, !o.unmarked, o.effort) })),
       promptAsync: vi.fn(async (body: Record<string, unknown>) => {
         prompts.push(body)
         return o.promptError ? { error: { name: 'APIError', data: { message: 'rechazado' } } } : { data: undefined }
@@ -81,7 +84,7 @@ async function setup(o: Opts = {}) {
         if (channel === 'computer:state')
           return { ok: true, data: { stopped: o.controlStopped === true, stoppedAt: o.controlStopped ? 1 : null } }
         if (channel === 'tasks:restore:create') return { ok: true, data: { status: 'ok', id: 'pt1' } }
-        return { ok: true, data: null }
+        return { ok: true, data: channel === 'tasks:catalog:confirm' ? true : null }
       }),
       on: vi.fn(() => () => undefined)
     }
@@ -89,7 +92,7 @@ async function setup(o: Opts = {}) {
   P.useProviders.setState({ providers: catalog as never, defaults: {}, loaded: true })
   S.useSessions.getState().upsertSession({ id: SID, title: 'Girasol', directory: DIR, time: { created: 1, updated: 1 } } as never, SOURCE)
   S.useSessions.setState((s) => ({
-    messages: { ...s.messages, [SID]: conversation(o.agent, !o.unmarked) as never },
+    messages: { ...s.messages, [SID]: conversation(o.agent, !o.unmarked, o.effort) as never },
     loaded: { ...s.loaded, [SID]: true }
   }))
   C.useTasks.setState({
@@ -140,6 +143,17 @@ describe('Overdrive: recordatorio automático de video', () => {
     // Nada del compositor ni de la sesión quedó a medias.
     expect(C.useTasks.getState().sending).toBe(false)
     expect(S.useSessions.getState().errors[SID] ?? null).toBeNull()
+  })
+
+  it.each(['app', 'persona'] as const)('repite el esfuerzo del pedido y quién lo eligió (%s)', async (effort) => {
+    const { prompts, settle } = await setup({ effort })
+    await settle()
+    expect(prompts[0]).toMatchObject({ variant: 'low' })
+    expect((prompts[0]!.parts as { metadata: unknown }[])[0]!.metadata).toEqual({
+      lazunox: VIDEO_REMINDER_KEY,
+      lazunox_free_only: true,
+      ...(effort === 'app' ? { lazunox_auto_variant: true } : {})
+    })
   })
 
   it('como mucho uno por pedido, también tras recargar (otra instancia con el mismo almacenamiento)', async () => {

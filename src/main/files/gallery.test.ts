@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeEach, describe, expect, it } from 'vitest'
 import { posixOnly } from '../../test/platform'
+import { otherSpelling } from '../../test/spelling'
 import { Gallery } from './gallery'
 import { GalleryIndex, MAX_GALLERY_ITEMS, galleryKey, galleryTypeOf } from './gallery-index'
 import { THUMB_WIDTH, firstLine, galleryThumb } from './gallery-thumbs'
@@ -10,7 +11,7 @@ import { resolveChatFile } from './chat-files'
 import { IPC_SCHEMAS } from '../ipc/schemas'
 import { CELULAR_POLICY } from '../remote/policy'
 
-const base = realpathSync(mkdtempSync(join(tmpdir(), 'gallery-')))
+const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'gallery-')))
 let n = 0
 let chat: string
 let outside: string
@@ -57,6 +58,21 @@ describe('tipos', () => {
   it('la clave en Windows no distingue mayúsculas ni barras', () => {
     expect(galleryKey('C:/Users/Ana/A.docx', true)).toBe(galleryKey('c:\\users\\ana\\a.DOCX', true))
     expect(galleryKey('/a/B.docx', false)).not.toBe(galleryKey('/a/b.docx', false))
+  })
+})
+
+describe('forma del disco', () => {
+  it('quitar de la lista se respeta aunque la carpeta recorrida venga escrita de otra forma', () => {
+    writeFileSync(join(chat, 'acta.pdf'), '%PDF-1.4')
+    const spelled = otherSpelling(chat) // `null` si el disco distingue mayúsculas
+    if (!spelled) return
+    const written = chat
+    chat = spelled
+    const { g } = make()
+    const [item] = g.list().items
+    expect(item?.path).toBe(join(written, 'acta.pdf'))
+    g.remove(item!.path)
+    expect(g.list().items).toEqual([])
   })
 })
 

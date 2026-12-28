@@ -12,13 +12,14 @@ import { CopyActionButton, MessageActionsSheet, type MessageAction } from '../..
 import { PendingBar } from '../../../components/mobile/PendingBar'
 import { TappableImage } from '../../../components/mobile/ImageViewer'
 import { useLongPress } from '../../../lib/use-long-press'
+import { usePrimerVisible } from '../../../lib/latencia'
 import { m } from '../../../app/mobile/m'
 import '../../../app/mobile/conversation.css'
 import { t } from '@shared/i18n'
 import { stripMemoryProposalBlock } from '@shared/memory-proposal'
 import { useT } from '../../../lib/i18n'
 import { isOldRow, withCv } from '../../../lib/conversation/cv'
-import { lastAssistantFailed } from '../../../lib/conversation/errors'
+import { errorAlreadyShown } from '../../../lib/conversation/errors'
 import { ConversationAnnouncer } from '../../../components/conversation/ConversationAnnouncer'
 import { AssistantError } from '../../../components/conversation/AssistantError'
 import { ScrollToEnd } from '../../../components/conversation/ScrollToEnd'
@@ -53,7 +54,7 @@ import type { TurnSummary } from '@shared/rewind'
 import { ElementReadonlyChip } from '../../browser/ElementChip'
 import { ShellBgWakeNote } from '../../../components/conversation/ShellBgWakeNote'
 import { VideoReminderNote } from '../../../components/conversation/VideoReminderNote'
-import { shellBgWakeOf } from '@shared/shell-bg-wake-marker'
+import { isShellBgNote, shellBgWakeOf } from '@shared/shell-bg-wake-marker'
 import { videoReminderOf } from '@shared/video-intent'
 import { elementTextsOf, isElementContextText, parseElementContext } from '../../browser/element-context'
 import { isRemoteSurface } from '../../../lib/platform'
@@ -243,7 +244,7 @@ const UserMessage = memo(function UserMessage({
     if (!ok) return
     setPending(true)
     try {
-      if (await editAndRetry(entry.info.id, next)) setEditing(false)
+      if (await editAndRetry(entry.info.id, next, entry.info.sessionID)) setEditing(false)
     } finally {
       setPending(false)
     }
@@ -784,6 +785,7 @@ export function MessageStream(props: Props): React.JSX.Element {
     if (streamSessionID && !busy && !isRemoteSurface()) void loadTurns(streamSessionID)
   }, [streamSessionID, busy, loadTurns, entries.length])
   const { scrollRef, stickRef, atBottom, onScroll, scrollToBottom } = useStickToBottom(entries[0]?.info.id)
+  usePrimerVisible(entries, scrollRef)
 
   const visible = useMemo(
     () => (revertMessageID ? entries.filter((e) => e.info.id < revertMessageID) : entries),
@@ -836,7 +838,9 @@ export function MessageStream(props: Props): React.JSX.Element {
     el.scrollTop = el.scrollHeight
   }, [pending, scrollRef, stickRef])
 
-  const lastTurn = turns[turns.length - 1]
+  // Una nota de `bgshell` guardada tras Detener no quita las acciones del último turno de la persona.
+  const lastTurnAt = turns.findLastIndex((x) => !x.user || !isShellBgNote(x.user.parts))
+  const lastTurn = turns[lastTurnAt]
   const lastAssistant = lastTurn?.assistant[lastTurn.assistant.length - 1]
   const lastHasOutput = !!lastAssistant?.parts.some((p) => (p.type === 'text' && p.text) || p.type === 'tool' || p.type === 'reasoning')
   const showThinking = busy && !compacting && !lastHasOutput && permissions.length === 0 && elicitations.length === 0
@@ -862,7 +866,7 @@ export function MessageStream(props: Props): React.JSX.Element {
                 key={turn.user?.info.id ?? `t${ti}`}
                 user={turn.user}
                 assistant={turn.assistant}
-                isLastTurn={ti === turns.length - 1}
+                isLastTurn={ti === lastTurnAt}
                 compacting={compacting}
                 old={isOldRow(ti, turns.length, 4)}
                 busy={busy}
@@ -903,7 +907,7 @@ export function MessageStream(props: Props): React.JSX.Element {
             <ElicitationNoticeRow key={n.id} notice={n} onDismiss={() => dismissNotice(n.id)} />
           ))}
           {showThinking && <ThinkingIndicator label={retrying ? (retryLabel ?? t('chat.msg.retrying')) : t('code.msg.working')} />}
-          {error && !lastAssistantFailed(entries) && (
+          {error && !errorAlreadyShown(entries, error) && (
             <ErrorNotice
               error={error}
               onRetry={!busy && turns.length > 0 ? () => retryLast() : undefined}

@@ -9,7 +9,9 @@ describe('shims/no-compare (celular)', () => {
   })
 
   it('es inerte: nada se pinta, nada se intercepta, nada se oculta', async () => {
-    expect(renderToStaticMarkup(<shim.CompareControls mode="chat" directory={null} current={{ providerID: 'a', modelID: 'b' }} />)).toBe('')
+    const props = { mode: 'chat', directory: null, current: { providerID: 'a', modelID: 'b' }, onClose: () => undefined } as const
+    expect(renderToStaticMarkup(<shim.CompareControls {...props} open anchor={{ current: null }} />)).toBe('')
+    expect(shim.useCompareAction(() => undefined)).toBeNull()
     expect(renderToStaticMarkup(<shim.CompareConfirmDialog mode="code" directory="/x" />)).toBe('')
     expect(renderToStaticMarkup(<shim.RecoveryBanner mode="code" directory="/x" />)).toBe('')
     expect(shim.compareAvailable()).toBe(false)

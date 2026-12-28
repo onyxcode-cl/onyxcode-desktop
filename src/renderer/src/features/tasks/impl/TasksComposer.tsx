@@ -14,6 +14,7 @@ import { liveShellCount } from '@shared/engine-notes'
 import { sameModel } from '@shared/model-change'
 import { NoAiBanner } from '../../../components/NoAiBanner'
 import { useAiGate } from '../../../lib/ai-gate'
+import { conClic } from '../../../lib/latencia'
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import { ArrowUp, FileText, FolderPlus, Image as ImageIcon, Loader2, Paperclip, ShieldAlert, Square, X } from 'lucide-react'
 import { VoiceDictationButton } from '../../../components/VoiceDictationButton'
@@ -22,19 +23,21 @@ import { sandboxModelNotice } from '@shared/sandbox-providers'
 import { useT } from '../../../lib/i18n'
 import { isRemoteSurface, platformCaps } from '../../../lib/platform'
 import { TASKS_TERMS } from '@shared/tasks-glossary'
+import { ComposerBar, ComposerSend, COMPOSER_TEXT, COMPOSER_WIDTH } from '../../../components/composer/ComposerBar'
+import { ComposerPlus, type ComposerAction } from '../../../components/composer/ComposerPlus'
 import { ModelPicker } from '../../../components/ModelPicker'
 import { EffortPicker } from '../../../components/EffortPicker'
-import { UsageMeter } from '../../../components/UsageMeter'
+import { UsageMeter, useUsageAction } from '../../../components/UsageMeter'
 import { errorMessage } from '../../../lib/opencode'
 import { isSubmitKey, useAutosizeTextarea } from '../../../lib/textarea'
 import { useSessions, type MessageEntry } from '../../../stores/sessions'
-import { adoptFreeModel, useModeModel } from '../../settings/preferences'
+import { adoptFreeModel, useAutomaticMode, useModeModel } from '../../settings/preferences'
 import { handlePaste, pasteRejectedMessages } from '../../../lib/paste-attachments'
 import { attachFiles, pasteFromClipboard, removeAttachment, removeElement, setElementInclude, unlinkFolder } from './actions'
+import { requestDictation, type DraftRequest } from './late-attachments'
 import { ElementChipRow } from '../../browser/ElementChip'
-import { AccessChip } from './AccessChip'
 import { AutoModeChip } from './AutoModeChip'
-import { currentTasksModel, currentTasksVariant, setTaskModel, setTaskVariant, useTasks } from './store'
+import { hasTaskModel, currentTasksModel, currentTasksVariant, setTaskModel, setTaskVariant, useTasks, visibleFolderResume } from './store'
 import { extOf } from './util'
 
 const IMAGE_EXT = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'heic'])
@@ -53,10 +56,10 @@ interface Props {
   autoFocusKey?: string | null
   /** No mostrar el aviso de modelo incompatible (tarea terminada: ya no hay nada que decidir). */
   hideModelNotice?: boolean
-  /** Variante grande de la pantalla de inicio (con chip de carpeta). */
+  /** Pantalla de inicio: el texto puede crecer algo más y el margen inferior lo pone la página. */
   hero?: boolean
-  /** Controles extra en el pie (p.ej. selector de modo). */
-  extra?: React.ReactNode
+  /** Bloquea el selector de permisos (p. ej. mientras se prepara la carpeta). */
+  accessDisabled?: boolean
 }
 
 /** Método imperativo expuesto por `TasksComposer` (ver el comentario del archivo). */
@@ -65,7 +68,7 @@ export interface TasksComposerHandle {
 }
 
 export const TasksComposer = forwardRef<TasksComposerHandle, Props>(function TasksComposer(
-  { onSend, onAbort, busy: working, compact, allowInstruction, disabled, placeholder, autoFocusKey, hero, extra, hideModelNotice },
+  { onSend, onAbort, busy: working, compact, allowInstruction, disabled, placeholder, autoFocusKey, hero, accessDisabled, hideModelNotice },
   forwardedRef
 ) {
   const t = useT()
@@ -74,11 +77,15 @@ export const TasksComposer = forwardRef<TasksComposerHandle, Props>(function Tas
   const elements = useTasks((s) => s.elements)
   const folder = useTasks((s) => s.folder)
   const activeTaskId = useTasks((s) => s.activeTaskId)
-  const { locked, paused, notice } = useComposerCompaction(activeTaskId, text)
-  const busy = working && !paused
-  const retrying = useSessions((s) => !!activeTaskId && s.status[activeTaskId] === 'retry')
+  const ref = useRef<HTMLTextAreaElement>(null)
+  const { locked, paused, notice } = useComposerCompaction(activeTaskId, text, ref)
+  // Al reconectar no hay tarea activa ni estado del motor, pero la continuación pendiente también se puede detener.
+  const resuming = useTasks((s) => !!visibleFolderResume(s))
+  const busy = resuming || (working && !paused)
+  const retrying = useSessions((s) => !resuming && !!activeTaskId && s.status[activeTaskId] === 'retry')
   const saving = useTasks((s) => s.restoreSaving)
   const sending = useTasks((s) => s.sending)
+  const changingApproval = useTasks((s) => s.changingApproval)
   const linked = useTasks((s) => s.folderSet?.linked)
   const entries = useSessions((s) => (activeTaskId ? s.messages[activeTaskId] : undefined)) ?? NO_MESSAGES
   const shells = liveShellCount(entries)
@@ -87,7 +94,7 @@ export const TasksComposer = forwardRef<TasksComposerHandle, Props>(function Tas
   useTasks((s) => s.taskVariant)
   useModeModel('tasks')
   const wantedModel = currentTasksModel()
-  const aiGate = useAiGate(wantedModel)
+  const aiGate = useAiGate(wantedModel, { strict: true, automatic: useAutomaticMode('tasks') && !hasTaskModel() })
   const model = aiGate.effective ?? wantedModel
   const variant = sameModel(model, wantedModel) ? currentTasksVariant() : undefined
   const conn = useTasks((s) => s.conn)
@@ -97,10 +104,27 @@ export const TasksComposer = forwardRef<TasksComposerHandle, Props>(function Tas
   const [attaching, setAttaching] = useState(false)
   const [noticeOpen, setNoticeOpen] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const ref = useRef<HTMLTextAreaElement>(null)
   const setText = (draft: string): void => useTasks.setState({ draft })
-  /** Inserta texto dictado en la posición del cursor — mismo patrón que Chat/Code. */
+  /** El dictado en curso: es del borrador donde se empezó a grabar. */
+  const dictation = useRef<DraftRequest | null>(null)
+  const startDictation = (): void => {
+    dictation.current?.end()
+    dictation.current = requestDictation()
+  }
+  // La caja se desmonta al pasar del inicio a una tarea: lo que se está transcribiendo termina y espera en su borrador.
+  const endDictation = (): void => dictation.current?.end()
+  /** Inserta texto dictado en la posición del cursor — mismo patrón que Chat/Code. Si ya no se está donde se dictó, espera ahí. */
   const insertDictated = (dictated: string): void => {
+    const request = dictation.current
+    dictation.current = null
+    if (!request?.live()) return
+    if (!request.here()) {
+      request.write(dictated)
+      return request.end()
+    }
+    request.end()
+    // `text` es el de cuando se dejó de grabar: mientras se transcribe pudo cambiar o enviarse.
+    const text = useTasks.getState().draft
     const el = ref.current
     const pos = el?.selectionStart ?? text.length
     const needsSpace = pos > 0 && !/\s/.test(text[pos - 1])
@@ -108,7 +132,9 @@ export const TasksComposer = forwardRef<TasksComposerHandle, Props>(function Tas
     const next = text.slice(0, pos) + insert + text.slice(pos)
     const np = pos + insert.length
     setText(next)
+    request.written()
     requestAnimationFrame(() => {
+      if (!request.here()) return
       el?.focus()
       el?.setSelectionRange(np, np)
     })
@@ -124,26 +150,54 @@ export const TasksComposer = forwardRef<TasksComposerHandle, Props>(function Tas
 
   const blocked = aiGate.gate.blocked
   const canSend =
-    !locked && !disabled && !blocked && (!busy || retrying || allowInstruction) && !saving && !sending && text.trim().length > 0
+    !locked &&
+    !disabled &&
+    !changingApproval &&
+    !blocked &&
+    (!busy || retrying || allowInstruction) &&
+    !saving &&
+    !sending &&
+    text.trim().length > 0
 
   const submit = (): void => {
     if (!canSend) return
     if (allowInstruction) ref.current?.focus({ preventScroll: true })
-    void onSend(text.trim())
+    void conClic(() => onSend(text.trim()), 'tasks')()
   }
 
   const attach = (): void => {
     setError(null)
     setAttaching(true)
     attachFiles()
-      .catch((err: unknown) => setError(errorMessage(err)))
-      .finally(() => {
+      .catch((err: unknown) => {
+        setError(errorMessage(err))
+        return true
+      })
+      .then((here) => {
         setAttaching(false)
-        ref.current?.focus()
+        if (here) ref.current?.focus()
       })
   }
 
-  const width = `mx-auto w-full max-w-3xl px-6 desk:max-w-[calc(var(--measure-prose)+48px)] ${hero ? '' : 'pb-4'}`
+  // La nota flotante y el celular conservan su fila de siempre; el resto usa el compositor simple.
+  const simple = !compact && !isRemoteSurface()
+  const usageAction = useUsageAction(entries, model)
+  const attachTitle = folder ? t('tasks.comp.attach') : t('tasks.comp.pickFolder')
+  const plusActions: ComposerAction[] = simple
+    ? [
+        {
+          id: 'attach',
+          label: t('code.composer.attach'),
+          icon: attaching ? <Loader2 size={15} className="animate-spin" aria-hidden /> : <Paperclip size={15} aria-hidden />,
+          title: attachTitle,
+          disabled: !folder || attaching || changingApproval,
+          run: attach
+        },
+        ...(usageAction ? [usageAction] : [])
+      ].filter((a) => a.id !== 'attach' || platformCaps().nativeDialogs)
+    : []
+
+  const width = `${simple ? COMPOSER_WIDTH : 'mx-auto w-full max-w-3xl px-6 desk:max-w-[calc(var(--measure-prose)+48px)]'} ${hero ? '' : 'pb-4'}`
   if (locked) return <div className={width}>{notice}</div>
 
   return (
@@ -163,9 +217,12 @@ export const TasksComposer = forwardRef<TasksComposerHandle, Props>(function Tas
       />
       <div
         data-note-editor={compact ? '' : undefined}
-        className={`rounded-2xl border border-border bg-elevated shadow-sm transition focus-within:border-border-strong desk:border-transparent desk:shadow-[var(--elev-edge),var(--shadow-md)] desk:focus-within:border-accent/40${
-          hero ? ' desk:rounded-[20px]' : ''
-        }`}
+        data-composer-box={simple ? '' : undefined}
+        className={
+          simple
+            ? ''
+            : 'rounded-2xl border border-border bg-elevated shadow-sm transition focus-within:border-border-strong desk:border-transparent desk:shadow-[var(--elev-edge),var(--shadow-md)] desk:focus-within:border-accent/40'
+        }
       >
         <ElementChipRow
           elements={elements}
@@ -237,8 +294,8 @@ export const TasksComposer = forwardRef<TasksComposerHandle, Props>(function Tas
           data-kb-composer=""
           aria-label={compact ? placeholder : undefined}
           value={text}
-          rows={hero ? 3 : 1}
-          disabled={disabled || blocked || (sending && !allowInstruction)}
+          rows={1}
+          disabled={disabled || changingApproval || blocked || (sending && !allowInstruction)}
           readOnly={sending && allowInstruction}
           placeholder={
             blocked
@@ -265,7 +322,8 @@ export const TasksComposer = forwardRef<TasksComposerHandle, Props>(function Tas
               },
               readFallback: async () => {
                 const r = await pasteFromClipboard()
-                return { files: [], rejected: r.rejected, handled: r.added > 0 }
+                // El texto tampoco se pega en otra tarea.
+                return { files: [], rejected: r.rejected, handled: r.added > 0 || !r.here }
               },
               onErrors: (msgs) => setError(msgs.join(' '))
             })
@@ -276,83 +334,138 @@ export const TasksComposer = forwardRef<TasksComposerHandle, Props>(function Tas
               submit()
             }
           }}
-          className={`block w-full resize-none bg-transparent px-4 pt-3.5 pb-1 outline-none placeholder:text-subtle disabled:opacity-60 desk:leading-6 desk:placeholder:text-muted ${
-            hero ? 'min-h-[84px] text-base desk:min-h-[66px]' : 'text-[15px]'
-          }`}
+          className={
+            simple
+              ? `${COMPOSER_TEXT} placeholder:text-muted`
+              : 'block w-full resize-none bg-transparent px-4 pt-3.5 pb-1 outline-none placeholder:text-subtle disabled:opacity-60 desk:leading-6 desk:placeholder:text-muted text-[15px]'
+          }
         />
-        <div
-          data-composer-tools={compact ? '' : undefined}
-          className="flex items-center gap-1.5 px-2.5 pb-2.5 desk:@container desk:@max-[26rem]:[&_[data-usage-meter]]:hidden"
-        >
-          <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-1.5">
-            {platformCaps().nativeDialogs && (
+        {simple && (
+          <ComposerBar
+            start={
+              <>
+                <ComposerPlus actions={plusActions} />
+                <AutoModeChip plain disabled={accessDisabled} />
+              </>
+            }
+            model={
+              <>
+                <UsageMeter messages={entries} model={model} onlyHigh />
+                <ModelPicker value={model} onChange={setTaskModel} effort={{ variant, onChange: setTaskVariant }} plain />
+                <EffortPicker
+                  model={model}
+                  variant={variant}
+                  onChange={setTaskVariant}
+                  collapseClass="inline desk:@max-[24rem]:sr-only"
+                  plain
+                />
+              </>
+            }
+            end={
+              <>
+                <VoiceDictationButton
+                  onStart={startDictation}
+                  onEnd={endDictation}
+                  onText={insertDictated}
+                  size={16}
+                  className="size-7 shrink-0 justify-center"
+                />
+                <ComposerSend
+                  sending={sending && !resuming ? t('tasks.comp.sending') : undefined}
+                  stop={
+                    busy && !retrying && !allowInstruction
+                      ? {
+                          label: t('tasks.comp.stop'),
+                          title: shells > 0 ? t('engine.stop.bg', { count: shells }) : undefined,
+                          onClick: () => onAbort?.()
+                        }
+                      : undefined
+                  }
+                  send={
+                    busy && !retrying && !allowInstruction
+                      ? undefined
+                      : { label: t('tasks.comp.send'), title: t('tasks.comp.sendTitle'), disabled: !canSend, onClick: submit }
+                  }
+                />
+              </>
+            }
+          />
+        )}
+        {!simple && (
+          <div
+            data-composer-tools={compact ? '' : undefined}
+            className="flex items-center gap-1.5 px-2.5 pb-2.5 desk:@container desk:@max-[26rem]:[&_[data-usage-meter]]:hidden"
+          >
+            <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-1.5">
+              {platformCaps().nativeDialogs && (
+                <button
+                  type="button"
+                  onClick={attach}
+                  data-composer-attach={compact ? '' : undefined}
+                  disabled={!folder || attaching || changingApproval}
+                  title={folder ? t('tasks.comp.attach') : t('tasks.comp.pickFolder')}
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-muted transition hover:bg-hover hover:text-fg disabled:opacity-40"
+                >
+                  {attaching ? <Loader2 size={15} className="animate-spin" /> : <Paperclip size={15} />}
+                </button>
+              )}
+              <VoiceDictationButton
+                onStart={startDictation}
+                onEnd={endDictation}
+                onText={insertDictated}
+                size={15}
+                className="h-7 w-7 shrink-0 rounded-lg"
+              />
+              {/* En el inicio ya está junto al selector de carpeta. */}
+              {!hero && !compact && <AutoModeChip />}
+              {!compact && <ModelPicker value={model} onChange={setTaskModel} effort={{ variant, onChange: setTaskVariant }} />}
+              {/* Con la fila angosta (panel derecho abierto, ventana pequeña) el esfuerzo queda en su ícono: así el botón de enviar nunca lo pisa. */}
+              {!compact && (
+                <EffortPicker
+                  model={model}
+                  variant={variant}
+                  onChange={setTaskVariant}
+                  collapseClass="inline desk:@max-[40rem]:sr-only"
+                  chevronClass="block desk:@max-[40rem]:hidden"
+                />
+              )}
+            </div>
+            {!compact && <UsageMeter messages={entries} model={model} />}
+            {sending && !resuming ? (
               <button
                 type="button"
-                onClick={attach}
-                data-composer-attach={compact ? '' : undefined}
-                disabled={!folder || attaching}
-                title={folder ? t('tasks.comp.attach') : t('tasks.comp.pickFolder')}
-                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-muted transition hover:bg-hover hover:text-fg disabled:opacity-40"
+                disabled
+                data-testid="composer-sending"
+                title={t('tasks.comp.sending')}
+                aria-label={t('tasks.comp.sending')}
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-accent text-accent-fg opacity-70"
               >
-                {attaching ? <Loader2 size={15} className="animate-spin" /> : <Paperclip size={15} />}
+                <Loader2 size={17} className="animate-spin" />
+              </button>
+            ) : busy && !retrying && !allowInstruction ? (
+              <button
+                type="button"
+                onClick={onAbort}
+                title={shells > 0 ? t('engine.stop.bg', { count: shells }) : t('tasks.comp.stop')}
+                aria-label={t('tasks.comp.stop')}
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-fg text-bg transition hover:opacity-85"
+              >
+                <Square size={13} fill="currentColor" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={submit}
+                disabled={!canSend}
+                title={t('tasks.comp.sendTitle')}
+                aria-label={t('tasks.comp.send')}
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-accent text-accent-fg transition hover:opacity-90 disabled:opacity-35 desk:disabled:bg-hover desk:disabled:text-muted desk:disabled:opacity-100"
+              >
+                <ArrowUp size={17} />
               </button>
             )}
-            <VoiceDictationButton onText={insertDictated} size={15} className="h-7 w-7 shrink-0 rounded-lg" />
-            {/* En el inicio (hero) carpeta, alcance y Manual/Automático van juntos en el ScopePicker de Home. */}
-            {hero || compact ? null : (
-              <>
-                <AccessChip disabled={sending} />
-                <AutoModeChip />
-              </>
-            )}
-            {extra}
-            {!compact && <ModelPicker value={model} onChange={setTaskModel} effort={{ variant, onChange: setTaskVariant }} />}
-            {/* Con la fila angosta (panel derecho abierto, ventana pequeña) el esfuerzo queda en su ícono: así el botón de enviar nunca lo pisa. */}
-            {!compact && (
-              <EffortPicker
-                model={model}
-                variant={variant}
-                onChange={setTaskVariant}
-                collapseClass="inline desk:@max-[40rem]:sr-only"
-                chevronClass="block desk:@max-[40rem]:hidden"
-              />
-            )}
           </div>
-          {!compact && <UsageMeter messages={entries} model={model} />}
-          {sending ? (
-            <button
-              type="button"
-              disabled
-              data-testid="composer-sending"
-              title={t('tasks.comp.sending')}
-              aria-label={t('tasks.comp.sending')}
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-accent text-accent-fg opacity-70"
-            >
-              <Loader2 size={17} className="animate-spin" />
-            </button>
-          ) : busy && !retrying && !allowInstruction ? (
-            <button
-              type="button"
-              onClick={onAbort}
-              title={shells > 0 ? t('engine.stop.bg', { count: shells }) : t('tasks.comp.stop')}
-              aria-label={t('tasks.comp.stop')}
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-fg text-bg transition hover:opacity-85"
-            >
-              <Square size={13} fill="currentColor" />
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={submit}
-              disabled={!canSend}
-              title={t('tasks.comp.sendTitle')}
-              aria-label={t('tasks.comp.send')}
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-accent text-accent-fg transition hover:opacity-90 disabled:opacity-35 desk:disabled:bg-hover desk:disabled:text-muted desk:disabled:opacity-100"
-            >
-              <ArrowUp size={17} />
-            </button>
-          )}
-        </div>
+        )}
       </div>
       {sending && !saving && !allowInstruction && (
         <p role="status" data-testid="composer-sending-note" className="mt-1.5 flex items-center gap-1.5 text-xs text-muted">

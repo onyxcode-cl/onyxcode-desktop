@@ -251,7 +251,7 @@ export class EmbeddedBrowserMcpServer {
             if (!api.agentEnabled(actor.product)) {
               throw new Error('El navegador del agente está desactivado. Actívalo en Ajustes → Navegador.')
             }
-            return ok(await callBrowserTool(api, actor, name, toolArgs))
+            return ok(await callBrowserTool(api, api.startCall(actor), name, toolArgs))
           } catch (err) {
             return ok({ content: [{ type: 'text', text: err instanceof Error ? err.message : String(err) }], isError: true })
           }

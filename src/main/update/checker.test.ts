@@ -321,6 +321,39 @@ describe('UpdateChecker', () => {
   })
 })
 
+describe('UpdateChecker: de 1.9.2 a 2.0.0-rc.1', () => {
+  const rc = (prerelease: boolean): Record<string, unknown> => ({
+    tag_name: 'v2.0.0-rc.1',
+    html_url: 'https://github.com/o/r/releases/tag/v2.0.0-rc.1',
+    draft: false,
+    prerelease
+  })
+  const json = (v: unknown): Response => new Response(JSON.stringify(v), { status: 200 })
+
+  // `prerelease: false` = alguien publicó la candidata sin marcarla: la 1.9.2 instalada tampoco la ofrece.
+  it.each([true, false])('canal estable: no ofrece la candidata (marcada como prerelease: %s)', async (marcada) => {
+    fetchMock.mockImplementation(async () => json(rc(marcada)))
+    const c = make({ currentVersion: '1.9.2' })
+    expect(await c.check(true)).toMatchObject({ available: false, latest: null, current: '1.9.2' })
+    expect(c.latestTag()).toBeNull()
+    expect(String(fetchMock.mock.calls[0][0])).toMatch(/\/releases\/latest$/)
+  })
+
+  it('canal beta: la ofrece, y sin él la misma lista no se consulta', async () => {
+    fetchMock.mockImplementation(async () => json([rc(true), { ...rc(false), tag_name: 'v1.9.2' }]))
+    const c = make({ currentVersion: '1.9.2', channel: () => 'beta' })
+    expect(await c.check(false)).toMatchObject({ available: true, latest: { version: '2.0.0-rc.1' } })
+  })
+
+  it('desde la candidata: no vuelve a 1.9.2 y sí recibe la 2.0.0 estable', async () => {
+    fetchMock.mockImplementation(async () => release('v1.9.2'))
+    expect(await make({ currentVersion: '2.0.0-rc.1' }).check(true)).toMatchObject({ available: false, latest: null })
+    fetchMock.mockImplementation(async () => release('v2.0.0'))
+    const c = make({ currentVersion: '2.0.0-rc.1', stateFile: join(dir, 'rc.json') })
+    expect(await c.check(true)).toMatchObject({ available: true, latest: { version: '2.0.0' } })
+  })
+})
+
 describe('UpdateChecker: canal beta', () => {
   const list = (...tags: string[]): Response =>
     new Response(

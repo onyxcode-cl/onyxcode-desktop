@@ -202,6 +202,14 @@ export function RecipeDetail({ recipe, onUse }: { recipe: RoutineRecipe; onUse: 
           <span className="text-xs text-muted">· {MODE_META[recipe.mode].hint}</span>
         </p>
       </Section>
+      <Section title={t('code.mode.title')}>
+        <p className="text-sm">
+          {t(`code.mode.${recipe.approvalMode}`)}
+          {recipe.mode !== 'tasks' && recipe.approvalMode === 'bypass' && (
+            <span className="text-xs text-muted"> · {t(`code.mode.routines.bypass.${recipe.mode}`)}</span>
+          )}
+        </p>
+      </Section>
 
       {(folder || texts.length > 0) && (
         <Section title={t('routines.recipes.questions')}>

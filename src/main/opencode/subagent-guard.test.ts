@@ -9,6 +9,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { approvalModes } from '@shared/approval-mode'
+import { chatApprovalRules } from '@shared/chat-approvals'
 import { subagentGuardPluginSource } from './subagent-guard'
 import { buildInlineConfig } from '../tasks/inline-config'
 import { TASKS_BASE_PERMISSION } from '../tasks/helper-permissions'
@@ -217,6 +219,15 @@ describe('lazunox-subagent-guard: task no puede dar más libertad que el padre',
     await expect(task(g.before, 'root', 'lazunox-helper')).rejects.toThrow(/read/)
     // El `read` centinela del ayudante cuenta: frente a un padre SIN él (CHAT simplificado), el guardián lo ve como escalada.
     await expect(task((await load(rootOf('chat'))).before, 'root', 'lazunox-chat-helper')).rejects.toThrow(/__lazunox_sin_acceso__/)
+  })
+
+  it.each(approvalModes)('con el Chat en modo %s el ayudante web arranca y los demás siguen bloqueados', async (mode) => {
+    const g = await load({
+      sessions: { root: { id: 'root', agent: 'chatsub', permission: chatApprovalRules(mode) } },
+      userAgent: { root: 'chatsub' }
+    })
+    await expect(task(g.before, 'root', 'lazunox-chat-helper')).resolves.toBeUndefined()
+    for (const other of ['general', 'explore', 'lazunox-helper']) await expect(task(g.before, 'root', other)).rejects.toThrow(/bloqueado/)
   })
 
   it('el ayudante del Chat lanzado por una hija del Chat sigue sin poder lanzar nada (task: deny añadido por el motor)', async () => {

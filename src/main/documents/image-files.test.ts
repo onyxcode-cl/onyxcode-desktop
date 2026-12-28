@@ -1,7 +1,8 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync, existsSync, readdirSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync, existsSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { enlaceDeArchivo } from '../../test/platform'
 import { MAX_IMAGE_BYTES } from './input-path'
 import { prepareImages, sniffImage, MAX_IMAGE_PIXELS } from './image-files'
 import { markFreeImagePreview, isFreeImagePreview } from './free-image-preview'
@@ -161,14 +162,26 @@ describe('prepareImages: seguridad de la lectura', () => {
     await expect(prepareImages(root, ['img/bomba.png'])).rejects.toThrow(/demasiados píxeles/)
   })
 
-  it('un enlace simbólico al archivo o a una carpeta de fuera se rechaza', async () => {
+  it('un enlace simbólico a un archivo de fuera se rechaza', async ({ skip }) => {
     const outside = mkdtempSync(join(tmpdir(), 'lzx-img-out-'))
     try {
       writeFileSync(join(outside, 'secreto.png'), png())
-      symlinkSync(join(outside, 'secreto.png'), join(root, 'img', 'enlace.png'))
+      enlaceDeArchivo(() => symlinkSync(join(outside, 'secreto.png'), join(root, 'img', 'enlace.png'), 'file'), skip)
       await expect(prepareImages(root, ['img/enlace.png'])).rejects.toThrow(/enlace/)
-      symlinkSync(outside, join(root, 'carpeta-enlace'))
-      await expect(prepareImages(root, ['carpeta-enlace/secreto.png'])).rejects.toThrow()
+    } finally {
+      rmSync(outside, { recursive: true, force: true })
+    }
+  })
+
+  it('una carpeta enlazada a imágenes de fuera se rechaza', async () => {
+    const outside = mkdtempSync(join(tmpdir(), 'lzx-img-out-'))
+    try {
+      writeFileSync(join(outside, 'secreto.png'), png())
+      const link = join(root, 'carpeta-enlace')
+      symlinkSync(outside, link, process.platform === 'win32' ? 'junction' : 'dir')
+      expect(realpathSync.native(link)).toBe(realpathSync.native(outside))
+      await expect(prepareImages(root, ['carpeta-enlace/secreto.png'])).rejects.toThrow(/enlace/)
+      expect(readdirSync(tmpBase)).toEqual([])
     } finally {
       rmSync(outside, { recursive: true, force: true })
     }

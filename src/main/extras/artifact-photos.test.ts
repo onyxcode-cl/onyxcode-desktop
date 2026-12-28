@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { realpathSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { enlaceDeArchivo } from '../../test/platform'
+import { otherSpelling } from '../../test/spelling'
 import { prepareArtifactPhotos, type ArtifactPhotoResolvers } from './artifact-photos'
 let dir: string, root: string, path: string
 const resolvers: ArtifactPhotoResolvers = { standalone: vi.fn(async (s) => s), chat: vi.fn(async (s) => s), file: vi.fn(async (s) => s) }
@@ -30,6 +33,12 @@ describe('contexto autorizado para fotos HTML', () => {
     await prepareArtifactPhotos('html', { kind: 'file', path, root }, [root], resolvers)
     expect(resolvers.file).toHaveBeenCalledWith('html', { root, agentRoots: [root], baseDir: '' })
   })
+  it('reconoce el HTML y su carpeta aunque la ruta esté escrita de otra forma', async () => {
+    const other = otherSpelling(root) ?? root
+    await prepareArtifactPhotos('html', { kind: 'file', path: join(other, 'deck.html'), root: other }, [other], resolvers)
+    const real = realpathSync.native(root)
+    expect(resolvers.file).toHaveBeenCalledWith('html', { root: real, agentRoots: [real], baseDir: '' })
+  })
   it('ancla las rutas relativas al directorio del HTML sin cambiar el ámbito del registro', async () => {
     await mkdir(join(root, 'decks'))
     const nested = join(root, 'decks', 'cafe.html')
@@ -53,11 +62,27 @@ describe('contexto autorizado para fotos HTML', () => {
     await expect(prepareArtifactPhotos('html', { kind: 'file', path, root: dir }, [root], resolvers)).rejects.toThrow('fuera del ámbito')
     expect(resolvers.file).not.toHaveBeenCalled()
   })
-  it('revalida enlaces al abrir, sin autorizar el destino por el nombre del enlace', async () => {
+  it('no entrega a los resolvedores el HTML externo accesible desde una carpeta enlazada', async () => {
+    const outside = join(dir, 'fuera')
+    await mkdir(outside)
+    await writeFile(join(outside, 'deck.html'), '<main>externo</main>')
+    await symlink(outside, join(root, 'alias'), 'junction')
+    const linked = join(root, 'alias', 'deck.html')
+    expect(await readFile(linked, 'utf8')).toBe('<main>externo</main>')
+    await expect(prepareArtifactPhotos('html', { kind: 'file', path: linked }, [root], resolvers)).rejects.toThrow('fuera')
+    expect(resolvers.file).not.toHaveBeenCalled()
+    expect(resolvers.standalone).not.toHaveBeenCalled()
+    expect(resolvers.chat).not.toHaveBeenCalled()
+  })
+  it('revalida enlaces al abrir, sin autorizar el destino por el nombre del enlace', async ({ skip }) => {
     const outside = join(dir, 'outside.html')
     await writeFile(outside, 'x')
     const link = join(root, 'linked.html')
-    await symlink(outside, link)
+    enlaceDeArchivo(() => symlinkSync(outside, link, 'file'), skip)
+    expect(await readFile(link, 'utf8')).toBe('x')
     await expect(prepareArtifactPhotos('html', { kind: 'file', path: link }, [root], resolvers)).rejects.toThrow('fuera')
+    expect(resolvers.file).not.toHaveBeenCalled()
+    expect(resolvers.standalone).not.toHaveBeenCalled()
+    expect(resolvers.chat).not.toHaveBeenCalled()
   })
 })

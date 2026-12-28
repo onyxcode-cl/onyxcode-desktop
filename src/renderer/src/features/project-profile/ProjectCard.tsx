@@ -1,4 +1,4 @@
-/** Tarjeta «Ficha del proyecto» del panel derecho: nombre, carpeta, rama (Code), nivel de acceso (barra y sello) y Bóveda. El engranaje abre el diálogo. */
+/** Tarjeta «Ficha del proyecto» del panel derecho: nombre, carpeta, rama (Code), alcance de Overdrive (barra y sello) y Bóveda. El engranaje abre el diálogo. */
 import { useEffect, useState } from 'react'
 import { ChevronDown, FolderOpen, GitBranch, Lock, Settings } from 'lucide-react'
 import { useT } from '../../lib/i18n'
@@ -10,7 +10,7 @@ import { effectiveLevel, useProjectProfile } from './store'
 export function ProjectCard({
   folder,
   full,
-  onPickFull,
+  approvalMode,
   busy,
   branch,
   folders,
@@ -26,7 +26,7 @@ export function ProjectCard({
       .load(folder)
       .catch(() => undefined)
   }, [folder])
-  const level = effectiveLevel(profile, full)
+  const level = !full && !onAccessSaved ? 'aislado' : effectiveLevel(profile, full)
   const n = profile?.vaultNames.length ?? 0
   return (
     <>
@@ -64,12 +64,16 @@ export function ProjectCard({
             <span className="truncate font-mono text-[13px]">{branch}</span>
           </div>
         )}
-        <div className="mt-2 mb-1.5">
-          <AccessBar level={level} />
-        </div>
-        <div className="mb-1.5">
-          <AccessSeal level={level} />
-        </div>
+        {approvalMode && (
+          <>
+            <div className="mt-2 mb-1.5">
+              <AccessBar level={level} />
+            </div>
+            <div className="mb-1.5">
+              <AccessSeal level={level} />
+            </div>
+          </>
+        )}
         <div className="flex items-center gap-2.5 py-1">
           <Lock size={16} className="shrink-0 text-muted" aria-hidden />
           <span>{t('project.vault')}</span>
@@ -82,7 +86,7 @@ export function ProjectCard({
         <ProjectDialog
           folder={folder}
           full={full}
-          onPickFull={onPickFull}
+          approvalMode={approvalMode}
           busy={busy}
           folders={folders}
           folderPermission={folderPermission}

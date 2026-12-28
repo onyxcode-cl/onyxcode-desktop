@@ -11,7 +11,7 @@ export interface UseBundledDeps {
   /** `OPENCODE_BIN` del proceso. */
   envBin: () => string | undefined
   isExecutable: (path: string) => boolean
-  /** Olvida la ruta elegida y da prioridad al incluido frente al CLI de PATH. */
+  /** Olvida la ruta elegida y guarda la preferencia por el incluido. */
   selectBundled: () => void
   /** Resolución con los ajustes ya limpios. */
   resolve: () => Promise<ResolvedOpencode | null>

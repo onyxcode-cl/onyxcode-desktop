@@ -4,6 +4,7 @@
  */
 import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import type { ModelRef } from '@shared/types'
 import type { CompareEngine, EngineMessage, EngineStatus } from './engine'
 
 export interface FakeScript {
@@ -70,14 +71,7 @@ export class FakeEngine implements CompareEngine {
     return id
   }
 
-  async prompt(a: {
-    sessionID: string
-    directory: string
-    agent: string
-    model: { providerID: string; modelID: string }
-    variant?: string
-    text: string
-  }): Promise<void> {
+  async prompt(a: { sessionID: string; directory: string; agent: string; model: ModelRef; variant?: string; text: string }): Promise<void> {
     this.rec('prompt', a)
     const s = this.sessions.get(a.sessionID)
     if (!s) throw new Error('no session')

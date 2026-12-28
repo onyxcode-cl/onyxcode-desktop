@@ -88,9 +88,47 @@ it('una caída, un error del motor o un marcador de otra conversación nunca con
   expect(faseCompactacion(id)).toBe('pausada')
   request.mockResolvedValueOnce(respuesta('finalizada', 'otro')).mockResolvedValueOnce(respuesta('pausada'))
   expect(await prepararEnvioCompactado(id)).toBe(false)
-  request.mockResolvedValueOnce(respuesta('error'))
+  request.mockResolvedValueOnce(respuesta('error')).mockResolvedValueOnce(respuesta('inactiva'))
   expect(await prepararEnvioCompactado(id)).toBe(false)
   expect(faseCompactacion(id)).toBeUndefined()
+})
+
+it.each(['reanudar', 'enviar'])(
+  'al perder el acuse, otro intento de %s no libera el editor si el motor sigue compactando',
+  async (modo) => {
+    await pausar()
+    request.mockRejectedValueOnce(new Error('sin respuesta')).mockRejectedValueOnce(new Error('sin estado'))
+    expect(await reanudarCompactacion(id)).toBe(false)
+    expect(faseCompactacion(id)).toBe('pausada')
+    request.mockResolvedValueOnce(respuesta('error')).mockResolvedValueOnce(respuesta('activa'))
+    expect(await (modo === 'enviar' ? prepararEnvioCompactado(id) : reanudarCompactacion(id))).toBe(false)
+    expect(faseCompactacion(id)).toBe('activa')
+    expect(await prepararEnvioCompactado(id)).toBe(false)
+    evento('session.compacted', { sessionID: id })
+    expect(await prepararEnvioCompactado(id)).toBe(true)
+  }
+)
+it('un error sin estado verificable conserva el borrador y espera reconexión o cierre', async () => {
+  await pausar()
+  request.mockResolvedValueOnce(respuesta('error')).mockRejectedValueOnce(new Error('sin red'))
+  expect(await prepararEnvioCompactado(id)).toBe(false)
+  expect(faseCompactacion(id)).toBe('pausada')
+  request.mockResolvedValueOnce(respuesta('activa'))
+  reconectarCompactaciones(conn)
+  await tick()
+  expect(faseCompactacion(id)).toBe('activa')
+  expect(await prepararEnvioCompactado(id)).toBe(false)
+})
+it('el cierre que llega antes del error permite editar sin repetir el envío', async () => {
+  await pausar()
+  const cierre = Promise.withResolvers<Response>()
+  request.mockReturnValueOnce(cierre.promise)
+  const envio = prepararEnvioCompactado(id)
+  evento('session.compacted', { sessionID: id })
+  cierre.resolve(respuesta('error'))
+  expect(await envio).toBe(false)
+  expect(faseCompactacion(id)).toBeUndefined()
+  expect(request).toHaveBeenCalledTimes(3)
 })
 
 it('ignora confirmaciones tardías de la conexión anterior', async () => {

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   assistantMessage,
+  makeSession,
   msgUpdated,
   partDelta,
   partUpdated,
@@ -11,6 +12,7 @@ import {
   textPart
 } from '../../../../test/fixtures/events'
 import { useServer } from '../../stores/server'
+import { useSessions } from '../../stores/sessions'
 import { compareApi } from './api'
 import { fakeCompare, installApi, mkCol, mkManifest } from './testkit'
 import {
@@ -88,6 +90,21 @@ describe('reducción de eventos por sesión', () => {
     expect(out.status.ses_0).toBe('busy')
     expect(out.status.ses_1).toBe('idle')
   })
+  it('un frame de texto intercalado respeta las columnas y no altera el frame anterior', () => {
+    const b = createBuffers()
+    const initial = empty()
+    for (const sid of ['a', 'b', 'otra']) {
+      initial.messages[sid] = [{ info: assistantMessage('m' + sid, sid), parts: [textPart('p' + sid, 'm' + sid, sid, sid)] }]
+    }
+    const events = ['a', 'b', 'a', 'otra', 'b'].map(
+      (sid, i) => partDelta({ sessionID: sid, messageID: 'm' + sid, partID: 'p' + sid, delta: String(i) }, WT0).event
+    )
+    const { messages } = reduceColumnEvents(initial, events, b, (sid) => sid !== 'otra')
+    expect(messages.a[0].parts[0]).toMatchObject({ text: 'a02' })
+    expect(messages.b[0].parts[0]).toMatchObject({ text: 'b14' })
+    expect(messages.otra).toBe(initial.messages.otra)
+    expect(initial.messages.a[0].parts[0]).toMatchObject({ text: 'a' })
+  })
   it('sin eventos aceptados devuelve la misma referencia', () => {
     const s = empty()
     expect(reduceColumnEvents(s, [msgUpdated(assistantMessage('m', 'zzz'), '/x').event], createBuffers(), () => false)).toBe(s)
@@ -147,6 +164,24 @@ describe('manifiestos y ciclo de vida de una columna', () => {
     await hydrate(m, true)
     expect(messages).toHaveBeenCalledTimes(4)
   })
+  it('no vuelve a sumar el delta huérfano de una columna una vez incorporado al historial', async () => {
+    const m = mkManifest({}, [mkCol(0)])
+    applyManifest(m)
+    const info = assistantMessage('m', 'ses_0')
+    const data = [{ info, parts: [textPart('p', 'm', 'ses_0', 'Hola')] }]
+    const read = Promise.withResolvers<{ data: typeof data }>()
+    useServer.setState({ client: { session: { messages: () => read.promise } } as never })
+    const loading = hydrate(m)
+    const delta = (text: string) => handleEvent(partDelta({ sessionID: 'ses_0', messageID: 'm', partID: 'p', delta: text }, WT0).event, WT0)
+    delta('Hola')
+    read.resolve({ data })
+    await loading
+    delta(' mundo')
+    const parts = () => useCompare.getState().slice.messages.ses_0[0].parts
+    expect(parts()).toMatchObject([{ text: 'Hola mundo' }])
+    handleEvent(partUpdated(textPart('p', 'm', 'ses_0', 'Hola mundo'), WT0).event, WT0)
+    expect(parts()).toMatchObject([{ text: 'Hola mundo' }])
+  })
   it('un fallo al cargar los mensajes permite reintentar', async () => {
     const messages = vi.fn().mockRejectedValueOnce(new Error('x')).mockResolvedValue({ data: [] })
     useServer.setState({ client: { session: { messages } } as never })
@@ -169,6 +204,59 @@ describe('manifiestos y ciclo de vida de una columna', () => {
     expect(Object.keys(perms).sort()).toEqual(['perm1', 'perm2'])
     expect(perms.perm1).toMatchObject({ index: 1, compareId: m.id })
     expect(perms.perm2).toMatchObject({ index: 0 })
+  })
+  it.each(['manual', 'auto'] as const)(
+    'una columna de Chat solo resuelve búsquedas ordinarias en automático (%s)',
+    async (permissionMode) => {
+      const reply = vi.fn(async () => ({ data: true }))
+      useServer.setState({ client: { permission: { reply } } as never, connection: { chatDirectory: '/chat' } as never })
+      const manifest = mkManifest({ mode: 'chat', cwd: null, permissionMode })
+      manifest.columns.forEach((c) => {
+        c.worktree = null
+      })
+      applyManifest(manifest)
+      const event = permAsked({ id: 'web', sessionID: 'ses_0', permission: 'websearch', patterns: ['receta de pan'] }, '/chat').event
+      if (event.type !== 'permission.asked') throw new Error('fixture')
+      event.properties.metadata = { query: 'receta de pan' }
+      handleEvent(event, '/chat')
+      handleEvent(event, '/chat')
+      await flushMicrotasks()
+      handleEvent(event, '/chat')
+      const other = permAsked({ id: 'wrong-dir', sessionID: 'ses_0', permission: 'websearch', patterns: ['receta de pan'] }, '/other').event
+      if (other.type !== 'permission.asked') throw new Error('fixture')
+      other.properties.metadata = { query: 'receta de pan' }
+      handleEvent(other, '/other')
+      expect(useCompare.getState().permissions['wrong-dir']).toBeDefined()
+      expect(reply).toHaveBeenCalledTimes(permissionMode === 'auto' ? 1 : 0)
+      expect(!!useCompare.getState().permissions.web).toBe(permissionMode === 'manual')
+    }
+  )
+  it.each([
+    ['manual', '/chat', 0],
+    ['auto', '/chat', 1],
+    ['bypass', '/chat', 1],
+    ['bypass', '/otra', 0]
+  ] as const)('el ayudante web de una columna de Chat sigue el modo %s (en %s)', async (permissionMode, directory, answered) => {
+    const reply = vi.fn(async () => ({ data: true }))
+    useServer.setState({ client: { permission: { reply } } as never, connection: { chatDirectory: '/chat' } as never })
+    applyManifest(mkManifest({ mode: 'chat', cwd: null, permissionMode }, [mkCol(0, { worktree: null }), mkCol(1, { worktree: null })]))
+    useSessions.getState().upsertSession(makeSession('ayudante', directory, { parentID: 'ses_1' }))
+    const event = permAsked({ id: 'web', sessionID: 'ayudante', permission: 'websearch', patterns: ['receta de pan'] }, directory).event
+    if (event.type !== 'permission.asked') throw new Error('fixture')
+    event.properties.metadata = { query: 'receta de pan' }
+    handleEvent(event, directory)
+    await flushMicrotasks()
+    expect(reply).toHaveBeenCalledTimes(answered)
+    if (permissionMode === 'manual') expect(useCompare.getState().permissions.web).toMatchObject({ index: 1 })
+  })
+  it('conserva la tarjeta cuando el motor rechaza la respuesta', async () => {
+    const reply = vi.fn(async () => ({ data: false }))
+    useServer.setState({ client: { permission: { reply } } as never })
+    applyManifest(mkManifest())
+    handleEvent(permAsked({ id: 'negative', sessionID: 'ses_1' }, WT1).event, WT1)
+    const request = useCompare.getState().permissions.negative!
+    await replyPermission(request, 'once')
+    expect(useCompare.getState().permissions.negative).toBe(request)
   })
   it('responder un permiso lo quita; «una vez» llama al motor con la carpeta de la copia', async () => {
     const reply = vi.fn(async () => ({ data: true }))
@@ -241,6 +329,17 @@ describe('lanzamiento (requestCompare / confirmStart)', () => {
     expect(selectShown(s, 'code', '/repo')!.id).toBe(req.id)
     expect(selectShown(s, 'code', '/otro')).toBeNull()
   })
+  it.each([true, false])(
+    'todas las columnas siguen la elección del compositor al enviar (solo gratis: %s), no la de cuando se armó',
+    async (freeOnly) => {
+      armModels('chat', null, [{ ...MODELS[0]!, freeOnly: true }, MODELS[1]!])
+      const p = requestCompare({ mode: 'chat', directory: null, text: 'x', freeOnly })
+      await confirmStart()
+      expect(await p).toBe(true)
+      const req = (fake.api.start as ReturnType<typeof vi.fn>).mock.calls[0]![0]
+      expect(req.models).toEqual(MODELS.map((m) => (freeOnly ? { ...m, freeOnly: true } : m)))
+    }
+  )
   it('Code sin repositorio: se explica y no se lanza', async () => {
     ;(fake.api.preflight as ReturnType<typeof vi.fn>).mockResolvedValue({
       repo: false,
@@ -417,4 +516,19 @@ describe('el celular no usa la función', () => {
   it('en escritorio la API existe', () => {
     expect(compareApi()).not.toBeNull()
   })
+})
+
+it('una parte vacía pendiente no borra la respuesta de una columna al recibir message.updated', async () => {
+  const m = mkManifest({}, [mkCol(0)])
+  applyManifest(m)
+  const info = assistantMessage('m', 'ses_0')
+  const data = [{ info, parts: [textPart('p', 'm', 'ses_0', 'Hola')] }]
+  const read = Promise.withResolvers<{ data: typeof data }>()
+  useServer.setState({ client: { session: { messages: () => read.promise } } as never })
+  const loading = hydrate(m)
+  handleEvent(partUpdated(textPart('p', 'm', 'ses_0', ''), WT0).event, WT0)
+  read.resolve({ data })
+  await loading
+  handleEvent(msgUpdated(info, WT0).event, WT0)
+  expect(useCompare.getState().slice.messages.ses_0[0].parts).toMatchObject([{ id: 'p', text: 'Hola' }])
 })

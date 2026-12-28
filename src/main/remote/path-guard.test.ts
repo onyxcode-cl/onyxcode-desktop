@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { enlaceDeArchivo } from '../../test/platform'
 import { isInsideReal, isSensitiveEither, isSensitivePath, realDirs, realpathLoose } from './path-guard'
 
 describe('isSensitivePath', () => {
@@ -73,18 +74,36 @@ describe('realpathLoose / enlaces', () => {
       mkdirSync(join(root, 'in'))
       mkdirSync(join(root, 'out'))
       writeFileSync(join(root, 'out', 'f.txt'), 'x')
-      writeFileSync(join(root, 'in', '.env'), 'x')
-      symlinkSync(join(root, 'out'), join(root, 'in', 'link'))
-      symlinkSync(join(root, 'in', '.env'), join(root, 'in', 'notas.txt'))
+      symlinkSync(join(root, 'out'), join(root, 'in', 'link'), 'junction')
       expect(realpathLoose(join(root, 'in', 'link', 'f.txt'))).toBe(join(root, 'out', 'f.txt'))
       expect(realpathLoose(join(root, 'in', 'nuevo', 'a.ts'))).toBe(join(root, 'in', 'nuevo', 'a.ts'))
       expect(isInsideReal(join(root, 'in'), realpathLoose(join(root, 'in', 'link', 'f.txt')) as string)).toBe(false)
-      const real = realpathLoose(join(root, 'in', 'notas.txt'))
-      expect(real).toBe(join(root, 'in', '.env'))
-      expect(isSensitiveEither(join(root, 'in', 'notas.txt'), real)).toBe(true)
+      mkdirSync(join(root, 'in', '.ssh'))
+      writeFileSync(join(root, 'in', '.ssh', 'notas.txt'), 'x')
+      symlinkSync(join(root, 'in', '.ssh'), join(root, 'in', 'apuntes'), 'junction')
+      const alias = join(root, 'in', 'apuntes', 'notas.txt')
+      const real = realpathLoose(alias)
+      expect(real).toBe(join(root, 'in', '.ssh', 'notas.txt'))
+      expect(isSensitivePath(alias)).toBe(false)
+      expect(isSensitiveEither(alias, real)).toBe(true)
       expect(realpathLoose('')).toBeNull()
       expect(realpathLoose('a\0b')).toBeNull()
       expect(realDirs([join(root, 'in'), join(root, 'no-existe-nunca', 'x'), 'relativa'])).toEqual([join(root, 'in')])
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('resuelve el destino sensible de un enlace simbólico de archivo', ({ skip }) => {
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'lazunox-pg-')))
+    try {
+      const destino = join(root, '.env')
+      const enlace = join(root, 'notas.txt')
+      writeFileSync(destino, 'x')
+      enlaceDeArchivo(() => symlinkSync(destino, enlace, 'file'), skip)
+      const real = realpathLoose(enlace)
+      expect(real).toBe(destino)
+      expect(isSensitiveEither(enlace, real)).toBe(true)
     } finally {
       rmSync(root, { recursive: true, force: true })
     }

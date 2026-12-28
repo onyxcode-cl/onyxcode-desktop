@@ -1,5 +1,6 @@
-import { openTask } from '../features/tasks/impl/actions'
+import { openTask, showTask } from '../features/tasks/impl/actions'
 import { clearUnseen, connectFolder, rememberFullAccess, rootTaskId, useTasks } from '../features/tasks/impl/store'
+import { leaveBox } from '../features/tasks/impl/late-attachments'
 import { sdkDirOf } from '../features/tasks/impl/path-map'
 import { useSessions } from '../stores/sessions'
 
@@ -18,16 +19,19 @@ export async function openTasksTarget(target: { id: string; directory?: string; 
   const directory = target.directory ?? owner?.folder
   const wanted = target.fullAccess ?? owner?.fullAccess
   if (!directory && !current) return
+  let open = openTask
   if (directory && (tasks.folder !== directory || (wanted !== undefined && tasks.fullAccess !== wanted) || !tasks.conn)) {
     const request = ++latestConnectionRequest
     if (wanted !== undefined) rememberFullAccess(directory, wanted)
-    await connectFolder(directory, wanted)
+    leaveBox(id)
+    const arrived = await connectFolder(directory, wanted)
     // Puede haber varios avisos esperando al mismo servidor. connectFolder vacía la
     // selección al empezar, así que cualquier tarea abierta ahora también es más reciente.
-    if (request !== latestConnectionRequest || useTasks.getState().activeTaskId) return
+    if (arrived === false || request !== latestConnectionRequest || useTasks.getState().activeTaskId) return
+    open = showTask
   }
   const next = useTasks.getState()
   if (!next.conn || (directory && next.folder !== directory) || (wanted !== undefined && next.conn.fullAccess !== wanted)) return
   if (!target.directory && next.activeTaskId === id) clearUnseen(id)
-  else await openTask(id)
+  else await open(id)
 }

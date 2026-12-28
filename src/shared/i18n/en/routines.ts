@@ -252,7 +252,8 @@ export const routines = {
   'routines.editor.promptPlaceholder': 'Review the new documents in the folder and update report.md with a summary…',
   'routines.editor.unattendedTasks':
     'Runs unattended: permissions not listed under “Allow without asking” are rejected or wait for your approval, depending on what you choose below.',
-  'routines.editor.unattended': 'Runs unattended: permissions that require confirmation are rejected automatically.',
+  'routines.editor.unattended':
+    'Runs unattended: anything that needs your permission is rejected, and the result tells you what was missing. To let it use the internet, run commands or change files on its own, choose “Full access”.',
   'routines.editor.when': 'When',
   'routines.editor.tabDays': 'Days and time',
   'routines.editor.tabInterval': 'Interval',

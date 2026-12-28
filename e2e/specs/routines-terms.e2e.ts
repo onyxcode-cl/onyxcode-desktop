@@ -1,4 +1,4 @@
-// Aviso «Rutinas y los términos de OpenCode»: con `routinesTermsAcknowledged: false` activar una rutina pide el
+// Aviso «Rutinas y condiciones de Zen y Go»: con `routinesTermsAcknowledged: false` activar una rutina pide el
 // reconocimiento (Cancelar no activa; «Entiendo, activar rutinas» lo guarda en settings.json y continúa).
 import { mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -48,17 +48,17 @@ describe.skipIf(MODE === 'prod')(`aviso de Rutinas y términos de OpenCode (${MO
     const notice = a.page.getByTestId('routines-terms-notice')
     // Rutina activa sin reconocimiento: aviso no bloqueante arriba.
     await expectVisible(notice)
-    await expectVisible(notice.getByText('Tus rutinas no se ejecutan solas hasta que aceptes el aviso sobre los términos de OpenCode'))
+    await expectVisible(notice.getByText('Para ejecutar rutinas automáticamente, primero acepta el aviso sobre las condiciones de Zen y Go.'))
     expect(settingsAck()).toBe(false)
 
     const card = a.page.locator('div.cursor-pointer.rounded-xl').filter({ has: a.page.getByRole('button', { name: /Rutina pausada e2e/ }) })
     const sw = card.getByRole('switch')
     expect(await sw.getAttribute('aria-checked')).toBe('false')
 
-    const dlg = a.page.getByRole('alertdialog', { name: 'Rutinas y los términos de OpenCode' })
+    const dlg = a.page.getByRole('alertdialog', { name: 'Rutinas y condiciones de Zen y Go' })
     await sw.click()
     await expectVisible(dlg)
-    await expectVisible(dlg.getByText(/Las rutinas se ejecutan solas, aunque no estés mirando la app\./))
+    await expectVisible(dlg.getByText(/Las rutinas pueden ejecutarse aunque no estés mirando la app\./))
     // Foco por defecto en «Cancelar».
     await expect.poll(() => a.page.evaluate(() => document.activeElement?.textContent)).toBe('Cancelar')
 

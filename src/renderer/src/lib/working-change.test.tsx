@@ -12,7 +12,6 @@ import { ConfirmDialogHost } from '../components/ConfirmDialog'
 import { useCode } from '../features/code/impl/store'
 import { ModelPicker } from '../components/ModelPicker'
 import { useProviders } from '../stores/providers'
-import { AccessChip } from '../features/tasks/impl/AccessChip'
 import { PermissionChip } from '../features/code/impl/ComposerControls'
 import { setChatModel } from '../features/chat/actions'
 import { useChat } from '../features/chat/store'
@@ -163,10 +162,10 @@ const changes = [
     expected: '/work/task'
   },
   {
-    name: 'Código: Solo explorar',
-    change: () => useCode.getState().setPermissionMode('plan'),
+    name: 'Código: Acceso completo',
+    change: () => useCode.getState().setPermissionMode('bypass'),
     read: () => [useCode.getState().permissionMode, useCode.getState().agent],
-    expected: ['plan', 'plan']
+    expected: ['bypass', 'build']
   }
 ]
 
@@ -260,14 +259,14 @@ it('Código: dos modos con Esperar aplican solo el último al terminar', async (
   })
   await click('Esperar a que termine')
   act(() => {
-    void useCode.getState().setPermissionMode('acceptEdits')
+    void useCode.getState().setPermissionMode('bypass')
   })
   await click('Esperar a que termine')
   expect(useCode.getState().permissionMode).toBe('manual')
   expect(update).not.toHaveBeenCalled()
   act(idle)
   await flush()
-  expect(useCode.getState().permissionMode).toBe('acceptEdits')
+  expect(useCode.getState().permissionMode).toBe('bypass')
   expect(update).toHaveBeenCalledOnce()
 })
 
@@ -449,7 +448,7 @@ it.each(['darwin', 'win32'].flatMap((platform) => ['stop', 'wait', 'escape', 'id
     else {
       await click(action === 'stop' ? 'Detener y cambiar' : 'Esperar a que termine')
       expect(invoke).not.toHaveBeenCalled()
-      expect(host.querySelector('[aria-haspopup="menu"]')?.textContent).toContain('Manual')
+      expect(host.querySelector('[aria-haspopup="menu"]')?.textContent).toContain('Solicitar aprobación')
       if (action === 'last') {
         act(() => host.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')!.click())
         act(() => host.querySelector<HTMLButtonElement>('[data-option="manual"]')!.click())
@@ -467,7 +466,7 @@ it.each(['darwin', 'win32'].flatMap((platform) => ['stop', 'wait', 'escape', 'id
     }
     expect(useTasks.getState().autoMode?.settings.taskModes).toEqual({ task: true })
     expect(invoke).toHaveBeenCalledWith('tasks:auto:set', { enabled: true, task: { sessionId: 'task', on: true } })
-    expect(host.querySelector('[aria-haspopup="menu"]')?.textContent).toContain('Automático')
+    expect(host.querySelector('[aria-haspopup="menu"]')?.textContent).toContain('Aprobar por mí')
   }
 )
 
@@ -663,13 +662,13 @@ it('selector real de alcance en Overdrive pide detener antes del consentimiento 
   act(() =>
     root.render(
       <>
-        <AccessChip />
+        <AutoModeChip />
         <ConfirmDialogHost />
       </>
     )
   )
   act(() => host.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')!.click())
-  act(() => host.querySelector<HTMLButtonElement>('[data-option="full"]')!.click())
+  act(() => host.querySelector<HTMLButtonElement>('[data-option="bypass"]')!.click())
   expect(dialog()).not.toBeNull()
   expect(useTasks.getState().pendingFullAccess).toBeNull()
   await click('Detener y cambiar')

@@ -372,12 +372,6 @@ export const tasksComputer = {
   'tasksComputer.net.allowOnce': 'Allow this time',
   'tasksComputer.net.keepBlocked': 'Keep blocked',
   'tasksComputer.auto.approved': 'Approved automatically: {summary}',
-  'tasksComputer.auto.title': 'Automatic approval: approves low-risk actions on its own for this folder or task',
-  'tasksComputer.auto.folder': 'Turn on for this folder',
-  'tasksComputer.auto.folderDesc': 'Applies to all tasks in this folder.',
-  'tasksComputer.auto.task': 'Turn on for this task only',
-  'tasksComputer.auto.taskDesc': 'Applies for as long as this task exists.',
-  'tasksComputer.auto.taskNone': 'Open or start a task first.',
   'tasksComputer.onb.tip1':
     'Start in {sandbox}: it writes only in the chosen folder and in any additional folders you add (it can read other folders in your account, except keys). Use {full} only when you really need it.',
   'tasksComputer.onb.tip1.win':
@@ -550,14 +544,6 @@ export const tasksComputer = {
   'tasksComputer.fixedApp.mmc': 'Management console (mmc)',
   'tasksComputer.fixedApp.regedit': 'Registry Editor (regedit)',
   'tasksComputer.fixedApp.taskmgr': 'Task Manager',
-  'tasksComputer.scope.folder': 'One folder',
-  'tasksComputer.scope.folder.desc': 'Isolated and required folder. The agent works only inside it.',
-  'tasksComputer.scope.computer': 'The entire computer',
-  'tasksComputer.scope.computer.desc': 'No folder limit. Uses mouse, keyboard and screen; the folder is optional.',
-  'tasksComputer.scope.manual': 'Manual',
-  'tasksComputer.scope.manual.desc': 'Asks your permission before each sensitive action.',
-  'tasksComputer.scope.auto': 'Automatic',
-  'tasksComputer.scope.auto.desc': 'Approves actions within the chosen scope and only asks you about important ones.',
   'tasksComputer.unified.folder': 'Folder: {name}',
   'tasksComputer.unified.folderNone': 'Chat without a folder',
   'tasksComputer.unified.noFolderShort': 'No folder',
@@ -567,15 +553,10 @@ export const tasksComputer = {
   'tasksComputer.unified.chooseOptional': 'Folder (optional)',
   'tasksComputer.unified.noFolderChat': 'Chat without a folder',
   'tasksComputer.unified.scopeTitle': 'Folder the agent works in',
-  'tasksComputer.unified.modeAria': 'Manual or automatic',
-  'tasksComputer.unified.advanced': 'Advanced: no isolation',
-  'tasksComputer.unified.advancedWarn': "If you press it, the AI's commands and files would no longer stay in a folder.",
-  'tasksComputer.unified.noIsolation': 'No isolation (advanced)',
   'tasksComputer.unified.continueElsewhere': 'Continue in another folder…',
   'tasksComputer.unified.continueElsewhereHint': 'Opens a new task in the folder you choose and leaves your last message for you to edit.',
   'tasksComputer.unified.continueNote': 'This chat stays where it is; the new one starts in the folder you choose.',
   'tasksComputer.unified.continueMenu': 'Where the work continues',
-  'tasksComputer.unified.noIsolationBack': 'No isolation: press to go back to working in a folder.',
   'tasksComputer.unified.chatFolderError':
     'Could not prepare this chat’s space: {detail} Your text is still here; try again or choose a folder.'
 } as const satisfies Messages<typeof es>

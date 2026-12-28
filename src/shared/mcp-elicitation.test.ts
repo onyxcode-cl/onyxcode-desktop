@@ -287,6 +287,39 @@ describe('splitStillPending', () => {
     expect(r).toEqual({ pending: [item('a')], closed: [item('b')] })
     expect(f).toHaveBeenCalledTimes(1)
   })
+  it.each(['{', '{}', '[null]'])('una lista ilegible (%s) no da por cerradas las tarjetas', async (body) => {
+    const response = async () => new Response(body)
+    await expect(listElicitations(conn, undefined, response)).rejects.toThrow('Lista de formularios inválida')
+    expect(await splitStillPending(conn, [item('a')], () => '/d', response)).toEqual({ pending: [item('a')], closed: [] })
+  })
+  it('una fila incompatible identificada sigue pendiente para la cancelación', async () => {
+    const r = await splitStillPending(
+      conn,
+      [item('a'), item('b'), item('c')],
+      () => '/d',
+      async () => json(200, [asked({ id: 'a' }), { id: 'b', fields: null }])
+    )
+    expect(r).toEqual({ pending: [item('a'), item('b')], closed: [item('c')] })
+  })
+  it('sin identificador no se puede concluir qué formulario se cerró', async () => {
+    const r = await splitStillPending(
+      conn,
+      [item('a'), item('b')],
+      () => '/d',
+      async () => json(200, [asked({ id: 'a' }), null])
+    )
+    expect(r).toEqual({ pending: [item('a'), item('b')], closed: [] })
+  })
+  it('una lista válida vacía sí confirma el cierre', async () => {
+    expect(
+      await splitStillPending(
+        conn,
+        [item('a')],
+        () => '/d',
+        async () => listing([])
+      )
+    ).toEqual({ pending: [], closed: [item('a')] })
+  })
   it('sin ruta (404) o con la red caída no se descarta nada', async () => {
     expect(await splitStillPending(conn, [item('a')], () => undefined, (async () => new Response('', { status: 404 })) as never)).toEqual({
       pending: [item('a')],

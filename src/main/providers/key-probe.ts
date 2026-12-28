@@ -4,6 +4,8 @@
  *
  * - La clave se lee de `auth.json` aquí y solo sale hacia el host del proveedor: no cruza el IPC ni vuelve al
  *   renderer. Del cuerpo de la respuesta solo se usa el código HTTP (ni siquiera se lee).
+ * - Solo se envía si el motor confirma que ese proveedor va a su dirección oficial (`confirmedDestination`). Con una propia, varias o
+ *   ninguna confirmada no se envía nada (→ `destination`). El resultado no dice cuál es la dirección.
  * - `fetch` es inyectable (en la app, `net.fetch`); `redirect: 'manual'` para que la clave no siga a otro host.
  * - Los errores se construyen a mano: nunca se reenvía un `Error` ajeno (podría llevar cabeceras o URL con claves).
  * - No importa `electron`: todo entra por `KeyProbeDeps`.
@@ -15,6 +17,7 @@
 import { readFileSync } from 'node:fs'
 import { appAuthFile } from '../opencode/data-dir'
 import type { KeyTestResult, KeyTestStatus } from '@shared/key-test'
+import { GENERATED_PROVIDER_TARGETS } from '@shared/provider-targets.generated'
 
 export const KEY_PROBE_TIMEOUT_MS = 10_000
 export const KEY_PROBE_MIN_INTERVAL_MS = 5_000
@@ -49,23 +52,67 @@ export const PROBES: Readonly<Record<string, ProbeDef>> = {
   xai: { url: 'https://api.x.ai/v1/models', headers: bearer, invalidStatuses: [400] }
 }
 
-/** Datos del catálogo del motor (`GET /provider`) para el caso genérico OpenAI-compatible. */
-export interface ProviderApiMeta {
-  url: string
-  npm: string
+/** Su listado de modelos es público: responde 200 sin clave y daría un falso «funciona». */
+const PUBLIC_LISTING: ReadonlySet<string> = new Set(['opencode', 'opencode-go'])
+
+/** Lo que hace falta de `GET /provider` para saber adónde manda el motor las peticiones de un proveedor. No sale de main. */
+export interface ProviderMeta {
+  source: unknown
+  baseURL: unknown
+  models: { url: unknown; npm: unknown }[]
 }
 
-/** Sonda genérica: proveedores `@ai-sdk/openai-compatible` con API https → `GET {api}/models` con Bearer. */
-export function genericProbe(meta: ProviderApiMeta | null): ProbeDef | null {
-  if (!meta || meta.npm !== '@ai-sdk/openai-compatible') return null
-  let u: URL
-  try {
-    u = new URL(meta.url)
-  } catch {
-    return null
+const asRecord = (v: unknown): Record<string, unknown> | null =>
+  typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : null
+
+/** Recorta la respuesta de `GET /provider`. `null` = el proveedor no está o la respuesta no tiene la forma esperada. */
+export function providerMetaFrom(body: unknown, providerID: string): ProviderMeta | null {
+  const all = asRecord(body)?.all
+  const p = Array.isArray(all) ? asRecord(all.find((x) => asRecord(x)?.id === providerID)) : null
+  if (!p) return null
+  return {
+    source: p.source,
+    baseURL: asRecord(p.options)?.baseURL,
+    models: Object.values(asRecord(p.models) ?? {}).map((m) => {
+      const api = asRecord(asRecord(m)?.api)
+      return { url: api?.url, npm: api?.npm }
+    })
   }
-  if (u.protocol !== 'https:' || u.username || u.password || u.search || u.hash) return null
-  return { url: `${u.origin}${u.pathname.replace(/\/+$/, '')}/models`, headers: bearer }
+}
+
+const COMPATIBLE = '@ai-sdk/openai-compatible'
+/** Paquetes cuyo destino sin configurar es el oficial del proveedor. Con cualquier otro, una dirección vacía no dice adónde va. */
+const NATIVE_SDK: Readonly<Record<string, string>> = {
+  anthropic: '@ai-sdk/anthropic',
+  openai: '@ai-sdk/openai',
+  google: '@ai-sdk/google',
+  groq: '@ai-sdk/groq',
+  mistral: '@ai-sdk/mistral',
+  xai: '@ai-sdk/xai'
+}
+/** Paquetes que respetan la dirección que les da el motor. Uno propio puede mandar la clave a cualquier sitio. */
+const KNOWN_SDK = /^(?:@ai-sdk\/[\w.-]+|@openrouter\/ai-sdk-provider)$/
+/** `custom` = el motor muestra el catálogo sin haber aplicado la configuración de la persona. */
+const LOADED_SOURCES: readonly unknown[] = ['api', 'config', 'env']
+
+/**
+ * Dirección oficial del proveedor si TODO lo que declara el motor apunta a ella; si no, `null` y la clave no se envía. El nombre del
+ * proveedor no basta: `groq` puede ir al servidor de la persona. El motor puede dar la dirección propia o solo `personalizado`.
+ */
+export function confirmedDestination(providerID: string, meta: ProviderMeta | null): string | null {
+  if (!meta || !Object.hasOwn(GENERATED_PROVIDER_TARGETS, providerID)) return null
+  const target = GENERATED_PROVIDER_TARGETS[providerID]!
+  const official = target.origin + target.pathPrefix
+  const unset = (v: unknown): boolean => v === undefined || v === ''
+  const isOfficial = (v: unknown): boolean => v === official || v === `${official}/`
+  if (!LOADED_SOURCES.includes(meta.source) || meta.models.length === 0) return null
+  if (!unset(meta.baseURL) && !isOfficial(meta.baseURL)) return null
+  const native = Object.hasOwn(NATIVE_SDK, providerID) ? NATIVE_SDK[providerID] : undefined
+  const ok = meta.models.every(({ url, npm }) => {
+    if (typeof npm !== 'string' || !KNOWN_SDK.test(npm)) return false
+    return unset(url) ? isOfficial(meta.baseURL) || npm === native : isOfficial(url)
+  })
+  return ok ? official : null
 }
 
 /** Qué hay guardado en `auth.json` para un proveedor. La clave solo existe dentro de main. */
@@ -99,8 +146,8 @@ export interface KeyProbeDeps {
   ) => Promise<ProbeResponse>
   isOnline: () => boolean
   now: () => number
-  /** Metadatos del catálogo del motor para el caso genérico (null/ausente = no disponibles). */
-  providerMeta?: (providerID: string) => Promise<ProviderApiMeta | null>
+  /** Lo que declara el motor sobre el destino del proveedor (null = no disponible: no se envía nada). */
+  providerMeta: (providerID: string) => Promise<ProviderMeta | null>
   /** Solo pruebas E2E: origen `http://127.0.0.1:<puerto>` que sustituye al del proveedor (ver `resolveE2eKeyProbeBase`). */
   baseOverride?: string | null
   timeoutMs?: number
@@ -191,9 +238,13 @@ export class KeyProber {
       if (cred.kind === 'none') return done('not-stored')
       if (cred.kind === 'oauth') return done('oauth')
 
-      let probe: ProbeDef | null = PROBES[providerID] ?? null
-      if (!probe && deps.providerMeta) probe = genericProbe(await deps.providerMeta(providerID).catch(() => null))
-      if (!probe) return done('unsupported')
+      if (PUBLIC_LISTING.has(providerID)) return done('unsupported')
+      const known = Object.hasOwn(PROBES, providerID) ? PROBES[providerID] : undefined
+      const meta = await deps.providerMeta(providerID).catch(() => null)
+      if (!known && meta && meta.models[0]?.npm !== COMPATIBLE) return done('unsupported')
+      const official = confirmedDestination(providerID, meta)
+      if (!official) return done('destination')
+      const probe: ProbeDef = known ?? { url: `${official}/models`, headers: bearer }
 
       if (!SENDABLE_KEY_RE.test(cred.key)) return done('invalid')
 

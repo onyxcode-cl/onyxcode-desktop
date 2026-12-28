@@ -6,10 +6,13 @@
  * Se omite si no hay macOS con `sandbox-exec`, el `rg` fijado (`npm run fetch:ripgrep`) o un motor (`LAZUNOX_REAL_ENGINE`, o
  * `resources/opencode-bin/bin/opencode` si existe). Proveedor de modelo FALSO en 127.0.0.1 (sin red real, sin claves). Carpeta de tarea
  * y HOME de prueba, todo temporal; el motor se mata por PID al terminar.
+ *
+ * Los controles describen al motor FIJADO en `pin.json` (.41). El candidato a sustituirlo tiene su propio bloque y se pasa con
+ * `LAZUNOX_CANDIDATE_ENGINE`: entrega la guía aunque falte `rg` y no baja el catálogo si la app ya se lo entregó.
  */
 import { spawn, spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer as httpServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -23,7 +26,10 @@ import { buildSandboxProfile, sandboxDirs, sandboxEnv } from './sandbox-profile'
 const RG = join(process.cwd(), 'resources', 'ripgrep-bin', 'bin', 'rg')
 const ENGINE = process.env.LAZUNOX_REAL_ENGINE ?? join(process.cwd(), 'resources', 'opencode-bin', 'bin', 'opencode')
 const CONFIG = join(process.cwd(), 'resources', 'opencode')
-const ENABLED = macOnly && existsSync('/usr/bin/sandbox-exec') && existsSync(RG) && existsSync(ENGINE)
+const CANDIDATE = process.env.LAZUNOX_CANDIDATE_ENGINE ?? ''
+const READY = macOnly && existsSync('/usr/bin/sandbox-exec') && existsSync(RG)
+const ENABLED = READY && existsSync(ENGINE)
+const CANDIDATE_ENABLED = READY && existsSync(CANDIDATE)
 
 interface Outcome {
   skills: string[]
@@ -34,6 +40,8 @@ interface Outcome {
   findStatus: number
   findBody: string
   skillTool: { status?: string; text: string }
+  /** Servidores de internet a los que el motor intentó llegar (solo con `witness`). */
+  attempts: string[]
   log: string
 }
 
@@ -95,6 +103,21 @@ function fakeModel(): Promise<number> {
   return new Promise((ok) => server.listen(0, '127.0.0.1', () => ok((server.address() as { port: number }).port)))
 }
 
+/** Proxy testigo: anota a qué servidor quiere salir el motor y lo rechaza. Nada llega a internet. */
+function witnessProxy(attempts: string[]): Promise<number> {
+  const server = httpServer((req, res) => {
+    attempts.push(req.url ?? '')
+    res.writeHead(403).end()
+  })
+  server.on('connect', (req, socket) => {
+    attempts.push(req.url ?? '')
+    socket.on('error', () => undefined)
+    socket.end('HTTP/1.1 403 Forbidden\r\n\r\n')
+  })
+  servers.push(server)
+  return new Promise((ok) => server.listen(0, '127.0.0.1', () => ok((server.address() as { port: number }).port)))
+}
+
 const freePort = (): Promise<number> =>
   new Promise((ok) => {
     const s = httpServer()
@@ -107,7 +130,11 @@ const freePort = (): Promise<number> =>
 /** Catálogo como lo deja la app desde 1.8.18: `seedConfigModels` a la config + `OPENCODE_MODELS_PATH`; `fetch` = sin `OPENCODE_DISABLE_MODELS_FETCH`. */
 type CatalogMode = 'none' | 'config' | 'config-fetch'
 
-async function scenario(withRg: boolean, catalog: CatalogMode = 'none'): Promise<Outcome> {
+async function scenario(
+  withRg: boolean,
+  catalog: CatalogMode = 'none',
+  { engine = ENGINE, witness = false }: { engine?: string; witness?: boolean } = {}
+): Promise<Outcome> {
   const tmp = realpathSync(mkdtempSync(join(tmpdir(), 'lazunox-rgreal-')))
   temps.push(tmp)
   const home = join(tmp, 'home')
@@ -158,6 +185,8 @@ async function scenario(withRg: boolean, catalog: CatalogMode = 'none'): Promise
     modelsPath = seedConfigModels(configDir, mainCache)
   }
   const fakePort = await fakeModel()
+  const attempts: string[] = []
+  const proxyPort = witness ? await witnessProxy(attempts) : null
   const port = await freePort()
   const profile = buildSandboxProfile({
     folder,
@@ -166,7 +195,7 @@ async function scenario(withRg: boolean, catalog: CatalogMode = 'none'): Promise
     home,
     readOnly: [configDir],
     serverPort: port,
-    allowedOutboundPorts: [fakePort]
+    allowedOutboundPorts: proxyPort ? [fakePort, proxyPort] : [fakePort]
   })
   const user = 'tasks'
   const pass = randomBytes(12).toString('base64url')
@@ -183,6 +212,9 @@ async function scenario(withRg: boolean, catalog: CatalogMode = 'none'): Promise
     LAZUNOX_TASKS_FOLDER: folder,
     ...(modelsPath ? { OPENCODE_MODELS_PATH: modelsPath } : {}),
     ...(catalog === 'config' ? { OPENCODE_DISABLE_MODELS_FETCH: '1' } : {}),
+    ...(proxyPort
+      ? { HTTP_PROXY: `http://127.0.0.1:${proxyPort}`, HTTPS_PROXY: `http://127.0.0.1:${proxyPort}`, NO_PROXY: '127.0.0.1,localhost' }
+      : {}),
     OPENCODE_CONFIG_CONTENT: JSON.stringify({
       permission: { '*': 'allow' },
       provider: {
@@ -198,7 +230,7 @@ async function scenario(withRg: boolean, catalog: CatalogMode = 'none'): Promise
   let log = ''
   const child = spawn(
     '/usr/bin/sandbox-exec',
-    ['-p', profile, ENGINE, 'serve', '--port', String(port), '--hostname', '127.0.0.1', '--print-logs'],
+    ['-p', profile, engine, 'serve', '--port', String(port), '--hostname', '127.0.0.1', '--print-logs'],
     {
       cwd: folder,
       env,
@@ -217,7 +249,7 @@ async function scenario(withRg: boolean, catalog: CatalogMode = 'none'): Promise
   const url = (p: string): string => `http://127.0.0.1:${port}${p}`
   try {
     for (let i = 0; i < 100; i++) {
-      const ok = await fetch(url('/global/health'), { headers })
+      const ok = await fetch(url('/global/health'), { headers, signal: AbortSignal.timeout(2000) }) // mismo tope que `waitForHealth`
         .then((r) => r.ok)
         .catch(() => false)
       if (ok) break
@@ -255,6 +287,7 @@ async function scenario(withRg: boolean, catalog: CatalogMode = 'none'): Promise
       findStatus: find.status,
       findBody,
       skillTool: { status: part?.state?.status, text: String(part?.state?.output ?? part?.state?.error ?? '') },
+      attempts,
       log
     }
   } finally {
@@ -305,5 +338,63 @@ describe.skipIf(!ENABLED)('Tareas (Seatbelt real): el motor usa el rg incluido y
     expect(o.skills).toContain('xlsx')
     expect(o.skillTool.status).toBe('completed')
     expect(o.skillTool.text).toContain('<skill_content name="xlsx">')
+  }, 180_000)
+
+  it('el proxy testigo ve los dos intentos de salir que describen los controles', async () => {
+    const withoutRg = await scenario(false, 'config', { witness: true })
+    expect(withoutRg.attempts).toContain('github.com:443')
+    const fetching = await scenario(true, 'config-fetch', { witness: true })
+    expect(fetching.attempts).toContain('models.dev:443')
+  }, 180_000)
+})
+
+/** Texto de la guía incluida, sin su encabezado: lo que debe recibir el modelo, entero. */
+const guide = (): string =>
+  readFileSync(join(CONFIG, 'skills', 'xlsx', 'SKILL.md'), 'utf8')
+    .replace(/^---\n[\s\S]*?\n---\n/, '')
+    .trim()
+
+describe.skipIf(!CANDIDATE_ENABLED)('Tareas (Seatbelt real): motor candidato', () => {
+  const run = (withRg: boolean, catalog: CatalogMode): Promise<Outcome> => scenario(withRg, catalog, { engine: CANDIDATE, witness: true })
+
+  it('sin rg en el PATH: la búsqueda falla, pero la guía llega entera y avisa de que falta la lista de archivos', async () => {
+    const o = await run(false, 'config')
+    expect(o.attempts).toContain('github.com:443')
+    expect(o.findStatus).toBe(500)
+    expect(o.skillTool.status).toBe('completed')
+    expect(o.skillTool.text).toContain('<skill_content name="xlsx">')
+    expect(o.skillTool.text).toContain(guide())
+    expect(o.skillTool.text).toContain('file list unavailable')
+    expect(o.skillTool.text).not.toContain('<skill_files>')
+    expect(o.log).toContain('skill sin lista de archivos')
+  }, 180_000)
+
+  it('sin catálogo de la app: intenta bajarlo, así que el testigo funciona y el motor sigue sabiendo hacerlo', async () => {
+    const o = await run(true, 'none')
+    expect(o.attempts).toContain('models.dev:443')
+    expect(o.log).toContain('Failed to fetch models.dev')
+  }, 180_000)
+
+  it('catálogo entregado por la app SIN OPENCODE_DISABLE_MODELS_FETCH: lo usa y no intenta salir a internet', async () => {
+    const o = await run(true, 'config-fetch')
+    expect(o.providers['catalogo-prueba']).toContain('modelo-del-catalogo')
+    expect(o.attempts).toEqual([])
+    expect(o.log).not.toContain('models.dev')
+    expect(o.privateCache).not.toContain('models.json')
+  }, 180_000)
+
+  it('como lanza la app: lista el catálogo, busca, entrega la guía con sus archivos y no intenta salir a internet', async () => {
+    const o = await run(true, 'config')
+    expect(o.providers['catalogo-prueba']).toContain('modelo-del-catalogo')
+    expect(o.attempts).toEqual([])
+    expect(o.log).not.toContain('downloading ripgrep')
+    expect(o.log).not.toContain('models.dev')
+    expect(o.privateCache).not.toContain('models.json')
+    expect(o.findStatus).toBe(200)
+    expect(o.findBody).toContain('hola.txt')
+    expect(o.skills).toContain('xlsx')
+    expect(o.skillTool.status).toBe('completed')
+    expect(o.skillTool.text).toContain(guide())
+    expect(o.skillTool.text).toContain('<skill_files>')
   }, 180_000)
 })

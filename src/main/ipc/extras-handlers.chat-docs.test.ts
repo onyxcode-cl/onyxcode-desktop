@@ -24,6 +24,8 @@ const mock = vi.hoisted(() => ({
   galleryResolve: vi.fn(),
   thumb: vi.fn(),
   video: vi.fn(),
+  videoInfo: vi.fn(),
+  chatFiles: vi.fn(),
   pieces: vi.fn()
 }))
 vi.mock('../viewer/present-pptx', () => ({ presentPptxFile: mock.present }))
@@ -86,9 +88,9 @@ vi.mock('../tasks/projects', () => ({}))
 vi.mock('../extras/quick-entry', () => ({}))
 vi.mock('../store', () => ({ settingsStore: { get: () => ({ recentFolders: [] }) } }))
 vi.mock('../files/gallery-index', () => ({ galleryTypeOf: (p: string) => (p.endsWith('.mp4') ? 'video' : 'image') }))
-vi.mock('../video/preview', () => ({ videoPreview: mock.video }))
+vi.mock('../video/preview', () => ({ videoPreview: mock.video, videoInfo: mock.videoInfo }))
 vi.mock('../video/service', () => ({ videoService: () => ({ asegurarPiezasVideo: mock.pieces }) }))
-vi.mock('../files/chat-files', () => ({ assertNativeViewable: mock.allowed }))
+vi.mock('../files/chat-files', () => ({ assertNativeViewable: mock.allowed, chatFilesInfo: mock.chatFiles }))
 
 const invoke = <C extends keyof IpcExtrasInvokeContract>(channel: C, request: IpcExtrasInvokeContract[C]['req']) =>
   mock.handlers.get(channel)!(request as never, { sender: {} } as IpcMainInvokeEvent)
@@ -254,4 +256,19 @@ it('la galería sin poster mantiene el icono y no instala piezas', async () => {
   mock.video.mockResolvedValue({ duration: 15 })
   expect(await invoke('extras:gallery:thumb', { path: '/permitida/promo.mp4' })).toEqual({ kind: 'none' })
   expect(mock.video).toHaveBeenCalledWith('/permitida/promo.mp4', expect.any(Function), undefined)
+})
+
+it('tarjeta del Chat: sin miniatura no toca las piezas; con ella espera turno y conserva los avisos', async () => {
+  const path = '/permitida/promo.mp4'
+  mock.chatFiles.mockImplementation(() => [{ path, name: 'promo.mp4', canView: true }])
+  mock.videoInfo.mockResolvedValue({ duration: 15, warnings: ['Sin audio'] })
+  mock.video.mockResolvedValue({ duration: 15, poster: 'data:x', warnings: ['Sin audio'] })
+  expect(await invoke('extras:chatFile:info', { paths: [path], posters: false })).toMatchObject([
+    { video: { duration: 15, warnings: ['Sin audio'] } }
+  ])
+  expect(mock.video).not.toHaveBeenCalled()
+  expect(mock.pieces).not.toHaveBeenCalled()
+  mock.pieces.mockReturnValue({ state: 'ready', paths: { ffmpeg: '/piezas/ffmpeg' } })
+  await invoke('extras:chatFile:info', { paths: [path], posters: true })
+  expect(mock.video).toHaveBeenCalledWith(path, expect.any(Function), '/piezas/ffmpeg', { wait: true })
 })

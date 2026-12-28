@@ -1,5 +1,4 @@
-import { videoPreview } from '../video/preview'
-import { videoService } from '../video/service'
+import { videoCardInfo } from '../video/card-info'
 /**
  * Handlers IPC de Tareas (`tasks:*`), Rutinas (`routines:*`) y computer use (`computer:*`).
  * Contrato en src/shared/ipc-tasks.ts; expuesto en `window.api.tasks`.
@@ -22,7 +21,9 @@ import { importFilesInto, previewFile } from '../tasks/files'
 import { prepareChatOffice } from '../tasks/chat-office'
 import { attachDroppedFile } from '../tasks/dropped-file'
 import { reviewFile } from '../tasks/review-file'
+import { confirmConfigModels } from '../tasks/models-cache'
 import { assertSafeToOpen } from '../tasks/open-policy'
+import { getOpencodeConfigDir } from '../tasks/opencode-config'
 import { TasksProjectsStore, deleteMemory, getMemory, saveMemory } from '../tasks/projects'
 import { acceptLearnedMemory, clearLearnedMemory, getLearnedMemory, removeLearnedMemoryEntry } from '../tasks/learned-memory'
 import { approvedSkillNames, removeSkill, trustSkill, writeApprovedSkill } from '../tasks/learned-skills'
@@ -135,6 +136,7 @@ export function registerTasksHandlers(ipcMain: IpcMain, getWindow: () => Browser
     getMainConnection: deps.getMainConnection,
     declareTrust: (d) => engineTrust.declare(d),
     chatDirectory: deps.chatDirectory,
+    confirmCatalog: () => confirmConfigModels(getOpencodeConfigDir()),
     tasks,
     projects,
     getSettings: () => settingsStore.get(),
@@ -199,6 +201,7 @@ export function registerTasksHandlers(ipcMain: IpcMain, getWindow: () => Browser
   handle('tasks:chatIndex:remove', ({ folder, sessionId }) => tasks.removeChatIndex(folder, sessionId))
   handle('tasks:removeFolder', ({ folder }) => tasks.removeFolder(folder))
   handle('tasks:start', ({ folder, fullAccess }) => tasks.start(folder, fullAccess === true))
+  handle('tasks:catalog:confirm', () => confirmConfigModels(getOpencodeConfigDir()))
   handle('tasks:grantFullAccess', ({ folder }) => tasks.grantFullAccess(folder))
   handle('tasks:revokeFullAccess', ({ folder }) => tasks.revokeFullAccess(folder))
   handle('tasks:fullAccess:state', () => tasks.fullAccessState())
@@ -244,15 +247,10 @@ export function registerTasksHandlers(ipcMain: IpcMain, getWindow: () => Browser
   })
   handle('tasks:attachDroppedFile', (req) => attachDroppedFile(req, tasks))
   handle('tasks:reviewFile', ({ path }) => reviewFile(tasks.assertInsideApproved(path)))
-  handle('tasks:previewFile', async ({ path, maxBytes }) => {
+  handle('tasks:previewFile', async ({ path, maxBytes, posters }) => {
     const real = tasks.assertInsideApproved(path)
     if (/\.mp4$/i.test(real)) {
-      const pieces = videoService().asegurarPiezasVideo()
-      const video = await videoPreview(
-        real,
-        (p) => tasks.assertInsideApproved(p),
-        pieces.state === 'ready' ? pieces.paths.ffmpeg : undefined
-      )
+      const video = await videoCardInfo(real, (p) => tasks.assertInsideApproved(p), posters)
       return { path, size: 0, kind: 'unsupported' as const, video }
     }
     return previewFile(real, maxBytes)

@@ -55,8 +55,12 @@ export interface VoiceDictationState {
   stop: () => void
 }
 
-/** `onText`: se llama con el texto transcrito (nunca con uno vacío/solo espacios). */
-export function useVoiceDictation(onText: (text: string) => void): VoiceDictationState {
+/**
+ * `onText`: se llama con el texto transcrito (nunca con uno vacío/solo espacios).
+ * `onEnd`: el dictado terminó, con texto o sin él. Con `onEnd`, lo que ya se está transcribiendo acaba aunque el componente se desmonte, y
+ * quien llama decide de qué borrador es. Lo que aún se graba se cancela siempre.
+ */
+export function useVoiceDictation(onText: (text: string) => void, onEnd?: () => void): VoiceDictationState {
   const [recording, setRecording] = useState(false)
   const [busy, setBusy] = useState(false)
   const [downloadProgress, setDownloadProgress] = useState<number | null>(null)
@@ -65,6 +69,11 @@ export function useVoiceDictation(onText: (text: string) => void): VoiceDictatio
   const chunksRef = useRef<Blob[]>([])
   const streamRef = useRef<MediaStream | null>(null)
   const generation = useRef(0)
+  const transcribing = useRef(false)
+  const ended = useRef(onEnd)
+  useEffect(() => {
+    ended.current = onEnd
+  }, [onEnd])
   const release = useCallback(() => {
     generation.current++
     const recorder = recorderRef.current
@@ -79,7 +88,14 @@ export function useVoiceDictation(onText: (text: string) => void): VoiceDictatio
     chunksRef.current = []
   }, [])
 
-  useEffect(() => release, [release])
+  useEffect(
+    () => () => {
+      if (transcribing.current && ended.current) return
+      release()
+      ended.current?.()
+    },
+    [release]
+  )
 
   useEffect(() => {
     const extras = getExtras()
@@ -112,6 +128,7 @@ export function useVoiceDictation(onText: (text: string) => void): VoiceDictatio
       } catch (err) {
         if (token !== generation.current) return
         release()
+        ended.current?.()
         setError(err instanceof Error ? err.message : String(err))
       }
     })()
@@ -123,6 +140,7 @@ export function useVoiceDictation(onText: (text: string) => void): VoiceDictatio
     if (!recorder) return
     const token = generation.current
     recorderRef.current = null
+    transcribing.current = true
     setRecording(false)
     setBusy(true)
     setDownloadProgress(null)
@@ -145,6 +163,8 @@ export function useVoiceDictation(onText: (text: string) => void): VoiceDictatio
           if (token === generation.current) setError(err instanceof Error ? err.message : String(err))
         } finally {
           if (token === generation.current) {
+            transcribing.current = false
+            ended.current?.()
             setBusy(false)
             setDownloadProgress(null)
           }

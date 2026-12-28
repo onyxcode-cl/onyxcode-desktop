@@ -75,7 +75,7 @@ async function checkChrome(zoom = 1): Promise<void> {
         })
         buttons.forEach((el) => observer.observe(el))
       })
-      const send = document.querySelector('[data-chat-send]')?.getBoundingClientRect()
+      const send = document.querySelector('[data-composer-send]')?.getBoundingClientRect()
       return {
         side: mac ? rail.width >= 78 / factor && right === 0 : win ? right > 0 && innerWidth - right <= controlsStart + 0.5 : right === 0,
         overlaps,
@@ -145,11 +145,11 @@ describe('vidrio de escritorio', () => {
     ].join('\n\n')
     await fake.script({ match: 'Compara los tiempos', title: 'Tiempos de inicio', steps: [{ type: 'text', text }] })
     await page.getByPlaceholder('Escribe un mensaje…').fill(prompt)
-    await page.locator('[data-chat-send]').click()
+    await page.locator('[data-composer-send]').click()
     await expectVisible(page.getByRole('button', { name: 'Copiar tabla' }), 30000)
     const wrap = page.locator('.code-wrap-toggle')
     await expectVisible(wrap)
-    await expectVisible(page.locator('[data-chat-send]'))
+    await expectVisible(page.locator('[data-composer-send]'))
     await checkChrome()
     await capture('chat-oscuro')
     await theme('light')
@@ -181,7 +181,7 @@ describe('vidrio de escritorio', () => {
       await page.locator('html[data-glass]').waitFor({ state: 'detached' })
     }
     await page.locator('nav[aria-label="Modo"]').getByRole('button', { name: 'Chat', exact: true }).click()
-    await expectVisible(page.locator('[data-chat-send]'))
+    await expectVisible(page.locator('[data-composer-send]'))
     await layout(860, 600)
     await checkChrome()
     await layout(820, 560)

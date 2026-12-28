@@ -118,7 +118,16 @@ function pick(body: unknown, key: string): unknown {
 /** `POST /session/{id}/summarize` con modelo explícito y, opcionalmente, `upTo`. Nunca lanza: devuelve el resultado. */
 export async function postSummarize(
   conn: SummarizeConn,
-  req: { sessionID: string; providerID: string; modelID: string; upTo?: string; directory?: string; enCurso?: () => boolean },
+  req: {
+    sessionID: string
+    providerID: string
+    modelID: string
+    upTo?: string
+    /** `false` = la persona eligió este modelo sin el límite; sin el campo, el motor conserva el de la conversación. */
+    freeOnly?: boolean
+    directory?: string
+    enCurso?: () => boolean
+  },
   fetchImpl: FetchLike = fetch
 ): Promise<SummarizeOutcome> {
   const q = req.directory ? `?directory=${encodeURIComponent(req.directory)}` : ''
@@ -132,7 +141,12 @@ export async function postSummarize(
     const res = await fetchImpl(endpoint + q, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...(conn.authorization ? { Authorization: conn.authorization } : {}) },
-      body: JSON.stringify({ providerID: req.providerID, modelID: req.modelID, ...(req.upTo ? { upTo: req.upTo } : {}) }),
+      body: JSON.stringify({
+        providerID: req.providerID,
+        modelID: req.modelID,
+        ...(req.upTo ? { upTo: req.upTo } : {}),
+        ...(req.freeOnly === undefined ? {} : { freeOnly: req.freeOnly })
+      }),
       signal: controller.signal
     })
     if (res.ok) return { ok: true }

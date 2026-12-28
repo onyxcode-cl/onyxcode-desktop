@@ -13,14 +13,16 @@
 import { isAbortedNavigation } from './nav-bypass'
 import { t } from '@shared/i18n'
 import { EventEmitter } from 'node:events'
-import { Menu, WebContentsView, clipboard, shell, type WebContents } from 'electron'
+import { Menu, WebContentsView, clipboard, screen, shell, type WebContents } from 'electron'
 import type { BrowserOwner, BrowserProduct, BrowserViewMode } from '@shared/ipc-browser'
 import { getPrefs } from './store'
 import { computeEmulation, emulationKey, mobileUserAgent, type ViewportEmulation } from './viewport'
 import { checkUrl, schemeOf, subframeUrlAllowed } from './sites'
 import { sessionFor, setExternalOpenBlockedListener } from './session'
 import { detachCdp } from './cdp'
+import { forgetTabSnapshot } from './snapshot'
 import { isCancelKey } from './keys'
+import { isRestingPointer } from './pointer'
 
 export const MAX_TABS_PER_OWNER = 6
 export const MAX_TABS_TOTAL = 12
@@ -40,6 +42,10 @@ export interface TabRuntime {
   readonly view: WebContentsView
   readonly wc: WebContents
   readonly createdAt: number
+  /** Navegaciones bloqueadas en esta pestaña (sin direcciones): cuántas, el esquema de la última y el número de la última de cada esquema. */
+  blocked: { count: number; scheme: string | null; last: Map<string | null, number> }
+  /** Termina cuando cargó el `about:blank` inicial: una dirección pedida antes se perdía y la pestaña quedaba en blanco. */
+  ready: Promise<void>
   openedBy: 'user' | 'agent'
   agentSelected: boolean
   title: string
@@ -174,8 +180,8 @@ const BLOCKED_DEDUPE_MS = 200
 
 /**
  * Registra un bloqueo SIN volcar la dirección: si el esquema no es http(s) solo se escribe el esquema
- * (un `mailto:`/`tel:` lleva un correo o un teléfono). Emite `blocked` (deduplicado) para que
- * `service.ts` avise al usuario en el panel.
+ * (un `mailto:`/`tel:` lleva un correo o un teléfono). Emite `blocked` para que `service.ts` avise al
+ * usuario en el panel (`repeated`: el mismo bloqueo visto por otro evento, no se avisa dos veces).
  */
 function reportBlocked(tab: TabRuntime, url: string, label: string): void {
   const scheme = schemeOf(url)
@@ -184,9 +190,12 @@ function reportBlocked(tab: TabRuntime, url: string, label: string): void {
   const now = Date.now()
   const prev = lastBlocked.get(tab.id)
   const key = scheme ?? ''
-  if (prev && prev.scheme === key && now - prev.at < BLOCKED_DEDUPE_MS) return
-  lastBlocked.set(tab.id, { scheme: key, at: now })
-  surfaceEvents.emit('blocked', tab, scheme)
+  const repeated = !!prev && prev.scheme === key && now - prev.at < BLOCKED_DEDUPE_MS
+  if (!repeated) lastBlocked.set(tab.id, { scheme: key, at: now })
+  tab.blocked.count++
+  tab.blocked.scheme = scheme
+  tab.blocked.last.set(scheme, tab.blocked.count)
+  surfaceEvents.emit('blocked', tab, scheme, repeated)
 }
 
 // `openExternal` (permiso que Chromium pide al navegar a un esquema externo): denegado en `session.ts`; aquí solo se registra y avisa.
@@ -262,7 +271,8 @@ function installLifecycle(tab: TabRuntime): void {
     console.warn(`[embedded-browser] proceso de la pestaña ${tab.id} terminó: ${details.reason}`)
     surfaceEvents.emit('crashed', tab)
   })
-  tab.wc.on('input-event', () => {
+  tab.wc.on('input-event', (_e, input) => {
+    if (isRestingPointer(input.type, screen.getCursorScreenPoint())) return
     if (Date.now() < tab.suppressUserActiveUntil) return
     tab.lastHumanInputAt = Date.now()
     surfaceEvents.emit('inputEvent', tab)
@@ -352,6 +362,8 @@ export function createTab(owner: BrowserOwner, opts: { openedBy: 'user' | 'agent
     view,
     wc,
     createdAt: Date.now(),
+    blocked: { count: 0, scheme: null, last: new Map() },
+    ready: Promise.resolve(),
     openedBy: opts.openedBy,
     agentSelected: false,
     title: '',
@@ -375,8 +387,8 @@ export function createTab(owner: BrowserOwner, opts: { openedBy: 'user' | 'agent
   applyViewport(tab, getPrefs().viewMode, null)
   surfaceEvents.emit('created', tab)
 
-  void wc.loadURL('about:blank').catch((err) => {
-    // Una navegación real que llega antes de que termine el about:blank inicial lo aborta: es esperado, no un fallo.
+  tab.ready = wc.loadURL('about:blank').catch((err) => {
+    // Lo puede abortar otra navegación o el cierre de la pestaña: es esperado, no un fallo.
     if (!isAbortedNavigation(err)) console.error('[embedded-browser] about:blank:', err)
   })
   return tab
@@ -385,6 +397,8 @@ export function createTab(owner: BrowserOwner, opts: { openedBy: 'user' | 'agent
 /** Navegación directa YA decidida (barra de URL del usuario, o el agente tras aprobación). */
 export async function loadDirect(tab: TabRuntime, url: string): Promise<void> {
   if (!allowedTopLevelUrl(url)) throw new Error(`URL no permitida: ${url.slice(0, 200)}`)
+  await tab.ready
+  if (tab.destroyed || tab.wc.isDestroyed()) throw new Error('La pestaña ya no existe.')
   await tab.wc.loadURL(url)
 }
 
@@ -400,6 +414,7 @@ export function destroyTab(tab: TabRuntime): void {
   tab.destroyed = true
   tabsById.delete(tab.id)
   lastBlocked.delete(tab.id)
+  forgetTabSnapshot(tab.id)
   try {
     detachCdp(tab.wc)
   } catch (err) {

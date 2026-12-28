@@ -100,7 +100,9 @@ export function localBaseline(options, { app, identifier, identity }, { stat = l
   if (info.adhoc && !info.team && !info.authorities.length) {
     verify(identifier)
     if (!migrate)
-      throw new Error('La referencia usa firma ad hoc. Para migrar la instalada, ejecuta npm run package:mac:local -- --migrate-adhoc.')
+      throw new Error(
+        'La referencia usa firma ad hoc. Para migrar la instalada, ejecuta npm run package:mac:local -- --sha256 HUELLA --migrate-adhoc.'
+      )
     return []
   }
   if (migrate) throw new Error('Solo se permite migrar una instalación ad hoc. Conserva la identidad existente.')

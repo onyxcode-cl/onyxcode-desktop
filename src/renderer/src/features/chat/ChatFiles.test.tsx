@@ -57,7 +57,10 @@ describe('ChatFiles', () => {
   it('una tarjeta por archivo: Ver aquí / Abrir con tu programa / Mostrar en la carpeta; los scripts solo Mostrar', async () => {
     act(() => root.render(createElement(ChatFiles, { parts, done: true })))
     await flush()
-    expect(invoke).toHaveBeenCalledWith('extras:chatFile:info', { paths: ['/c/foto.png', '/c/informe.pdf', '/c/instalar.sh'] })
+    expect(invoke).toHaveBeenCalledWith('extras:chatFile:info', {
+      paths: ['/c/foto.png', '/c/informe.pdf', '/c/instalar.sh'],
+      posters: false
+    })
     const cards = host.querySelectorAll('[data-chat-file]')
     expect(cards).toHaveLength(3)
     expect(buttons(cards[0])).toEqual(['Ver aquí', 'Abrir con tu programa', 'Mostrar en la carpeta'])

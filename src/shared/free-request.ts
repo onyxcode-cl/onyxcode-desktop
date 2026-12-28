@@ -1,6 +1,7 @@
 import type { AgentPartInput, FilePartInput, SubtaskPartInput, TextPartInput } from '@opencode-ai/sdk/v2/client'
-import { isVerifiedFreeChoice, type ProviderLike } from './ai-availability'
+import { admitsFreeOnly, type ProviderLike } from './ai-availability'
 import { t } from './i18n'
+import { AUTO_VARIANT_KEY } from './model-change'
 import type { ModelRef } from './types'
 
 interface CatalogClient {
@@ -10,7 +11,7 @@ interface CatalogClient {
 }
 
 /**
- * ¿El catálogo del motor de destino declara coste cero verificado (todas las tarifas) para este modelo? `null` si el catálogo no se
+ * ¿El motor de destino declara coste cero (todas las tarifas) para este modelo? Si la tarifa caducó, él la renueva o detiene el envío. `null` si el catálogo no se
  * pudo leer o está mal formado: tampoco confirma la tarifa.
  */
 export async function catalogFreeCheck(client: CatalogClient, directory: string | undefined, model: ModelRef): Promise<boolean | null> {
@@ -19,7 +20,7 @@ export async function catalogFreeCheck(client: CatalogClient, directory: string 
     if (error || !data) return null
     // El modelo ni siquiera está en el catálogo del motor de destino: no hay precio que verificar.
     if (!data.providers.some((p) => p.id === model.providerID && Object.hasOwn(p.models, model.modelID))) return null
-    return isVerifiedFreeChoice(data.providers, model)
+    return admitsFreeOnly(data.providers, model)
   } catch {
     return null
   }
@@ -32,13 +33,35 @@ export async function verifyFreeRequest(client: CatalogClient, directory: string
   throw new Error(t('errors.freePrice'))
 }
 
+/**
+ * Un comando o una compactación no llevan partes de texto propias donde poner la marca: la elección viaja en el cuerpo. El SDK fijado no
+ * conoce el campo; un motor anterior lo ignora y queda la comprobación previa al envío.
+ */
+export const FREE_ONLY_BODY = { $body_freeOnly: true } as const
+
+/**
+ * El mismo campo al compactar. Sin él, el motor aplica el límite del último pedido de la conversación. `false` lo levanta: solo cuando la
+ * persona eligió ese modelo sin el límite y todavía no lo ha usado (`chosenWithoutLimit`).
+ */
+export function compactLimit(model: Partial<ModelRef> | null | undefined, explicit: boolean): boolean | undefined {
+  return model?.freeOnly ? true : explicit ? false : undefined
+}
+/** `compactLimit` para `session.summarize` del SDK. */
+export function compactLimitBody(model: Partial<ModelRef> | null | undefined, explicit: boolean): { $body_freeOnly?: boolean } {
+  const freeOnly = compactLimit(model, explicit)
+  return freeOnly === undefined ? {} : { $body_freeOnly: freeOnly }
+}
+
 type PromptPart = TextPartInput | FilePartInput | AgentPartInput | SubtaskPartInput
 
-/** El motor guarda los metadatos con el turno. No se insertan instrucciones en el texto del usuario. */
-export function freeRequestParts(model: ModelRef | null | undefined, parts: PromptPart[]): PromptPart[] {
-  if (!model?.freeOnly) return parts
+/**
+ * El motor guarda los metadatos con el turno. No se insertan instrucciones en el texto del usuario. `autoVariant`: el esfuerzo lo puso la
+ * app solo para este turno (`videoEffort`); sin la marca, al reabrir parecería una elección de la persona (`modelSelection`).
+ */
+export function freeRequestParts(model: Partial<ModelRef> | null | undefined, parts: PromptPart[], autoVariant = false): PromptPart[] {
+  if (!model?.freeOnly && !autoVariant) return parts
   const index = parts.findIndex((part) => part.type === 'text')
-  const marker = { lazunox_free_only: true }
+  const marker = { ...(model?.freeOnly ? { lazunox_free_only: true } : {}), ...(autoVariant ? { [AUTO_VARIANT_KEY]: true } : {}) }
   if (index < 0) return [...parts, { type: 'text', text: '', synthetic: true, ignored: true, metadata: marker }]
   return parts.map((part, i) => (i === index && part.type === 'text' ? { ...part, metadata: { ...part.metadata, ...marker } } : part))
 }

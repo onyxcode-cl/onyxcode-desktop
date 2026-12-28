@@ -28,7 +28,8 @@ const DOCX = { blocks: [{ type: 'paragraph', text: 'Hola' }] }
 const PNG = Buffer.from('iVBORw0KGgo=', 'base64')
 
 beforeEach(() => {
-  base = realpathSync(mkdtempSync(join(tmpdir(), 'lzx-docs-code-')))
+  // `resolveCodeRoot` devuelve la forma del disco: lo esperado se escribe igual (en Windows %TEMP% puede venir en 8.3).
+  base = realpathSync.native(mkdtempSync(join(tmpdir(), 'lzx-docs-code-')))
   proyecto = join(base, 'proyecto')
   otro = join(base, 'ajena')
   mkdirSync(proyecto)
@@ -125,10 +126,12 @@ describe('resolveCodeRoot', () => {
 
   it('un enlace que entra a una raíz se acepta (realpath); uno que sale se rechaza', async () => {
     const entra = join(base, 'entra')
-    symlinkSync(proyecto, entra)
+    symlinkSync(proyecto, entra, process.platform === 'win32' ? 'junction' : 'dir')
+    expect(realpathSync.native(entra)).toBe(proyecto)
     expect(await resolveCodeRoot(entra, roots)).toEqual({ ok: true, root: proyecto })
     const sale = join(proyecto, 'sale')
-    symlinkSync(otro, sale)
+    symlinkSync(otro, sale, process.platform === 'win32' ? 'junction' : 'dir')
+    expect(realpathSync.native(sale)).toBe(otro)
     expect((await resolveCodeRoot(sale, roots)).ok).toBe(false)
   })
 
@@ -185,7 +188,8 @@ describe('crear en Code', () => {
 
   it('enlace simbólico a una raíz → se escribe en la raíz real', async () => {
     const link = join(base, 'enlace')
-    symlinkSync(proyecto, link)
+    symlinkSync(proyecto, link, process.platform === 'win32' ? 'junction' : 'dir')
+    expect(realpathSync.native(link)).toBe(proyecto)
     const { token, port } = await code()
     const r = await call(port, token, { tipo: 'docx', nombre: 'ViaEnlace', spec: DOCX, carpeta: link })
     expect(isErr(r)).toBe(false)

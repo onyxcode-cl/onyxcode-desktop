@@ -1,20 +1,17 @@
 #!/usr/bin/env node
 // Integra en una copia local desechable el release.json de armar-release.sh sin publicar ni descargar.
 // node scripts/fork-motor/preparar-candidata.mjs --project <copia> --from <motor> --sha256 <huella de release.json> [--rootfs <archivo>]
-import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { binaryName, binaryVersion, platformKey, PIN_MARKER, readPin } from '../fetch-opencode.mjs'
-import { readZipEntryJs, readZipIndexJs } from '../update-lib.mjs'
 import { stageBundle } from '../stage-wsl-bundle.mjs'
 import { STAGING_DIR } from '../wsl-bundle-lib.mjs'
-import { files, releaseAssets } from './verificar-motor.mjs'
+import { files, releaseAssets, requireNeutral, unpackLinux, unpackZip } from './verificar-motor.mjs'
 
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex')
-const MiB = 1024 ** 2
 
 function readVerified(path, hash, size) {
   const st = lstatSync(path)
@@ -22,15 +19,6 @@ function readVerified(path, hash, size) {
   const data = readFileSync(path)
   if (sha(data) !== hash) throw Error('SHA-256 incorrecto en ' + path)
   return data
-}
-
-// Solo se materializan los bytes del único ejecutable esperado. El ZIP no elige rutas en el disco.
-function unpack(bytes, name) {
-  const src = { size: bytes.length, read: (offset, length) => bytes.subarray(offset, offset + length) }
-  const entries = readZipIndexJs(src)
-  const item = entries[0]
-  if (entries.length !== 1 || item.name !== name || item.isSymlink || item.isDirectory) throw Error('ZIP inválido para ' + name)
-  return readZipEntryJs(src, item, 512 * MiB)
 }
 
 function checkArchitecture(data, platform) {
@@ -59,11 +47,9 @@ function checkArchitecture(data, platform) {
 }
 
 function checkLinux(path) {
-  const tar = process.platform === 'win32' ? join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe') : '/usr/bin/tar'
-  const opts = { timeout: 60000, windowsHide: true }
-  const entries = execFileSync(tar, ['-tf', path], opts).toString().trimEnd()
-  if (entries !== 'opencode') throw Error('El archivo WSL debe incluir solo opencode.')
-  checkArchitecture(execFileSync(tar, ['-xOf', path, 'opencode'], { ...opts, maxBuffer: 512 * MiB }), 'linux-x64')
+  const data = unpackLinux(path)
+  checkArchitecture(data, 'linux-x64')
+  requireNeutral(data, 'linux-x64')
 }
 
 function requireDir(path) {
@@ -92,8 +78,9 @@ export async function prepareCandidate({ project, from, sha256, rootfs, platform
   const assets = releaseAssets(release, base)
   const name = binaryName(platform.split('-')[0])
   const asset = assets[platform]
-  const data = unpack(readVerified(join(from, files[platform]), asset.sha256, asset.size), name)
+  const data = unpackZip(readVerified(join(from, files[platform]), asset.sha256, asset.size), name)
   checkArchitecture(data, platform)
+  requireNeutral(data, platform)
   const localCandidate = { platform, manifestSha256, binarySha256: sha(data) }
   const pin = { ...base, assets, localCandidate }
   const work = mkdtempSync(join(resources, '.motor-local-'))

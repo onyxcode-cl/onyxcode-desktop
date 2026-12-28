@@ -15,6 +15,7 @@ import { createOpencodeClient } from '@opencode-ai/sdk/v2/client'
 import { ENGINE_LIMIT_SPEC, normalizeEngineLimits, type EngineLimitKey } from '@shared/engine-limits'
 import type { Settings } from '@shared/types'
 import { buildWatchdogMark, type WatchdogMarkLimit } from '@shared/watchdog-mark'
+import { AUTOMATIC_ABORT } from '../../shared/automatic-abort'
 
 /** Tope de tiempo de UNA ejecución de `execute` (ms). Un programa legítimo que encadena unas cuantas llamadas MCP tarda segundos. */
 export const EXECUTE_MAX_MS = 60_000
@@ -116,7 +117,7 @@ const defaultOpen = async (e: WatchdogEngine, signal: AbortSignal): Promise<Asyn
   (await clientFor(e).global.event({ signal, sseMaxRetryAttempts: 0 })).stream as AsyncIterable<unknown>
 
 const defaultAbort = async (e: WatchdogEngine, sessionID: string, directory?: string): Promise<boolean> => {
-  const res = await clientFor(e).session.abort({ sessionID, directory })
+  const res = await clientFor(e).session.abort({ sessionID, directory, ...AUTOMATIC_ABORT })
   return !res.error
 }
 

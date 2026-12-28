@@ -6,8 +6,8 @@
  *    sobre el payload YA validado por el esquema (gancho `authorize` de `invokeAs`).
  *  - `http`: petición al sidecar con el `fetch` del main; la contraseña Basic la pone el Mac y NUNCA sale. Se resuelve el
  *    `realpath` de `directory`, de `path` y de los `file://` ANTES de decidir; `GET /file/content` rechaza archivos
- *    sensibles aunque la política lo permita; las respuestas de listados se filtran por ámbito; se acotan los tamaños y se
- *    cancela con el `AbortSignal` de la conexión.
+ *    sensibles aunque la política lo permita; las respuestas de listados se filtran por ámbito; de las listas de proveedores
+ *    solo salen los campos permitidos (`publicProviderList`); se acotan los tamaños y se cancela con el `AbortSignal`.
  *  - Credenciales: `opencode:connection`, `opencode:restart`, `tasks:start` y el evento `opencode:connection` se reescriben
  *    (ver `engine-registry.ts`). Toda respuesta pasa por `registry.scrub` como red de seguridad final.
  *
@@ -18,8 +18,9 @@
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { isAbsolute, resolve } from 'node:path'
 import { MuxError, type CallRequest, type DispatchCtx, type HttpRequest, type MuxDispatch } from '@shared/remote/mux'
+import { GENERATED_PROVIDER_TARGETS } from '@shared/provider-targets.generated'
 import type { OpencodeConnection } from '@shared/types'
-import type { TasksConnection } from '@shared/ipc-tasks'
+import type { ScheduledRoutine, TasksConnection } from '@shared/ipc-tasks'
 import type { CallFrame, HttpFrame } from '@shared/remote/protocol'
 import type { AuditInput } from './audit'
 import { ApprovalLimiter } from './approval-limit'
@@ -31,7 +32,8 @@ import { EngineRegistry, type EngineTarget } from './engine-registry'
 import { trimIpcEvent } from './event-trim'
 import { dropSensitiveEntries, filterRawDiff, scrubDiffLists, sensitiveRel } from './diff-filter'
 import { isInsideReal, isSensitiveEither, realpathLoose } from './path-guard'
-import { decide, sanitizeResult, type PolicyContext, type PolicyDecision } from './policy'
+import { cleanErrors, cleanResultErrors, publicError, publicErrorSentence } from './public-error'
+import { decide, isCanonicalPath, sanitizeResult, type PolicyContext, type PolicyDecision } from './policy'
 import { createRemoteSender, type RemoteSender } from './sender'
 import type { EventLog } from '@shared/remote/mux'
 
@@ -276,17 +278,23 @@ export class EngineProxy implements MuxDispatch {
     if (ch === 'routines:delete' || ch === 'routines:toggle' || ch === 'routines:save') {
       const map = new Map<string, string | null>()
       const fileTrigger = new Map<string, boolean>()
+      const approval = new Map<string, Pick<ScheduledRoutine, 'mode' | 'approvalMode' | 'fullAccess'>>()
       for (const x of await list('routines:list')) {
         const o = (typeof x === 'object' && x !== null ? x : {}) as { id?: unknown; folder?: unknown; schedule?: { kind?: unknown } }
         if (typeof o.id !== 'string') continue
         fileTrigger.set(o.id, o.schedule?.kind === 'file')
+        approval.set(o.id, x as ScheduledRoutine)
         if (o.folder === undefined || o.folder === null) map.set(o.id, null)
         else {
           const f = real(o.folder)
           if (f !== undefined) map.set(o.id, f)
         }
       }
-      return { routineFolder: (id) => map.get(id), routineHasFileTrigger: (id) => fileTrigger.get(id) }
+      return {
+        routineFolder: (id) => map.get(id),
+        routineHasFileTrigger: (id) => fileTrigger.get(id),
+        routineApproval: (id) => approval.get(id)
+      }
     }
     if (ch === 'tasks:tasks:forget' || ch === 'tasks:restore:forget') {
       const map = new Map<string, string>()
@@ -337,7 +345,7 @@ export class EngineProxy implements MuxDispatch {
     )
     if (!res.ok) {
       if (res.code === 'FORBIDDEN') throw forbidden('forbidden')
-      throw new MuxError('failed', this.s.registry.scrub(String(res.error ?? '')).slice(0, 200))
+      throw new MuxError('failed', this.s.registry.scrub(publicErrorSentence(res.error, '')).slice(0, 200))
     }
     return this.s.registry.scrub(this.rewriteResult(ch, res.data, payload))
   }
@@ -372,7 +380,7 @@ export class EngineProxy implements MuxDispatch {
       const cwd = (typeof canon === 'object' && canon !== null ? (canon as { cwd?: unknown }).cwd : undefined) as string | undefined
       return typeof cwd === 'string' ? filterRawDiff(data, cwd) : ''
     }
-    return sanitizeResult(ch, data, (p) => this.s.scope.pathInScope(p, { chat: false }))
+    return sanitizeResult(ch, cleanResultErrors(ch, data), (p) => this.s.scope.pathInScope(p, { chat: false }))
   }
 
   // ─────────────────────────────── HTTP ───────────────────────────────
@@ -382,7 +390,9 @@ export class EngineProxy implements MuxDispatch {
     const reg = this.s.registry
     if (!reg.has(req.eng)) throw forbidden('unknown-engine')
     const method = String(req.method).toUpperCase()
+    // Única ruta de aquí en adelante: política, permisos, motor y filtro comparan esta misma cadena.
     const path = req.path
+    if (!isCanonicalPath(path)) throw forbidden('unknown-route')
     if (/^\/(global\/)?event$/.test(path)) throw new MuxError('unsupported', 'use-sub')
 
     // 1. Query: `directory` con `realpath` (solo rutas absolutas; una relativa se resolvería contra el Mac).
@@ -643,7 +653,9 @@ export class EngineProxy implements MuxDispatch {
 
   private filterResponse(method: string, path: string, dir: string | undefined, res: HttpResult): HttpResult {
     const reg = this.s.registry
-    if (path === '/vcs/diff/raw' && method === 'GET' && res.status >= 200 && res.status < 300 && res.encoding !== 'base64') {
+    if (res.status < 200 || res.status >= 300) return this.filterError(res)
+    if (method === 'GET' && PROVIDER_LISTS.has(path)) return this.filterProviderList(path, res)
+    if (path === '/vcs/diff/raw' && method === 'GET' && res.encoding !== 'base64') {
       // Texto de diff unificado (o una cadena JSON con él): sin los bloques de archivos sensibles.
       const base = dir ?? ''
       if (res.contentType?.includes('json')) {
@@ -664,9 +676,36 @@ export class EngineProxy implements MuxDispatch {
     } catch {
       return { status: res.status, body: '', ...(res.contentType ? { contentType: res.contentType } : {}) }
     }
-    if (res.status >= 200 && res.status < 300) data = this.filterData(method, path, dir, data)
+    data = this.filterData(method, path, dir, data)
+    if (path === '/session/status' && asRecord(data)) data = mapRecord(data, cleanErrors)
+    else if (path.startsWith('/session/')) data = cleanErrors(data)
     const out = reg.scrub(data)
     return { status: res.status, ...(res.contentType ? { contentType: res.contentType } : {}), body: JSON.stringify(out) }
+  }
+
+  /** Un error nunca reenvía el cuerpo del motor, tenga el tipo que tenga: se vuelve a escribir con los campos permitidos. */
+  private filterError(res: HttpResult): HttpResult {
+    let data: unknown = null
+    try {
+      if (!res.encoding) data = JSON.parse(res.body)
+    } catch {
+      // Texto o HTML: queda el nombre genérico y el código HTTP.
+    }
+    return { status: res.status, contentType: 'application/json', body: JSON.stringify(this.s.registry.scrub(publicError(data))) }
+  }
+
+  /** Aquí nunca se reenvía el cuerpo original, tampoco con un tipo de contenido inesperado o si no es JSON. */
+  private filterProviderList(path: string, res: HttpResult): HttpResult {
+    const type = res.contentType ? { contentType: res.contentType } : {}
+    let data: unknown
+    try {
+      data = JSON.parse(res.body)
+    } catch {
+      return { status: res.status, body: '', ...type }
+    }
+    // La política valida los modelos con la lista completa, antes de recortarla.
+    if (path === '/provider') this.s.knowledge.setModels(modelsFromProviderList(data))
+    return { status: res.status, body: JSON.stringify(this.s.registry.scrub(publicProviderList(data))), ...type }
   }
 
   private sessionsInScope(v: unknown): unknown {
@@ -708,10 +747,6 @@ export class EngineProxy implements MuxDispatch {
       }
       return data
     }
-    if (key === 'GET /provider' || key === 'GET /config/providers') {
-      if (key === 'GET /provider') k.setModels(modelsFromProviderList(data))
-      return stripSecretKeys(data)
-    }
     if (key === 'GET /permission') {
       for (const p of Array.isArray(data) ? data : []) {
         const pr = (p ?? {}) as Record<string, unknown>
@@ -747,16 +782,107 @@ export class EngineProxy implements MuxDispatch {
   }
 }
 
-/** Quita claves de credenciales (`key`, `apiKey`, `token`, `headers`…) de la configuración de proveedores. */
-export function stripSecretKeys(v: unknown, depth = 0): unknown {
-  if (depth > 32) return null
-  if (Array.isArray(v)) return v.map((x) => stripSecretKeys(x, depth + 1))
-  if (v === null || typeof v !== 'object') return v
-  const out: Record<string, unknown> = {}
-  for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
-    if (/^(api[_-]?key|key|token|secret|password|authorization|headers?|access[_-]?token|refresh[_-]?token)$/i.test(k)) continue
-    out[k] = stripSecretKeys(x, depth + 1)
+/** Rutas cuya respuesta mezcla el catálogo con la configuración de la persona (claves, cabeceras, direcciones propias). */
+const PROVIDER_LISTS = new Set(['/provider', '/config/providers'])
+/**
+ * Sustituye a una dirección propia. No se puede omitir: `freeOpenRouterFallback` entiende la ausencia como «destino oficial» y daría por
+ * gratuito un modelo desviado.
+ */
+const PRIVATE_URL = 'private:'
+/** Únicos campos y textos que salen de tarifas, límites y capacidades. Un campo nuevo del motor no sale hasta añadirlo aquí. */
+const DATA_KEYS = new Set(
+  (
+    'input output cache read write tiers tier type size experimentalOver200K unverified stale context ' +
+    'temperature reasoning attachment toolcall text audio image video pdf interleaved field'
+  ).split(' ')
+)
+const DATA_TEXTS = new Set(['context', 'reasoning', 'reasoning_content', 'reasoning_details', 'reasoning_text'])
+
+const asRecord = (v: unknown): Record<string, unknown> | null =>
+  typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : null
+const asText = (v: unknown, shape?: RegExp): string => (typeof v === 'string' && (!shape || shape.test(v)) ? v : '')
+/** `fromEntries` crea siempre propiedades propias, también con un modelo llamado `__proto__`. */
+const mapRecord = (v: unknown, f: (x: unknown, key: string) => unknown): Record<string, unknown> =>
+  Object.fromEntries(Object.entries(asRecord(v) ?? {}).map(([k, x]) => [k, f(x, k)]))
+
+/** Lo no reconocido pasa a `null` en vez de desaparecer: sin `tiers` o `cache`, una tarifa mal formada contaría como gratuita. */
+function publicData(v: unknown, depth = 0): unknown {
+  if (typeof v === 'number' || typeof v === 'boolean') return v
+  if (typeof v === 'string') return DATA_TEXTS.has(v) ? v : null
+  if (depth > 6) return null
+  if (Array.isArray(v)) return v.map((x) => publicData(x, depth + 1))
+  const o = asRecord(v)
+  return (
+    o &&
+    Object.fromEntries(
+      Object.entries(o)
+        .filter(([k]) => DATA_KEYS.has(k))
+        .map(([k, x]) => [k, publicData(x, depth + 1)])
+    )
+  )
+}
+
+/** La dirección solo sale si es la oficial y pública de ese proveedor. */
+function publicUrl(url: unknown, providerID: string): string | undefined {
+  if (url === undefined || url === '') return url
+  const target = Object.hasOwn(GENERATED_PROVIDER_TARGETS, providerID) ? GENERATED_PROVIDER_TARGETS[providerID] : undefined
+  const official = target && target.origin + target.pathPrefix
+  return typeof url === 'string' && official && (url === official || url === official + '/') ? url : PRIVATE_URL
+}
+
+function publicModel(v: unknown, key: string, providerID: string): Record<string, unknown> {
+  const m = asRecord(v) ?? {}
+  const api = asRecord(m.api)
+  const has = (k: string, value: () => unknown): Record<string, unknown> => (m[k] === undefined ? {} : { [k]: value() })
+  return {
+    ...has('id', () => asText(m.id)),
+    ...has('providerID', () => asText(m.providerID)),
+    ...has('name', () => asText(m.name)),
+    // `api.id` puede ser un despliegue o un ARN con el número de cuenta. Solo importa si es el mismo modelo.
+    ...(api && {
+      api: {
+        ...(api.id === undefined ? {} : { id: api.id === key ? key : '' }),
+        url: publicUrl(api.url, providerID),
+        npm: asText(api.npm, /^(@[\w.-]+\/)?[\w.-]+$/)
+      }
+    }),
+    ...has('capabilities', () => publicData(m.capabilities)),
+    ...has('cost', () => publicData(m.cost)),
+    ...has('limit', () => publicData(m.limit)),
+    ...has('status', () => asText(m.status, /^[a-z]{1,20}$/)),
+    ...has('release_date', () => asText(m.release_date, /^\d{4}(-\d{2}){0,2}$/)),
+    options: {},
+    // Para elegir el esfuerzo basta el nombre; el contenido son opciones del proveedor.
+    ...(asRecord(m.variants) && { variants: mapRecord(m.variants, () => ({})) })
   }
+}
+
+function publicProvider(p: Record<string, unknown>): Record<string, unknown> {
+  const id = asText(p.id)
+  const baseURL = publicUrl(asRecord(p.options)?.baseURL, id)
+  return {
+    id,
+    name: asText(p.name) || id,
+    source: asText(p.source, /^[a-z]{1,20}$/),
+    env: (Array.isArray(p.env) ? p.env : []).filter((x) => typeof x === 'string' && /^[A-Z0-9][A-Z0-9_]{0,99}$/.test(x)),
+    options: baseURL === undefined ? {} : { baseURL },
+    models: mapRecord(p.models, (m, key) => publicModel(m, key, id))
+  }
+}
+
+/**
+ * `GET /provider` y `GET /config/providers` para el celular: lista de campos PERMITIDOS. Una lista de nombres prohibidos deja pasar cada
+ * nombre nuevo (`clientSecret`, `secretAccessKey`…), y `options`, `headers` y el contenido de las variantes admiten cualquiera.
+ */
+export function publicProviderList(data: unknown): Record<string, unknown> {
+  const o = asRecord(data) ?? {}
+  const out: Record<string, unknown> = {}
+  for (const k of ['all', 'providers']) {
+    const list = o[k]
+    if (Array.isArray(list)) out[k] = list.flatMap((p) => (asRecord(p) ? [publicProvider(p as Record<string, unknown>)] : []))
+  }
+  if (asRecord(o.default)) out.default = mapRecord(o.default, (x) => asText(x))
+  if (Array.isArray(o.connected)) out.connected = o.connected.filter((x) => typeof x === 'string')
   return out
 }
 

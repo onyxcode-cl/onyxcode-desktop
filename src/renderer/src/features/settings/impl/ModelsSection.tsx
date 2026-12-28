@@ -10,6 +10,7 @@ import { useT } from '../../../lib/i18n'
 import { errorMessage } from '../../../lib/opencode'
 import { useProviders } from '../../../stores/providers'
 import { useServer } from '../../../stores/server'
+import { useDefaultModelSave } from './useDefaultModelSave'
 import { useSettings } from '../../../stores/settings'
 import { useUi } from '../../../stores/ui'
 import { withRoleModel, type PlanExecModels, type PlanExecRole } from '@shared/plan-exec-models'
@@ -42,9 +43,11 @@ export function ModelsSection(): React.JSX.Element {
   const client = useServer((s) => s.client)
   const { providers, loading, error, load } = useProviders()
   const { settings, update } = useSettings()
+  const globalSave = useDefaultModelSave(update)
   const modelsByMode = useExtrasPrefs((s) => s.prefs.modelsByMode)
   const planExecModels = useExtrasPrefs((s) => s.prefs.planExecModels ?? EMPTY_ROLES)
   const updatePrefs = useExtrasPrefs((s) => s.update)
+  const preferencesError = useExtrasPrefs((s) => s.error)
 
   const { catalog, error: loadError, reload: loadCatalog } = useProviderCatalog(isRemoteSurface() ? null : client)
   const [removeError, setRemoveError] = useState<string | null>(null)
@@ -74,14 +77,11 @@ export function ModelsSection(): React.JSX.Element {
   const catalogError = connect.error ?? removeError ?? loadError
   // El login pendiente en el navegador (`connect.oauthPending`) NO bloquea guardar la clave de otro proveedor.
   const busy = connect.busy || removing
-  const notice = connect.notice ?? removeNotice
-  const closeNotice = (): void => {
-    connect.setNotice(null)
-    setRemoveNotice(null)
-  }
+  const notice = removeNotice
+  const closeNotice = (): void => setRemoveNotice(null)
 
   const setModeModel = (mode: ModelMode, value: ModelRef | null): void => {
-    void updatePrefs({ modelsByMode: withModeModel(modelsByMode, mode, value) })
+    void updatePrefs({ modelsByMode: withModeModel(modelsByMode, mode, value) }, { selectedMode: mode })
   }
 
   const setRole = (role: PlanExecRole, value: ModelRef | null): void => {
@@ -94,6 +94,14 @@ export function ModelsSection(): React.JSX.Element {
 
       {!client && <p className="text-sm text-muted">{t('models.waitingServer')}</p>}
       {error && <ErrorText>{error}</ErrorText>}
+      {preferencesError && <ErrorText>{preferencesError}</ErrorText>}
+      {globalSave.failed && (
+        <div role="alert">
+          <ErrorText>
+            {t('models.default.label')} · {t('merr.dialog.saveFailed')}
+          </ErrorText>
+        </div>
+      )}
 
       <Card>
         <Row label={t('models.default.label')} description={t('models.default.description')} layout="stack-narrow">
@@ -103,7 +111,7 @@ export function ModelsSection(): React.JSX.Element {
             className="w-80 desk:@max-[34rem]:w-full"
             providers={providers}
             value={settings.defaultModel}
-            onChange={(v) => v && void update({ defaultModel: v })}
+            onChange={(v) => v && void globalSave.save(v)}
           />
         </Row>
         {modes(t).map((m) => (
@@ -181,8 +189,8 @@ export function ModelsSection(): React.JSX.Element {
               if (r.error) throw new Error(errorMessage(r.error))
               await client.global.dispose()
               await refresh()
-              // Si el predeterminado o el de un modo apuntaban a este proveedor, pasan a otro disponible (con aviso y «Deshacer»).
-              setRemoveNotice(await reconcileAfterProviderChange(client, before))
+              // Las elecciones de este proveedor pasan a un modelo gratuito verificado, si lo hay (con aviso y «Deshacer»).
+              setRemoveNotice(await reconcileAfterProviderChange(client, before, id, (err) => setRemoveError(errorMessage(err))))
             } catch (err) {
               setRemoveError(errorMessage(err))
             } finally {

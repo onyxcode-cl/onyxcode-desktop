@@ -1,10 +1,13 @@
 /** Miniatura de MP4 sin red ni rutas de medios para el decodificador. Nunca instala piezas. */
 import { spawn } from 'node:child_process'
-import { open, realpath, stat } from 'node:fs/promises'
+import type { Stats } from 'node:fs'
+import { open, stat } from 'node:fs/promises'
 import type { FileHandle } from 'node:fs/promises'
 import type { VideoFilePreview } from '@shared/ipc-extras'
 import { readVideoWarnings } from './review-store'
 import { MAX_BYTES, sniffDocKind } from '../viewer/doc-kind'
+import { fileVersion } from '../util/file-version'
+import { hasNoLinks } from '../util/real-path'
 
 async function durationOf(file: FileHandle, size: number): Promise<number | null> {
   let boxes = 0
@@ -193,48 +196,85 @@ function candidateFrames(file: FileHandle, size: number, ffmpeg: string, duratio
 }
 
 let active = 0
-/** Quien llama valida el ámbito ANTES y DESPUÉS de preparar la miniatura. */
+/** Miniaturas en espera de uno de los dos cupos (solo quien pide `wait`). */
+const waiting: (() => void)[] = []
+
+/** Duración y avisos, sin decodificar: no ocupa cupo, así una miniatura lenta no retrasa ni borra los avisos. */
+export function videoInfo(path: string, assertPath: (path: string) => string): Promise<VideoFilePreview | undefined> {
+  return readPreview(path, assertPath)
+}
+
+/** Con los dos cupos ocupados responde sin miniatura, o espera turno si se pide `wait`. */
 export async function videoPreview(
   path: string,
   assertPath: (path: string) => string,
-  ffmpeg?: string
+  ffmpeg?: string,
+  { wait = false }: { wait?: boolean } = {}
 ): Promise<VideoFilePreview | undefined> {
-  if (active >= 2) return undefined
-  active++
-  let file: FileHandle | undefined
+  if (active < 2) active++
+  else if (wait)
+    await new Promise<void>((resolve) => waiting.push(resolve)) // hereda el cupo de quien termina
+  else return videoInfo(path, assertPath)
+  try {
+    return await readPreview(path, assertPath, ffmpeg)
+  } finally {
+    const next = waiting.shift()
+    if (next) next()
+    else active--
+  }
+}
+
+/**
+ * Quien llama valida el ámbito ANTES y DESPUÉS de preparar la miniatura. Los avisos salen del registro de main: valen aunque falle la
+ * miniatura o el archivo ya no se pueda leer. Un archivo ilegible sin avisos devuelve `undefined`: no pasa por revisado.
+ */
+async function readPreview(path: string, assertPath: (path: string) => string, ffmpeg?: string): Promise<VideoFilePreview | undefined> {
   try {
     const real = assertPath(path)
-    if (!/\.mp4$/i.test(real) || (await realpath(real)) !== real) return undefined
+    if (!/\.mp4$/i.test(real) || !hasNoLinks(real)) return undefined
+    const version = fileVersion(await stat(real, { bigint: true }))
+    const media = await readMedia(real, () => assertPath(path), ffmpeg)
+    const warnings = await readVideoWarnings(real)
+    // Miniatura, duración y avisos son de la misma versión, o no se responde nada.
+    if (assertPath(path) !== real || fileVersion(await stat(real, { bigint: true })) !== version) return undefined
+    return media || warnings?.length ? { version, ...media, ...(warnings ? { warnings } : {}) } : undefined
+  } catch {
+    return undefined
+  }
+}
+
+async function readMedia(real: string, current: () => string, ffmpeg?: string): Promise<VideoFilePreview | undefined> {
+  let file: FileHandle | undefined
+  try {
     file = await open(real, 'r')
     const info = await file.stat()
-    const current = await stat(assertPath(path))
-    if (!info.isFile() || info.size > MAX_BYTES.mp4 || info.dev !== current.dev || info.ino !== current.ino) return undefined
+    const now = await stat(current())
+    if (!info.isFile() || info.size > MAX_BYTES.mp4 || info.dev !== now.dev || info.ino !== now.ino) return undefined
     const head = Buffer.alloc(Math.min(info.size, 32))
     await file.read(head, 0, head.length, 0)
     if (sniffDocKind(real, head) !== 'mp4') return undefined
     const duration = await durationOf(file, info.size)
     if (duration === null) return undefined
-    // Un cuadro con contenido: el 40 % fijo caía a veces en un fundido con solo el fondo (2 de 34 MP4 reales).
-    // Cerrar la lectura de un FileHandle lo cierra: los candidatos usan su propio descriptor, del mismo archivo validado.
-    let time = duration * 0.4
-    if (ffmpeg) {
-      const sampler = await open(real, 'r')
-      try {
-        const same = await sampler.stat()
-        if (same.dev === info.dev && same.ino === info.ino && same.size === info.size)
-          time = posterTime(await candidateFrames(sampler, info.size, ffmpeg, duration), duration)
-      } finally {
-        await sampler.close().catch(() => undefined)
-      }
-    }
-    const poster = ffmpeg ? await contentFrame(file, info.size, ffmpeg, time) : undefined
-    if (assertPath(path) !== real) return undefined
-    const warnings = await readVideoWarnings(real)
-    return { duration, ...(poster ? { poster } : {}), ...(warnings.length ? { warnings } : {}) }
+    const poster = ffmpeg ? await posterOf(file, real, info, ffmpeg, duration).catch(() => undefined) : undefined
+    return { duration, ...(poster ? { poster } : {}) }
   } catch {
     return undefined
   } finally {
-    await file?.close()
-    active--
+    await file?.close().catch(() => undefined)
   }
+}
+
+/** Un cuadro con contenido: el 40 % fijo caía a veces en un fundido con solo el fondo (2 de 34 MP4 reales). */
+async function posterOf(file: FileHandle, real: string, info: Stats, ffmpeg: string, duration: number): Promise<string | undefined> {
+  let time = duration * 0.4
+  // Cerrar la lectura de un FileHandle lo cierra: los candidatos usan su propio descriptor, del mismo archivo validado.
+  const sampler = await open(real, 'r')
+  try {
+    const same = await sampler.stat()
+    if (same.dev === info.dev && same.ino === info.ino && same.size === info.size)
+      time = posterTime(await candidateFrames(sampler, info.size, ffmpeg, duration), duration)
+  } finally {
+    await sampler.close().catch(() => undefined)
+  }
+  return contentFrame(file, info.size, ffmpeg, time)
 }

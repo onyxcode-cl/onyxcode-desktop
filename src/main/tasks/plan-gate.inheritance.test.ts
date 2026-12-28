@@ -7,8 +7,8 @@
  *  - una hija hereda la aprobación de su RAÍZ (y solo la de la raíz);
  *  - una hija «aprobada» por sí misma no abre nada si la raíz no está aprobada;
  *  - sesión desconocida, ciclo, cadena demasiado profunda o error del motor → denegar;
- *  - revocar la raíz vuelve a bloquear a las hijas;
- *  - las herramientas de solo planificar siguen pasando sin plan; sin la variable el plugin no hace nada;
+ *  - revocar la raíz bloquea la siguiente acción de las hijas incluso si retrocede el reloj;
+ *  - sin URL, Control total solo permite planificar y los demás modos siguen sin este gancho;
  *  - `lazunox_session` de `computer_*` sigue siendo la sesión que llama (no la raíz).
  */
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -38,7 +38,8 @@ beforeEach(() => {
 })
 afterEach(() => {
   globalThis.fetch = realFetch
-  delete process.env.LAZUNOX_PLAN_GATE_URL
+  vi.unstubAllEnvs()
+  vi.restoreAllMocks()
   rmSync(dir, { recursive: true, force: true })
 })
 
@@ -47,12 +48,14 @@ async function load(opts: {
   sessions: Sessions
   approved: Set<string>
   withUrl?: boolean
+  fullAccess?: '0' | '1'
   clientShape?: 'path' | 'flat' | 'none'
   getFails?: boolean
 }): Promise<{ before: Hook | undefined; queried: string[]; gets: string[] }> {
   const queried: string[] = []
   const gets: string[] = []
-  if (opts.withUrl !== false) process.env.LAZUNOX_PLAN_GATE_URL = 'http://127.0.0.1:1/t0k3n'
+  vi.stubEnv('LAZUNOX_PLAN_GATE_URL', opts.withUrl === false ? undefined : 'http://127.0.0.1:1/t0k3n')
+  vi.stubEnv('LAZUNOX_FULL_ACCESS', opts.fullAccess)
   globalThis.fetch = (async (url: string) => {
     const u = new URL(String(url))
     expect(u.pathname.endsWith('/plan-status')).toBe(true)
@@ -174,23 +177,31 @@ describe('lazunox-plan-gate: herencia del plan por la raíz', () => {
     await expect(call(g.before, 'bash', undefined)).rejects.toThrow(/plan aprobado/)
   })
 
-  it('si /plan-status falla (red/HTTP) = denegar a la hija', async () => {
-    const g = await load({ sessions: tree, approved: new Set(['root']) })
+  it.each(['red', 'HTTP', 'JSON', 'tipo'])('un fallo de %s tras aprobar bloquea la siguiente acción', async (fallo) => {
+    const g = await load({ sessions: tree, approved: new Set(['root']), fullAccess: '1' })
+    await expect(call(g.before, 'edit', 'root')).resolves.toBeUndefined()
     globalThis.fetch = (async () => {
-      throw new Error('sin red')
+      if (fallo === 'red') throw new Error('sin red')
+      if (fallo === 'HTTP') return new Response('{"approved":true}', { status: 503 })
+      if (fallo === 'JSON') return new Response('{')
+      return new Response('{"approved":"true"}')
     }) as typeof fetch
-    // la caché de 250 ms puede tener la respuesta anterior: esperar a que caduque
-    await new Promise((r) => setTimeout(r, 300))
-    await expect(call(g.before, 'bash', 'child')).rejects.toThrow(/plan aprobado/)
+    await expect(call(g.before, 'edit', 'child')).rejects.toThrow(/plan aprobado/)
   })
 
-  it('revocar la raíz bloquea de nuevo a las hijas', async () => {
+  it.each([0, -60_000])('revocar la raíz bloquea sin demora aunque el reloj cambie %i ms', async (delta) => {
     const approved = new Set(['root'])
     const g = await load({ sessions: tree, approved })
+    const now = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
     await expect(call(g.before, 'bash', 'child')).resolves.toBeUndefined()
     approved.delete('root')
-    await new Promise((r) => setTimeout(r, 300)) // caduca la caché de estado (250 ms)
+    clock.mockReturnValue(now + delta)
     await expect(call(g.before, 'bash', 'child')).rejects.toThrow(/plan aprobado/)
+    await expect(call(g.before, 'edit', 'root')).rejects.toThrow(/plan aprobado/)
+    approved.add('root')
+    await expect(call(g.before, 'edit', 'grand')).resolves.toBeUndefined()
+    expect(g.queried).toEqual(['root', 'root', 'root', 'root'])
   })
 
   it('las herramientas de solo planificar pasan sin plan y sin consultar nada', async () => {
@@ -236,8 +247,20 @@ describe('lazunox-plan-gate: herencia del plan por la raíz', () => {
     await expect(call(g.before, 'bash', 'child')).rejects.toThrow(/plan aprobado/)
   })
 
-  it('sin LAZUNOX_PLAN_GATE_URL (sandbox / sidecar principal) el plugin no registra ganchos', async () => {
-    const g = await load({ sessions: tree, approved: new Set(), withUrl: false })
+  it('Control total sin URL permite solo planificar y conserva la sesión real en la solicitud de acceso', async () => {
+    const g = await load({ sessions: tree, approved: new Set(['root']), withUrl: false, fullAccess: '1' })
+    for (const tool of PLAN_GATE_ALLOWED_TOOLS) await expect(call(g.before, tool, 'child')).resolves.toBeUndefined()
+    const args = { lazunox_session: 'FALSA' }
+    await call(g.before, 'computer_request_access', 'child', args)
+    expect(args.lazunox_session).toBe('child')
+    await expect(call(g.before, 'edit', 'root')).rejects.toThrow(/plan aprobado/)
+    await expect(call(g.before, 'bash', 'child')).rejects.toThrow(/plan aprobado/)
+    expect(g.queried).toEqual([])
+    expect(g.gets).toEqual([])
+  })
+
+  it.each([undefined, '0'] as const)('sin URL ni Control total explícito (%s) el plugin no registra ganchos', async (fullAccess) => {
+    const g = await load({ sessions: tree, approved: new Set(), withUrl: false, fullAccess })
     expect(g.before).toBeUndefined()
   })
 })

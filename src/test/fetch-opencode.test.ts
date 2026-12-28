@@ -149,6 +149,37 @@ describe.skipIf(!supported)('fetch-opencode', () => {
     expect((await fetcher.fetchOpencode({ pin: pinFor(), ...fetchOpts(binDir), ifMissing: true })).status).toBe('fetched')
   })
 
+  it('--if-missing: repara sin ejecutar un reemplazo que conserva el marcador y dice la misma versión', async () => {
+    const binDir = binDirs('reemplazo')
+    const pin = pinFor()
+    const { path } = await fetcher.fetchOpencode({ pin, ...fetchOpts(binDir) })
+    const original = readFileSync(path)
+    const revisados: boolean[] = []
+    const versionOf = async (archivo: string) => {
+      revisados.push(readFileSync(archivo).equals(original))
+      return VERSION
+    }
+    writeFileSync(path, 'sustituto')
+    hits = []
+    const r = await fetcher.fetchOpencode({ pin, ...fetchOpts(binDir), versionOf, ifMissing: true })
+    expect(revisados).toEqual([true])
+    expect(r.status).toBe('fetched')
+    expect(readFileSync(path)).toEqual(original)
+    expect(hits).toEqual([])
+  })
+
+  it('--if-missing: con ZIP local alterado, vuelve a descargar sin confiar en el marcador', async () => {
+    const binDir = binDirs('cache')
+    const opts = { pin: pinFor(), ...fetchOpts(binDir) }
+    await fetcher.fetchOpencode(opts)
+    const alterado = Buffer.from(zipBuf)
+    alterado[0] ^= 1
+    writeFileSync(join(root, 'cache', '.motor-cache.zip'), alterado)
+    hits = []
+    expect((await fetcher.fetchOpencode({ ...opts, ifMissing: true })).status).toBe('fetched')
+    expect(hits).toEqual(['/opencode.zip'])
+  })
+
   it('sin red (servidor inexistente): error explícito y sin restos', async () => {
     const binDir = binDirs('nonet')
     await expect(fetcher.fetchOpencode({ pin: pinFor({ url: 'http://127.0.0.1:1/x.zip' }), ...fetchOpts(binDir) })).rejects.toThrow(

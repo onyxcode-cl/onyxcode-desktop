@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { describe, expect, it } from 'vitest'
+import { buildCodeSystemPrompt } from '../../shared/code-prompt'
 import { UNIFIED_APPS_PROMPT, writeUnifiedAppsPrompt } from './unified-apps-prompt'
 
 // Mismo valor que `ESCALATE_MARKER` de EscalateCard.tsx (el test de la tarjeta lo comprueba por su lado).
@@ -14,8 +15,41 @@ const winDir = join(__dirname, '../../../resources/opencode/agents-win')
 const read = (n: string): string => readFileSync(join(n === 'computer.win' ? winDir : dir, `${n}.md`), 'utf8')
 
 describe('prompts de agente', () => {
-  it('Overdrive publica primero todowrite en trabajos de 3 o más pasos', () => {
-    expect(read('tasks')).toContain('si el trabajo tiene 3 o más pasos, publica el plan con `todowrite` antes de ejecutar el trabajo.')
+  it('respeta el formato solicitado sin omitir permisos, verificación ni avisos de entrega parcial', () => {
+    const guia = read('tasks')
+    expect(guia).toContain('salvo que la persona pida únicamente el resultado')
+    const entrega = guia.split('## Formato de entrega\n')[1]?.split('\n## ')[0]
+    expect(entrega).toContain('comprueba los datos y devuelve únicamente el formato pedido')
+    expect(entrega).toContain('el orden, los separadores, los espacios y los saltos de línea')
+    expect(entrega).toContain('Conserva los permisos y las verificaciones')
+    expect(entrega).toContain('Si falta un dato o la entrega es parcial, explica el límite')
+    expect(guia).toContain('valida las fuentes internamente')
+    expect(guia).toContain('Resumen final por defecto')
+    expect(guia).not.toMatch(/SIEMPRE con un resumen final|Resumen final \(obligatorio\)/i)
+  })
+  it('mantiene los avisos obligatorios y los pasos de autorización aun con salida exacta', () => {
+    const entrega = read('tasks').split('## Formato de entrega\n')[1]?.split('\n## ')[0]
+    expect(entrega).toContain('Si una comprobación falla o no se puede realizar')
+    expect(entrega).toContain('indica qué quedó sin verificar')
+    expect(entrega).toContain('Los avisos de seguridad tienen prioridad sobre el formato')
+    expect(entrega).toContain('explica el motivo antes de pedir permiso')
+    expect(entrega).toContain('usa los marcadores de la app solo cuando corresponda')
+  })
+  it('cuenta los resultados independientes y conserva el plan al reanudar', () => {
+    const guia = read('tasks')
+    expect(guia).toContain('Leer, modificar y comprobar un mismo resultado cuentan como un paso')
+    expect(guia).toContain('Tras compactar o recibir una corrección, retoma el plan vigente')
+    expect(guia).toContain('Verifica el resultado aunque no haya lista')
+    expect(guia).toContain('si la persona pide un plan')
+  })
+  it('aplica el mismo umbral que Code sin agrupar acciones dependientes o pendientes de aprobación', () => {
+    const guia = read('tasks')
+    const regla = buildCodeSystemPrompt({}).split('\n')[0]
+    expect(regla).toContain('3 o más resultados independientes')
+    expect(guia).toContain(regla)
+    expect(guia).toContain('lecturas independientes permitidas')
+    expect(guia).toContain('Espera los permisos y los resultados necesarios')
+    expect(guia).not.toContain('3 o más pasos')
   })
   it.each(['chat', 'tasks', 'computer'])('%s.md tiene cabecera con descripción y modo primary', (n) => {
     const s = read(n)
@@ -23,6 +57,14 @@ describe('prompts de agente', () => {
     const head = s.split('\n---\n')[0]
     expect(head).toMatch(/^description: .+/m)
     expect(head).toMatch(/^mode: primary$/m)
+  })
+
+  it('tasks.md pide casos límite según lo que se calcula o programa, sin atarlos a un ejemplo (F8-B512)', () => {
+    const regla = read('tasks')
+      .split('\n')
+      .find((l) => l.includes('casos límite que esas operaciones hacen probables'))
+    expect(regla).toMatch(/cálculo, una fórmula o un programa.*recorre un rango.*resultados obtenidos por otra vía/)
+    expect(regla).not.toMatch(/precio|descuento|porcentaje|redonde/i)
   })
 
   it('tasks.md pide el marcador neutro que detecta la tarjeta de escalada', () => {
@@ -116,7 +158,10 @@ describe('prompts de agente', () => {
       expect(t).toContain(DICTIONARIES.es[key])
     const src = (path: string): string => readFileSync(join(__dirname, '../../renderer/src/features/', path), 'utf8')
     expect(src('tasks/impl/TasksWorkspace.tsx')).toContain("label: t('project.card.title'), run: () => setFichaOpen(true)")
-    expect(src('tasks/impl/TasksProjectCard.tsx')).toContain('folderPermission={!scope.full ? <DeleteGrantToggle /> : undefined}')
+    const card = src('tasks/impl/TasksProjectCard.tsx')
+    expect(card).toContain('folderPermission: !full ? <DeleteGrantToggle /> : undefined')
+    expect(card).toContain('const props = useTaskProject(busy, true)')
+    expect(card).toContain('<ProjectDialog {...props} onClose={onClose} />')
     expect(src('project-profile/ProjectDialog.tsx')).toContain('{folderPermission}')
   })
 

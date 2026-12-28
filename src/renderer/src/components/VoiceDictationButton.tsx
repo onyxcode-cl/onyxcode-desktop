@@ -11,15 +11,23 @@ import { getExtras } from '../lib/extrasApi'
 
 interface Props {
   onText: (text: string) => void
+  /** Justo antes de empezar a grabar. */
+  onStart?: () => void
+  /** El dictado terminó. Con él, lo que se transcribe acaba aunque el botón se desmonte (ver `useVoiceDictation`). */
+  onEnd?: () => void
   className?: string
   size?: number
 }
 
-export function VoiceDictationButton({ onText, className = '', size = 16 }: Props): React.JSX.Element | null {
+export function VoiceDictationButton({ onText, onStart, onEnd, className = '', size = 16 }: Props): React.JSX.Element | null {
   const t = useT()
   const extras = getExtras()
-  const { recording, busy, downloadProgress, error, start, stop } = useVoiceDictation(onText)
+  const { recording, busy, downloadProgress, error, start, stop } = useVoiceDictation(onText, onEnd)
   if (!extras) return null
+  const begin = (): void => {
+    onStart?.()
+    start()
+  }
 
   const downloading = downloadProgress !== null
   const label = error
@@ -35,7 +43,7 @@ export function VoiceDictationButton({ onText, className = '', size = 16 }: Prop
   return (
     <button
       type="button"
-      onClick={recording ? stop : start}
+      onClick={recording ? stop : begin}
       disabled={busy}
       title={label}
       aria-label={label}

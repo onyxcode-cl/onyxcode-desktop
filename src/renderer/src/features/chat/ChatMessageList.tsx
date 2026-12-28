@@ -16,6 +16,7 @@ import { ActionIconButton, CopyActionButton, MessageActionsSheet } from '../../c
 import { TappableImage } from '../../components/mobile/ImageViewer'
 import { isRemoteSurface } from '../../lib/platform'
 import { useLongPress } from '../../lib/use-long-press'
+import { usePrimerVisible } from '../../lib/latencia'
 import { m } from '../../app/mobile/m'
 import '../../app/mobile/conversation.css'
 import { AssistantError } from '../../components/conversation/AssistantError'
@@ -26,11 +27,11 @@ import { Reasoning } from '../../components/conversation/Reasoning'
 import { ScrollToEnd } from '../../components/conversation/ScrollToEnd'
 import { useStickToBottom } from '../../lib/conversation/use-stick-to-bottom'
 import { isOldRow, withCv } from '../../lib/conversation/cv'
-import { lastAssistantFailed } from '../../lib/conversation/errors'
+import { errorAlreadyShown } from '../../lib/conversation/errors'
 import { ConversationAnnouncer } from '../../components/conversation/ConversationAnnouncer'
 import { ShellBgWakeNote } from '../../components/conversation/ShellBgWakeNote'
 import { VideoReminderNote } from '../../components/conversation/VideoReminderNote'
-import { shellBgWakeOf } from '@shared/shell-bg-wake-marker'
+import { isShellBgNote, shellBgWakeOf } from '@shared/shell-bg-wake-marker'
 import { videoReminderOf } from '@shared/video-intent'
 import { ChatToolCall } from './ChatToolCall'
 import { RecoveredErrorsContext } from '../code/impl/ToolCard'
@@ -579,6 +580,7 @@ export function ChatMessageList({
 }: Props): React.JSX.Element {
   const t = useT()
   const { scrollRef, atBottom, onScroll, scrollToBottom } = useStickToBottom(entries[0]?.info.id)
+  usePrimerVisible(entries, scrollRef)
   const mobile = isRemoteSurface()
   // Escritorio: las respuestas seguidas del asistente (el motor abre un mensaje por vuelta del modelo) se pintan como UNA sola.
   const rows = useMemo(() => (mobile ? entries : mergeAssistantRuns(entries)), [mobile, entries])
@@ -595,6 +597,9 @@ export function ChatMessageList({
   // Sin ningún mensaje de usuario no hay nada que reenviar: no se ofrece «Reintentar».
   const canRetry = entries.some((e) => e.info.role === 'user')
 
+  // Una nota de `bgshell` guardada tras Detener no quita las acciones de la última respuesta.
+  const lastRow = rows.findLastIndex((e) => e.info.role !== 'user' || !isShellBgNote(e.parts))
+
   return (
     <div className="relative min-h-0 flex-1 desk:before:pointer-events-none desk:before:absolute desk:before:inset-x-0 desk:before:bottom-0 desk:before:h-6 desk:before:bg-gradient-to-t desk:before:from-bg desk:before:to-transparent">
       <ConversationAnnouncer busy={busy} error={error} entries={entries} />
@@ -607,7 +612,7 @@ export function ChatMessageList({
           }
         >
           {rows.map((entry, i) => {
-            const isLast = i === rows.length - 1
+            const isLast = i === lastRow
             const old = isOldRow(i, rows.length)
             if (entry.info.role === 'user') {
               const wake = shellBgWakeOf(entry.parts)
@@ -664,7 +669,7 @@ export function ChatMessageList({
             <ElicitationNoticeRow key={n.id} notice={n} onDismiss={() => useChat.getState().dismissElicitationNotice(n.id)} />
           ))}
           {showThinking && <ThinkingIndicator label={retrying ? (retryLabel ?? t('chat.msg.retrying')) : undefined} />}
-          {error && !lastAssistantFailed(entries) && (
+          {error && !errorAlreadyShown(entries, error) && (
             <ErrorNotice error={error} variant="chat" onRetry={canRetry ? onRetry : undefined} onCompact={onCompact} />
           )}
         </div>

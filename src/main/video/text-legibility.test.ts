@@ -4,18 +4,38 @@ import { Window } from 'happy-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { seriousWarning } from './content-review'
 import { warningCategory } from './refinement'
+import { missingRequested } from './requested-data'
 
 // Las funciones exactas que el worker usa (resources/video/inspect-frame.mjs), sin copia del algoritmo.
 const source = readFileSync(join(__dirname, '../../../resources/video/inspect-frame.mjs'), 'utf8').replace(/export function /g, 'function ')
-type Item = { text: string; sel: string; block: string; size: number; alpha: number; rects: number[][] }
+type Item = { text: string; sel: string; block: string; size: number; alpha: number; rects: number[][]; line?: string }
+type Frame = { ink: Uint8Array; back: Uint8Array; mold?: Uint8Array; width: number; height: number; scale?: number }
 type Sample = { time: number; items: Item[] }
-const { textSamples, cleanTextSamples, smallTextFindings, crossingTextFindings } = new Function(
-  source + ';return {textSamples,cleanTextSamples,smallTextFindings,crossingTextFindings}'
+const {
+  textSamples,
+  cleanTextSamples,
+  smallTextFindings,
+  crossingTextFindings,
+  crossedByLineFindings,
+  contrastTimes,
+  paleShare,
+  paleTextFindings,
+  readableFrames,
+  toggleTextInk
+} = new Function(
+  source +
+    ';return {textSamples,cleanTextSamples,smallTextFindings,crossingTextFindings,crossedByLineFindings,contrastTimes,paleShare,paleTextFindings,readableFrames,toggleTextInk}'
 )() as {
   textSamples: (size: { width: number; height: number }) => Item[]
   cleanTextSamples: (raw: unknown) => Item[]
   smallTextFindings: (samples: Sample[], size: { width: number; height: number }) => { code: string; message: string }[]
   crossingTextFindings: (samples: Sample[]) => { code: string; message: string }[]
+  crossedByLineFindings: (samples: Sample[]) => { code: string; message: string }[]
+  contrastTimes: (samples: Sample[], limit?: number) => Sample[]
+  readableFrames: (samples: Sample[]) => string[]
+  toggleTextInk: (mode: boolean | 'molde') => void
+  paleShare: (frame: Frame, rects: number[][]) => number
+  paleTextFindings: (shots: (Sample & Frame)[]) => { time: number; code: string; message: string }[]
 }
 const item = (text: string, sel: string, size: number, alpha: number, rect: number[]): Item => ({
   text,
@@ -180,5 +200,162 @@ describe('muestras de texto de la página', () => {
     expect(byText['Revisa.']!.alpha).toBe(0.75)
     expect(byText['Revisa.']!.size).toBe(120)
     expect(document.querySelectorAll('style')).toHaveLength(0)
+  })
+
+  it('una palabra con una letra en su propia etiqueta se lee en orden', () => {
+    // Caso real logo-raiz: «Raíz» con la «í» en otro color se leía «Ra z í» y la app avisaba de que el nombre no aparecía.
+    document.body.innerHTML = '<div data-composition-id="main"><div id="marca">Ra<span>í</span>z</div><p>Marca de <b>plan</b>tas</p></div>'
+    const rect = { left: 90, top: 300, right: 500, bottom: 400, width: 410, height: 100, x: 90, y: 300 } as DOMRect
+    vi.spyOn(document, 'createRange').mockImplementation(
+      () => ({ selectNodeContents: () => undefined, getClientRects: () => [rect] }) as unknown as Range
+    )
+    document.elementsFromPoint = () => []
+    const items = cleanTextSamples(textSamples({ width: 1080, height: 1080 }))
+    expect(items.map((t) => t.text)).toEqual(['Ra', 'í', 'z', 'Marca de', 'plan', 'tas'])
+    expect(missingRequested('un logo para mi marca que se llama Raíz', readableFrames([{ time: 1, items }]))).toEqual([])
+  })
+
+  /** Un texto de 400×100 en (100, 300) y una línea con el rectángulo y el orden de capas que se indiquen. */
+  const crossed = (
+    line: { left: number; right: number; y: number; style?: string },
+    layers: (els: Element[]) => Element[]
+  ): string | undefined => {
+    document.body.innerHTML = `<div data-composition-id="main"><p id="t" style="font-size:60px">Reserva tu cupo</p>
+      <div id="chip" style="background-color:rgb(0,0,0)"></div><div id="raya" style="${line.style ?? 'background-color:rgb(0,200,255)'}"></div></div>`
+    const box = (left: number, top: number, right: number, bottom: number): DOMRect =>
+      ({ left, top, right, bottom, width: right - left, height: bottom - top, x: left, y: top }) as DOMRect
+    const text = box(100, 300, 500, 400)
+    const proto = win.Element.prototype as unknown as { getBoundingClientRect: (this: unknown) => DOMRect }
+    vi.spyOn(proto, 'getBoundingClientRect').mockImplementation(function (this: unknown) {
+      return (this as Element).id === 'raya' ? box(line.left, line.y - 2, line.right, line.y + 2) : text
+    })
+    vi.spyOn(document, 'createRange').mockImplementation(
+      () => ({ selectNodeContents: () => undefined, getClientRects: () => [text] }) as unknown as Range
+    )
+    document.elementsFromPoint = (_x, y) =>
+      layers(['raya', 't', 'chip'].map((id) => document.getElementById(id)!)).filter((el) => el.id !== 'raya' || Math.abs(y - line.y) <= 2)
+    return textSamples({ width: 1080, height: 1920 }).find((t) => t.text === 'Reserva tu cupo')?.line
+  }
+  it('una línea que atraviesa las letras se marca, pase por delante o por detrás', () => {
+    expect(crossed({ left: 0, right: 1080, y: 355 }, ([raya, t]) => [raya!, t!])).toBe('#raya')
+    expect(crossed({ left: 0, right: 1080, y: 355 }, ([raya, t]) => [t!, raya!])).toBe('#raya')
+  })
+  it('no se marca un subrayado, un tachado a propósito, una línea tenue ni la que tapa el fondo del rótulo', () => {
+    expect(crossed({ left: 0, right: 1080, y: 396 }, ([raya, t]) => [raya!, t!])).toBeUndefined()
+    expect(crossed({ left: 90, right: 510, y: 355 }, ([raya, t]) => [raya!, t!])).toBeUndefined()
+    expect(
+      crossed({ left: 0, right: 1080, y: 355, style: 'background-color:rgba(0,200,255,0.2)' }, ([raya, t]) => [raya!, t!])
+    ).toBeUndefined()
+    expect(crossed({ left: 0, right: 1080, y: 355 }, ([raya, t, chip]) => [t!, chip!, raya!])).toBeUndefined()
+  })
+})
+
+describe('línea sobre un texto y contraste con el dibujo (avisos leves)', () => {
+  it('avisa si la línea cruza el texto medio segundo o más, no si solo pasa por él', () => {
+    const at = (time: number, line?: string): Sample => ({
+      time,
+      items: [{ ...item('Reserva tu cupo', '#t', 60, 1, [100, 300, 500, 400]), line }]
+    })
+    const [finding, ...more] = crossedByLineFindings([at(1), at(1.25, '#raya'), at(1.5, '#raya'), at(1.75, '#raya'), at(2)])
+    expect(more).toEqual([])
+    expect(finding!.code).toBe('linea-sobre-texto')
+    expect(finding!.message).toContain('1.25–1.75 s')
+    expect(finding!.message).toContain('"Reserva tu cupo"')
+    expect(seriousWarning(finding!.message)).toBe(false)
+    expect(warningCategory(finding!.message)).toBe('superposicion')
+    expect(crossedByLineFindings([at(1), at(1.25, '#raya'), at(1.5)])).toEqual([])
+  })
+
+  it('mide cada texto una vez, ya quieto y opaco, con los menos cuadros posibles', () => {
+    const a = (y: number, alpha = 1): Item => item('Primer título', '#a', 60, alpha, [0, y, 400, y + 80])
+    const b = item('Segundo título', '#b', 60, 1, [0, 500, 400, 580])
+    const samples = [
+      { time: 0, items: [a(200, 0.4)] },
+      { time: 0.25, items: [a(140)] },
+      { time: 0.5, items: [a(100)] },
+      { time: 0.75, items: [a(100), b] },
+      { time: 1, items: [a(100), b] }
+    ]
+    expect(contrastTimes(samples).map((s) => [s.time, s.items.map((t) => t.sel)])).toEqual([[0.75, ['#a', '#b']]])
+    expect(contrastTimes([samples[0]!, samples[1]!])).toEqual([])
+  })
+
+  /** Letras simuladas: barras verticales de 6 px cada 12 sobre un fondo cuyo color depende de x. */
+  const frame = (letters: number[], back: (x: number) => number[]): Frame => {
+    const width = 400,
+      height = 60
+    const plain = new Uint8Array(width * height * 3),
+      ink = new Uint8Array(width * height * 3)
+    for (let y = 0; y < height; y++)
+      for (let x = 0; x < width; x++) {
+        const i = (y * width + x) * 3
+        plain.set(back(x), i)
+        ink.set(y > 10 && y < 50 && x % 12 < 6 ? letters : back(x), i)
+      }
+    return { ink, back: plain, width, height }
+  }
+  it('el texto que se pierde sobre parte del dibujo avisa con la parte afectada; el legible no', () => {
+    const night = [30, 0, 60],
+      sun = [240, 205, 20],
+      cyan = [0, 229, 255]
+    const half = frame(cyan, (x) => (x < 200 ? night : sun))
+    expect(paleShare(half, [[0, 0, 400, 60]])).toBeCloseTo(0.5, 1)
+    expect(
+      paleShare(
+        frame(cyan, () => night),
+        [[0, 0, 400, 60]]
+      )
+    ).toBe(0)
+    expect(
+      paleShare(
+        frame([255, 255, 255], (x) => (x < 200 ? night : [200, 40, 40])),
+        [[0, 0, 400, 60]]
+      )
+    ).toBe(0)
+    const items = [item('Gran apertura', '#g', 50, 1, [0, 0, 400, 60])]
+    const [finding] = paleTextFindings([{ time: 2, items, ...half }])
+    expect(finding).toMatchObject({ time: 2, code: 'contraste-dibujo' })
+    // Media frase perdida equivale a un texto tapado: frena el primer render. Menos de la mitad solo avisa.
+    expect(finding!.message).toContain('"Gran apertura" queda casi ilegible: se confunde con lo que tiene detrás')
+    expect(seriousWarning(finding!.message)).toBe(true)
+    const third = frame(cyan, (x) => (x < 250 ? night : sun))
+    const [mild] = paleTextFindings([{ time: 2, items, ...third }])
+    expect(mild!.message).toContain('"Gran apertura" se confunde con lo que tiene detrás')
+    expect(seriousWarning(mild!.message)).toBe(false)
+    expect(warningCategory(finding!.message)).toBe('superposicion')
+  })
+  it('la letra casi del color del fondo cuenta como perdida, no como un espacio', () => {
+    // Caso real m45-invitacion-junta: «Cuándo y dónde» en verde, con la mitad sobre un fondo verde parecido.
+    const green = [63, 106, 88]
+    const at = (x: number) => (x < 216 ? [50, 98, 78] : [240, 230, 210]) // el cambio de fondo cae entre dos tramos medidos
+    const seen = frame(green, at)
+    const mold = frame([255, 0, 255], at).ink
+    expect(paleShare(seen, [[0, 0, 400, 60]])).toBe(0)
+    expect(paleShare({ ...seen, mold }, [[0, 0, 400, 60]])).toBeCloseTo(0.5, 1)
+    // Sin letras en el molde sigue siendo un hueco, aunque el rectángulo sea ancho.
+    expect(paleShare({ ...seen, mold: seen.back }, [[0, 0, 400, 60]])).toBe(0)
+  })
+  it('el molde no pinta lo tenue ni lo de solo contorno, y al terminar no deja rastro', () => {
+    const window = new Window()
+    vi.stubGlobal('document', window.document)
+    vi.stubGlobal('getComputedStyle', window.getComputedStyle.bind(window))
+    try {
+      window.document.body.innerHTML =
+        '<div data-composition-id="main"><p id="normal" style="color: rgb(38, 38, 72)">Texto perdido</p>' +
+        '<p id="agua" style="color: rgba(255, 255, 255, 0.05)">Marca de agua</p><p id="contorno" style="color: transparent">Contorno</p></div>'
+      const before = window.document.documentElement.outerHTML
+      toggleTextInk('molde')
+      const marks = ['normal', 'agua', 'contorno'].map((id) => window.document.getElementById(id)!.getAttribute('data-lzx-tinta'))
+      expect(marks).toEqual([null, 'tenue', 'tenue'])
+      expect(window.document.getElementById('lzx-sin-letras')!.textContent).toContain(':not([data-lzx-tinta=tenue])')
+      toggleTextInk(false)
+      expect(window.document.documentElement.outerHTML).toBe(before)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+  it('sin letras visibles no afirma nada', () => {
+    const empty = frame([30, 0, 60], () => [30, 0, 60])
+    expect(paleShare(empty, [[0, 0, 400, 60]])).toBe(0)
   })
 })

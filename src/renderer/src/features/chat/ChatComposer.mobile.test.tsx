@@ -47,12 +47,13 @@ describe('ChatComposer', () => {
     expect(h).not.toContain('border-t border-border')
     expect(h).toContain('data-testid="pie"')
   })
-  it('escritorio: mismo marcado de siempre', () => {
+  it('escritorio: compositor simple (F8-B515), sin nada del celular', () => {
     surface('darwin')
     const h = html()
-    expect(h).toContain('rounded-[20px]')
+    expect(h).toContain('data-composer-box="chat"')
     expect(h).toContain('max-h-[280px]')
-    expect(h).toContain('h-8 w-8')
+    expect(h).toContain('size-[30px]')
+    expect(h).not.toContain('data-testid="pie"')
     expect(h).not.toContain('h-9 w-9')
     expect(h).not.toContain('h-10 w-10')
     expect(h).not.toContain('data-m=')

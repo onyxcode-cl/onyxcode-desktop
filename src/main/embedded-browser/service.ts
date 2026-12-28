@@ -50,7 +50,7 @@ import {
   setPopoutClosedListener,
   showPopoutInactive
 } from './popout'
-import { initApprovals, pendingFor, requestApproval, respondApproval } from './approvals'
+import { cancelApprovals, initApprovals, pendingFor, requestApproval, respondApproval, type ApprovalOutcome } from './approvals'
 import { initDownloads } from './downloads'
 import * as store from './store'
 import {
@@ -78,6 +78,8 @@ interface OwnerRuntime {
   control: 'idle' | 'agent' | 'paused'
   agentSessionId: string | null
   agentLabel: string | null
+  /** Cuántas veces lo detuvo la persona: una llamada empezada antes de la última no actúa, tampoco después de reanudar. */
+  stops: number
   picking: boolean
   /** Sesión de «Seleccionar elemento» en curso (oyentes, diagnóstico); `picking` es su reflejo para la UI. */
   pick: PickSession | null
@@ -103,9 +105,8 @@ interface OwnerRuntime {
   taskApprovedLocalOrigins: Set<string>
   userVisitedHosts: Set<string>
   lastAgentActivityAt: number
-  /** Último aviso al usuario (enlace externo bloqueado); `noticeAt` = cuándo, para `verifyAfterAction`. */
+  /** Último aviso al usuario en el panel. */
   notice?: { id: number; text: string }
-  noticeAt: number
 }
 
 /** Selección de elemento activa: todo lo que hay que soltar al terminar o cancelar (F8-B71). */
@@ -134,6 +135,7 @@ function ownerRuntime(owner: BrowserOwner): OwnerRuntime {
       control: 'idle',
       agentSessionId: null,
       agentLabel: null,
+      stops: 0,
       picking: false,
       pick: null,
       hostWindow: null,
@@ -147,8 +149,7 @@ function ownerRuntime(owner: BrowserOwner): OwnerRuntime {
       taskApprovedSites: new Set(),
       taskApprovedLocalOrigins: new Set(),
       userVisitedHosts: new Set(),
-      lastAgentActivityAt: 0,
-      noticeAt: 0
+      lastAgentActivityAt: 0
     }
     owners.set(key, rt)
   }
@@ -315,7 +316,7 @@ async function siteApprovalGate(rt: OwnerRuntime, tab: TabRuntime, url: string, 
   const taskKey = `${rt.agentSessionId ?? ''}:${parsed.site}`
   if (rt.taskApprovedSites.has(taskKey)) return true
   if (rt.userVisitedHosts.has(parsed.host)) return true
-  const decision: BrowserDecision = await requestApproval({
+  const decision: ApprovalOutcome = await requestApproval({
     owner: tab.owner,
     sessionId: rt.agentSessionId ?? '',
     kind: 'site',
@@ -634,14 +635,16 @@ function normalizeInput(input: string): string {
 
 let noticeSeq = 0
 
+const externalText = (scheme: string | null): string =>
+  `El navegador integrado no abre enlaces ${scheme ?? 'de ese tipo'} (abrirían otra aplicación).`
+
 /** Aviso visible en el panel (sin canal nuevo: viaja en `BrowserOwnerState.notice`). */
 function setNotice(owner: BrowserOwner, scheme: string | null): void {
   const rt = ownerRuntime(owner)
   rt.notice = {
     id: ++noticeSeq,
-    text: `El navegador integrado no abre enlaces ${scheme ?? 'de ese tipo'} (abrirían otra aplicación).`
+    text: externalText(scheme)
   }
-  rt.noticeAt = Date.now()
   broadcastState(owner)
 }
 
@@ -669,6 +672,16 @@ function assertAgentEnabled(product: BrowserProduct): void {
   }
 }
 
+function startCall(actor: AgentActor): AgentActor {
+  return { ...actor, stops: ownerRuntime(actor.owner).stops }
+}
+
+function assertNotStopped(actor: AgentActor): void {
+  if (actor.stops !== undefined && actor.stops !== ownerRuntime(actor.owner).stops) {
+    throw new BrowserBusyError('stopped', 'El usuario detuvo el navegador: esta acción se canceló.')
+  }
+}
+
 const AGENT_IDLE_MS = 20_000
 const agentIdleTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
@@ -692,6 +705,7 @@ function touchAgent(rt: OwnerRuntime): void {
 function beginAgentAction(actor: AgentActor, tabId: string, kind: 'read' | 'input'): AgentLease {
   assertAgentEnabled(actor.product)
   const rt = ownerRuntime(actor.owner)
+  assertNotStopped(actor)
   if (rt.control === 'paused') throw new BrowserBusyError('paused', 'El usuario pausó el navegador.')
   if (rt.agentSessionId && rt.agentSessionId !== actor.sessionId && Date.now() - rt.lastAgentActivityAt < 60_000) {
     throw new BrowserBusyError('otherTask', 'Otra tarea está usando el navegador ahora mismo; espera un momento.')
@@ -711,6 +725,7 @@ function beginAgentAction(actor: AgentActor, tabId: string, kind: 'read' | 'inpu
   let released = false
   return {
     tabId: tab.id,
+    blockedBefore: tab.blocked.count,
     release: () => {
       if (released) return
       released = true
@@ -723,6 +738,7 @@ async function navigateAsAgent(actor: AgentActor, tabId: string, url: string, ti
   assertAgentEnabled(actor.product)
   const tab = requireOwnerMatch(actor, tabId)
   const rt = ownerRuntime(actor.owner)
+  assertNotStopped(actor)
   if (rt.control === 'paused') throw new BrowserBusyError('paused', 'El usuario pausó el navegador.')
   ensureHostForAgent(actor.owner)
   rt.control = 'agent'
@@ -731,6 +747,7 @@ async function navigateAsAgent(actor: AgentActor, tabId: string, url: string, ti
   const parsed = parseNav(url)
   if (!parsed) throw new Error(`URL inválida o esquema no permitido: ${url.slice(0, 200)}`)
   const allowed = await siteApprovalGate(rt, tab, url, parsed)
+  assertNotStopped(actor)
   if (!allowed) throw new Error(`El usuario no permitió abrir «${parsed.site}».`)
   await navigateBypassing(tab, url)
   await waitForLoad(tab, timeoutMs)
@@ -740,6 +757,7 @@ async function navigateAsAgent(actor: AgentActor, tabId: string, url: string, ti
 async function openTabAsAgent(actor: AgentActor, url: string, timeoutMs: number): Promise<string> {
   assertAgentEnabled(actor.product)
   const rt = ownerRuntime(actor.owner)
+  assertNotStopped(actor)
   if (rt.control === 'paused') throw new BrowserBusyError('paused', 'El usuario pausó el navegador.')
   let tab: TabRuntime
   try {
@@ -775,6 +793,7 @@ async function historyAsAgent(
   assertAgentEnabled(actor.product)
   const tab = requireOwnerMatch(actor, tabId)
   const rt = ownerRuntime(actor.owner)
+  assertNotStopped(actor)
   if (rt.control === 'paused') throw new BrowserBusyError('paused', 'El usuario pausó el navegador.')
   ensureHostForAgent(actor.owner)
   rt.control = 'agent'
@@ -806,13 +825,41 @@ function selectAgentTab(actor: AgentActor, tabId: string): void {
   broadcastState(actor.owner)
 }
 
-async function verifyAfterAction(actor: AgentActor, tabId: string): Promise<string | null> {
+/** ¿Se bloqueó algo de ese esquema en la pestaña desde entonces? */
+const blockedScheme = (tab: TabRuntime, scheme: string, before: number): boolean => (tab.blocked.last.get(scheme) ?? 0) > before
+
+/** Espera al bloqueo que provoca un enlace externo: su evento puede llegar después de la respuesta al clic. */
+function waitBlocked(tab: TabRuntime, scheme: string, before: number, timeoutMs: number): Promise<void> {
+  if (blockedScheme(tab, scheme, before)) return Promise.resolve()
+  return new Promise((resolve) => {
+    const finish = (): void => {
+      clearTimeout(timer)
+      surfaceEvents.off('blocked', check)
+      resolve()
+    }
+    const check = (t: TabRuntime): void => {
+      if (t === tab && blockedScheme(tab, scheme, before)) finish()
+    }
+    // Tope por si la página anuló el enlace: entonces no hay nada que esperar.
+    const timer = setTimeout(finish, timeoutMs)
+    surfaceEvents.on('blocked', check)
+  })
+}
+
+async function verifyAfterAction(
+  actor: AgentActor,
+  tabId: string,
+  opts: { blockedBefore: number; external?: string }
+): Promise<string | null> {
   const tab = tabById(tabId)
   if (!tab || tab.destroyed) return 'La pestaña ya no existe.'
-  const rt = ownerRuntime(actor.owner)
-  // Un enlace externo bloqueado hace <5 s (p.ej. el clic del agente en un `mailto:`) se cuenta al agente.
-  const noticeText = rt.notice && Date.now() - rt.noticeAt < 5_000 ? rt.notice.text : null
+  const { external, blockedBefore } = opts
+  if (external) await waitBlocked(tab, external, blockedBefore, 1_000)
   const msg = await verifyNavigation(actor, tab)
+  // Solo lo bloqueado en ESTA pestaña desde que empezó ESTA acción: ni lo anterior ni lo de otra pestaña.
+  // Si activó un enlace externo, solo cuenta ese esquema: la página puede lanzar otro por su cuenta mientras se espera.
+  const happened = external ? blockedScheme(tab, external, blockedBefore) : tab.blocked.count > blockedBefore
+  const noticeText = happened ? externalText(external ?? tab.blocked.scheme) : null
   return noticeText ? (msg ? `${noticeText}\n${msg}` : noticeText) : msg
 }
 
@@ -835,6 +882,7 @@ async function verifyNavigation(actor: AgentActor, tab: TabRuntime): Promise<str
 }
 
 async function confirmSensitive(actor: AgentActor, tabId: string, summary: string): Promise<boolean> {
+  assertNotStopped(actor)
   const tab = requireOwnerMatch(actor, tabId)
   const url = tab.wc.isDestroyed() ? '' : tab.wc.getURL()
   const host = hostOf(url) ?? ''
@@ -847,6 +895,7 @@ async function confirmSensitive(actor: AgentActor, tabId: string, summary: strin
     site: host ? siteOf(host) : '',
     summary
   })
+  assertNotStopped(actor)
   return decision === 'allow'
 }
 
@@ -855,7 +904,8 @@ async function cdp(tabId: string): Promise<CdpSession> {
   if (!tab || tab.destroyed) throw new Error('La pestaña ya no existe')
   return cdpSessionFor(tab.wc, {
     onInputSent: () => markAgentInputWindow(tab.id),
-    inputScale: () => inputScaleOf(tab.emulation)
+    inputScale: () => inputScaleOf(tab.emulation),
+    viewport: { current: () => tab.emulation, restore: () => applyViewport(tab, tab.viewMode, null, true) }
   })
 }
 
@@ -947,7 +997,9 @@ function init(deps: { getMainWindow(): BrowserWindow | null; getMainConnection()
   surfaceEvents.on('destroyed', (tab: TabRuntime) => navBypass.clearTab(tab.id))
   surfaceEvents.on('updated', (tab: TabRuntime) => broadcastState(tab.owner))
   surfaceEvents.on('crashed', (tab: TabRuntime) => broadcastState(tab.owner))
-  surfaceEvents.on('blocked', (tab: TabRuntime, scheme: string | null) => setNotice(tab.owner, scheme))
+  surfaceEvents.on('blocked', (tab: TabRuntime, scheme: string | null, repeated: boolean) => {
+    if (!repeated) setNotice(tab.owner, scheme)
+  })
   surfaceEvents.on('destroyed', (tab: TabRuntime) => broadcastState(tab.owner))
   surfaceEvents.on('escape', (tab: TabRuntime, ev: { handled: boolean }) => {
     const rt = ownerRuntime(tab.owner)
@@ -967,6 +1019,7 @@ async function mainConnection(): Promise<OpencodeConnection> {
 export const embeddedBrowser: EmbeddedBrowserApi = {
   init,
   mainConnection,
+  startCall,
   listTabs: (owner) => tabsForOwner(owner).map(toBrowserTab),
   agentTabId: (owner) => ownerRuntime(owner).agentTabId,
   selectAgentTab,
@@ -1078,7 +1131,11 @@ export function agentControl(owner: BrowserOwner, action: 'pause' | 'resume' | '
   const rt = ownerRuntime(owner)
   if (action === 'pause' || action === 'stop') rt.control = 'paused'
   else rt.control = rt.agentSessionId ? 'agent' : 'idle'
-  if (action === 'stop') rt.agentSessionId = null
+  if (action === 'stop') {
+    rt.agentSessionId = null
+    rt.stops++
+    cancelApprovals(owner)
+  }
   broadcastState(owner)
   return stateFor(owner)
 }
@@ -1111,7 +1168,6 @@ function endPicking(rt: OwnerRuntime): void {
 function setPickNotice(owner: BrowserOwner, text: string): void {
   const rt = ownerRuntime(owner)
   rt.notice = { id: ++noticeSeq, text }
-  rt.noticeAt = Date.now()
 }
 
 export async function setPicking(owner: BrowserOwner, tabId: string, on: boolean): Promise<void> {

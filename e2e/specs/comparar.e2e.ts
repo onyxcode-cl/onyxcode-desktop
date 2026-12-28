@@ -41,7 +41,8 @@ const MODELS = [
 /** Abre el lanzador del compositor y marca los modelos por su nombre visible; deja la comparación armada. */
 async function armCompare(app: E2EApp, names: string[]): Promise<void> {
   const page = app.page
-  await page.getByRole('button', { name: 'Comparar modelos…' }).click()
+  await page.locator('main [data-composer-plus]:visible').click()
+  await page.getByRole('menuitem', { name: 'Comparar modelos…' }).click()
   const launcher = page.getByRole('dialog', { name: 'Comparar modelos' })
   await expectVisible(launcher, 10_000)
   for (const name of names) {

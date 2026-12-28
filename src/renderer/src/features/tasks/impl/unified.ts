@@ -1,16 +1,17 @@
 /**
  * Modo unificado (ola 2): ¿está encendido el puente de apps (`AppInfo.unifiedApps`, bandera `LAZUNOX_UNIFIED_APPS=1`)?
  * Se lee UNA vez de `app:info` y se guarda aquí. Apagado, ausente o sin puente = la interfaz de siempre.
- * También guarda la elección «Automático» hecha antes de que exista carpeta (se aplica al crearla al enviar).
+ * También guarda la elección para la próxima conversación de Overdrive, con o sin carpeta.
  */
 import { useEffect } from 'react'
 import { useUnified } from './unified-state'
-import { setAutoModeSettings, useTasks } from './store'
+import type { ApprovalMode } from '@shared/approval-mode'
+import { setAutoModeSettings, taskAutoEnabled, useTasks } from './store'
 
 export { useUnified }
 
 export function rememberTaskMode(on: boolean): void {
-  useUnified.setState({ lastAuto: on, wantAuto: on })
+  useUnified.setState({ lastAuto: on, wantAuto: on && !useTasks.getState().activeTaskId })
   try {
     localStorage.setItem('tasks.lastAuto', String(on))
   } catch {
@@ -18,17 +19,27 @@ export function rememberTaskMode(on: boolean): void {
   }
 }
 
-export async function setConversationAuto(sessionId: string, on: boolean): Promise<void> {
-  // El interruptor maestro sigue siendo una parada global. Encender esta conversación
-  // no debe reactivar otras que figuraban como manuales bajo ese interruptor.
-  const settings = useTasks.getState().autoMode?.settings
-  if (on && settings && !settings.enabled) {
-    for (const path of settings.folders) await setAutoModeSettings({ folder: { path, on: false } })
-    for (const id of new Set([...settings.tasks, ...Object.keys(settings.taskModes ?? {})])) {
-      if (id !== sessionId) await setAutoModeSettings({ task: { sessionId: id, on: false } })
-    }
-  }
-  await setAutoModeSettings({ ...(on ? { enabled: true } : {}), task: { sessionId, on } })
+type TaskApprovalState = Pick<
+  ReturnType<typeof useTasks.getState>,
+  'conn' | 'fullAccess' | 'activeTaskId' | 'autoMode' | 'folder' | 'policy'
+>
+
+/** El selector y el primer envío leen la misma elección. Una preferencia guardada nunca reactiva por sí sola el maestro. */
+export function taskApprovalMode(
+  state: TaskApprovalState,
+  { wantAuto, lastAuto }: Pick<ReturnType<typeof useUnified.getState>, 'wantAuto' | 'lastAuto'>
+): ApprovalMode {
+  if (state.conn?.fullAccess ?? state.fullAccess) return 'bypass'
+  if (state.policy?.disableAutoMode || state.autoMode?.policyDisabled) return 'manual'
+  const auto = state.activeTaskId
+    ? taskAutoEnabled(state.autoMode, state.folder, state.activeTaskId)
+    : wantAuto || (lastAuto && state.autoMode?.settings.enabled)
+  return auto ? 'auto' : 'manual'
+}
+
+export async function setConversationAuto(sessionId: string, on: boolean, explicit = true): Promise<void> {
+  // Main reactiva el maestro y desmarca los permisos anteriores en una sola operación, solo ante una elección expresa.
+  await setAutoModeSettings({ ...(on && explicit ? { enabled: true } : {}), task: { sessionId, on } })
 }
 
 /** Lee `app:info` una sola vez; un fallo deja el modo apagado (comportamiento de siempre). */
@@ -76,19 +87,6 @@ export function looksLikeChatFolder(path: string): boolean {
 /** ¿Mostrar esta carpeta como «chat sin carpeta»? (ruta real guardada o, para chats antiguos, la forma bajo ~/Lazunox/Chats). */
 export function isChatFolderForDisplay(path: string): boolean {
   return isChatFolderPath(path) || looksLikeChatFolder(path)
-}
-
-/**
- * Enciende «Automático» SOLO para `folder`. Si el interruptor general estaba apagado, antes se quitan las demás carpetas y tareas que
- * quedaron en la lista (se veían como «Manual»), para que encenderlo no las reactive en silencio.
- */
-export async function enableAutoOnlyFor(folder: string): Promise<void> {
-  const settings = useTasks.getState().autoMode?.settings
-  if (settings && !settings.enabled) {
-    for (const f of settings.folders) if (f !== folder) await setAutoModeSettings({ folder: { path: f, on: false } })
-    for (const sessionId of settings.tasks) await setAutoModeSettings({ task: { sessionId, on: false } })
-  }
-  await setAutoModeSettings({ enabled: true, folder: { path: folder, on: true } })
 }
 
 /** Fecha legible sacada del id de la carpeta de chat (`AAAAMMDD-xxxxxx`), o null si no se reconoce. */

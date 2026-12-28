@@ -122,6 +122,9 @@
     "src/main/files/fs-ops.ts": {
       "win32": 1
     },
+    "src/main/files/gallery-index-spelling.ts": {
+      "win32": 1
+    },
     "src/main/files/gallery-index.ts": {
       "win32": 1
     },
@@ -193,7 +196,7 @@
     },
     "src/main/opencode/server.ts": {
       "darwin": 1,
-      "win32": 4
+      "win32": 9
     },
     "src/main/opencode/shell-bg-mcp.ts": {
       "win32": 3
@@ -438,6 +441,9 @@
     },
     "src/main/util/paths.ts": {
       "win32": 3
+    },
+    "src/main/util/real-path.ts": {
+      "win32": 1
     },
     "src/main/video/composition.ts": {
       "darwin": 1

@@ -72,6 +72,8 @@ export type SidebarGlass = 'solid' | 'soft' | 'glass'
 
 export interface Settings {
   defaultModel: ModelRef
+  /** true = elección explícita. false = fábrica restaurada con alternativas gratuitas. Ausente = inicio original o configuración antigua. */
+  defaultModelChosen?: boolean
   theme: ThemePreference
   sidebarGlass: SidebarGlass
   /** Orden de las tarjetas de Resumen; main lo guarda al mover, sin depender del vaciado de localStorage al salir. */
@@ -87,7 +89,7 @@ export interface Settings {
   routinesTermsAcknowledged: boolean
   /** Idioma de la interfaz: `system` sigue al sistema (en-* da inglés, cualquier otro español). */
   language: LangPref
-  /** Ruta absoluta del binario de OpenCode elegido por el usuario ('' = detección automática). Solo main la escribe. */
+  /** Ruta absoluta del binario de OpenCode elegido por el usuario ('' = el incluido o, si la app no lo trae, el del PATH). Solo main la escribe. */
   opencodeBin: string
   /** Elección explícita del motor incluido, independiente de su ruta tras actualizar. Solo main la escribe. */
   preferBundledEngine?: boolean
@@ -228,13 +230,13 @@ export interface AppInfo {
 /** Origen del binario de OpenCode en uso: variable OPENCODE_BIN, ajuste del usuario, CLI instalado o el incluido en la app. */
 export type OpencodeSource = 'env' | 'settings' | 'cli' | 'bundled'
 
-/** Resultado de `app:opencodeInfo`: qué binario de OpenCode se usaría y si encaja con el SDK de la app. */
+/** Resultado de `app:opencodeInfo`: qué binario de OpenCode está en marcha (o se usaría, si no hay ninguno) y si encaja con el SDK de la app. */
 export interface OpencodeInfo {
   found: boolean
   path: string | null
   /** De dónde sale `path` (null si no se encontró). */
   source: OpencodeSource | null
-  /** Salida de `opencode --version` (número de versión), o null si no se pudo leer. */
+  /** Versión que declaró el motor en marcha o, si no hay ninguno, la de `opencode --version`; null si no se sabe. */
   version: string | null
   /** Versión del SDK con la que se compiló la app. */
   sdkVersion: string
@@ -259,12 +261,12 @@ export const CHAT_AGENT = 'chat'
 // ---- Notificaciones nativas + badge del Dock ----
 
 /** Modo al que pertenece la sesión/tarea que originó una notificación. */
-type NotifyMode = 'code' | 'tasks'
+type NotifyMode = 'chat' | 'code' | 'tasks'
 
 /** Dónde abrir al hacer clic en una notificación (o al restaurar desde el Dock). */
 export interface NotifyTarget {
   mode: NotifyMode
-  /** Id de la sesión (Code) o tarea (Tareas), siempre la sesión RAÍZ. */
+  /** Id de la sesión (Chat, Code) o tarea (Tareas), siempre la sesión RAÍZ. */
   id: string
   /** Carpeta del proyecto (Code) o de Tareas; si falta, se asume la ya abierta. */
   directory?: string

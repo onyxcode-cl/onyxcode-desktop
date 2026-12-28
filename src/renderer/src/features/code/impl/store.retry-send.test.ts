@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { outputView } from '@shared/terminal-capture'
 import { makeSession, resetEventIds, sessionCreated, statusBusy, statusIdle } from '../../../../../test/fixtures/events'
 
 vi.mock('../../../lib/notify', () => ({ sendNotification: vi.fn(), setAttentionCount: vi.fn() }))
+vi.mock('./panels/terminalRegistry', () => ({}))
 const D = '/work/code'
 const MODEL = { providerID: 'opencode', modelID: 'nuevo' }
 const IMG = { id: 'a1', name: 'captura.png', mime: 'image/png', url: 'data:image/png;base64,AAAA' }
@@ -46,6 +48,146 @@ beforeEach(async () => {
   })
   code.setState({ directory: D, activeSessionID: 's1' })
   state().applyEvent(sessionCreated(makeSession('s1', D)).event, D)
+})
+
+describe('Detener durante la preparación en Code', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  async function pauseMemory() {
+    const bridge = await import('../../tasks/bridge')
+    const memory = await import('./learned-memory-store')
+    vi.spyOn(bridge, 'hasTasksBridge').mockReturnValue(true)
+    const release = Promise.withResolvers<Awaited<ReturnType<typeof memory.readCodeLearnedMemory>>>()
+    const read = vi.spyOn(memory, 'readCodeLearnedMemory').mockReturnValueOnce(release.promise)
+    const sending = state().send('anterior')
+    await vi.waitFor(() => expect(read).toHaveBeenCalled())
+    return { sending, finish: () => release.resolve({ learnedUser: null, learnedProject: null }) }
+  }
+
+  it('un envío detenido mientras se lee la memoria no se despacha ni pisa el siguiente', async () => {
+    const { sending, finish } = await pauseMemory()
+    expect(state().runState.s1).toBe('busy')
+    await state().abort('s1')
+    expect(await state().send('nuevo')).toBe(true)
+    finish()
+    expect(await sending).toBe(false)
+    expect(sent()).toEqual(['nuevo'])
+    expect(state().runState.s1).toBe('busy')
+    expect(state().errors.s1).toBeFalsy()
+  })
+
+  it('Detener antes de terminar de resolver el modelo también invalida el envío', async () => {
+    const sending = state().send('anterior')
+    await state().abort('s1')
+    expect(await sending).toBe(false)
+    expect(sent()).toEqual([])
+    expect(await state().send('nuevo')).toBe(true)
+  })
+
+  it('Detener otra sesión conserva el envío', async () => {
+    state().applyEvent(sessionCreated(makeSession('s2', D)).event, D)
+    const { sending, finish } = await pauseMemory()
+    abort.mockResolvedValueOnce({ data: true })
+    await state().abort('s2')
+    finish()
+    expect(await sending).toBe(true)
+    expect(sent()).toEqual(['anterior'])
+  })
+
+  it('un cambio de cliente durante la preparación impide enviar a cualquiera de los dos', async () => {
+    const { useServer } = await import('../../../stores/server')
+    const { sending, finish } = await pauseMemory()
+    const nuevo = vi.fn()
+    useServer.setState({ client: { session: { promptAsync: nuevo } } as never })
+    finish()
+    expect(await sending).toBe(false)
+    expect(prompt).not.toHaveBeenCalled()
+    expect(nuevo).not.toHaveBeenCalled()
+  })
+
+  it('un comando del servidor en preparación no reanuda la conversación tras Detener', async () => {
+    const { useServer } = await import('../../../stores/server')
+    const client = useServer.getState().client!
+    const command = vi.fn(async () => ({ data: {} }))
+    const release = Promise.withResolvers<{ data: ReturnType<typeof makeSession> }>()
+    const update = vi.fn(() => release.promise)
+    Object.assign(client.session, { command, update })
+    const sending = state().runCommand('revisar', '')
+    await vi.waitFor(() => expect(update).toHaveBeenCalled())
+    await state().abort('s1')
+    release.resolve({ data: makeSession('s1', D) })
+    expect(await sending).toBe(false)
+    expect(command).not.toHaveBeenCalled()
+  })
+})
+
+describe('Salida de la terminal después de Detener', () => {
+  const salida = { directory: D, sessionID: 's1', view: outputView('resultado'), status: 'done' as const, shareOn: true }
+
+  it('conserva la salida para la persona y permite enviarla con el botón explícito', async () => {
+    const { deliverCommandOutput } = await import('./ShellRunProvider')
+    const { usePendingTerminalOutput } = await import('./terminal-output')
+    await state().abort('s1')
+    expect(deliverCommandOutput(salida)).toBe('attached')
+    expect(usePendingTerminalOutput.getState().byDir[D]?.text).toContain('resultado')
+    expect(sent()).toEqual([])
+    expect(queued()).toEqual([])
+    expect(deliverCommandOutput({ ...salida, force: true })).toBe('sent')
+    await vi.waitFor(() => expect(sent()).toHaveLength(1))
+  })
+
+  it('una salida en cola no reabre el turno al llegar el reposo de Detener', async () => {
+    const { deliverCommandOutput } = await import('./ShellRunProvider')
+    status('busy')
+    expect(deliverCommandOutput(salida)).toBe('queued')
+    await state().abort('s1')
+    expect(state().queue.s1[0]).toMatchObject({ held: true })
+    expect(await state().send('nuevo')).toBe(true)
+    expect(sent()).toEqual(['nuevo'])
+  })
+
+  it('el envío automático normal llega a la sesión original', async () => {
+    const { deliverCommandOutput } = await import('./ShellRunProvider')
+    const send = vi.spyOn(state(), 'send')
+    expect(deliverCommandOutput(salida)).toBe('sent')
+    expect(send).toHaveBeenCalledWith(expect.any(String), [], [], 's1', true)
+    await vi.waitFor(() => expect(sent()).toHaveLength(1))
+    expect(sent()[0]).toContain('resultado')
+    expect(prompt.mock.calls[0][0].sessionID).toBe('s1')
+  })
+
+  it('la salida empezada antes de Detener sigue sin salir tras un mensaje nuevo', async () => {
+    const { deliverCommandOutput } = await import('./ShellRunProvider')
+    const current = state().terminalShareGuard('s1')
+    await state().abort('s1')
+    expect(await state().send('nuevo')).toBe(true)
+    expect(deliverCommandOutput({ ...salida, current })).toBe('attached')
+    expect(queued()).toEqual([])
+    expect(sent()).toEqual(['nuevo'])
+  })
+
+  it('una reconexión retiene la salida pendiente y la que todavía no llegó', async () => {
+    const { deliverCommandOutput } = await import('./ShellRunProvider')
+    const { useServer } = await import('../../../stores/server')
+    const current = state().terminalShareGuard('s1')
+    status('busy')
+    expect(deliverCommandOutput({ ...salida, current })).toBe('queued')
+    useServer.setState({ client: { ...useServer.getState().client! } as never })
+    status('idle')
+    expect(state().queue.s1[0]).toMatchObject({ held: true })
+    expect(deliverCommandOutput({ ...salida, current })).toBe('attached')
+    expect(sent()).toEqual([])
+  })
+
+  it('una salida automática no corta un retry y respeta el siguiente reposo', async () => {
+    const { deliverCommandOutput } = await import('./ShellRunProvider')
+    status('retry')
+    expect(deliverCommandOutput(salida)).toBe('queued')
+    expect(abort).not.toHaveBeenCalled()
+    status('idle')
+    await vi.waitFor(() => expect(sent()).toHaveLength(1))
+    expect(sent()[0]).toContain('resultado')
+  })
 })
 
 describe('Código: envío durante la compactación', () => {
@@ -125,7 +267,8 @@ describe('Código: envío normal durante retry', () => {
     expect(state().model).toEqual(MODEL)
     expect(await state().submit('continúa')).toBe(true)
     await vi.waitFor(() => expect(prompt).toHaveBeenCalledTimes(1))
-    expect(abort).toHaveBeenCalledWith({ sessionID: 's1', directory: D })
+    // No es la persona quien detiene: los trabajos en segundo plano de ese turno siguen pudiendo avisar.
+    expect(abort).toHaveBeenCalledWith({ sessionID: 's1', directory: D, $query_motivo: 'automatico' })
     expect(abort.mock.invocationCallOrder[0]).toBeLessThan(prompt.mock.invocationCallOrder[0])
     expect(prompt.mock.calls[0][0]).toMatchObject({ sessionID: 's1', model: MODEL })
     expect(queued()).toEqual([])

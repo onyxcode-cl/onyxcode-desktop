@@ -1,3 +1,4 @@
+import { chatApprovalRules } from '@shared/chat-approvals'
 /**
  * Servicio de comparaciones con git REAL en carpetas temporales y un motor falso (sin Electron, sin modelos).
  */
@@ -237,6 +238,34 @@ describe('límites de uso', () => {
     expect(col.retried).toBe(true)
     expect(engine.calls.filter((c) => c.fn === 'prompt' && (c.args as { sessionID: string }).sessionID === col.sessionID)).toHaveLength(2)
     expect(engine.calls.filter((c) => c.fn === 'createSession')).toHaveLength(2)
+  })
+
+  it('«solo gratis» acompaña a cada columna en el primer envío, en el reintento automático y en el botón Reintentar', async () => {
+    const { svc, engine } = mk({ a: { quotaFailures: Infinity }, b: {} }, { staggerMs: 10 })
+    const id = randomUUID()
+    await svc.start({
+      id,
+      mode: 'chat',
+      prompt: 'hola',
+      models: [
+        { providerID: 'pa', modelID: 'a', freeOnly: true },
+        { providerID: 'pb', modelID: 'b' }
+      ]
+    })
+    await waitFor(async () => {
+      const c = (await svc.list())[0].columns[0]
+      return c.state === 'rateLimited' && c.retryAt === null
+    })
+    await svc.retry(id, 0)
+    const sent = (modelID: string): unknown[] =>
+      engine.calls
+        .filter((c) => c.fn === 'prompt')
+        .map((c) => (c.args as { model: { modelID: string; freeOnly?: true } }).model)
+        .filter((m) => m.modelID === modelID)
+        .map((m) => m.freeOnly)
+    await waitFor(async () => sent('a').length === 3)
+    expect(sent('a')).toEqual([true, true, true])
+    expect(sent('b')).toEqual([undefined])
   })
 
   it('cuota otra vez tras el reintento: se queda en rateLimited y pausa SOLO a su proveedor', async () => {
@@ -531,7 +560,7 @@ describe('Chat', () => {
           c.agent === 'chat' &&
           c.metadata.mode === 'chat' &&
           c.metadata.compare === id &&
-          c.permission === undefined
+          JSON.stringify(c.permission) === JSON.stringify(chatApprovalRules('manual'))
       )
     ).toBe(true)
     expect(await svc.adopt(id, 1)).toEqual({ ok: true, files: [] })
@@ -574,5 +603,37 @@ describe('samePath (git lista las copias con «/» en Windows)', () => {
   it('en POSIX la comparación es exacta', () => {
     expect(samePath('/a/b', '/a/b', 'darwin')).toBe(true)
     expect(samePath('/a/B', '/a/b', 'darwin')).toBe(false)
+  })
+})
+
+describe('«solo gratis» bloqueado por el motor en una columna', () => {
+  it('queda en error sin reintento automático ni pausa de cuota; «Reintentar» conserva la marca', async () => {
+    const message = 'Lazunox no envió la solicitud: no pudo actualizar las tarifas y no sabe si este modelo sigue siendo gratuito.'
+    const { svc, engine } = mk({ a: { fail: { name: 'UnknownError', message } }, b: {} })
+    const id = randomUUID()
+    await svc.start({
+      id,
+      mode: 'chat',
+      prompt: 'hola',
+      models: [
+        { providerID: 'pa', modelID: 'a', freeOnly: true },
+        { providerID: 'pb', modelID: 'b' }
+      ]
+    })
+    await waitFor(() => allTerminal(svc, id))
+    const prompts = (): { modelID: string; freeOnly?: true }[] =>
+      engine.calls
+        .filter((c) => c.fn === 'prompt')
+        .map((c) => (c.args as { model: { modelID: string; freeOnly?: true } }).model)
+        .filter((m) => m.modelID === 'a')
+    // Más que la espera del reintento por cuota: no vuelve a salir solo.
+    await new Promise((r) => setTimeout(r, 200))
+    const m = (await svc.list())[0]
+    expect(m.columns[0]).toMatchObject({ state: 'error', retryAt: null, error: { kind: 'free-price', message } })
+    expect(m.pausedProviders).toEqual([])
+    expect(prompts()).toHaveLength(1)
+    await svc.retry(id, 0)
+    await waitFor(async () => prompts().length === 2)
+    expect(prompts().map((p) => p.freeOnly)).toEqual([true, true])
   })
 })

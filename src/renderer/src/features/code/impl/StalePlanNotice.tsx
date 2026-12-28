@@ -11,7 +11,7 @@ import { useCode } from './store'
 export function StalePlanNotice({ sessionID }: { sessionID: string }): React.JSX.Element | null {
   const t = useT()
   const rules = useCode((s) => s.sessions[sessionID]?.permission)
-  const inPlan = useCode((s) => s.permissionMode === 'plan' || s.agent === 'plan')
+  const inPlan = useCode((s) => s.agent === 'plan')
   if (inPlan || !hasStalePlanBlock(rules)) return null
   return (
     <div

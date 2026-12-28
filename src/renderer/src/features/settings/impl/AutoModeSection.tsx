@@ -11,6 +11,7 @@ import { Eye, FolderClosed, Loader2, Plus, ShieldCheck, Trash2, Zap } from 'luci
 import type { AutoModeState, TasksFolder, TasksTaskMeta } from '@shared/ipc-tasks'
 import { getLang, t as tr, type MsgKey } from '@shared/i18n'
 import { UI_LABELS } from '@shared/labels'
+import { useTasks } from '../../tasks/impl/store'
 import { cw, hasTasksBridge } from '../../tasks/bridge'
 import { Badge, Card, ErrorText, NOTICE_DESK, Row, SectionHeader, SubTitle, TextInput, Toggle } from './ui'
 import { errText } from '../../../lib/format'
@@ -86,7 +87,10 @@ export function AutoModeSection(): React.JSX.Element {
     setError(null)
     setBusy(key)
     fn()
-      .then(setState)
+      .then((autoMode) => {
+        setState(autoMode)
+        useTasks.setState({ autoMode })
+      })
       .catch((err: unknown) => setError(errText(err)))
       .finally(() => setBusy(null))
   }

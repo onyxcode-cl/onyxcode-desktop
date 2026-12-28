@@ -4,12 +4,15 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { randomBytes } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { isWin } from '../../test/platform'
+import { enlaceDeArchivo, isWin } from '../../test/platform'
+import { admitsFreeOnly, priceStatus, type PriceStatus, type ProviderLike } from '@shared/ai-availability'
+import { isFolderNotTrusted } from '@shared/engine/errors'
+import { t } from '@shared/i18n'
 import { MuxError, type DispatchCtx } from '@shared/remote/mux'
 import type { AuditInput } from './audit'
 import { ConfirmQueue } from './confirm-queue'
 import { createEngineHost, createRejectingConfirm, type DeviceDispatch, type RemoteEngineHost } from './engine-host'
-import { canonPayload, stripSecretKeys, type InvokeFn } from './engine-proxy'
+import { canonPayload, type InvokeFn } from './engine-proxy'
 import { ApprovalLimiter } from './approval-limit'
 
 const DEVICE = { id: 'a'.repeat(32), name: 'iPhone' }
@@ -128,7 +131,6 @@ beforeEach(() => {
   writeFileSync(join(outside, 'secret.txt'), 'x')
   // 'junction' (solo Windows; se ignora en POSIX): crear enlaces a carpetas no exige privilegios de administrador.
   symlinkSync(outside, join(proj, 'link'), 'junction')
-  symlinkSync(join(proj, '.env'), join(proj, 'notas.txt'))
   PASS = randomBytes(18).toString('base64url')
   AUTH = `Basic ${Buffer.from(`opencode:${PASS}`).toString('base64')}`
 })
@@ -366,9 +368,7 @@ describe('http (motor)', () => {
   it('GET /file/content rechaza archivos sensibles aunque la política lo permita', async () => {
     const h = make()
     h.engine.handler = async () => ({ json: { type: 'text', content: 'x' } })
-    for (const p of ['.env', 'notas.txt' /* enlace a .env */]) {
-      expect((await code(http(h, 'GET', '/file/content', { directory: proj, path: p }))).detail).toMatch(/sensitive-file|path-escape/)
-    }
+    expect((await code(http(h, 'GET', '/file/content', { directory: proj, path: '.env' }))).detail).toBe('sensitive-file')
     expect(h.fetched).toHaveLength(0)
     const ok = await http(h, 'GET', '/file/content', { directory: proj, path: 'src/a.ts' })
     expect(ok.status).toBe(200)
@@ -514,17 +514,185 @@ describe('http (motor)', () => {
     expect((await p).code).toBe('cancelled')
   })
 
-  it('provider.list y config.providers salen sin claves', async () => {
-    const h = make()
-    h.engine.handler = async () => ({
-      json: {
-        all: [{ id: 'p', key: 'sk-abc', options: { apiKey: 'sk-zzz', baseURL: 'x', headers: { a: 'b' } }, models: {} }],
-        connected: ['p']
+  describe('listas de proveedores: solo sale lo que usa el celular', () => {
+    const PRIV = 'FICTICIO'
+    const rate = { input: 0, output: 0, cache: { read: 0, write: 0 } }
+    const free = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
+      id: 'z/uno:free',
+      providerID: 'openrouter',
+      name: 'Uno',
+      api: { id: 'z/uno:free', url: 'https://openrouter.ai/api/v1', npm: '@openrouter/ai-sdk-provider' },
+      capabilities: {
+        toolcall: true,
+        reasoning: true,
+        input: { text: true, image: true, pdf: false },
+        interleaved: { field: 'reasoning_details' }
+      },
+      cost: rate,
+      limit: { context: 9000, output: 900 },
+      status: 'active',
+      release_date: '2026-10-01',
+      options: {},
+      headers: {},
+      ...over
+    })
+    const router = (model: Record<string, unknown>, over: Record<string, unknown> = {}): Record<string, unknown> => ({
+      id: 'openrouter',
+      name: 'OpenRouter',
+      source: 'api',
+      env: ['OPENROUTER_API_KEY'],
+      options: {},
+      models: { 'z/uno:free': model },
+      ...over
+    })
+    /** Un valor inventado en cada sitio donde la configuración de la persona puede guardar algo privado. */
+    const loaded = (): Record<string, unknown> => ({
+      id: 'propio',
+      name: 'Propio',
+      source: 'config',
+      env: ['PROPIO_API_KEY', '302AI_API_KEY', `${PRIV}-env con espacios`],
+      key: `${PRIV}-key`,
+      clientSecret: `${PRIV}-raiz`,
+      options: {
+        baseURL: `https://${PRIV}-usuario:${PRIV}-pase@interno.${PRIV}.example/${PRIV}-cuenta/v1?sig=${PRIV}-firma#${PRIV}`,
+        apiKey: `${PRIV}-apiKey`,
+        clientSecret: `${PRIV}-clientSecret`,
+        secretAccessKey: `${PRIV}-aws`,
+        credentials: { private_key: `${PRIV}-pem`, lista: [{ sessionToken: `${PRIV}-sesion` }] },
+        [`${PRIV}-nombre`]: 1
+      },
+      models: {
+        m: free({
+          id: 'm',
+          providerID: 'propio',
+          name: 'Modelo m',
+          family: `${PRIV}-familia`,
+          api: { id: `arn:aws:bedrock:${PRIV}-cuenta`, url: `https://${PRIV}.example/v1`, npm: `file:///Users/${PRIV}/adaptador.js` },
+          headers: { 'x-api-key': `${PRIV}-cabecera` },
+          options: { bearerToken: `${PRIV}-opcion`, extra: { clientSecret: `${PRIV}-opcion-anidada` } },
+          variants: { alta: { reasoningEffort: 'high', extraBody: { clientSecret: `${PRIV}-variante` } }, baja: {} },
+          capabilities: { toolcall: true, input: { image: true, nota: `${PRIV}-capacidad` }, interleaved: { field: `${PRIV}-campo` } },
+          cost: { ...rate, nota: `${PRIV}-coste`, tiers: [{ ...rate, tier: { type: 'context', size: 200000 }, nota: `${PRIV}-tramo` }] },
+          limit: { context: 9000, output: 900, nota: `${PRIV}-limite` },
+          release_date: `${PRIV}-fecha`,
+          clientSecret: `${PRIV}-modelo`
+        })
       }
     })
-    const r = JSON.parse((await http(h, 'GET', '/provider')).body) as { all: Array<Record<string, unknown>> }
-    expect(JSON.stringify(r)).not.toMatch(/sk-abc|sk-zzz/)
-    expect(stripSecretKeys({ token: 1, ok: 2 })).toEqual({ ok: 2 })
+    type Listed = ProviderLike & { env: string[]; options: Record<string, unknown> }
+    const ask = async (h: Harness, path: string, list: unknown[]): Promise<{ body: string; list: Listed[] }> => {
+      const key = path === '/provider' ? 'all' : 'providers'
+      h.engine.handler = async () => ({
+        json: { [key]: list, default: { propio: 'm' }, ...(key === 'all' ? { connected: ['propio'] } : {}), interno: `${PRIV}-lista` }
+      })
+      const { body } = await http(h, 'GET', path)
+      return { body, list: (JSON.parse(body) as Record<string, Listed[]>)[key]! }
+    }
+    const LISTS = ['/provider', '/config/providers']
+
+    it.each(LISTS)('%s: ningún dato privado de opciones, variantes, URLs ni campos anidados', async (path) => {
+      const { body, list } = await ask(make(), path, [loaded()])
+      expect(body.match(/FICTICIO[\w-]*/gi) ?? []).toEqual([])
+      expect(list[0]).toMatchObject({ id: 'propio', name: 'Propio', source: 'config', env: ['PROPIO_API_KEY', '302AI_API_KEY'] })
+      expect(list[0]!.models.m).toMatchObject({
+        id: 'm',
+        name: 'Modelo m',
+        variants: { alta: {}, baja: {} },
+        capabilities: { toolcall: true, input: { image: true } },
+        cost: { ...rate, tiers: [{ ...rate, tier: { type: 'context', size: 200000 } }] },
+        limit: { context: 9000, output: 900 },
+        status: 'active'
+      })
+      expect(JSON.parse(body)).toMatchObject({
+        default: { propio: 'm' },
+        ...(path === '/provider' ? { connected: ['propio'] } : {})
+      })
+    })
+
+    it.each(LISTS)('%s: un error del motor no devuelve el archivo de configuración', async (path) => {
+      const h = make()
+      const message = `--- JSONC Input ---\n{"provider":{"p":{"options":{"apiKey":"${PRIV}-clave"}}}}`
+      h.engine.handler = async () => ({ status: 400, json: { name: 'ConfigJsonError', data: { path: `/Users/${PRIV}`, message } } })
+      const bad = await http(h, 'GET', path)
+      expect(bad.status).toBe(400)
+      expect(JSON.parse(bad.body)).toEqual({ name: 'ConfigJsonError' })
+      h.engine.handler = async () => ({ status: 403, json: { error: 'folder_not_trusted', directory: `/Users/${PRIV}` } })
+      const untrusted = await http(h, 'GET', path)
+      expect(JSON.parse(untrusted.body)).toEqual({ error: 'folder_not_trusted' })
+      expect(isFolderNotTrusted(untrusted.body)).toBe(true)
+      // Sin tipo JSON tampoco se reenvía el texto tal cual.
+      for (const status of [200, 500]) {
+        h.engine.handler = async () => ({ status, text: message, type: 'text/plain' })
+        expect((await http(h, 'GET', path)).body).not.toContain(PRIV)
+      }
+    })
+
+    it('la tarifa se clasifica igual que en el escritorio, con un motor anterior y con el nuevo', async () => {
+      const custom = 'https://pasarela.example/api/v1'
+      const cases: Array<[string, Record<string, unknown>, PriceStatus]> = [
+        ['oficial', router(free()), 'free'],
+        ['oficial con dirección explícita', router(free(), { options: { baseURL: 'https://openrouter.ai/api/v1/' } }), 'free'],
+        ['motor anterior sin api', router(free({ api: undefined })), 'free'],
+        ['dirección vacía', router(free(), { options: { baseURL: '' } }), 'free'],
+        ['proveedor desviado', router(free(), { options: { baseURL: custom } }), 'unknown'],
+        ['credenciales en la dirección', router(free(), { options: { baseURL: 'https://u:p@openrouter.ai/api/v1' } }), 'unknown'],
+        ['dirección que no es texto', router(free(), { options: { baseURL: { url: custom } } }), 'unknown'],
+        ['modelo desviado', router(free({ api: { id: 'z/uno:free', url: custom } })), 'unknown'],
+        ['alias de un modelo de pago', router(free({ api: { id: 'z/uno', url: 'https://openrouter.ai/api/v1' } })), 'unknown'],
+        ['otro id', router(free({ id: 'z/dos:free' })), 'unknown'],
+        ['clave de entorno', router(free(), { source: 'env' }), 'unknown'],
+        ['motor nuevo: sin verificar', router(free({ cost: { ...rate, unverified: true } })), 'unknown'],
+        ['motor nuevo: caducada', router(free({ cost: { ...rate, stale: true } })), 'unknown'],
+        ['tramo de pago', router(free({ cost: { ...rate, tiers: [{ ...rate, input: 1 }] } })), 'paid'],
+        ['contexto largo de pago', router(free({ cost: { ...rate, experimentalOver200K: { ...rate, output: 2 } } })), 'paid'],
+        // Un valor mal formado no puede desaparecer: la ausencia contaría como gratis.
+        ['tramos mal formados', router(free({ cost: { ...rate, tiers: 'x' } })), 'paid'],
+        ['caché mal formada', router(free({ cost: { ...rate, cache: 'x' } })), 'paid'],
+        ['de pago', router(free({ cost: { ...rate, input: 3 } })), 'paid']
+      ]
+      const ref = { providerID: 'openrouter', modelID: 'z/uno:free' }
+      for (const [name, provider, expected] of cases) {
+        const original = [JSON.parse(JSON.stringify(provider)) as ProviderLike]
+        for (const path of LISTS) {
+          const { list } = await ask(make(), path, [provider])
+          expect(priceStatus(original, ref), `${name}: escritorio`).toBe(expected)
+          expect(priceStatus(list, ref), `${name}: ${path}`).toBe(expected)
+          expect(admitsFreeOnly(list, ref), `${name}: solo gratis`).toBe(admitsFreeOnly(original, ref))
+        }
+      }
+    })
+
+    it('lista rara o de otra versión: conserva los modelos y no falla', async () => {
+      const { list } = await ask(make(), '/config/providers', [
+        null,
+        'x',
+        { id: 'p', models: { m: {}, n: null, rara: { variants: 'x', cost: null } } },
+        { id: 'q', name: 'Q' }
+      ])
+      expect(list.map((p) => [p.id, Object.keys(p.models)])).toEqual([
+        ['p', ['m', 'n', 'rara']],
+        ['q', []]
+      ])
+      const h = make()
+      h.engine.handler = async () => ({ json: [`${PRIV}-otra-forma`] })
+      expect((await http(h, 'GET', '/provider')).body).not.toContain(PRIV)
+    })
+
+    it('la validación del modelo al enviar sigue usando la lista completa del motor', async () => {
+      const h = make()
+      await ask(h, '/provider', [loaded()])
+      h.engine.handler = async (u) => (u.pathname === '/session/ses_1' ? { json: { id: 'ses_1', directory: proj } } : { json: {} })
+      const body = (modelID: string): unknown => ({
+        agent: 'build',
+        parts: [{ type: 'text', text: 'hola' }],
+        model: { providerID: 'propio', modelID }
+      })
+      expect((await http(h, 'POST', '/session/ses_1/prompt_async', { directory: proj }, body('m'))).status).toBe(200)
+      expect(await code(http(h, 'POST', '/session/ses_1/prompt_async', { directory: proj }, body('otro')))).toMatchObject({
+        code: 'forbidden',
+        detail: 'model-unknown:propio/otro'
+      })
+    })
   })
 
   it('propiedad: con una contraseña aleatoria, nada de lo que sale la contiene (respuestas, errores, conexión)', async () => {
@@ -559,6 +727,127 @@ describe('http (motor)', () => {
   })
 })
 
+describe('F8-B552: una sola ruta y errores sin configuración', () => {
+  const PRIV = 'FICTICIO'
+  const CITED = `\n--- JSONC Input ---\n{"provider":{"p":{"options":{"apiKey":"${PRIV}-clave"}}}}\n--- Errors ---\nInvalidSymbol at line 1`
+
+  it('una ruta que no es la canónica se rechaza y no llega al motor', async () => {
+    const h = make()
+    h.engine.handler = async () => ({ json: { content: `${PRIV}-contenido` } })
+    for (const [path, query] of [
+      ['/file/content/', { directory: proj, path: '.env' }],
+      ['/session/', { directory: proj }],
+      ['/provider/', {}],
+      ['/config/providers/', {}],
+      ['/permission/', { directory: proj }],
+      ['/event/', {}]
+    ] as const) {
+      expect(await code(http(h, 'GET', path, query)), path).toEqual({ code: 'forbidden', detail: 'unknown-route' })
+    }
+    for (const path of ['/session/ses_1/abort/', '/permission/per_1/reply/', '/session/ses_1/prompt_async/'])
+      expect(await code(http(h, 'POST', path, { directory: proj }, {})), path).toEqual({ code: 'forbidden', detail: 'unknown-route' })
+    expect(h.fetched).toHaveLength(0)
+    // La forma canónica conserva sus controles y su respuesta normal.
+    expect((await code(http(h, 'GET', '/file/content', { directory: proj, path: '.env' }))).detail).toBe('sensitive-file')
+    expect((await http(h, 'GET', '/file/content', { directory: proj, path: 'src/a.ts' })).body).toContain('contenido')
+    expect(h.fetched.map((f) => f.url.pathname)).toEqual(['/file/content'])
+  })
+
+  it.each(['/agent', '/command', '/skill', '/session', '/session/status', '/permission', '/vcs', '/provider', '/config/providers'])(
+    '%s: el error de una configuración mal escrita sale solo con su nombre',
+    async (path) => {
+      const h = make()
+      const ask = (json: unknown, status = 400, type?: string): Promise<{ status: number; body: string }> => {
+        h.engine.handler = async () => ({ status, ...(type ? { text: String(json), type } : { json }) })
+        return http(h, 'GET', path, { directory: proj })
+      }
+      const bad = await ask({ name: 'ConfigJsonError', data: { path: `/Users/${PRIV}/opencode.json`, message: CITED } })
+      expect([bad.status, JSON.parse(bad.body)]).toEqual([400, { name: 'ConfigJsonError' }])
+      const invalid = await ask({ name: 'ConfigInvalidError', data: { path: PRIV, issues: [{ message: PRIV, path: [PRIV] }] } })
+      expect(JSON.parse(invalid.body)).toEqual({ name: 'ConfigInvalidError' })
+      const wrapped = await ask({ name: 'UnknownError', data: { message: `ConfigJsonError: ${CITED}`, extra: PRIV } }, 500)
+      expect(wrapped.status).toBe(500)
+      expect(wrapped.body).not.toContain(PRIV)
+      for (const type of ['text/plain', 'application/json', 'application/octet-stream'])
+        expect((await ask(CITED, 500, type)).body, type).not.toContain(PRIV)
+      expect(JSON.parse((await ask({ error: 'folder_not_trusted', directory: `/Users/${PRIV}` }, 403)).body)).toEqual({
+        error: 'folder_not_trusted'
+      })
+    }
+  )
+
+  it('conserva los códigos y textos con los que la app puede actuar', async () => {
+    const h = make()
+    const ask = async (json: unknown, status: number): Promise<unknown> => {
+      h.engine.handler = async () => ({ status, json })
+      const r = await http(h, 'GET', '/agent', { directory: proj })
+      expect(r.status).toBe(status)
+      return JSON.parse(r.body)
+    }
+    const same: Array<[number, unknown]> = [
+      [409, { _tag: 'CompactionConflictError', sessionID: 'ses_1', motivo: 'pendiente', message: 'Hay un permiso pendiente.' }],
+      [400, { _tag: 'InvalidRequestError', message: 'No se puede resumir hasta ahí.', kind: 'cola-grande', field: 'upTo' }],
+      [404, { _tag: 'PermissionNotFoundError', requestID: 'per_1', message: 'Permission request not found: per_1' }],
+      [400, { name: 'UnknownError', data: { message: 'Un gancho de usuario rechazó este mensaje: falta el ticket' } }],
+      [504, { name: 'UnknownError', data: { message: 'Un complemento tardó más de 120 segundos en revisarlo.' } }],
+      [500, { name: 'UnknownError', data: { message: 'Unexpected server error. Check server logs for details.', ref: 'err_1a2b3c4d' } }]
+    ]
+    for (const [status, json] of same) expect(await ask(json, status)).toEqual(json)
+  })
+
+  it('un fallo IPC tampoco cita la configuración y conserva su texto normal', async () => {
+    const fail = (error: string): Promise<{ code: string; detail?: string }> =>
+      code(
+        createEngineHost({
+          getMain: async () => ({ baseUrl: 'http://127.0.0.1:4999', authorization: AUTH, username: 'opencode', chatDirectory: chat }),
+          loadScope: async () => ({ allowedDirs: [proj], chatDirs: [], fullAccessDirs: [] }),
+          invoke: async () => ({ ok: false, code: 'ERROR', error }),
+          open: async () => (async function* () {})()
+        })
+          .createDispatch(DEVICE)
+          .call({ ch: 'settings:get', p: undefined }, ctx())
+      )
+    expect(await fail(`${PRIV} ${CITED}`)).toMatchObject({ code: 'failed' })
+    expect((await fail(`${PRIV} ${CITED}`)).detail ?? '').not.toContain(PRIV)
+    expect((await fail('La tarea sigue trabajando. Espera a que termine.')).detail).toBe('La tarea sigue trabajando. Espera a que termine.')
+    expect((await fail('FULL_ACCESS_NOT_GRANTED')).detail).toBe('FULL_ACCESS_NOT_GRANTED')
+  })
+
+  it('el historial conserva los mensajes y limpia solo sus errores', async () => {
+    const h = make()
+    const parts = [{ type: 'text', text: `hola ${CITED}` }]
+    h.engine.handler = async (u) =>
+      u.pathname === '/session/ses_1'
+        ? { json: { id: 'ses_1', directory: proj } }
+        : {
+            json: [
+              { info: { id: 'msg_1', role: 'user' }, parts },
+              { info: { id: 'msg_2', role: 'assistant', error: { name: 'ConfigJsonError', data: { message: CITED } } }, parts: [] }
+            ]
+          }
+    const r = await http(h, 'GET', '/session/ses_1/message', { directory: proj })
+    expect(JSON.parse(r.body)).toEqual([
+      { info: { id: 'msg_1', role: 'user' }, parts },
+      { info: { id: 'msg_2', role: 'assistant', error: { name: 'ConfigJsonError' } }, parts: [] }
+    ])
+  })
+})
+
+describe('F8-B553: errores dentro de resultados IPC correctos', () => {
+  const ROTO = '--- JSONC Input ---\n{"apiKey":"FICTICIO"}'
+
+  it('el estado del motor y el historial de rutinas salen sin la configuración', async () => {
+    const h = make()
+    h.ipc.results['opencode:status'] = { state: 'error', restarts: 1, error: ROTO }
+    h.ipc.results['routines:history'] = [{ id: 'r', status: 'error', summary: 'JSONC Input', error: ROTO }]
+    const error = t('errors.config.message')
+    expect(await h.proxy.call({ ch: 'opencode:status', p: undefined }, ctx())).toEqual({ state: 'error', restarts: 1, error })
+    expect(await h.proxy.call({ ch: 'routines:history', p: {} }, ctx())).toEqual([
+      { id: 'r', status: 'error', summary: 'JSONC Input', error }
+    ])
+  })
+})
+
 describe('hallazgo 1: archivos sensibles fuera de /file/content', () => {
   const diffRaw = [
     'diff --git a/src/a.ts b/src/a.ts',
@@ -579,11 +868,11 @@ describe('hallazgo 1: archivos sensibles fuera de /file/content', () => {
     ''
   ].join('\n')
 
-  it('tasks:previewFile rechaza .env, .envrc y un enlace a .env; un archivo normal pasa', async () => {
+  it('tasks:previewFile rechaza .env y .envrc y acepta un archivo normal', async () => {
     const h = make()
     writeFileSync(join(proj, '.envrc'), 'export K=1')
     h.ipc.results['tasks:previewFile'] = { path: 'x', size: 1, kind: 'text', content: 'SECRETO' }
-    for (const p of ['.env', '.envrc', 'notas.txt']) {
+    for (const p of ['.env', '.envrc']) {
       const r = await code(h.proxy.call({ ch: 'tasks:previewFile', p: { path: join(proj, p) } }, ctx()))
       expect(r).toEqual({ code: 'forbidden', detail: 'sensitive-file' })
     }
@@ -591,14 +880,40 @@ describe('hallazgo 1: archivos sensibles fuera de /file/content', () => {
     await expect(h.proxy.call({ ch: 'tasks:previewFile', p: { path: join(proj, 'src', 'a.ts') } }, ctx())).resolves.toBeTruthy()
   })
 
-  it('git:diff con path sensible se rechaza (también con ruta absoluta o enlace)', async () => {
+  it('git:diff rechaza rutas sensibles relativas y absolutas', async () => {
     const h = make()
     h.ipc.results['git:diff'] = '+TOKEN=SECRETO'
-    for (const p of ['.env', join(proj, '.env'), 'notas.txt']) {
+    for (const p of ['.env', join(proj, '.env')]) {
       const r = await code(h.proxy.call({ ch: 'git:diff', p: { cwd: proj, path: p, staged: true } }, ctx()))
       expect(r.detail).toBe('sensitive-file')
     }
     expect(h.invoked).toHaveLength(0)
+  })
+
+  async function comprobarAlias(path: string): Promise<void> {
+    const h = make()
+    const rechazo = { code: 'forbidden', detail: 'sensitive-file' }
+    expect(await code(http(h, 'GET', '/file/content', { directory: proj, path }))).toEqual(rechazo)
+    expect(await code(h.proxy.call({ ch: 'tasks:previewFile', p: { path: join(proj, path) } }, ctx()))).toEqual(rechazo)
+    expect(await code(h.proxy.call({ ch: 'git:diff', p: { cwd: proj, path, staged: true } }, ctx()))).toEqual(rechazo)
+    expect(h.fetched).toHaveLength(0)
+    expect(h.invoked).toHaveLength(0)
+  }
+
+  it('contenido, vista previa y diff rechazan el destino sensible de un enlace de carpeta', async () => {
+    const destino = join(proj, '.ssh')
+    mkdirSync(destino)
+    writeFileSync(join(destino, 'notas.txt'), 'x')
+    symlinkSync(destino, join(proj, 'apuntes'), 'junction')
+    expect(realpathSync.native(join(proj, 'apuntes', 'notas.txt'))).toBe(join(destino, 'notas.txt'))
+    await comprobarAlias('apuntes/notas.txt')
+  })
+
+  it('contenido, vista previa y diff rechazan un enlace simbólico de archivo a .env', async ({ skip }) => {
+    const enlace = join(proj, 'notas.txt')
+    enlaceDeArchivo(() => symlinkSync(join(proj, '.env'), enlace, 'file'), skip)
+    expect(realpathSync.native(enlace)).toBe(join(proj, '.env'))
+    await comprobarAlias('notas.txt')
   })
 
   it('git:diff sin path quita de la respuesta los bloques de archivos sensibles', async () => {
@@ -692,6 +1007,41 @@ describe('hallazgo 9: canales R sin rutas fuera del ámbito', () => {
       { path: proj, name: 'p', mode: 'full', addedAt: 1 }
     ])
     expect(await h.proxy.call({ ch: 'tasks:policy', p: undefined }, ctx())).toEqual({ disableBrowser: true })
+  })
+})
+
+describe('Detener desde el celular con la ruta única y los errores recortados', () => {
+  const engine: Harness['engine']['handler'] = async (u) =>
+    u.pathname === '/session/ses_1' ? { json: { id: 'ses_1', directory: proj } } : { json: true }
+
+  it('la parada, su registro y la del control del equipo llegan a su destino', async () => {
+    const h = make()
+    h.engine.handler = engine
+    expect(await http(h, 'POST', '/session/ses_1/abort', { directory: proj })).toMatchObject({ status: 200, body: 'true' })
+    h.ipc.results['computer:stopSession'] = { stopped: true }
+    await expect(h.proxy.call({ ch: 'computer:stopSession', p: { sessionId: 'ses_1' } }, ctx())).resolves.toEqual({ stopped: true })
+    await h.proxy.call({ ch: 'turns:stop', p: { sessionID: 'ses_1' } }, ctx())
+    expect(h.invoked.map((i) => [i.ch, i.args[0]])).toEqual([
+      ['computer:stopSession', { sessionId: 'ses_1' }],
+      ['turns:stop', { sessionID: 'ses_1' }]
+    ])
+  })
+
+  it('el historial conserva lo que la app usa para reconocer una respuesta detenida y su turno', async () => {
+    const h = make()
+    const info = { id: 'msg_2', parentID: 'msg_1', sessionID: 'ses_1', role: 'assistant', time: { created: 2, completed: 3 } }
+    const error = { name: 'MessageAbortedError', data: { message: 'Aborted' } }
+    h.engine.handler = async (u) => (u.pathname.endsWith('/message') ? { json: [{ info: { ...info, error }, parts: [] }] } : engine(u, {}))
+    const res = await http(h, 'GET', '/session/ses_1/message', { directory: proj })
+    expect(JSON.parse(res.body)).toEqual([{ info: { ...info, error }, parts: [] }])
+  })
+
+  it('un envío rechazado llega con su nombre y su texto', async () => {
+    const h = make()
+    const error = { name: 'UnknownError', data: { message: 'llegó tarde' } }
+    h.engine.handler = async (u) => (u.pathname.endsWith('/abort') ? { status: 500, json: error } : engine(u, {}))
+    const res = await http(h, 'POST', '/session/ses_1/abort', { directory: proj })
+    expect([res.status, JSON.parse(res.body)]).toEqual([500, error])
   })
 })
 

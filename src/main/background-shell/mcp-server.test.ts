@@ -12,6 +12,7 @@ import { BackgroundShellManager } from './manager'
 import { TOOLS, ShellBgMcpServer, validateArgs } from './mcp-server'
 import { createNodeProcessPort, parsePsTable, parsePsTime, treeOf } from './process-port'
 import { pidAlive, tmpBase, waitFor } from './test-kit'
+import { EVENT_FORMAT } from './types'
 
 type Msg = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -160,6 +161,32 @@ describe.skipIf(!posixOnly)('servidor MCP en proceso', () => {
     expect(JSON.stringify(TOOLS)).not.toContain('lazunox_session')
   })
 
+  it('pide al motor el turno de cada llamada y lo guarda solo si es de la sesión que lanza', async () => {
+    await server.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 90, method: 'initialize', params: {} }))
+    expect(out.find((m) => m.id === 90)!.result.capabilities.experimental).toEqual({ 'lazunox/turno': {} })
+    let id = 100
+    const start = async (meta: unknown, session: string | undefined = 'ses_a'): Promise<string> => {
+      const params = { name: 'start', arguments: { command: 'sleep 300', ...(session ? { lazunox_session: session } : {}) }, _meta: meta }
+      await server.handleLine(JSON.stringify({ jsonrpc: '2.0', id: ++id, method: 'tools/call', params }))
+      return JSON.parse(out.find((m) => m.id === id)!.result.content[0].text).id
+    }
+    const turn = (sessionID: unknown, turno: unknown) => ({ 'lazunox/turno': { sessionID, turno, messageID: 'msg_r', callID: 'c' } })
+    expect(server.turnOf(await start(turn('ses_a', 'msg_1')))).toBe('msg_1')
+    for (const meta of [
+      undefined,
+      null,
+      {},
+      turn('ses_otra', 'msg_1'),
+      turn('ses_a', null),
+      turn('ses_a', '../x'),
+      { 'lazunox/turno': 5 }
+    ]) {
+      const job = await start(meta)
+      expect(server.turnOf(job)).toBeUndefined()
+      expect(server.ownerOf(job)).toBe('ses_a')
+    }
+  })
+
   it('stop devuelve el estado final', async () => {
     const started = JSON.parse((await call('start', { command: 'sleep 300' })).result.content[0].text)
     const stopped = JSON.parse((await call('stop', { id: started.id })).result.content[0].text)
@@ -205,7 +232,16 @@ describe.skipIf(!posixOnly)('paquete esbuild real como proceso aparte', () => {
     try {
       send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } })
       await waitFor(() => lines.some((l) => l.id === 1))
-      send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'start', arguments: { command: 'echo bundle-ok' } } })
+      send({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: {
+          name: 'start',
+          arguments: { command: 'echo bundle-ok', lazunox_session: 'ses_a' },
+          _meta: { 'lazunox/turno': { sessionID: 'ses_a', turno: 'msg_1' } }
+        }
+      })
       await waitFor(() => lines.some((l) => l.method === 'notifications/message' && l.params.data.type === 'exit'))
       send({
         jsonrpc: '2.0',
@@ -233,5 +269,10 @@ describe.skipIf(!posixOnly)('paquete esbuild real como proceso aparte', () => {
     }
     const events = readFileSync(join(base, 'events.jsonl'), 'utf8')
     expect(events).toContain('bundle-ok')
+    // F8-B517: la hora de lanzamiento viaja en el aviso; con ella se sabe si la persona detuvo después.
+    const first = JSON.parse(events.split('\n')[0]!)
+    expect(first).toMatchObject({ formato: EVENT_FORMAT, sessionID: 'ses_a', turno: 'msg_1' })
+    expect(first.startedAt).toBeGreaterThan(1_600_000_000_000)
+    expect(first.startedAt).toBeLessThanOrEqual(first.at)
   })
 })

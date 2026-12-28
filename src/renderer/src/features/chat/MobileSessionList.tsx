@@ -17,6 +17,7 @@ import { newChat } from './actions'
 interface Props {
   sessions: Session[]
   busyIds?: Set<string>
+  waitingIds?: ReadonlySet<string>
   loading?: boolean
   /** Sin uso en el celular (el vacío usa `mobile.drawer.empty`); se conserva por compatibilidad con ChatSessionList. */
   emptyText?: string
@@ -40,12 +41,14 @@ function groupLabel(ts: number): string {
 function MobileRow({
   session,
   busy,
+  waiting,
   onSelect,
   onRename,
   onDelete
 }: {
   session: Session
   busy: boolean
+  waiting: boolean
   onSelect: () => void
   onRename: (title: string) => void
   onDelete: () => void
@@ -91,7 +94,9 @@ function MobileRow({
             {...press}
           >
             <span className="min-w-0 flex-1 truncate text-[15px] leading-5 text-fg">{title}</span>
-            <span className="shrink-0 text-[13px] leading-4 text-subtle">{timeAgo(session.time.updated)}</span>
+            <span className={`shrink-0 text-[13px] leading-4 ${waiting ? 'text-warning' : 'text-subtle'}`}>
+              {waiting ? t('tasks.list.metaApprove') : timeAgo(session.time.updated)}
+            </span>
           </button>
           {busy && <Loader2 size={15} className="shrink-0 animate-spin text-accent motion-reduce:animate-none" aria-hidden="true" />}
           <button
@@ -132,6 +137,7 @@ function MobileRow({
 export function MobileSessionList({
   sessions,
   busyIds,
+  waitingIds,
   loading,
   onSelect,
   onRename,
@@ -217,6 +223,7 @@ export function MobileSessionList({
               key={s.id}
               session={s}
               busy={busyIds?.has(s.id) ?? false}
+              waiting={waitingIds?.has(s.id) ?? false}
               onSelect={() => onSelect(s.id)}
               onRename={(title) => void onRename(s.id, title)}
               onDelete={() => void onDelete(s.id)}

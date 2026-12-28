@@ -4,7 +4,7 @@ import { create } from 'zustand'
 interface UnifiedState {
   on: boolean
   loaded: boolean
-  /** El usuario eligió «Automático» antes de tener carpeta: se aplica a la carpeta del chat al crearla. */
+  /** Elección explícita del borrador. Se aplica al ID de la conversación al crearla, nunca a toda la carpeta. */
   wantAuto: boolean
   lastAuto: boolean
   /** Ruta REAL que devolvió `tasks:chatFolder:create` en esta sesión (la carpeta automática del chat actual). */

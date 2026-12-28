@@ -98,6 +98,16 @@ describe('cobertura 100 %', () => {
     expect(ALL_INVOKE.length).toBeGreaterThan(200)
     expect(ALL_INVOKE.filter((c) => !Object.hasOwn(CELULAR_POLICY, c))).toEqual([])
   })
+  it('el origen de los turnos solo vale para una conversación conocida y dentro del ámbito', () => {
+    const c: PolicyContext = { ...ctx, sessionDir: (id) => ({ ses_a: P, ses_b: '/etc', ses_c: '/chat' })[id] }
+    const of = (channel: string, sessionID: string) => cls(ipc(channel, { sessionID, messageID: 'msg_1' }), c)
+    expect(['turns:start', 'turns:stop', 'turns:check'].map((ch) => of(ch, 'ses_a'))).toEqual(['M', 'M', 'R'])
+    expect(of('turns:start', 'ses_c')).toBe('M')
+    for (const ch of ['turns:start', 'turns:stop', 'turns:check']) {
+      expect(of(ch, 'ses_b')).toBe('deny:out-of-scope')
+      expect(of(ch, 'ses_x')).toBe('deny:scope-unknown')
+    }
+  })
   it('no quedan entradas de canales que ya no existen', () => {
     expect(Object.keys(CELULAR_POLICY).filter((c) => !ALL_INVOKE.includes(c))).toEqual([])
   })
@@ -615,6 +625,14 @@ describe('prompts', () => {
     ).toBe('deny:model-unknown')
     expect(cls(http('POST', '/session/ses_1/command', dq, { command: 'init', agent: 'build', model: 'x/y' }))).toBe('deny:model-unknown')
     expect(cls(http('POST', '/session/ses_1/command', dq, { command: 'init', agent: 'build', model: 'anthropic/sonnet' }))).toBe('M')
+    // «Solo gratis» solo puede añadirse: el celular no la retira con otro valor.
+    for (const [path, body] of [
+      ['command', { command: 'init', agent: 'build' }],
+      ['summarize', {}]
+    ] as const) {
+      expect(cls(http('POST', `/session/ses_1/${path}`, dq, { ...body, freeOnly: true }))).toBe('M')
+      expect(cls(http('POST', `/session/ses_1/${path}`, dq, { ...body, freeOnly: false }))).toBe('deny:body-invalid')
+    }
     expect(cls(http('POST', '/session/ses_1/summarize', dq, { providerID: 'x', modelID: 'y' }))).toBe('deny:model-unknown')
     expect(cls(http('POST', '/session/ses_1/summarize', dq, { providerID: 'anthropic', modelID: 'sonnet' }))).toBe('M')
   })
@@ -841,6 +859,36 @@ describe('hallazgo 5: la confirmación muestra lo que se aprueba', () => {
     )
     expect(d.join('\n')).toContain('Borra todo lo del escritorio')
     expect(d.join('\n')).toContain('03:00')
+  })
+
+  it('routines:save dice con qué permisos queda la rutina y siempre se confirma', () => {
+    const save = (over: Record<string, unknown>): ReturnType<typeof ipc> =>
+      ipc('routines:save', {
+        name: 'r',
+        prompt: 'p',
+        schedule: { kind: 'daily', time: '03:00' },
+        enabled: true,
+        mode: 'chat',
+        folder: null,
+        ...over
+      })
+    const stored = (r: ReturnType<NonNullable<PolicyContext['routineApproval']>>): PolicyContext => ({
+      ...ctx,
+      routineHasFileTrigger: () => false,
+      routineFolder: () => null,
+      routineApproval: () => r
+    })
+    const line = (call: ReturnType<typeof ipc>, c?: PolicyContext): string | undefined =>
+      detail(call, c).find((l) => l.startsWith('permisos:'))
+    expect(cls(save({ approvalMode: 'bypass' }))).toBe('confirm')
+    expect(line(save({ approvalMode: 'bypass' }))).toBe('permisos: Acceso completo (usa internet sin preguntar)')
+    expect(line(save({ approvalMode: 'bypass', mode: 'code', folder: P }))).toContain('ejecuta comandos')
+    expect(line(save({ approvalMode: 'manual' }))).toBe('permisos: Solicitar aprobación')
+    expect(line(save({}))).toBe('permisos: Aprobar por mí')
+    // Editar una antigua sin mandar modo la deja como estaba: corre sin preguntar, y se dice.
+    expect(line(save({ id: 'r1' }), stored({ mode: 'chat' }))).toContain('Acceso completo')
+    expect(line(save({ id: 'r1' }), stored({ mode: 'chat', approvalMode: 'manual' }))).toBe('permisos: Solicitar aprobación')
+    expect(line(save({ id: 'r1' }), stored(undefined))).toBe('permisos: los que ya tenía')
   })
 
   it('AGENTS.md, memoria e instrucciones muestran el contenido', () => {

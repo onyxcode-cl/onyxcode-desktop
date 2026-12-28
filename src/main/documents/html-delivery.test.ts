@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { createHash } from 'node:crypto'
-import { mkdtemp, mkdir, rm, writeFile, readFile, symlink, readdir } from 'node:fs/promises'
+import { symlinkSync } from 'node:fs'
+import { mkdtemp, mkdir, rm, writeFile, readFile, readdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { enlaceDeArchivo } from '../../test/platform'
 import type { FreeImageAsset } from './free-images'
 import { FreeImageRegistry } from './free-image-registry'
 import { prepareHtmlDelivery } from './html-delivery'
@@ -87,15 +89,21 @@ it.each(['img/missing.jpg', 'https://example.org/photo.jpg', '../outside.jpg'])(
     expect(await readdir(root)).not.toContain('deck-autonomo.html')
   }
 )
-it('rechaza otro ámbito, enlaces y un HTML sobre el presupuesto', async () => {
+it('rechaza otro ámbito y un HTML sobre el presupuesto', async () => {
   const other = join(base, 'other')
   await mkdir(other)
   await writeFile(join(other, 'deck.html'), '<section class="slide"><img src="imagen:p1"></section>')
   await expect(prepareHtmlDelivery(other, 'deck.html', [other], registry)).rejects.toThrow('no está preparada')
-  await symlink(join(other, 'deck.html'), join(root, 'linked.html'))
-  await expect(prepareHtmlDelivery(root, 'linked.html', [root], registry)).rejects.toThrow('enlace')
   await writeFile(join(root, 'large.html'), 'x'.repeat(24 * 1024 * 1024 + 1))
   await expect(prepareHtmlDelivery(root, 'large.html', [root], registry)).rejects.toThrow('24 MiB')
+})
+it('rechaza un enlace al HTML de otro ámbito', async ({ skip }) => {
+  const other = join(base, 'other')
+  await mkdir(other)
+  const target = join(other, 'deck.html')
+  await writeFile(target, '<section class="slide"><img src="imagen:p1"></section>')
+  enlaceDeArchivo(() => symlinkSync(target, join(root, 'linked.html'), 'file'), skip)
+  await expect(prepareHtmlDelivery(root, 'linked.html', [root], registry)).rejects.toThrow('enlace')
 })
 it('cancelar antes de preparar no crea entregable', async () => {
   const signal = AbortSignal.abort()

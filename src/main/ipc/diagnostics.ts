@@ -9,6 +9,7 @@ import { createOpencodeClient } from '@opencode-ai/sdk/v2/client'
 import { SANDBOX_PROVIDER_IDS } from '@shared/sandbox-providers'
 import { reportLines } from '@shared/preflight'
 import { getProblemLog, recordProblem } from '../diagnostics/problem-log'
+import { medirLatencia } from '../diagnostics/latencia'
 import { DiagnosticsService } from '../diagnostics/service'
 import { RatingStore } from '../diagnostics/ratings'
 import { join } from 'node:path'
@@ -93,6 +94,8 @@ export function registerDiagnosticsHandlers(ipcMain: IpcMain, server: OpencodeSe
     if (origin === 'chat-doc') recordProblem({ source: 'document', level: 'warn', message, stack })
     else recordProblem({ source: 'renderer', message, stack })
   })
+
+  handle(ipcMain, 'diag:latency', (marca) => medirLatencia(marca))
 
   handle(ipcMain, 'rating:set', (input) => {
     try {

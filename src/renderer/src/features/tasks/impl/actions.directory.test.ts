@@ -4,7 +4,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PermissionRequest } from '@opencode-ai/sdk/v2/client'
-import { makeSession } from '../../../../../test/fixtures/events'
+import { makeSession, textPart, userMessage } from '../../../../../test/fixtures/events'
 import { toSandboxPath } from '@shared/wsl-paths'
 import type { PathMapWire } from '@shared/tasks-path-map'
 
@@ -97,6 +97,76 @@ describe('acciones: directory enviado al SDK', () => {
     await A.abortBusyTasks()
     expect(calls).toEqual([{ sessionID: 't1', directory: MAC }])
   })
+  it('la lectura de historial para continuar espera el relevo de la misma conexión', async () => {
+    connect('win')
+    S.useSessions.getState().upsertSession(makeSession('t1', WIN_SB), SRC)
+    const old = Promise.withResolvers<{ data: never[] }>()
+    const fresh = Promise.withResolvers<{ data: never[] }>()
+    const messages = vi.fn().mockReturnValueOnce(old.promise).mockReturnValueOnce(fresh.promise)
+    C.useTasks.setState({ client: { session: { messages } } as never, activeTaskId: 't1' })
+    const done = vi.fn()
+    const first = C.loadTask('t1', false, false, 'history').then(done)
+    const second = C.loadTask('t1', false, true, 'history')
+    try {
+      expect(messages).toHaveBeenCalledTimes(2)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(done).not.toHaveBeenCalled()
+      expect(S.useSessions.getState().loaded.t1).toBeFalsy()
+      fresh.resolve({ data: [] })
+      await Promise.all([first, second])
+      expect(done).toHaveBeenCalledOnce()
+      expect(S.useSessions.getState().loaded.t1).toBe(true)
+    } finally {
+      old.resolve({ data: [] })
+      fresh.resolve({ data: [] })
+    }
+  })
+  it('cargar solo el historial no espera a los indicadores ni borra errores ajenos', async () => {
+    connect('win')
+    const messages = vi.fn().mockResolvedValue({ data: [] })
+    const todo = vi.fn()
+    const status = vi.fn()
+    const client = { session: { messages, todo, status } }
+    C.useTasks.setState({ client: client as never, activeTaskId: 't1' })
+    S.useSessions.getState().upsertSession(makeSession('t1', WIN_SB), SRC)
+    S.useSessions.getState().setError('t1', 'otro fallo')
+    await C.loadTask('t1', false, false, 'history')
+    expect(messages).toHaveBeenCalledOnce()
+    expect(S.useSessions.getState().loaded.t1).toBe(true)
+    expect(S.useSessions.getState().errors.t1).toBe('otro fallo')
+    expect(todo).not.toHaveBeenCalled()
+    expect(status).not.toHaveBeenCalled()
+  })
+  it.each(['Lectura interrumpida', ''])('no continúa con un fragmento si falla la lectura del historial (%j)', async (detalle) => {
+    connect('win')
+    const { t } = await import('@shared/i18n')
+    const bridge = await import('../bridge')
+    const messages = vi.fn().mockRejectedValue(new Error(detalle))
+    const create = vi.fn()
+    const promptAsync = vi.fn()
+    const client = { session: { messages, create, promptAsync } }
+    const info = userMessage('m1', 't1')
+    const fragmento = [{ info, parts: [textPart('p1', 'm1', 't1', 'Solo llegó este fragmento')] }]
+    S.useSessions.getState().upsertSession(makeSession('t1', WIN_SB), SRC)
+    S.useSessions.setState({ messages: { t1: fragmento }, errors: { t1: 'otro fallo' } })
+    // El modelo ya se conoce. La ausencia de historial completo debe impedir la continuación por sí sola.
+    C.useTasks.setState({ client: client as never, activeTaskId: 't1', taskModel: info.model })
+    const ipc = vi.spyOn(bridge, 'cw').mockResolvedValue([])
+    const preparar = vi.spyOn(T, 'buildContinuationPrompt')
+    try {
+      await expect(A.continueInNewTask('t1')).rejects.toThrow(new Error(detalle || t('common.error.historyUnavailable')))
+      expect(messages).toHaveBeenCalledWith({ sessionID: 't1', directory: WIN_SB }, expect.anything())
+      expect(S.useSessions.getState().loaded.t1).toBeFalsy()
+      expect(S.useSessions.getState().messages.t1).toEqual(fragmento)
+      expect(C.useTasks.getState().activeTaskId).toBe('t1')
+      expect(preparar).not.toHaveBeenCalled()
+      expect(create).not.toHaveBeenCalled()
+      expect(promptAsync).not.toHaveBeenCalled()
+    } finally {
+      preparar.mockRestore()
+      ipc.mockRestore()
+    }
+  })
 })
 
 describe('store: comparaciones por carpeta', () => {
@@ -118,7 +188,15 @@ describe('store: comparaciones por carpeta', () => {
       C.useTasks.setState({ client: client as never })
       await C.resync()
       expect(C.useTasks.getState().error).toBeNull()
-      for (const call of [list, status, permissions, questions]) expect(call).toHaveBeenCalledWith(expect.objectContaining({ directory }))
+      expect(list).toHaveBeenCalledWith(
+        expect.objectContaining({ directory }),
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
+      )
+      for (const call of [status, permissions, questions])
+        expect(call).toHaveBeenCalledWith(
+          expect.objectContaining({ directory }),
+          expect.objectContaining({ signal: expect.any(AbortSignal) })
+        )
       expect(messages).toHaveBeenCalledWith({ sessionID: 't1', directory, limit: 1 })
       const bridge = await import('../bridge')
       const saved = { sessionId: 't1', folder, fullAccess: false, pinned: true, title: session.title }
@@ -153,10 +231,13 @@ describe('store: comparaciones por carpeta', () => {
     C.useTasks.setState({ client: client as never })
     await C.resync()
     expect(C.useTasks.getState().error).toBeNull()
-    expect(list).toHaveBeenCalledWith(expect.objectContaining({ directory: WIN_SB }))
-    expect(status).toHaveBeenCalledWith({ directory: '/nuevo' })
-    expect(permissions).toHaveBeenCalledWith({ directory: '/permisos' })
-    expect(questions).toHaveBeenCalledWith({ directory: '/preguntas' })
+    expect(list).toHaveBeenCalledWith(
+      expect.objectContaining({ directory: WIN_SB }),
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    )
+    expect(status).toHaveBeenCalledWith({ directory: '/nuevo' }, expect.objectContaining({ signal: expect.any(AbortSignal) }))
+    expect(permissions).toHaveBeenCalledWith({ directory: '/permisos' }, expect.objectContaining({ signal: expect.any(AbortSignal) }))
+    expect(questions).toHaveBeenCalledWith({ directory: '/preguntas' }, expect.objectContaining({ signal: expect.any(AbortSignal) }))
   })
 
   it('Windows: addNetworkBlocked casa la sesión (directory del sandbox) con la carpeta de Windows', () => {

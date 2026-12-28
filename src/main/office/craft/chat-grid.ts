@@ -6,11 +6,14 @@
  * El contenido es DATO: va como valor JSON de un comando en un archivo de guion (no por la línea de comandos, que tiene tope de largo)
  * y un texto literal que empieza con `=` se escribe como TEXTO (apóstrofe inicial), nunca como fórmula: solo `{formula}` lo es.
  */
+import JSZip from 'jszip'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { XlsxCell, XlsxColumnFormat, XlsxCondColor, XlsxCondSpec, XlsxSpec } from '@shared/chat-doc-spec'
+import { analyzeFormulas, cellKey } from '@shared/xlsx-sums'
 import { runCraft } from './craft-run'
+import { sheetFiles } from './xlsx-parts'
 
 const HEADER_FILL = '#1F3A5F'
 const BAND_FILL = '#F2F5FA'
@@ -80,14 +83,19 @@ export function condRule(c: XlsxCondSpec): Record<string, unknown> {
   }
 }
 
+/** Nombre con el que queda cada hoja en el archivo de GridCraft. */
+function sheetNames(spec: XlsxSpec): string[] {
+  const taken = new Set<string>()
+  return spec.sheets.map((s, i) => sheetName(s.name, taken, i))
+}
+
 /** Guion de GridCraft (un comando JSON por línea) para todo el libro. Asume `XlsxSpec` ya validado (`isXlsxSpec`). */
 export function chatGridScript(spec: XlsxSpec): string {
   const lines: string[] = []
   const cmd = (command: string, params?: Record<string, unknown>): void => {
     lines.push(JSON.stringify(params ? { command, params } : { command }))
   }
-  const taken = new Set<string>()
-  const names = spec.sheets.map((s, i) => sheetName(s.name, taken, i))
+  const names = sheetNames(spec)
   names.forEach((name, i) => {
     if (i === 0) cmd('sheet.rename', { name })
     else {
@@ -181,6 +189,36 @@ export function chatGridScript(spec: XlsxSpec): string {
   return lines.join('\n') + '\n'
 }
 
+/**
+ * GridCraft sabe que una fórmula circular no tiene resultado (en pantalla pone «#CIRC!»), pero en el .xlsx escribe 0 y quien lo abre lee una
+ * cifra. Se cambia por un texto vacío (si faltara el valor, los lectores volverían a mostrar 0). Un libro sin ciclos sale con los bytes de GridCraft, sin tocar.
+ */
+async function withoutCircularValues(bytes: Buffer, spec: XlsxSpec): Promise<Buffer> {
+  const names = sheetNames(spec)
+  const { circular } = analyzeFormulas(spec.sheets.map((s, i) => ({ name: names[i], rows: s.rows })))
+  if (!circular.size) return bytes
+  const zip = await JSZip.loadAsync(bytes)
+  for (const { path, title } of await sheetFiles(zip)) {
+    const sheet = names.indexOf(title)
+    const refs = new Set<string>()
+    spec.sheets[sheet]?.rows.forEach((row, r) =>
+      row.forEach((_, c) => {
+        if (circular.has(cellKey(sheet, r, c))) refs.add(`${colLetter(c)}${r + 1}`)
+      })
+    )
+    if (!refs.size) continue
+    const xml = await zip.file(path)!.async('string')
+    const clean = xml.replace(/<c\b([^>]*?)(\/>|>([\s\S]*?)<\/c>)/g, (cell, attrs: string, _end, body: string | undefined) => {
+      const ref = /\sr="([A-Z]+\d+)"/.exec(attrs)?.[1]
+      // Un error de Excel (`t="e"`) ya se ve como error: no se toca.
+      if (!body || !ref || !refs.has(ref) || /\st="e"/.test(attrs)) return cell
+      return `<c${attrs.replace(/\st="[^"]*"/, '')} t="str">${body.replace(/<v>[^<]*<\/v>/, '')}<v></v></c>`
+    })
+    zip.file(path, clean)
+  }
+  return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' })
+}
+
 /** Arma el .xlsx con GridCraft y devuelve sus bytes. Lanza si el programa falla (quien llama cae al generador de siempre). */
 export async function renderChatGrid(binary: string, spec: XlsxSpec, timeoutMs = 60_000): Promise<Buffer> {
   const dir = await mkdtemp(join(tmpdir(), 'lazunox-chatgrid-'))
@@ -189,7 +227,7 @@ export async function renderChatGrid(binary: string, spec: XlsxSpec, timeoutMs =
     const out = join(dir, 'libro.xlsx')
     await writeFile(script, chatGridScript(spec), { mode: 0o600 })
     await runCraft(binary, ['run', '--script', script, '--out', out, '--quiet'], timeoutMs)
-    return await readFile(out)
+    return await withoutCircularValues(await readFile(out), spec)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

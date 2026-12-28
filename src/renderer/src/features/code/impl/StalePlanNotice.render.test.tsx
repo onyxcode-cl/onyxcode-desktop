@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// R4 (1.8.12): aviso visible cuando la conversación pasó por «Solo explorar» y ahora está en otro modo (los ayudantes heredan su deny).
+// R4 (1.8.12): aviso visible cuando la conversación pasó por «Planear» y ahora está en otro modo (los ayudantes heredan su deny).
 import { vi } from 'vitest'
 
 vi.hoisted(() => vi.unstubAllGlobals())
@@ -16,8 +16,8 @@ import { useCode } from './store'
 let host: HTMLDivElement
 let root: Root
 const SID = 's1'
-const setSession = (permission: ReturnType<typeof rulesetForMode>, mode: 'plan' | 'auto' | 'manual', agent: 'build' | 'plan'): void =>
-  useCode.setState({ sessions: { [SID]: { id: SID, permission } as never }, permissionMode: mode, agent } as never)
+const setSession = (permission: ReturnType<typeof rulesetForMode>, mode: 'auto' | 'manual', agent: 'build' | 'plan'): void =>
+  act(() => useCode.setState({ sessions: { [SID]: { id: SID, permission } as never }, permissionMode: mode, agent }))
 const render = (): Promise<void> => act(async () => root.render(createElement(StalePlanNotice, { sessionID: SID })))
 
 beforeEach(() => {
@@ -36,14 +36,14 @@ describe('StalePlanNotice', () => {
     setSession([...rulesetForMode('plan'), ...rulesetForMode('auto')], 'auto', 'build')
     await render()
     const n = host.querySelector('[data-testid="stale-plan-notice"]')
-    expect(n?.textContent).toMatch(/pasó por «Solo explorar»/)
+    expect(n?.textContent).toContain('pasó por «Planear»')
     expect(n?.textContent).toMatch(/Abre una conversación nueva/)
   })
-  it('conversación sin pasado en «Solo explorar», o ahora en «Solo explorar»: no aparece', async () => {
+  it('conversación sin pasado en «Planear», o ahora en «Planear»: no aparece', async () => {
     setSession(rulesetForMode('auto'), 'auto', 'build')
     await render()
     expect(host.querySelector('[data-testid="stale-plan-notice"]')).toBeNull()
-    setSession([...rulesetForMode('plan'), ...rulesetForMode('auto')], 'plan', 'plan')
+    setSession([...rulesetForMode('plan'), ...rulesetForMode('auto')], 'auto', 'plan')
     await render()
     expect(host.querySelector('[data-testid="stale-plan-notice"]')).toBeNull()
   })

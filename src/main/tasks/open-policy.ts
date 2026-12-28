@@ -9,6 +9,7 @@
 import { t } from '@shared/i18n'
 import { statSync } from 'node:fs'
 import { extname } from 'node:path'
+import { canonicalPath, windowsReadsOtherFile } from '../util/real-path'
 
 /** Extensiones que ejecutan código, instalan o lanzan otra cosa al abrirse. */
 export const BLOCKED_OPEN_EXTENSIONS = new Set([
@@ -90,8 +91,10 @@ export function assertSafeToOpen(path: string): void {
   const blocked = (): never => {
     throw new Error(t('merr.open.blocked', { ext: ext || t('merr.open.blockedExecutable') }))
   }
-  if (BLOCKED_OPEN_EXTENSIONS.has(ext)) blocked()
+  if (BLOCKED_OPEN_EXTENSIONS.has(ext) || windowsReadsOtherFile(path)) blocked()
   const st = statSync(path)
+  // Un nombre corto de Windows (`AJUSTE~1.SET`) recorta la extensión: se decide también con la del disco.
+  if (BLOCKED_OPEN_EXTENSIONS.has(extname(canonicalPath(path)).toLowerCase())) blocked()
   if (st.isDirectory()) return // carpetas normales: se abren en Finder
   if (!st.isFile()) blocked()
   // Bit de ejecución (u/g/o): Finder lo abre en Terminal.

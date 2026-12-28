@@ -204,7 +204,7 @@ describe('Excel: chequeos nuevos', () => {
   it('fórmula que apunta a otra hoja que sí existe pasa', async () => {
     const r = await reviewDocument(
       'xlsx',
-      await xlsx(sheet(`<row r="1">${cell('A1', '<f>SUM(Ventas!A1:A3)</f><v>1</v>')}</row>`), ['Datos', 'Ventas'])
+      await xlsx(sheet(`<row r="1">${cell('A1', '<f>SUM(Ventas!A1:A3)</f><v>0</v>')}</row>`), ['Datos', 'Ventas'])
     )
     expect(bad(r)).toBe('')
   })

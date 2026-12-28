@@ -175,7 +175,10 @@ describe.skipIf(MODE === 'prod')('atajos configurables', () => {
     // Con el atajo propio, el de antes (Shift+Tab en el compositor) ya no hace nada.
     await page.locator('textarea[data-code-composer]').click()
     const shortcut = process.platform === 'darwin' ? '⌘⌥B' : 'Ctrl+Alt+B'
-    expect(await page.getByTestId('agent-chip').getAttribute('title')).toContain(shortcut)
+    await page.locator('main [data-composer-plus]:visible').click()
+    expect(await page.getByTestId('agent-action').innerText()).toContain(shortcut)
+    await page.keyboard.press('Escape')
+    await page.locator('textarea[data-code-composer]').click()
     const agent1 = await storeState<string>(page, 'useCode', 'agent')
     await page.keyboard.press('Shift+Tab')
     await page.waitForTimeout(300)

@@ -282,6 +282,8 @@ module.exports = {
     // OpenCode oficial para Windows (scripts/fetch-opencode.mjs) → resources\\opencode\\opencode.exe, fuera del asar.
     extraResources: [
       { from: 'resources/opencode-bin/bin', to: 'opencode', filter: ['opencode.exe'] },
+      // El supervisor del motor acompaña a opencode.exe fuera del asar, incluso sin Control del PC.
+      { from: 'resources/computer-use/win/bin', to: 'opencode', filter: ['lzx-engine-host.exe'] },
       // ripgrep propio para Windows (scripts/fetch-ripgrep.mjs) → resources\\ripgrep\\rg.exe (src/main/tasks/ripgrep-runtime.ts lo pone en el PATH del motor).
       { from: 'resources/ripgrep-bin/bin', to: 'ripgrep', filter: ['rg.exe'] },
       // Script de reemplazo del actualizador propio → resources\updater\swap.ps1 (src/main/update/swap-win.ts lo COPIA a userData

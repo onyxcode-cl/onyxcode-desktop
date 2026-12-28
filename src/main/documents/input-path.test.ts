@@ -1,7 +1,8 @@
-import { linkSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { linkSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeEach, describe, expect, it } from 'vitest'
+import { enlaceDeArchivo } from '../../test/platform'
 import { OutputPathError } from './output-path'
 import { MAX_INPUT_BYTES, readTaskFile, relativeInputPath } from './input-path'
 
@@ -39,15 +40,20 @@ describe('relativeInputPath', () => {
 })
 
 describe('readTaskFile', () => {
-  it('lee procedencia JSON con límite propio, sin enlaces y sin ampliar los archivos de oficina admitidos', async () => {
+  it('lee procedencia JSON con límite propio y sin ampliar los archivos de oficina admitidos', async () => {
     writeFileSync(join(root, 'foto.json'), '{"status":"licencia-comprobada"}')
     expect((await readTaskFile(root, 'foto.json', [], {}, 'provenance')).bytes.toString()).toContain('licencia-comprobada')
     await fails(readTaskFile(root, 'foto.json'), /Solo se puede/)
     await fails(readTaskFile(root, 'foto.jpg', [], {}, 'provenance'), /archivo .json/)
-    symlinkSync(join(root, 'foto.json'), join(root, 'enlace.json'))
-    await fails(readTaskFile(root, 'enlace.json', [], {}, 'provenance'), /enlace/)
     writeFileSync(join(root, 'grande.json'), Buffer.alloc(128 * 1024 + 1))
     await fails(readTaskFile(root, 'grande.json', [], {}, 'provenance'), /demasiado grande/)
+  })
+
+  it('rechaza un enlace simbólico al JSON de procedencia', async ({ skip }) => {
+    const foto = join(root, 'foto.json')
+    writeFileSync(foto, '{"status":"licencia-comprobada"}')
+    enlaceDeArchivo(() => symlinkSync(foto, join(root, 'enlace.json'), 'file'), skip)
+    await fails(readTaskFile(root, 'enlace.json', [], {}, 'provenance'), /enlace/)
   })
 
   it('lee un archivo normal de la carpeta (relativo, en subcarpeta o con la ruta absoluta de la tarea)', async () => {
@@ -61,10 +67,14 @@ describe('readTaskFile', () => {
     expect((await readTaskFile(root, 'b.pdf')).tipo).toBe('pdf')
     expect((await readTaskFile(root, join(root, 'sub', 'a.docx'), [root])).rel).toBe('sub/a.docx')
   })
-  it('un enlace simbólico hacia fuera (archivo o carpeta) no se sigue', async () => {
-    symlinkSync(join(outside, 'secreto.docx'), join(root, 'enlace.docx'))
-    symlinkSync(outside, join(root, 'carpeta'))
+  it('un enlace simbólico a un archivo de fuera no se sigue', async ({ skip }) => {
+    enlaceDeArchivo(() => symlinkSync(join(outside, 'secreto.docx'), join(root, 'enlace.docx'), 'file'), skip)
     await fails(readTaskFile(root, 'enlace.docx'), /enlace/)
+  })
+  it('una carpeta enlazada hacia fuera no se sigue', async () => {
+    const link = join(root, 'carpeta')
+    symlinkSync(outside, link, process.platform === 'win32' ? 'junction' : 'dir')
+    expect(realpathSync.native(link)).toBe(realpathSync.native(outside))
     await fails(readTaskFile(root, 'carpeta/secreto.docx'), /enlace/)
   })
   it('«..», ruta absoluta ajena y archivo inexistente se rechazan', async () => {
@@ -98,7 +108,10 @@ describe('readTaskFile', () => {
     const err = await readTaskFile(root, 'sub/x.docx', [], {
       afterWalk: async () => {
         renameSync(join(root, 'sub'), join(root, 'sub-real'))
-        symlinkSync(join(outside, 'sub'), join(root, 'sub'))
+        const destino = join(outside, 'sub')
+        const link = join(root, 'sub')
+        symlinkSync(destino, link, process.platform === 'win32' ? 'junction' : 'dir')
+        expect(realpathSync.native(link)).toBe(realpathSync.native(destino))
       }
     }).then(
       () => null,

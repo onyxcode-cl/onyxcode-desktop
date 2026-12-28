@@ -15,6 +15,7 @@ import { MODEL_FALLBACK_MAX, MODEL_FALLBACK_REF_MAX, MODEL_FALLBACK_REF_RE } fro
 import { HELPER_LIMITS, HELPER_NAME_RE } from '@shared/helper-agents'
 import { HOOKS_MAX_FILE_BYTES } from '@shared/user-hooks'
 import { DIAG_SOURCES } from '@shared/diagnostics'
+import { ESPERAS, HITOS_VENTANA, MODOS_LATENCIA, MOTIVOS_RECHAZO } from '@shared/latencia'
 import { RATING_ID_RE, RATING_LABEL_RE, RATING_VALUES } from '@shared/ratings'
 import { MAX_ATTACHMENTS } from '@shared/attach-classify'
 import { OFFICE_MAX_BYTES } from '@shared/attach-office'
@@ -165,7 +166,8 @@ const compareIndex = num({ int: true, min: 0, max: 3 })
 const compareModel = obj({
   providerID: str({ max: 200, min: 1 }),
   modelID: str({ max: 200, min: 1 }),
-  variant: optional(str({ max: 64, min: 1 }))
+  variant: optional(str({ max: 64, min: 1 })),
+  freeOnly: optional(literal(true))
 })
 const compareModels: Validator<ReturnType<typeof compareModel>[]> = (v, path = '') => {
   const list = arr(compareModel, 4)(v, path)
@@ -173,7 +175,7 @@ const compareModels: Validator<ReturnType<typeof compareModel>[]> = (v, path = '
   return list
 }
 const openFolderOpts = optional(obj({ title: optional(shortText), defaultPath: optional(absPath) }))
-const notifyTarget = obj({ mode: literal('code', 'tasks'), id, directory: optional(absPath), fullAccess: optional(bool) })
+const notifyTarget = obj({ mode: literal('chat', 'code', 'tasks'), id, directory: optional(absPath), fullAccess: optional(bool) })
 /**
  * Como `optional(nullable(x))` pero CONSERVANDO `null` (`optional` lo colapsa a `undefined`):
  * necesario cuando `null` significa "quitar" (p.ej. `group: null`).
@@ -625,6 +627,9 @@ const APP_SCHEMAS: { [C in IpcInvokeChannel]: Validator<IpcRequest<C>> } = {
   'app:openExternal': obj({ url: str({ max: 8192, pattern: /^https?:\/\//i }) }),
   'app:notify': obj({ title: str({ max: 300, min: 1 }), body: str({ max: 2000, min: 1 }), target: optional(notifyTarget) }),
   'app:setAttention': obj({ count: num({ int: true, min: 0, max: 999_999 }) }),
+  'turns:start': obj({ sessionID: sessionId, fullAccess: optional(bool) }),
+  'turns:stop': obj({ sessionID: sessionId }),
+  'turns:check': obj({ sessionID: sessionId, messageID: sessionId }),
   'app:opencodeInfo': none,
   'app:relaunch': none,
   'app:opencodeAction': obj({ action: literal(...OPENCODE_ACTIONS) }),
@@ -697,7 +702,8 @@ const APP_SCHEMAS: { [C in IpcInvokeChannel]: Validator<IpcRequest<C>> } = {
   'review:run': obj({
     sessionID: sessionId,
     directory: optional(str({ min: 1, max: 4096 })),
-    model: optional(str({ min: 3, max: 200, pattern: /^[^\s]+$/ }))
+    model: optional(str({ min: 3, max: 200, pattern: /^[^\s]+$/ })),
+    freeOnly: optional(literal(true))
   }),
   'jobs:resume': obj({
     sessionID: str({ min: 1, max: 200, pattern: /^[A-Za-z0-9_-]+$/ }),
@@ -737,6 +743,21 @@ const APP_SCHEMAS: { [C in IpcInvokeChannel]: Validator<IpcRequest<C>> } = {
   'translate:pdfDiscard': obj({ jobId: str({ max: 16, min: 16 }) }),
   'diag:export': none,
   'diag:problem': obj({ message: str({ max: 2000 }), stack: optional(str({ max: 4000 })), origin: optional(literal('chat-doc')) }),
+  'diag:latency': obj({
+    hito: literal(...HITOS_VENTANA),
+    t: num({ min: 0 }),
+    modo: literal(...MODOS_LATENCIA),
+    sesion: optional(str({ min: 1, max: 200 })),
+    turno: optional(num({ int: true, min: 0 })),
+    n: optional(num({ int: true, min: 0 })),
+    aceptado: optional(bool),
+    motivo: optional(literal(...MOTIVOS_RECHAZO)),
+    espero: optional(literal(...ESPERAS)),
+    distinto: optional(bool),
+    proveedor: optional(str({ max: 200 })),
+    modelo: optional(str({ max: 200 })),
+    variante: optional(str({ max: 60 }))
+  }),
   'rating:set': obj({
     sessionId: str({ pattern: RATING_ID_RE }),
     messageId: str({ pattern: RATING_ID_RE }),
@@ -760,6 +781,7 @@ const APP_SCHEMAS: { [C in IpcInvokeChannel]: Validator<IpcRequest<C>> } = {
   'settings:get': none,
   'settings:set': partial({
     defaultModel: modelChoice,
+    defaultModelChosen: bool,
     theme: literal('system', 'light', 'dark'),
     sidebarGlass: literal('solid', 'soft', 'glass'),
     summaryCardOrder: partial({
@@ -952,6 +974,7 @@ const TASKS_SCHEMAS: { [C in TasksInvokeChannel]: Validator<TasksRequest<C>> } =
   'tasks:chatIndex:remove': obj({ folder: absPath, sessionId: optional(sessionId) }),
   'tasks:removeFolder': folderReq,
   'tasks:start': obj({ folder: absPath, fullAccess: optional(bool) }),
+  'tasks:catalog:confirm': none,
   'tasks:jobs:list': obj({
     folder: absPath,
     fullAccess: optional(bool),
@@ -1001,7 +1024,11 @@ const TASKS_SCHEMAS: { [C in TasksInvokeChannel]: Validator<TasksRequest<C>> } =
   }),
   'tasks:pasteFromClipboard': folderReq,
   'tasks:reviewFile': pathReq,
-  'tasks:previewFile': obj({ path: absPath, maxBytes: optional(num({ int: true, min: 1, max: MAX_ARTIFACT_HTML_BYTES })) }),
+  'tasks:previewFile': obj({
+    path: absPath,
+    maxBytes: optional(num({ int: true, min: 1, max: MAX_ARTIFACT_HTML_BYTES })),
+    posters: optional(bool)
+  }),
   'tasks:project:get': folderReq,
   'tasks:project:save': obj({
     folder: absPath,
@@ -1068,6 +1095,7 @@ const TASKS_SCHEMAS: { [C in TasksInvokeChannel]: Validator<TasksRequest<C>> } =
     name: str({ max: 200, min: 1 }),
     prompt: str({ max: 100_000, min: 1 }),
     mode: literal('chat', 'tasks', 'code'),
+    approvalMode: optional(literal('manual', 'auto', 'bypass')),
     folder: optional(nullable(absPath)),
     model: modelChoice,
     schedule,
@@ -1257,6 +1285,7 @@ const TASKS_SCHEMAS: { [C in TasksInvokeChannel]: Validator<TasksRequest<C>> } =
     fullAccess: bool,
     requestId: str({ max: 200, min: 1, pattern: /^[A-Za-z0-9_-]+$/ })
   }),
+  'tasks:auto:turn': obj({ folder: absPath, fullAccess: bool, sessionId, stopped: bool }),
   'tasks:auto:personApproved': obj({ sessionId })
 }
 
@@ -1367,7 +1396,7 @@ const EXTRAS_SCHEMAS: { [C in IpcExtrasInvokeChannel]: Validator<ExtrasReq<C>> }
     name: str({ min: 1, max: 255, pattern: /\.pptx$/i }),
     base64: str({ min: 4, max: Math.ceil(OFFICE_MAX_BYTES / 3) * 4, pattern: /^[A-Za-z0-9+/]+={0,2}$/ })
   }),
-  'extras:chatFile:info': obj({ paths: arr(str({ max: 4096, min: 1 }), 40) }),
+  'extras:chatFile:info': obj({ paths: arr(str({ max: 4096, min: 1 }), 40), posters: optional(bool) }),
   'extras:chatFile:read': pathReq,
   'extras:chatFile:viewNative': obj({ path: absPath, lang: literal('es', 'en'), theme: literal('light', 'dark') }),
   'extras:chatFile:open': pathReq,

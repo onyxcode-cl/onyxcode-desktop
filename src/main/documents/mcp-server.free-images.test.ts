@@ -454,7 +454,9 @@ describe('fotos libres por MCP', () => {
       ).isError
     ).not.toBe(true)
     offline = false
-    await symlink(other, join(root, 'img'), 'dir')
+    const link = join(root, 'img')
+    await symlink(other, link, process.platform === 'win32' ? 'junction' : 'dir')
+    expect(await realpath(link)).toBe(await realpath(other))
     const found = JSON.parse(text(await server.invoke(binding, 'imagenes_buscar', searchArgs)))
     const id = found.candidates[0].id
     await server.invoke(binding, 'imagenes_ver', { ids: [id] })

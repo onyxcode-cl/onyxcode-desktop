@@ -8,11 +8,12 @@ import type { OpencodeInfo, OpencodeSource } from '@shared/types'
 
 type EngineInfo = Pick<OpencodeInfo, 'found' | 'source' | 'version' | 'sdkVersion' | 'compatible'> & { bundledAvailable?: boolean }
 
-/** Origen del motor con palabras del usuario: «incluido», «tu CLI» o «ruta elegida» (ajustes o `OPENCODE_BIN`). */
+/** Origen del motor con palabras del usuario: «incluido», «tu CLI», «ruta elegida» (ajustes) o «fijado fuera de la app» (`OPENCODE_BIN`). */
 export function engineSourceLabel(source: OpencodeSource | null): string | null {
   if (source === 'bundled') return t('notices.engine.bundled')
   if (source === 'cli') return t('notices.engine.cli')
-  if (source === 'env' || source === 'settings') return t('notices.engine.custom')
+  if (source === 'settings') return t('notices.engine.custom')
+  if (source === 'env') return t('notices.engine.env')
   return null
 }
 
@@ -22,6 +23,11 @@ export function engineSummary(info: EngineInfo | null): string | null {
   const origin = engineSourceLabel(info.source)
   const name = info.source === 'bundled' ? MOTOR_DISPLAY_NAME : t('notices.engine.external')
   return `${name}${info.version ? ` ${info.version}` : ''}${origin ? ` (${origin})` : ''}`
+}
+
+/** ¿Se puede volver al motor incluido desde la app? Hace falta que haya uno, no estar usándolo y que ninguna variable de entorno fije otro. */
+export function canUseBundled(info: EngineInfo | null): boolean {
+  return !!info && info.found && info.bundledAvailable === true && info.source !== 'bundled' && info.source !== 'env'
 }
 
 export type EngineNoticeKind = 'older' | 'newer'
@@ -56,13 +62,13 @@ export function engineNotice(info: EngineInfo | null, dismissedVersion: string |
   if (!info || !info.found || !info.version || info.source === 'bundled' || info.compatible) return null
   if (dismissedVersion === info.version) return null
   const kind: EngineNoticeKind = compareMinor(info.version, info.sdkVersion) > 0 ? 'newer' : 'older'
-  const canSwitch = info.bundledAvailable === true && info.source !== 'env'
-  return { kind, version: info.version, sdk: info.sdkVersion, canSwitch }
+  return { kind, version: info.version, sdk: info.sdkVersion, canSwitch: canUseBundled(info) }
 }
 
-/** Texto llano del aviso (también lo usa Ajustes > Acerca de), o null si no hay aviso. */
+/** Texto llano del aviso para Ajustes > Acerca de, o null si no hay aviso. No habla de volver al incluido si no se puede. */
 export function engineNoticeText(info: EngineInfo | null, dismissedVersion: string | null = null): string | null {
   const n = engineNotice(info, dismissedVersion)
   if (!n) return null
+  if (!n.canSwitch) return t('notices.engine.untested', { version: n.version, app: DISPLAY_NAME, sdk: n.sdk })
   return t(n.kind === 'newer' ? 'notices.engine.newer' : 'notices.engine.older', { version: n.version, app: DISPLAY_NAME, sdk: n.sdk })
 }

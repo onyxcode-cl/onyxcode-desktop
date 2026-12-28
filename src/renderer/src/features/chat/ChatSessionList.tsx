@@ -18,6 +18,8 @@ interface Props {
   sessions: Session[]
   activeId: string | null
   busyIds?: Set<string>
+  /** Conversaciones con un permiso esperando a la persona: misma marca que en Code y Overdrive. */
+  waitingIds?: ReadonlySet<string>
   loading?: boolean
   emptyText?: string
   onSelect: (id: string) => void
@@ -237,6 +239,7 @@ function PlainRow({
 }
 
 type RowProps = Parameters<typeof PlainRow>[0] & {
+  waiting?: boolean
   pinned?: boolean
   archivedView?: boolean
   onTogglePin?: () => void
@@ -248,7 +251,7 @@ type RowProps = Parameters<typeof PlainRow>[0] & {
 function Row(props: RowProps): React.JSX.Element {
   const tree = useSidebarTree()
   if (tree) return <ChatSidebarRow {...props} />
-  const { pinned: _p, archivedView: _a, onTogglePin: _t, onArchive: _r, onRestore: _s, ...plain } = props
+  const { waiting: _w, pinned: _p, archivedView: _a, onTogglePin: _t, onArchive: _r, onRestore: _s, ...plain } = props
   return <PlainRow {...plain} />
 }
 
@@ -261,6 +264,7 @@ function DesktopSessionList({
   sessions,
   activeId,
   busyIds,
+  waitingIds,
   loading,
   emptyText,
   onSelect,
@@ -403,6 +407,7 @@ function DesktopSessionList({
                 session={s}
                 active={s.id === activeId}
                 busy={busyIds?.has(s.id) ?? false}
+                waiting={waitingIds?.has(s.id) ?? false}
                 showTime={showTime}
                 onSelect={() => onSelect(s.id)}
                 onRename={(title) => void onRename(s.id, title)}

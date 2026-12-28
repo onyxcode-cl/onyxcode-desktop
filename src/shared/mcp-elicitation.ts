@@ -332,6 +332,26 @@ function headers(conn: ElicitationConn, json: boolean): Record<string, string> {
   return h
 }
 
+interface ElicitationSnapshot {
+  available: true
+  list: ElicitationRequest[]
+  unreadable?: ReadonlySet<string>
+  unidentified?: boolean
+}
+
+/** Conserva solo versiones ya validadas de filas ilegibles. Nunca crea una tarjeta a partir de una fila parcial. */
+export function elicitationsForReconciliation(
+  snapshot: ElicitationSnapshot,
+  current: Record<string, ElicitationRequest>
+): ElicitationRequest[] {
+  if (!snapshot.unidentified && !snapshot.unreadable) return snapshot.list
+  const returned = new Set(snapshot.list.map((item) => item.id))
+  const keep = Object.values(current).filter(
+    (item) => !returned.has(item.id) && (snapshot.unidentified || snapshot.unreadable?.has(item.id))
+  )
+  return [...snapshot.list, ...keep]
+}
+
 /**
  * Formularios pendientes (`GET /mcp/elicitation`). `available: false` si el motor no tiene la ruta (oficial, externo o anterior:
  * 404/405): la app sigue como antes. Un fallo de red o un 5xx lanza (quien llama decide si lo ignora).
@@ -340,18 +360,27 @@ export async function listElicitations(
   conn: ElicitationConn,
   directory?: string,
   fetchImpl: FetchLike = fetch
-): Promise<{ available: false } | { available: true; list: ElicitationRequest[] }> {
+): Promise<{ available: false } | ElicitationSnapshot> {
   const res = await fetchImpl(url(conn, '', directory), { headers: headers(conn, false), signal: AbortSignal.timeout(TIMEOUT_MS) })
   if (res.status === 404 || res.status === 405) return { available: false }
   if (!res.ok) throw new Error(`El motor respondió ${res.status}`)
-  const body: unknown = await res.json().catch(() => null)
-  const items = Array.isArray(body) ? body : []
+  // Una respuesta truncada tras recibir las cabeceras no acredita que no haya formularios.
+  const items: unknown = await res.json().catch(() => null)
+  if (!Array.isArray(items)) throw new Error('Lista de formularios inválida')
   const list: ElicitationRequest[] = []
+  const unreadable = new Set<string>()
+  let unidentified = false
   for (const it of items) {
     const parsed = parseElicitationRequest(it)
     if (parsed) list.push(parsed)
+    else {
+      const id = rec(it).id
+      if (typeof id === 'string' && id) unreadable.add(id)
+      else unidentified = true
+    }
   }
-  return { available: true, list }
+  if (unidentified && !list.length) throw new Error('Lista de formularios inválida')
+  return { available: true, list, ...(unreadable.size && { unreadable }), ...(unidentified && { unidentified }) }
 }
 
 /**
@@ -371,7 +400,8 @@ export async function splitStillPending<T extends { id: string }>(
   for (const dir of dirs) {
     try {
       const res = await listElicitations(conn, dir, fetchImpl)
-      if (!res.available) return { pending: [...items], closed: [] }
+      if (!res.available || res.unidentified) return { pending: [...items], closed: [] }
+      for (const id of res.unreadable ?? []) live.add(id)
       for (const e of res.list) live.add(e.id)
     } catch {
       return { pending: [...items], closed: [] }

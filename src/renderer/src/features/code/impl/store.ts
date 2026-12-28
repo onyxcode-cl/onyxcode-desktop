@@ -6,9 +6,15 @@
  */
 import { useRejectionNotices, rejectedPermissionDetail } from '../../../stores/rejection-notices'
 import { create } from 'zustand'
-import { modelSelection, parseModelChanged, sameModel } from '@shared/model-change'
+import { engineSelection, modelSelection, parseModelChanged, restoredSelection, sameModel, type ModelSelection } from '@shared/model-change'
+import { matchesTodoTurn } from '../../../lib/conversation/parts'
+import { lastUserID, unusedPick, withLimit } from '@shared/model-pick'
 import { modelChangeAnchor, type ModelChangeNotice } from '../../../lib/model-change-notes'
 import { deferWorkingChange } from '../../../lib/working-change'
+import { acuseMensaje } from '../../../lib/acuse-mensaje'
+import { deshacerReintento, revertirParaReintento } from '../../../lib/revertir-para-reintento'
+import { esperarReposo } from '../../../lib/esperar-reposo'
+import { latenciaAdmision, latenciaEnvio } from '../../../lib/latencia'
 import {
   compactacionConfirmada,
   faseCompactacion,
@@ -16,11 +22,13 @@ import {
   prepararEnvioCompactado,
   recuperarCompactaciones
 } from '../../../lib/compactacion'
+import { permissionClosed } from '../../../lib/permission-closed'
 import { useServer } from '../../../stores/server'
-import type { Command, FilePart, Session, SessionStatus, TextPart } from '@opencode-ai/sdk/v2/client'
+import type { Command, FilePart, Session, SessionStatus, SubtaskPart, SubtaskPartInput, TextPart } from '@opencode-ai/sdk/v2/client'
 import { useProjectProfile } from '../../project-profile/store'
 import {
   isVerifying,
+  canAutoApproveWeb,
   projectAskOf,
   refreshGlobalConfigRules,
   rulesetForState,
@@ -45,15 +53,19 @@ import {
   endsWithModeBlock,
   rulesetForMode
 } from '@shared/permission-rules'
+import { isRoutineWebRequest, isSeenAddress } from '@shared/approval-mode'
 import { isProtectedPermission } from '@shared/protected-path'
 import { classifyAutoCommand } from './auto-command'
 import { approvalSession, autoHelperEdit } from './helper-auto'
 import { ReviewTracker, decideAuto, requestReview } from '@shared/auto-review'
 import { NO_AI_ERROR } from '@shared/ai-errors'
+import { isShellBgNote } from '@shared/shell-bg-wake-marker'
+import { AUTOMATIC_ABORT } from '@shared/automatic-abort'
 import { buildCodeSystemPrompt } from '@shared/code-prompt'
-import { withVideoPrompt } from '@shared/video-intent'
+import { videoEffort, withVideoPrompt } from '@shared/video-intent'
 import { t } from '@shared/i18n'
 import {
+  elicitationsForReconciliation,
   listElicitations,
   parseElicitationRejected,
   parseElicitationReplied,
@@ -81,28 +93,39 @@ import {
 import { mergeTurns, noticeFromResult, noticeFromUndo, type RewindNotice } from './rewind-logic'
 import { compactBlockReason, postSummarize, type CompactBlockReason } from '@shared/compaction'
 import type { ModelRef } from '@shared/types'
-import { freeRequestParts, verifyFreeRequest } from '@shared/free-request'
+import { FREE_ONLY_BODY, compactLimit, compactLimitBody, freeRequestParts, verifyFreeRequest } from '@shared/free-request'
 import { chooseRoleModel, withRoleModel, type PlanExecModels, type PlanExecRole } from '@shared/plan-exec-models'
 import { currentAiGate } from '../../../lib/ai-gate'
-import { useProviders } from '../../../stores/providers'
+import { catalogModel, useProviders } from '../../../stores/providers'
 import { useSettings } from '../../../stores/settings'
-import { resolveModelForMode, setModeModel, useExtrasPrefs } from '../../settings/preferences'
-import { loadCodeLearnedMemory, useCodeLearnedMemory } from './learned-memory-store'
+import {
+  chosenWithoutLimit,
+  conversationModel,
+  automaticMode,
+  resolveModelForMode,
+  setModeModel,
+  trackModelPicks,
+  useExtrasPrefs
+} from '../../settings/preferences'
+import { readCodeLearnedMemory, useCodeLearnedMemory } from './learned-memory-store'
 import { hasTasksBridge } from '../../tasks/bridge'
 import { sendNotification } from '../../../lib/notify'
 import { debounce } from '../../../lib/debounce'
 import { lruMax } from '../../../lib/lru'
 import { createFrameQueue } from '../../../lib/frame-queue'
+import { isNewQueueKey, newQueueKey, saveHeld, takeHeld } from './held-queue'
+import { retryHistory, sameRetryCut } from './retry-history'
+import { HistoryTimeoutError, readHistoryMessages, historyReads } from '../../../lib/history-reads'
+import { readSessionRoots } from '../../../lib/session-roots'
+import { readPending, pendingQuestionList, pendingReads } from '../../../lib/pending-reads'
 import { elicitationConn } from '../../../lib/elicitation-conn'
 import { findPlanQuestion, parsePlanDecided, parsePlanReady, planAnswers, type PlanReady } from '@shared/plan-mode'
 import {
   byId,
   createBuffers,
-  createLoadTracker,
   evictMessages,
   forgetOrphansOf,
   markSeen,
-  mergeSnapshot,
   pickEvictions,
   pinClosure,
   messageEventSessionID,
@@ -110,11 +133,11 @@ import {
   interruptRunningParts,
   interruptSettledSessions,
   reconcileRunStatus,
+  reduceDeltas,
   reduceEvent,
   unchangedSince,
   type ConvError,
-  type ConvSlice,
-  type LoadTracker
+  type TextDelta
 } from '../../../lib/session-reducer'
 import { nextSessionsLimit, SESSIONS_PAGE, sessionsMayHaveMore } from '../../../lib/session-paging'
 import { isRemoteSurface, platformCaps } from '../../../lib/platform'
@@ -122,7 +145,16 @@ import { registerVideoReminderMode } from '../../../lib/video-reminder'
 import { phoneSafeAttachments } from './mobile-logic'
 import { codeAttachmentPart, codeMentionPart } from './attachments'
 import { rootOf as rootSessionID } from '../../../lib/session-root'
-import { backgroundBusyRoots, effectiveRun, isChildRequest, liveBackgroundChildIds, type RunStatus } from './child-sessions'
+import {
+  backgroundBusyRoots,
+  effectiveRun,
+  isChildRequest,
+  helperStopTime,
+  laterHelperRequest,
+  liveBackgroundChildIds,
+  type RunStatus
+} from './child-sessions'
+import { checkLaterTurn, heldTurn, isLaterTurn, noteStop, startTurn } from './turn-origin'
 import { acceptFilesIn, acceptSessionIn, parseReviewed, trimReviewed, withBaseline, type ReviewRecord } from './review-logic'
 import { noteRetryStatus } from '../../../lib/retry-info'
 import { getClient, requireClient, sdkData, errorMessage, subscribeEvents, subscribeReconnect, type OcEvent } from './client'
@@ -166,6 +198,7 @@ const LS_PANEL = 'code.panel'
 const LS_SESSION = 'code.session.'
 const LS_PERM_MODE = 'code.permissionMode'
 const LS_SESSION_MODES = 'code.sessionPermissionModes'
+const LS_SESSION_AGENTS = 'code.sessionAgents'
 const LS_PINNED = 'code.pinned'
 const LS_TRUSTED = 'code.trustedFolders'
 /** Lo que se vio de cada carpeta de confianza al confiar (`TrustedScan`): huella y conectores/complementos aceptados (W-A2). */
@@ -239,6 +272,14 @@ function toRunState(s: SessionStatus): RunState {
   return s.type === 'busy' || s.type === 'retry' ? s.type : 'idle'
 }
 
+/** `unusedSince`: último mensaje que había cuando la persona lo eligió. `unusedPick` dice qué queda de ella. */
+interface SessionModel {
+  model: ModelRef
+  variant: string | null
+  requested: boolean
+  unusedSince?: string
+}
+
 export interface CodeState {
   /** Carpeta del proyecto CON FOCO (chat, barra superior, paneles, compositor). `null` solo si no hay ninguno abierto. */
   directory: string | null
@@ -287,7 +328,7 @@ export interface CodeState {
   agent: CodeAgent
   model: ModelRef | null
   /** Elección local por conversación; `requested` prima sobre modelos de Planear/Hacer. Nunca se escribe en ajustes. */
-  sessionModels: Record<string, { model: ModelRef; variant: string | null; requested: boolean }>
+  sessionModels: Record<string, SessionModel>
   modelChanges: Record<string, ModelChangeNotice[]>
   /** Modelo de planear/ejecutar cambiado en la conversación (D2), por sesión (`''` = aún sin sesión). Solo memoria; no toca los ajustes. */
   roleModels: Record<string, PlanExecModels>
@@ -306,6 +347,8 @@ export interface CodeState {
   permissionMode: PermissionMode
   lastPermissionMode: PermissionMode
   sessionPermissionModes: Record<string, PermissionMode>
+  /** Elección explícita de Planear/Hacer, independiente del permiso de ejecución. */
+  sessionAgents: Record<string, CodeAgent>
   /** Mensajes en cola por sesión (se envían cuando la sesión queda libre, o con "Enviar ahora"). */
   queue: Record<string, QueuedMessage[]>
   /** Sesiones con actividad sin ver (terminó de trabajar o pide algo mientras no estaba activa/enfocada). */
@@ -344,7 +387,7 @@ export interface CodeState {
   /** Muestra la pantalla de recientes ENCIMA del proyecto con foco, para agregar uno más. */
   showProjectPicker: () => void
   hideProjectPicker: () => void
-  loadSessions: (dir?: string) => Promise<void>
+  loadSessions: (dir?: string) => Promise<boolean>
   /** «Cargar más» (o todas con `all`) en la lista de sesiones de `dir` (por defecto, el proyecto con foco). */
   loadMoreSessions: (all?: boolean, dir?: string) => Promise<void>
   /** Puede haber más sesiones en el servidor que las cargadas, por carpeta (antes era un solo booleano). */
@@ -352,16 +395,23 @@ export interface CodeState {
   newSession: () => Promise<string | null>
   /** Crea la sesión en `dir` en vez de `directory` (usado para worktrees nuevos). */
   newSessionAt: (dir: string, title?: string) => Promise<string | null>
-  selectSession: (sessionID: string | null, opts?: { keepAgent?: boolean }) => Promise<void>
+  selectSession: (sessionID: string | null, opts?: { keepAgent?: boolean; persist?: boolean }) => Promise<void>
   deleteSession: (sessionID: string) => Promise<void>
   /** Envía un prompt. `files` = rutas relativas al proyecto mencionadas con @. */
   /** Devuelve `true` si el motor aceptó el mensaje (el compositor restaura el borrador si no). */
-  send: (text: string, files?: string[], attachments?: Attachment[]) => Promise<boolean>
+  // `from`: conversación desde la que se pide (`null`: una nueva). Sin él, la visible en ese instante. Lo que define el envío se fija al
+  // llamar; cambiar de conversación o de proyecto después no lo desvía.
+  send: (text: string, files?: string[], attachments?: Attachment[], from?: string | null, automatic?: boolean) => Promise<boolean>
+  /** La salida de la terminal solo se comparte sola si sigue vigente la ejecución original. */
+  terminalShareGuard: (sessionID: string) => () => boolean
   /** Envío normal del compositor: busy encola, retry interrumpe la espera y respeta FIFO. */
-  submit: (text: string, files?: string[], attachments?: Attachment[]) => Promise<boolean>
+  submit: (text: string, files?: string[], attachments?: Attachment[], from?: string | null) => Promise<boolean>
   /** Ejecuta un comando del servidor (`/nombre args`). */
-  runCommand: (name: string, args: string, config?: Pick<Command, 'agent' | 'model'>) => Promise<void>
-  abort: () => Promise<void>
+  /** `false` si el comando no se ejecutó o el motor lo rechazó. */
+  runCommand: (name: string, args: string, config?: Pick<Command, 'agent' | 'model'>, from?: string | null) => Promise<boolean>
+  abort: (sessionID?: string | null) => Promise<void>
+  /** Los paneles ya verificaron la carpeta. Si el aborto falla, deben avisar en la fila. */
+  abortHelper: (client: ReturnType<typeof getClient>, id: string, directory: string, root: string | null) => Promise<void>
   revertLast: () => Promise<void>
   /** Revierte la sesión hasta (e incluyendo) el mensaje de usuario indicado. */
   revertTo: (messageID: string) => Promise<void>
@@ -418,11 +468,15 @@ export interface CodeState {
 
   // -- Cola de mensajes --
   /** Devuelve `false` si no había nada que encolar (sin texto ni adjuntos). */
-  enqueue: (sessionID: string, text: string, files?: string[], attachments?: Attachment[]) => boolean
+  enqueue: (sessionID: string, text: string, files?: string[], attachments?: Attachment[], share?: () => boolean) => boolean
   dequeue: (sessionID: string, id: string) => void
+  /** Guarda aparte un mensaje que no se envió, sin tocar el borrador ni reenviarlo. `sessionID` `null`: no llegó a tener conversación. */
+  holdUnsent: (sessionID: string | null, directory: string | null, message: Omit<QueuedMessage, 'id' | 'held'> & { id?: string }) => void
   moveQueued: (sessionID: string, id: string, dir: -1 | 1) => void
   /** Interrumpe la ejecución actual (si la hay) y envía el texto de inmediato, saltando la cola. */
-  sendNow: (text: string, files?: string[], attachments?: Attachment[]) => Promise<boolean>
+  sendNow: (text: string, files?: string[], attachments?: Attachment[], from?: string | null) => Promise<boolean>
+  /** `sendNow` con un mensaje de la cola: si el motor no lo acepta, vuelve a su sitio. */
+  sendQueuedNow: (sessionID: string, id: string) => Promise<boolean>
 
   // -- Modo de permisos --
   setPermissionMode: (mode: PermissionMode) => Promise<void>
@@ -452,7 +506,7 @@ export interface CodeState {
    * «Editar y reintentar»: detiene si hace falta, revierte desde ese mensaje (archivos incluidos, como «Revertir»)
    * y reenvía el texto editado con los mismos adjuntos. `false` = no se envió (la sesión queda como estaba).
    */
-  editAndRetry: (messageID: string, text: string) => Promise<boolean>
+  editAndRetry: (messageID: string, text: string, sessionID?: string) => Promise<boolean>
   /** «Reintentar» tras un error: igual que `editAndRetry` con el texto original del último mensaje del usuario. */
   retryLast: () => Promise<boolean>
 
@@ -493,9 +547,6 @@ export function flushPendingDeltas(): void {
 /** Buffers de este store (partes huérfanas, ids de evento vistos). Instancia propia, no compartida con useSessions. */
 const buffers = createBuffers({ seenMax: 2000 })
 
-function initialAgent(): CodeAgent {
-  return lsGet(LS_AGENT) === 'plan' ? 'plan' : 'build'
-}
 /** Paneles que existen en esta superficie: la PWA del celular no tiene terminal (pty) ni vista nativa del navegador. */
 function panelAllowed(p: RightPanel): boolean {
   const caps = platformCaps()
@@ -505,24 +556,60 @@ function initialPanel(): RightPanel | null {
   const p = lsGet(LS_PANEL)
   return (p === 'summary' || p === 'changes' || p === 'terminal' || p === 'files' || p === 'browser') && panelAllowed(p) ? p : null
 }
-function initialPermissionMode(): PermissionMode {
-  const v = lsGet(LS_PERM_MODE)
-  return v === 'manual' || v === 'acceptEdits' || v === 'plan' || v === 'auto' || v === 'bypass' ? v : 'manual'
+function isPermissionMode(value: unknown): value is PermissionMode {
+  return value === 'manual' || value === 'auto' || value === 'bypass'
 }
-function readSessionModes(): Record<string, PermissionMode> {
-  const raw = lsGetJSON<unknown>(LS_SESSION_MODES, {})
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
-  return Object.fromEntries(Object.entries(raw).filter(([, v]) => ['manual', 'acceptEdits', 'plan', 'auto', 'bypass'].includes(v)))
+
+/** «Editar sin preguntar» nunca se convierte en aprobación de comandos. «Solo explorar» conserva Planear por separado. */
+function readPermissionState(): Pick<
+  CodeState,
+  'permissionMode' | 'lastPermissionMode' | 'sessionPermissionModes' | 'agent' | 'sessionAgents'
+> {
+  const saved = lsGet(LS_PERM_MODE)
+  const permissionMode = isPermissionMode(saved) ? saved : 'manual'
+  const agent = saved === 'plan' || lsGet(LS_AGENT) === 'plan' ? 'plan' : 'build'
+  if (saved === 'plan') lsSet(LS_AGENT, agent)
+  if (saved && saved !== permissionMode) lsSet(LS_PERM_MODE, permissionMode)
+
+  const entries = (key: string): [string, unknown][] => {
+    const raw = lsGetJSON<unknown>(key, {})
+    return raw && typeof raw === 'object' && !Array.isArray(raw) ? Object.entries(raw) : []
+  }
+  const sessionAgents: Record<string, CodeAgent> = Object.fromEntries(
+    entries(LS_SESSION_AGENTS).filter((e): e is [string, CodeAgent] => e[1] === 'plan' || e[1] === 'build')
+  )
+  const modes = entries(LS_SESSION_MODES)
+  const sessionPermissionModes = Object.fromEntries(
+    modes.map(([id, mode]): [string, PermissionMode] => {
+      if (mode === 'plan') sessionAgents[id] = 'plan'
+      return [id, isPermissionMode(mode) ? mode : 'manual']
+    })
+  )
+  if (modes.some(([, mode]) => !isPermissionMode(mode))) {
+    lsSetJSON(LS_SESSION_AGENTS, sessionAgents)
+    lsSetJSON(LS_SESSION_MODES, sessionPermissionModes)
+  }
+  return { permissionMode, lastPermissionMode: permissionMode, agent, sessionPermissionModes, sessionAgents }
 }
+
+/** Pedido de la persona: una nota de `bgshell` guardada tras Detener no se reintenta ni se deshace como si lo fuera. */
+const isRequest = (m: CodeMessage): boolean => m.info.role === 'user' && !isShellBgNote(m.parts)
 
 function sessionMode(s: CodeState, sid: string): PermissionMode {
   const saved = s.sessionPermissionModes[sid]
-  if (saved) return saved
+  if (isPermissionMode(saved)) return saved
   const rules = s.sessions[sid]?.permission
-  for (const mode of ['manual', 'acceptEdits', 'plan', 'auto', 'bypass'] as const) {
+  for (const mode of ['auto', 'bypass'] as const) {
     if (rules && endsWithModeBlock(rules, rulesetForMode(mode))) return mode
   }
-  return s.permissionMode
+  // Una sesión antigua o sin reglas propias nunca hereda el acceso de la conversación anterior.
+  return 'manual'
+}
+
+function sessionAgent(s: CodeState, sid: string): CodeAgent {
+  const saved = s.sessionAgents[sid]
+  if (saved === 'plan' || saved === 'build') return saved
+  return approvalKindOf(s.sessions[sid]?.permission) === 'plan' ? 'plan' : 'build'
 }
 
 /** ¿La ventana tiene el foco Y la pestaña/sesión referida está actualmente visible al usuario? */
@@ -579,17 +666,37 @@ function withoutKey<V>(rec: Record<string, V>, key: string): Record<string, V> {
   return out
 }
 
+const limitPlace = (s: CodeState, id: string | null) => ({ id, messages: id ? s.messages[id] : undefined })
+
+/**
+ * Modelo que la persona eligió, solo o con su esfuerzo, en el borrador sin conversación. Se compara por referencia: si `model` cambia por
+ * otra vía deja de contar. El que fija el compositor al enviar (`setModel(eff, false)`) es automático y no se anota.
+ */
+let draftPick: ModelRef | null = null
+const isDraftPick = (s: CodeState): boolean => !s.activeSessionID && !!s.model && s.model === draftPick
+
 /** La sesión y el paso actual mandan también en comandos y ayudas de Code. */
-export function codeSendModel(state: CodeState, sid = state.activeSessionID, agent = state.agent, model = state.model) {
+export function codeSendModel(
+  state: CodeState,
+  sid = state.activeSessionID,
+  agent = state.agent,
+  model: ModelRef | null = sid === state.activeSessionID ? state.model : null
+) {
   const selection = sid ? state.sessionModels[sid] : undefined
-  const conversation = selection?.model ?? model ?? resolveModelForMode('code')
+  // En la conversación abierta manda el modelo que muestra el selector (`null` = el del modo).
+  const own = sid === state.activeSessionID ? model : (selection?.model ?? model)
+  const conversation = conversationModel(own, resolveModelForMode('code'))
   const choice = chooseRoleModel({
     agent,
     config: selection?.requested ? undefined : useExtrasPrefs.getState().prefs.planExecModels,
     override: selection?.requested ? undefined : (state.roleModels[sid ?? ''] ?? state.roleModels['']),
     conversation
   })
-  const aiGate = currentAiGate(choice.model, { conversation: choice.source === 'conversation' ? undefined : conversation })
+  const aiGate = currentAiGate(choice.model, {
+    strict: true,
+    automatic: !own && automaticMode('code'),
+    conversation: choice.source === 'conversation' ? undefined : conversation
+  })
   const effective = aiGate.effective
   const keepVariant = sameModel(effective, conversation) && sameModel(effective, choice.model)
   const error = choice.model.freeOnly
@@ -620,26 +727,26 @@ export const useCode = create<CodeState>((set, get) => {
   }
 
   const known = (sessionID: string): boolean => sessionID in get().sessionProject
+  // Una carga puede empezar antes del recorte y terminar después del acuse. Sus filas
+  // antiguas no deben reponer lo que se acaba de descartar ni ocultar eventos recientes.
+  const exclusions = new Map<string, { from?: string }>()
+  const retryHistories = new Map<string, { tail: ReturnType<typeof retryHistory>; current: () => boolean; overlapped: boolean }>()
 
   /**
    * Deltas de texto pendientes (F7-B43): se encolan en `applyEvent` y se aplican en lote una vez por frame con un
    * solo `set`. Cualquier otro evento, `loadMessages`, `deleteSession` y el desalojo vacían la cola ANTES de actuar
    * (mismo orden relativo que aplicando uno a uno). El dedupe por `event.id` y la guarda `known` se aplican al encolar.
    */
-  const deltaQueue = createFrameQueue<OcEvent>((events) => {
+  const deltaQueue = createFrameQueue<TextDelta>((events) => {
     const cur = get()
-    let slice: ConvSlice = { messages: cur.messages, status: cur.runState, errors: cur.errors, sessions: cur.sessions }
-    for (const ev of events) slice = reduceEvent(slice, ev, buffers, { accept: known, dedupe: false }).slice
-    if (slice.messages === cur.messages) return
-    set({ messages: slice.messages })
-    // Un delta no crea claves en `messages`, pero se mantiene la misma comprobación que el resto de eventos.
-    for (const ev of events) {
-      const sid = messageEventSessionID(ev)
-      if (sid && !(sid in cur.messages)) {
-        scheduleEvict()
-        break
-      }
-    }
+    const messages = reduceDeltas(
+      cur.messages,
+      events,
+      (event) => event,
+      () => buffers,
+      known
+    )
+    if (messages !== cur.messages) set({ messages })
   })
   flushDeltas = deltaQueue.flush
 
@@ -656,17 +763,45 @@ export const useCode = create<CodeState>((set, get) => {
     return true
   }
 
+  // Las bajas solo afectan a las lecturas en curso. También incluyen sesiones que aún no aparecen
+  // en el almacén, como una hija cuya consulta sigue en vuelo. Al cerrar no se invalida otro proyecto.
+  type SessionRead = { dir: string; updated: Set<string>; removed: Set<string>; phase: 'roots' | 'superseded' | 'cards' }
+  const sessionReads = new Set<SessionRead>()
+  let selectionVersion = 0
+  let restoreWhenListed: { directory: string; id: string; version: number } | undefined
+  let listError: { dir: string; message: string } | undefined
+  // Una edición, creación o bifurcación local puede adelantarse a su evento.
+  // La aplicación de otra lista no pasa por aquí: manda la lista válida más reciente.
+  const withSession = (sessions: CodeState['sessions'], id: string, session: Session) => {
+    for (const read of sessionReads) if (read.phase === 'roots') read.updated.add(id)
+    return { ...sessions, [id]: session }
+  }
+  const removedDuringRead = (id: string): void => {
+    for (const read of sessionReads) if (read.phase !== 'superseded') read.removed.add(id)
+  }
+  const questionReads = pendingReads()
+  const formReads = pendingReads()
+  // Un evento puede venir de un worktree o llevar una barra final. La lectura pertenece al proyecto de la sesión.
+  const cardScope = (dir: string): string => findOpenDir(get(), dir) ?? dir
+  const cardChanged = (reads: typeof questionReads, id: string, sessionID: string, directory?: string): void => {
+    const dir = get().sessionProject[sessionID] ?? directory
+    if (dir) reads.changed(id, cardScope(dir))
+  }
+
   /** `mcp.elicitation.asked|replied|rejected` → estado. Un evento mal formado se ignora (no se muestra nada que no cumpla el contrato). */
   const applyElicitationEvent = (type: string, props: unknown, eventDir: string): void => {
     if (type === 'mcp.elicitation.asked') {
       const req = parseElicitationRequest(props)
       if (!req || !adopt(req.sessionID, eventDir)) return
+      cardChanged(formReads, req.id, req.sessionID, eventDir)
       markUnread(rootSessionID(get().sessions, req.sessionID))
       notifyCode(req.sessionID, t('code.store.notifyElicitation'), t('code.store.notifyElicitationSub'))
       set((s) => ({ elicitations: { ...s.elicitations, [req.id]: req } }))
     } else if (type === 'mcp.elicitation.replied') {
       const r = parseElicitationReplied(props)
-      if (!r || !(r.id in get().elicitations)) return
+      if (!r) return
+      cardChanged(formReads, r.id, r.sessionID, eventDir)
+      if (!(r.id in get().elicitations)) return
       set((s) => {
         const elicitations = { ...s.elicitations }
         delete elicitations[r.id]
@@ -675,6 +810,7 @@ export const useCode = create<CodeState>((set, get) => {
     } else if (type === 'mcp.elicitation.rejected') {
       const r = parseElicitationRejected(props)
       if (!r) return
+      cardChanged(formReads, r.id, r.sessionID, eventDir)
       const hadCard = r.id in get().elicitations
       // Un rechazo inmediato (secreto, esquema, ambiguo) llega SIN `asked`: se acepta si la sesión es de un proyecto abierto.
       const mine = hadCard || adopt(r.sessionID, eventDir)
@@ -721,91 +857,124 @@ export const useCode = create<CodeState>((set, get) => {
 
   const setError = (sessionID: string, error: ConvError | null): void => set((s) => ({ errors: { ...s.errors, [sessionID]: error } }))
 
-  const setLocalModel = (model: ModelRef | null, variant: string | null): void =>
-    set(({ activeSessionID: id, sessionModels }) => ({
+  const setLocalModel = (model: ModelRef | null, variant: string | null, picked = true): void =>
+    set(({ activeSessionID: id, sessionModels, messages }) => ({
       model,
       variant,
       ...(id && model
-        ? { sessionModels: { ...sessionModels, [id]: { model, variant, requested: sessionModels[id]?.requested ?? false } } }
+        ? {
+            sessionModels: {
+              ...sessionModels,
+              [id]: {
+                model,
+                variant,
+                requested: sessionModels[id]?.requested ?? false,
+                unusedSince: picked ? lastUserID(messages[id]) : sessionModels[id]?.unusedSince
+              }
+            }
+          }
         : {})
     }))
+  const noteDraftPick = (picked: boolean): void => {
+    draftPick = picked && !get().activeSessionID ? get().model : null
+  }
 
-  /** Cargas de `loadMessages` en vuelo por sesión (F7-B11): una segunda llamada reutiliza la promesa. */
-  const inflightLoads = new Map<string, Promise<void>>()
+  const histories = historyReads<() => boolean>()
+  /** Abiertas sin que se haya podido leer su historial: la carga sigue en curso o falló. */
+  const unread = new Set<string>()
+  /** Modelo de un paso elegido en una conversación: qué modelo y tras qué mensaje, para saber si ya se usó (`unusedPick`). */
+  const rolePicks = new Map<string, { selection: ModelSelection; since: string }>()
 
-  const loadMessages = (sessionID: string, restoreModel = false): Promise<void> => {
+  const loadMessages = async (sessionID: string, restoreModel = false, reconnect = false): Promise<void> => {
     const client = getClient()
     const dir = sessionDirectory(get(), sessionID)
-    if (!client || !dir) return Promise.resolve()
-    // F7-B11: antes cada llamada abría su propio tracker (pisaba al anterior) y el `finally` de la que
-    // terminaba antes apagaba `loadingMessages` de la otra.
-    const running = inflightLoads.get(sessionID)
-    if (running) {
-      lastAccess.set(sessionID, ++accessTick)
-      return running
-    }
+    if (!client || !dir) return
+    const current = () => getClient() === client && sessionDirectory(get(), sessionID) === dir
+    lastAccess.set(sessionID, ++accessTick)
+    deltaQueue.flush()
     const selectionAtLoad = get().sessionModels[sessionID]
-    const p: Promise<void> = (async () => {
-      lastAccess.set(sessionID, ++accessTick) // cargar es acceder
-      deltaQueue.flush() // los deltas anteriores a la carga no deben registrarse en el tracker
-      set((s) => ({ loadingMessages: { ...s.loadingMessages, [sessionID]: true } }))
-      // Registra lo que llega por el stream durante la carga y lo fusiona con el snapshot (F6-B6).
-      const tracker: LoadTracker = createLoadTracker()
-      buffers.loading.set(sessionID, tracker)
-      // Si se borró la sesión mientras se esperaba, `purgeSession` retiró el tracker: no resucitarla (F7-B17).
-      const dropped = (): boolean => buffers.loading.get(sessionID) !== tracker
-      try {
-        const data = sdkData(await client.session.messages({ sessionID, directory: dir }))
-        if (dropped()) return
-        deltaQueue.flush() // los deltas de la carga ya están en `messages` y en el tracker
-        const entries = data.map((m) => ({ info: m.info, parts: [...m.parts].sort(byId) })).sort((a, b) => byId(a.info, b.info))
-        set((s) => {
-          const merged = mergeSnapshot(entries, s.messages[sessionID] ?? [], tracker)
-          // El último usuario también puede ser sintético: es como el motor persiste un cambio de modelo.
-          // Al reabrir manda el historial; una elección/evento recibido DURANTE la carga gana al snapshot anterior.
-          const lastUser = [...merged].reverse().find((m) => m.info.role === 'user')
-          const info = lastUser?.info
-          const selection =
-            (!s.sessionModels[sessionID] || (restoreModel && s.sessionModels[sessionID] === selectionAtLoad)) &&
-            info?.role === 'user' &&
-            info.model
-              ? {
-                  ...modelSelection(info, lastUser?.parts),
-                  // Reabrir debe mostrar y usar el último modelo del motor, también con ajustes de Planear/Hacer.
-                  requested: true
-                }
-              : undefined
-          // Sesión que SE SABE ociosa: lo «en curso» que traiga la base del motor es un fantasma (reinicio del motor).
-          return {
-            ...(selection
-              ? {
-                  sessionModels: { ...s.sessionModels, [sessionID]: selection },
-                  ...(s.activeSessionID === sessionID ? { model: selection.model, variant: selection.variant } : {})
-                }
-              : {}),
-            messages: { ...s.messages, [sessionID]: s.runState[sessionID] === 'idle' ? (interruptRunningParts(merged) ?? merged) : merged }
+    await histories.run(
+      sessionID,
+      {
+        client,
+        directory: dir,
+        buffers,
+        current,
+        reconnect,
+        entries: () => get().messages[sessionID] ?? [],
+        restore: restoreModel ? () => get().sessionModels[sessionID] === selectionAtLoad : undefined
+      },
+      (loading) => set((s) => ({ loadingMessages: { ...s.loadingMessages, [sessionID]: loading } })),
+      async (read) => {
+        const { signal, merge, current: valid, applied } = read
+        const retry = retryHistories.get(sessionID)
+        const omit = { from: retry?.current() ? retry.tail.from : undefined }
+        if (retry && omit.from) retry.overlapped = true
+        exclusions.set(sessionID, omit)
+        unread.add(sessionID)
+        try {
+          const data = sdkData(await readHistoryMessages(client, sessionID, dir, signal))
+          if (!valid()) return
+          deltaQueue.flush()
+          if (!valid()) return
+          const from = omit.from
+          const rows = from ? data.filter((m) => m.info.id < from) : data
+          const entries = rows.map((m) => ({ info: m.info, parts: [...m.parts].sort(byId) })).sort((a, b) => byId(a.info, b.info))
+          set((s) => {
+            const visible = s.messages[sessionID] ?? []
+            const updated = merge(entries, visible)
+            // La foto tomada antes de confirmar el envío puede traer incluso mensajes viejos
+            // no cargados en esta ventana. Del tramo nuevo solo son vigentes los eventos locales.
+            const merged = from ? [...updated.filter((m) => m.info.id < from), ...visible.filter((m) => m.info.id >= from)] : updated
+            // El último usuario también puede ser sintético: es como el motor persiste un cambio de modelo.
+            // Al reabrir manda el historial; una elección/evento recibido DURANTE la carga gana al snapshot anterior.
+            // Tampoco pisa lo que la persona eligió y todavía no ha usado: ese mensaje es de antes de elegirlo.
+            const own = s.sessionModels[sessionID]
+            const since = own?.unusedSince
+            const unused = own && since !== undefined ? unusedPick(merged, own, since) : null
+            const restored = !own || read.restore?.() ? (unused ?? restoredSelection(merged)) : null
+            // Reabrir debe mostrar y usar el último modelo del motor, también con ajustes de Planear/Hacer. Salvo que la persona haya elegido el
+            // de un paso y aún no lo haya usado: sigue siendo lo siguiente que sale.
+            const step = rolePicks.get(sessionID)
+            const stepUnused = !!step && unusedPick(merged, step.selection, step.since) === step.selection
+            const selection =
+              restored && restored !== own ? { ...restored, requested: !stepUnused, ...(unused ? { unusedSince: since } : {}) } : undefined
+            // Sesión que SE SABE ociosa: lo «en curso» que traiga la base del motor es un fantasma (reinicio del motor).
+            return {
+              ...(selection
+                ? {
+                    sessionModels: { ...s.sessionModels, [sessionID]: selection },
+                    ...(s.activeSessionID === sessionID ? { model: selection.model, variant: selection.variant } : {})
+                  }
+                : {}),
+              messages: {
+                ...s.messages,
+                [sessionID]: s.runState[sessionID] === 'idle' ? (interruptRunningParts(merged) ?? merged) : merged
+              }
+            }
+          })
+          if (!valid()) return
+          applied()
+          if (get().errors[sessionID] instanceof HistoryTimeoutError) setError(sessionID, null)
+          if (!valid()) return
+          unread.delete(sessionID)
+          retryPendingPermissions(dir, sessionID)
+          scheduleEvict()
+          const previousTodos = get().todos[sessionID]
+          const todo = await readPending((limit) =>
+            client.session.todo({ sessionID, directory: dir }, { signal: AbortSignal.any([signal, limit]) })
+          ).catch(() => null)
+          if (todo?.data && valid() && get().todos[sessionID] === previousTodos) {
+            const todos = todo.data
+            set((s) => ({ todos: { ...s.todos, [sessionID]: todos } }))
           }
-        })
-        retryPendingPermissions(sessionID)
-        scheduleEvict()
-        const todo = await client.session.todo({ sessionID, directory: dir }).catch(() => null)
-        if (todo?.data && !dropped()) {
-          const todos = todo.data
-          set((s) => ({ todos: { ...s.todos, [sessionID]: todos } }))
-        }
-      } catch (err) {
-        if (!dropped()) setError(sessionID, errorMessage(err))
-      } finally {
-        if (!dropped()) {
-          buffers.loading.delete(sessionID)
-          set((s) => ({ loadingMessages: { ...s.loadingMessages, [sessionID]: false } }))
+        } catch (err) {
+          if (valid()) setError(sessionID, err instanceof HistoryTimeoutError ? err : errorMessage(err))
+        } finally {
+          if (exclusions.get(sessionID) === omit) exclusions.delete(sessionID)
         }
       }
-    })().finally(() => {
-      if (inflightLoads.get(sessionID) === p) inflightLoads.delete(sessionID)
-    })
-    inflightLoads.set(sessionID, p)
-    return p
+    )
   }
 
   /**
@@ -818,6 +987,86 @@ export const useCode = create<CodeState>((set, get) => {
   const isDupIdle = (sessionID: string, kind: 'status' | 'idle'): boolean => {
     const e = idleSeen.get(sessionID)
     return !!e && e.kind !== kind && Date.now() - e.at < IDLE_DUP_WINDOW_MS
+  }
+
+  /**
+   * Último turno pedido por conversación. Tras interrumpir otro (`waiting`), un reposo solo es de ESTE cuando el motor ya confirmó su
+   * `busy`: antes puede ser el del turno cortado, que llega tarde. Si no hay `busy`, se le pregunta al motor (`checkTurn`).
+   */
+  interface Turn {
+    client: ReturnType<typeof requireClient>
+    dir: string
+    /** Último mensaje de la persona antes de este pedido (`''`: ninguno). Sin él, la conversación no estaba cargada. */
+    before: string | undefined
+    waiting: boolean
+    accepted: boolean
+    /** Llegó un reposo o un error que aún no se puede atribuir. */
+    doubt: boolean
+    failed: boolean
+    checking: boolean
+  }
+  const turns = new Map<string, Turn>()
+  /** Conversaciones con un turno cortado por la app o la persona: su reposo puede llegar después del siguiente pedido. */
+  const interrupted = new Set<string>()
+
+  /** Fin de turno acreditado: reposo, avisos y siguiente de la cola. */
+  const turnEnded = (sessionID: string): void => {
+    turns.delete(sessionID)
+    const running = get().runState[sessionID] !== 'idle'
+    set((s) => ({ runState: { ...s.runState, [sessionID]: 'idle' }, fsVersion: s.fsVersion + 1 }))
+    if (running) {
+      markUnread(sessionID)
+      notifyCode(sessionID, t('code.store.notifyDone'))
+    }
+    void maybeAutoSend(sessionID)
+  }
+
+  /**
+   * Pregunta al motor si `turn` acabó: en reposo Y con su respuesta cerrada (o con un error que le impidió empezar). Si aún no empezó,
+   * vuelve a mirar; si trabaja, su reposo llegará por el canal de eventos.
+   */
+  const checkTurn = async (sessionID: string, turn: Turn): Promise<void> => {
+    if (!turn.accepted || turn.checking) return
+    turn.checking = true
+    const current = (): boolean => turns.get(sessionID) === turn && getClient() === turn.client && known(sessionID)
+    try {
+      for (let wait = 200; current(); wait = Math.min(wait * 2, 5000)) {
+        const [status, history] = await Promise.all([
+          turn.client.session.status({ directory: turn.dir }).catch(() => null),
+          turn.client.session.messages({ sessionID, directory: turn.dir, limit: 20 }).catch(() => null)
+        ])
+        if (!current()) return
+        const run = status?.data?.[sessionID]?.type
+        if (run && run !== 'idle') return
+        const last = history?.data?.map((m) => m.info).findLast((m) => m.role === 'assistant')
+        const answered =
+          !!last?.time.completed && (turn.before !== undefined ? last.parentID > turn.before : last.error?.name !== 'MessageAbortedError')
+        if (status?.data && (answered || turn.failed)) {
+          // Lo que quede por llegar de este turno no puede cerrar el siguiente.
+          interrupted.add(sessionID)
+          return turnEnded(sessionID)
+        }
+        if (!turn.waiting) return
+        await new Promise((r) => setTimeout(r, wait))
+      }
+    } finally {
+      turn.checking = false
+    }
+  }
+
+  const lastRequest = (sid: string): string | undefined => {
+    const entries = get().messages[sid]
+    return entries && (entries.findLast((m) => m.info.role === 'user')?.info.id ?? '')
+  }
+
+  /** ¿Este reposo (o error) puede no ser del turno en curso? Entonces no lo cierra: se comprueba con el motor. */
+  const doubtful = (sessionID: string, failed = false): boolean => {
+    const turn = turns.get(sessionID)
+    if (!turn?.waiting) return false
+    turn.doubt = true
+    if (failed && turn.accepted) turn.failed = true
+    void checkTurn(sessionID, turn)
+    return true
   }
 
   /** Parche que borra TODO el estado de varios ids a la vez (F7-B17 generalizado a varios: antes solo se quitaban
@@ -862,9 +1111,17 @@ export const useCode = create<CodeState>((set, get) => {
     for (const id of ids) {
       lastAccess.delete(id)
       buffers.loading.delete(id)
-      inflightLoads.delete(id)
+      histories.cancel(id)
+      retryHistories.delete(id)
+      exclusions.delete(id)
+      unread.delete(id)
       idleSeen.delete(id)
+      turns.delete(id)
+      sends.delete(id)
+      interrupted.delete(id)
+      unreplaced.delete(id)
     }
+    for (const [id, p] of reviewing) if (ids.has(p.sessionID)) reviewing.delete(id)
     forgetOrphansOf(buffers, ids)
   }
   const purgeSessionSideState = (id: string): void => purgeManySideState(new Set([id]))
@@ -878,14 +1135,65 @@ export const useCode = create<CodeState>((set, get) => {
   const resolvedPermissions = new Set<string>()
   const replyingPermissions = new Set<string>()
   /** V29: peticiones en revisión por IA (sin tarjeta mientras tanto) y las que ya quedaron para la persona (no se revisan otra vez). */
-  const reviewing = new Set<string>()
+  const reviewing = new Map<string, PendingPermission>()
+  const owners = new WeakMap<PendingPermission, ReturnType<typeof getClient>>()
+  const stopped = new Map<string, number>()
+  // Detener invalida la preparación anterior aunque un envío posterior ya haya retirado la marca de permisos.
+  // Interrumpir para reemplazar el turno (retry, editar o Enviar ahora) conserva el envío de reemplazo.
+  const sends = new Map<string, symbol>()
+  const sendVersion = (sid: string): symbol => {
+    const version = sends.get(sid) ?? Symbol()
+    sends.set(sid, version)
+    return version
+  }
+  const terminalShares = new WeakMap<QueuedMessage, () => boolean>()
+  const isStopped = (p: PendingPermission): boolean => {
+    const sid = p.sessionID
+    const state = get()
+    const root = rootSessionID(state.sessions, sid)
+    if (heldTurn(getClient(), p.id)) return true
+    if (isLaterTurn(p, root, getClient())) return false
+    if (stopped.has(root)) return true
+    const at = stopped.get(sid)
+    return at !== undefined && !laterHelperRequest(p, state.messages[sid], at)
+  }
   const toPerson = new Set<string>()
+  const notifiedPermissions = new Set<string>()
   const reviewTracker = new ReviewTracker()
   const remember = (list: Set<string>, id: string): void => {
     if (list.size >= 1000) list.delete(list.values().next().value!)
     list.add(id)
   }
+  // El stream y las listas comparten identificadores entre proyectos. Si el origen no coincide,
+  // una repetición (o la entrada tardía de la herramienta) no puede volver a habilitar Auto.
+  const permissionProjects = new Map<string, string | null>()
+  const matchesSessionDir = (sid: string, dir: string, fromList = false): boolean => {
+    const s = get()
+    const project = s.sessionProject[sid]
+    const worktree = s.sessions[sid]?.directory
+    return !!dir && !!project && (sameDir(project, dir) || (!fromList && !!worktree && sameDir(worktree, dir)))
+  }
+  const trackPermission = (p: PendingPermission, dir: string, fromList = false): PendingPermission => {
+    const project = get().sessionProject[p.sessionID]
+    owners.set(p, getClient())
+    const before = permissionProjects.get(p.id)
+    const valid =
+      project && matchesSessionDir(p.sessionID, dir, fromList) && (before === undefined || (!!before && sameDir(before, project)))
+    if (permissionProjects.size >= 1000 && before === undefined) permissionProjects.delete(permissionProjects.keys().next().value!)
+    permissionProjects.set(p.id, valid ? project : null)
+    const current = reviewing.get(p.id)
+    if (current && (!valid || current.sessionID !== p.sessionID)) {
+      reviewing.delete(p.id)
+      remember(toPerson, p.id)
+    }
+    return p
+  }
+  const inPermissionProject = (p: PendingPermission): boolean => {
+    const project = permissionProjects.get(p.id)
+    return !!project && matchesSessionDir(p.sessionID, project, true)
+  }
   const resolvePermission = (id: string): void => {
+    permissionProjects.delete(id)
     resolvedPermissions.add(id)
     reviewing.delete(id)
     set((s) => {
@@ -897,77 +1205,196 @@ export const useCode = create<CodeState>((set, get) => {
       return { permissions, reviewNotes }
     })
   }
-  /** La decisión pasa a la persona: tarjeta (con el motivo del revisor si ya se llegó al tope de bloqueos). */
-  const showPermissionCard = (p: PendingPermission, note?: string): void => {
+  // Marcar antes del primer await. Los permisos ocultos por el revisor y las hijas de primer plano también pertenecen al turno.
+  const rejectStopped = (p: PendingPermission) => {
     reviewing.delete(p.id)
-    remember(toPerson, p.id)
+    if ((owners.has(p) && owners.get(p) !== getClient()) || !inPermissionProject(p)) return resolvePermission(p.id)
+    return get().replyPermission(p, 'reject', true)
+  }
+  const abortTurn = (
+    client: ReturnType<typeof requireClient>,
+    sid: string,
+    dir: string,
+    opts: { automatic?: boolean; helperRoot?: string; signal?: AbortSignal } = {}
+  ) => {
+    const s = get()
+    const { automatic, helperRoot } = opts
+    if (helperRoot && (helperRoot === sid || rootSessionID(s.sessions, sid) !== helperRoot)) throw new Error(t('code.store.noSession'))
+    const project = linkedDir(sid) ?? (helperRoot && linkedDir(helperRoot))
+    if (getClient() !== client || project !== dir) throw new Error(t('code.client.notConnected'))
+    const at = Date.now()
+    const belongs = (id: string): boolean =>
+      id === sid || (!helperRoot && s.sessionProject[id] === dir && rootSessionID(s.sessions, id) === sid)
+    stopped.set(sid, helperRoot ? helperStopTime(s.messages[sid], sid, at) : at)
+    noteStop(sid)
+    // Al reanudar se borra la marca de la raíz. Cada hija ya conocida conserva su corte hasta acreditar un encargo posterior.
+    if (!helperRoot) {
+      for (const child of Object.values(s.sessions)) {
+        if (child.parentID && belongs(child.id)) stopped.set(child.id, helperStopTime(s.messages[child.id], child.id, at))
+      }
+    }
+    const mine = [...Object.values(s.permissions), ...reviewing.values()].filter((p) => belongs(p.sessionID))
+    const closing = mine.map(rejectStopped)
+    const params = { sessionID: sid, directory: dir, ...(automatic ? AUTOMATIC_ABORT : {}) }
+    const abort = opts.signal ? client.session.abort(params, { signal: opts.signal }) : client.session.abort(params)
+    // Sin permisos se conserva la promesa del motor. La cola en retry observa su orden respecto a idle.
+    return closing.length ? abort.finally(() => Promise.allSettled(closing)) : abort
+  }
+  /** La misma petición puede reaparecer al reconectar o al acabar la revisión con datos tardíos. Avisar una sola vez. */
+  const showPermissionCard = (p: PendingPermission, note?: string): void => {
     if (resolvedPermissions.has(p.id) || replyingPermissions.has(p.id)) return
-    markUnread(rootSessionID(get().sessions, p.sessionID))
-    notifyCode(p.sessionID, t('code.store.notifyApproval'), t('code.store.notifyApprovalSub'))
+    if (!notifiedPermissions.has(p.id)) {
+      remember(notifiedPermissions, p.id)
+      markUnread(rootSessionID(get().sessions, p.sessionID))
+      notifyCode(p.sessionID, t('code.store.notifyApproval'), t('code.store.notifyApprovalSub'))
+    }
     set((s) => ({ permissions: { ...s.permissions, [p.id]: p }, ...(note ? { reviewNotes: { ...s.reviewNotes, [p.id]: note } } : {}) }))
   }
-  const retryPendingPermissions = (sid?: string): void => {
+  const endReviewWithCard = (p: PendingPermission, note?: string): void => {
+    reviewing.delete(p.id)
+    remember(toPerson, p.id)
+    showPermissionCard(p, note)
+  }
+  const retryPendingPermissions = (dir: string, sid?: string): void => {
     for (const p of Object.values(get().permissions)) {
-      if (!sid || p.sessionID === sid || rootSessionID(get().sessions, p.sessionID) === sid) autoApproveCommand(p)
+      if (!matchesSessionDir(p.sessionID, dir, !sid)) continue
+      if (!sid || p.sessionID === sid || rootSessionID(get().sessions, p.sessionID) === sid) autoApprovePermission(p)
     }
   }
 
-  /** Permisos y preguntas pendientes + estado de ejecución de `dir` (por defecto, el proyecto con foco). */
-  const loadPending = async (dir?: string): Promise<void> => {
-    const client = getClient()
-    dir = dir ?? get().directory ?? undefined
-    if (!client || !dir) return
-    const beforePerms = get().permissions
-    const beforeQs = get().questions
-    const beforeEls = get().elicitations
-    const beforeRun = get().runState
+  // session.list devuelve raíces. Recuperar solo la cadena de una solicitud pendiente, sin adoptar otra raíz ni carpeta.
+  const recoverPendingChild = async (
+    client: ReturnType<typeof requireClient>,
+    dir: string,
+    sid: string,
+    requests: Map<string, Promise<Session | undefined>>,
+    read: SessionRead
+  ) => {
+    const children = new Map<string, Session>()
+    while (!get().sessions[sid]) {
+      if (!sessionReads.has(read) || read.removed.has(sid) || children.has(sid) || children.size >= 6 || !client.session.get) return
+      let request = requests.get(sid)
+      if (!request) {
+        request = readPending((signal) => client.session.get({ sessionID: sid, directory: dir }, { signal }))
+          .then((r) => r?.data)
+          .catch(() => undefined)
+        requests.set(sid, request)
+      }
+      const child = await request
+      if (client !== getClient() || child?.id !== sid || !child.parentID || !sameDir(child.directory, dir)) return
+      children.set(sid, child)
+      sid = child.parentID
+    }
+    const s = get()
+    if (!sessionReads.has(read) || read.removed.has(sid) || [...children.keys()].some((id) => read.removed.has(id))) return
+    if (!children.size || !isOpenDir(s, dir) || s.sessionProject[sid] !== dir) return
+    const sessions = { ...s.sessions }
+    const sessionProject = { ...s.sessionProject }
+    for (const [id, child] of children) {
+      if (sessionProject[id] && sessionProject[id] !== dir) return
+      const existing = sessions[id]
+      if (existing) {
+        // Otra rama pudo registrar a la madre mientras esperábamos. Conservar la versión ya visible si coincide la cadena.
+        if (sessionProject[id] !== dir || existing.parentID !== child.parentID || !sameDir(existing.directory, dir)) return
+        continue
+      }
+      sessions[id] = child
+      sessionProject[id] = dir
+    }
+    set({ sessions, sessionProject })
+  }
+
+  const fetchPending = async (client: ReturnType<typeof requireClient>, dir: string, read: SessionRead) => {
     const conn = elicitationConn()
-    const [perms, questions, status, forms] = await Promise.all([
-      client.permission.list({ directory: dir }).catch(() => null),
-      client.question.list({ directory: dir }).catch(() => null),
-      client.session.status({ directory: dir }).catch(() => null),
+    const [perms, questionResponse, status, forms] = await Promise.all([
+      readPending((signal) => client.permission.list({ directory: dir }, { signal })).catch(() => null),
+      readPending((signal) => client.question.list({ directory: dir }, { signal })).catch(() => null),
+      readPending((signal) => client.session.status({ directory: dir }, { signal })).catch(() => null),
       // Ruta propia del motor (el SDK no la trae): si no existe o falla, simplemente no hay formularios que reconstruir.
       conn ? listElicitations(conn, dir).catch(() => null) : Promise.resolve(null)
     ])
-    if (forms?.available) {
-      const list = forms.list.filter((e) => known(e.sessionID))
+    if (!sessionReads.has(read) || getClient() !== client) return
+    const questions = pendingQuestionList(questionResponse)
+    const pending = [
+      ...(perms?.data ?? []).filter((p) => !resolvedPermissions.has(p.id)),
+      ...(questions ?? []),
+      ...(forms?.available ? forms.list : [])
+    ]
+    const missing = new Set(pending.map((p) => p.sessionID).filter((id) => !get().sessions[id]))
+    if (missing.size) {
+      const requests = new Map<string, Promise<Session | undefined>>()
+      await Promise.all([...missing].map((id) => recoverPendingChild(client, dir, id, requests, read)))
+      if (!sessionReads.has(read) || getClient() !== client) return
+    }
+    return { perms, questions, status, forms }
+  }
+
+  // Un cambio por evento o respuesta local prevalece sobre la lista. Otra lectura no es un evento.
+  const mergeCards = <T extends PendingQuestion | PendingElicitation>(
+    dir: string,
+    cur: Record<string, T>,
+    server: T[],
+    changes: ReadonlySet<string>,
+    read: SessionRead
+  ): Record<string, T> => {
+    const projects = get().sessionProject
+    const inScope = (card: T) =>
+      !read.removed.has(card.sessionID) && !changes.has(card.id) && !!projects[card.sessionID] && sameDir(projects[card.sessionID], dir)
+    return reconcilePending({ cur, before: cur, server: server.filter(inScope), inScope })
+  }
+
+  const loadPending = async (dir: string, read: SessionRead): Promise<void> => {
+    const client = getClient()
+    if (!client) return
+    const beforePerms = get().permissions
+    const beforeRun = get().runState
+    const connection = useServer.getState().connection
+    const scope = cardScope(dir)
+    const finishQuestions = questionReads.start(scope)
+    const finishForms = formReads.start(scope)
+    let result: Awaited<ReturnType<typeof fetchPending>>
+    let changedQuestions: ReadonlySet<string> | undefined
+    let changedForms: ReadonlySet<string> | undefined
+    try {
+      result = await fetchPending(client, dir, read)
+    } finally {
+      // Una consulta fallida o de otro motor solo retira su propio registro, incluso si falló la recuperación de una hija.
+      const current = sessionReads.has(read) && getClient() === client && connection === useServer.getState().connection
+      changedQuestions = finishQuestions(current && !!result?.questions)
+      changedForms = finishForms(current && !!result?.forms?.available)
+    }
+    if (!result || !sessionReads.has(read) || getClient() !== client) return
+    const { perms, questions, status, forms } = result
+    if (forms?.available && changedForms) {
       set((s) => ({
-        elicitations: reconcilePending({
-          cur: s.elicitations,
-          before: beforeEls,
-          server: list,
-          inScope: (e) => s.sessionProject[e.sessionID] === dir
-        })
+        elicitations: mergeCards(dir, s.elicitations, elicitationsForReconciliation(forms, s.elicitations), changedForms, read)
       }))
     }
     // F7-B16: se RECONSTRUYEN desde el servidor (filtrando por proyecto) en vez de solo acumular: uno respondido
     // desde otro cliente o mientras la app no escuchaba quedaba pegado. Si la petición falló no se toca nada.
     if (perms?.data) {
       const list: PendingPermission[] = perms.data
-        .filter((p) => known(p.sessionID) && !resolvedPermissions.has(p.id) && !reviewing.has(p.id))
-        .map((p) => ({ ...p, metadata: p.metadata ?? {}, api: 'v1' as const }))
+        .filter((p) => !read.removed.has(p.sessionID) && known(p.sessionID) && !resolvedPermissions.has(p.id))
+        .map((p) => trackPermission({ ...p, metadata: p.metadata ?? {}, api: 'v1' }, dir, true))
+        .filter((p) => !reviewing.has(p.id))
       set((s) => ({
         permissions: reconcilePending({
           cur: s.permissions,
           before: beforePerms,
           server: list,
-          inScope: (p) => s.sessionProject[p.sessionID] === dir
+          inScope: (p) => !read.removed.has(p.sessionID) && s.sessionProject[p.sessionID] === dir
         })
       }))
     }
-    retryPendingPermissions()
-    if (questions?.data) {
-      const list: PendingQuestion[] = questions.data
-        .filter((q) => known(q.sessionID))
-        .map((q) => ({ id: q.id, sessionID: q.sessionID, questions: q.questions, ...questionTool(q) }))
-      set((s) => ({
-        questions: reconcilePending({
-          cur: s.questions,
-          before: beforeQs,
-          server: list,
-          inScope: (q) => s.sessionProject[q.sessionID] === dir
-        })
+    retryPendingPermissions(dir)
+    if (questions && changedQuestions) {
+      const list: PendingQuestion[] = questions.map((q) => ({
+        id: q.id,
+        sessionID: q.sessionID,
+        questions: q.questions,
+        ...questionTool(q)
       }))
+      set((s) => ({ questions: mergeCards(dir, s.questions, list, changedQuestions, read) }))
     }
     if (status?.data) {
       const map = status.data
@@ -981,9 +1408,11 @@ export const useCode = create<CodeState>((set, get) => {
           [
             ...Object.entries(s.sessionProject)
               .filter(([, proj]) => proj === dir)
-              .map(([sid]) => sid),
+              .map(([sid]) => sid)
+              // Pedido tras un corte y sin empezar todavía: lo aclara `checkTurn`, aquí abajo.
+              .filter((sid) => !turns.get(sid)?.waiting),
             ...Object.keys(s.runState).filter((sid) => !(sid in s.sessionProject))
-          ],
+          ].filter((sid) => !read.removed.has(sid)),
           beforeRun,
           s.runState
         )
@@ -992,53 +1421,201 @@ export const useCode = create<CodeState>((set, get) => {
         const messages = interruptSettledSessions(s.runState, runState, s.messages)
         return messages ? { runState, messages } : { runState }
       })
+      // Si el reposo se perdió con el canal de eventos, la cola lo seguiría esperando.
+      for (const [sid, turn] of turns)
+        if (!read.removed.has(sid) && turn.dir === dir && turn.client === client && (map[sid]?.type ?? 'idle') === 'idle')
+          void checkTurn(sid, turn)
     }
   }
 
-  const activeDir = (): { client: ReturnType<typeof requireClient>; dir: string; sid: string } => {
+  /** Conversaciones que la app soltó: al borrarlas o al cerrar su proyecto. Un id que solo falta en el almacén puede ser nuevo; estos no. */
+  const released = new Map<string, 'borrada' | 'cerrada'>()
+  /**
+   * Carpeta a la que pertenece `sid`, o `null` si perdió su vínculo. La carpeta a la vista solo vale para la conversación a la vista que
+   * aún no consta en el almacén, nunca para una soltada ni para otra cualquiera.
+   */
+  const linkedDir = (sid: string): string | null => {
+    const s = get()
+    return s.sessionProject[sid] ?? (sid === s.activeSessionID && !released.has(sid) ? s.directory : null)
+  }
+
+  const activeDir = (sid = get().activeSessionID): { client: ReturnType<typeof requireClient>; dir: string; sid: string } => {
     const client = requireClient()
-    const { directory, activeSessionID } = get()
-    if (!directory) throw new Error(t('code.store.noProject'))
-    if (!activeSessionID) throw new Error(t('code.store.noSession'))
-    return { client, dir: get().sessionProject[activeSessionID] ?? directory, sid: activeSessionID }
+    if (!get().directory) throw new Error(t('code.store.noProject'))
+    const dir = sid && linkedDir(sid)
+    if (!sid || !dir) throw new Error(t('code.store.noSession'))
+    return { client, dir, sid }
+  }
+
+  /**
+   * Destino y elecciones de un envío, leídos una sola vez al pedirlo. Tras una espera la conversación visible puede ser otra: nada de lo
+   * que sigue la consulta. El modo de permisos no se copia: se lee por el id de ESTA conversación, para que valga lo último que eligió la
+   * persona en ella.
+   */
+  interface SendTarget {
+    client: ReturnType<typeof requireClient>
+    dir: string
+    sid: string
+    registered: boolean
+    version: symbol
+    automatic?: boolean
+    agent: CodeAgent
+    model: ModelRef | null
+    variant: string | null
+    choice: ReturnType<typeof codeSendModel>
+    /** Sale solo de la cola: no acredita un envío de la persona ante las demás superficies. */
+    queued?: boolean
+    /** Último mensaje de la persona antes de deshacer (editar y reintentar): lo deshecho no cuenta como respuesta al nuevo. */
+    before?: string
+  }
+  /** `created`: la conversación la acaba de crear este envío, con esas elecciones y en esa carpeta. */
+  const captureSend = (sid: string, created?: Pick<CodeState, 'agent' | 'model' | 'variant'> & { dir: string }): SendTarget | null => {
+    const s = get()
+    const client = getClient()
+    const dir = linkedDir(sid) ?? (released.has(sid) ? null : created?.dir)
+    if (!client || !dir) return null
+    const own = s.sessionModels[sid]
+    const from =
+      created ?? (sid === s.activeSessionID ? s : { agent: sessionAgent(s, sid), model: own?.model ?? null, variant: own?.variant ?? null })
+    const choice = codeSendModel(s, sid, from.agent, from.model)
+    return {
+      client,
+      dir,
+      sid,
+      version: sendVersion(sid),
+      registered: known(sid),
+      agent: from.agent,
+      model: from.model,
+      variant: from.variant,
+      choice
+    }
+  }
+  /** ¿Sigue existiendo el destino? Falso si se borró la conversación, se cerró su proyecto o cambió la conexión con el motor. */
+  const stillThere = (x: SendTarget): boolean => {
+    if (getClient() !== x.client || sends.get(x.sid) !== x.version) return false
+    // Una recién creada puede no constar todavía (`registered` falso); una que constaba y ya no, se soltó.
+    return known(x.sid) ? get().sessionProject[x.sid] === x.dir : !x.registered && !released.has(x.sid)
+  }
+  /** El envío ya no es aplicable: no va a ningún otro sitio. Quien lo pidió conserva el mensaje. */
+  const gone = (x: SendTarget, markedBusy = false): false => {
+    if (sends.get(x.sid) !== x.version) {
+      if (markedBusy && !turns.has(x.sid) && getClient() === x.client && known(x.sid))
+        set((s) => ({ runState: { ...s.runState, [x.sid]: 'idle' } }))
+      return false
+    }
+    if (known(x.sid)) {
+      setError(x.sid, t('code.client.notConnected'))
+      if (markedBusy) set((s) => ({ runState: { ...s.runState, [x.sid]: 'idle' } }))
+    }
+    return false
+  }
+  /** Sin modelo con el que enviar: se avisa antes de cortar el turno en curso o deshacer mensajes. */
+  const noModel = (x: SendTarget): boolean => {
+    if (x.choice.effective) return false
+    setError(x.sid, x.choice.error)
+    return true
+  }
+  /** Sin su historial no se sabe con qué modelo ni con qué límite sigue: se lee antes. Falso si no se pudo (`loadMessages` deja el motivo). */
+  const modelKnown = async (sid: string): Promise<boolean> => {
+    if (modelPending(sid) && linkedDir(sid) && unread.has(sid)) await loadMessages(sid, true)
+    return !modelPending(sid) || !unread.has(sid)
+  }
+  const modelPending = (sid: string): boolean => !get().sessionModels[sid] && !(sid === get().activeSessionID && get().model)
+
+  /** Destino de `from` o, si no hay conversación, de una nueva con lo elegido en el momento de pedirlo. */
+  const sendTargetOf = async (from: string | null): Promise<SendTarget | null> => {
+    if (from) {
+      const client = getClient()
+      const version = sendVersion(from)
+      if (client && !(await modelKnown(from))) return null
+      if (client !== getClient() || sends.get(from) !== version) return null
+      // Un destino soltado no se sustituye por la carpeta a la vista: no se hace nada y quien lo pidió conserva el mensaje.
+      const target = linkedDir(from) ? captureSend(from) : null
+      if (!target && linkedDir(from)) requireClient() // lanza con el motivo
+      return target
+    }
+    const { agent, model, variant, directory } = get()
+    const sid = await get().newSession()
+    return sid && directory ? captureSend(sid, { agent, model, variant, dir: directory }) : null
+  }
+
+  /** Una actualización fallida o en vuelo no debe autorizar con un bloque automático que la persona ya desactivó. */
+  const approvalRoot = (s: CodeState, id: string): Session | undefined => {
+    const root = approvalSession(s.sessions, s.sessionProject, id)
+    // Las sesiones programadas y sus ayudantes los resuelve el planificador, aunque compartan carpeta con Code.
+    if (!root || root.title?.startsWith('⏰')) return undefined
+    const mode = s.sessionPermissionModes[root.id]
+    const agent = s.activeSessionID === root.id ? s.agent : s.sessionAgents[root.id]
+    if (approvalKindOf(root.permission) === 'auto' && ((mode && mode !== 'auto') || agent === 'plan')) return undefined
+    return root
   }
 
   /**
    * El motor conserva `bash * ask`: la app comprueba el comando COMPLETO. V29, «Automático» en tres salidas
    * (`classifyAutoCommand`): `allow` → «una vez»; `hard` → tarjeta; `doubt` → revisión por IA (`decideAuto`): aprueba,
    * rechaza con el motivo para que la IA cambie de camino, o tarjeta si no está disponible o ya hubo demasiados bloqueos.
-   * «Solo explorar» conserva su lista de lectura. Las rutas protegidas siempre quedan a la persona. Devuelve `true` si la
+   * Planear conserva su lista de lectura. Las rutas protegidas siempre quedan a la persona. Devuelve `true` si la
    * petición no debe mostrarse ahora (respondida, en respuesta o en revisión).
    */
-  const autoApproveCommand = (p: PendingPermission): boolean => {
+  const autoApprovePermission = (p: PendingPermission): boolean => {
     if (resolvedPermissions.has(p.id) || replyingPermissions.has(p.id) || reviewing.has(p.id)) return true
-    if (toPerson.has(p.id)) return false
+    if (isStopped(p)) {
+      if (!inPermissionProject(p)) return true
+      const client = getClient()
+      const directory = sessionDirectory(get(), p.sessionID)
+      const parentOf = (id: string): string | undefined => get().sessions[id]?.parentID
+      const root = rootSessionID(get().sessions, p.sessionID)
+      // De un envío posterior hecho desde otra superficie: sigue el camino de cualquier otra.
+      const settle = (later: boolean): void => {
+        if (client !== getClient() || directory !== sessionDirectory(get(), p.sessionID)) return
+        if (!later) void rejectStopped(p)
+        else if (!autoApprovePermission(p)) showPermissionCard(p)
+      }
+      if (!client || !directory || !checkLaterTurn(p, root, { client, directory, parentOf }, settle)) settle(false)
+      return true
+    }
+    if (toPerson.has(p.id) || !inPermissionProject(p)) return false
     const background = p.permission === 'bgshell_start'
     // Motor viejo: la salida del proyecto del MISMO comando llega como `external_directory` con el comando en metadata.
     const exteriorAsk = p.permission === 'external_directory'
     if (isProtectedPermission(p.metadata)) return false
     const state = get()
-    const root = approvalSession(state.sessions, state.sessionProject, p.sessionID)
+    const root = approvalRoot(state, p.sessionID)
     const child = state.sessions[p.sessionID]
     if (root && child && autoHelperEdit(p, root, child, state.sessionProject[p.sessionID] ?? '')) {
       void get().replyPermission(p, 'once', false, { auto: true })
       return true
     }
-    if (p.permission !== 'bash' && !background && !exteriorAsk) return false
+    const web = p.permission === 'webfetch' || p.permission === 'websearch' ? p.permission : undefined
+    if (p.permission !== 'bash' && !background && !exteriorAsk && !web) return false
     const kind = approvalKindOf(root?.permission)
-    if (!kind || ((background || exteriorAsk) && kind !== 'auto')) return false
+    if (!kind || ((background || exteriorAsk || web) && kind !== 'auto')) return false
     const md = p.metadata as Record<string, unknown> | undefined
     const commandMetadata = typeof md?.command === 'string' ? md.command : undefined
     if (exteriorAsk && !commandMetadata) return false
-    // El motor manda `command` en metadata pero el cwd vive en la entrada de la herramienta.
     const tool = p.tool
       ? get()
           .messages[p.sessionID]?.find((m) => m.info.id === p.tool!.messageID)
           ?.parts.find((part) => part.type === 'tool' && part.callID === p.tool!.callID)
       : undefined
     const input = tool?.type === 'tool' ? tool.state.input : undefined
-    const command = background ? (typeof input?.command === 'string' ? input.command : undefined) : commandMetadata
     if (kind === 'auto' && p.tool && !input) return false
+    const project = state.sessionProject[p.sessionID]
+    if (web) {
+      // Solo la herramienta web de la raíz en escritorio. No se amplían las reglas de ayudantes ni del celular.
+      if (isRemoteSurface() || !project || root?.id !== p.sessionID || !isRoutineWebRequest(web, p.patterns)) return false
+      const field = web === 'webfetch' ? 'url' : 'query'
+      const pattern = p.patterns[0]!
+      if (md?.command !== undefined || (md?.[field] !== undefined && md[field] !== pattern)) return false
+      if (p.tool && (tool?.type !== 'tool' || tool.tool !== web || input?.[field] !== pattern)) return false
+      // Aquí el modelo ve archivos del proyecto: una dirección que compuso él podría llevarse algo. Solo pasa la que ya estaba en la charla.
+      if (web === 'webfetch' && !isSeenAddress(pattern, get().messages[p.sessionID])) return false
+      if (!canAutoApproveWeb(project, web, pattern, root.permission, linkedOf(project))) return false
+      void get().replyPermission(p, 'once', false, { auto: true })
+      return true
+    }
+    // El motor manda `command` en metadata pero el cwd vive en la entrada de la herramienta.
+    const command = background ? (typeof input?.command === 'string' ? input.command : undefined) : commandMetadata
     // Motor viejo: la salida exterior solo se resuelve sola si está ligada a la llamada de terminal y a su comando.
     if (exteriorAsk && (!input || input.command !== command)) return false
     // `todowrite` ejecuta su verificación con el mismo callID; el comando real
@@ -1052,7 +1629,6 @@ export const useCode = create<CodeState>((set, get) => {
       return true
     }
     const workdir = (background ? input?.cwd : input?.workdir) ?? md?.workdir
-    const project = get().sessionProject[p.sessionID]
     const exterior = externalApprovals.get(callKey(p) ?? '')
     // Motor viejo: la respuesta exterior puede terminar antes de que llegue la entrada por SSE.
     // Se liga al primer input coincidente, nunca a otro comando, proyecto o callID.
@@ -1083,7 +1659,9 @@ export const useCode = create<CodeState>((set, get) => {
       remember(toPerson, p.id)
       return false
     }
-    remember(reviewing, p.id)
+    if (reviewing.size >= 1000) return false
+    const client = getClient()
+    reviewing.set(p.id, p)
     set((s) => {
       if (!(p.id in s.permissions)) return {}
       const permissions = { ...s.permissions }
@@ -1092,46 +1670,51 @@ export const useCode = create<CodeState>((set, get) => {
     })
     const key = get().sessions[p.sessionID] ? rootSessionID(get().sessions, p.sessionID) : p.sessionID
     const target = { id: p.id, sessionID: p.sessionID, api: p.api, directory: project ?? get().directory ?? undefined }
-    void decideAuto(verdict, () => requestReview(conn, target), reviewTracker, key).then((decision) => {
-      if (resolvedPermissions.has(p.id) || !reviewing.has(p.id)) return
+    const current = () =>
+      reviewing.get(p.id) === p &&
+      !resolvedPermissions.has(p.id) &&
+      !isStopped(p) &&
+      client === getClient() &&
+      known(p.sessionID) &&
+      rootSessionID(get().sessions, p.sessionID) === key &&
+      inPermissionProject(p)
+    const review = async () => {
+      const result = await requestReview(conn, target)
+      // Tampoco cambia la racha de bloqueos del turno nuevo.
+      return current() ? result : { decision: 'unavailable' as const, reason: '' }
+    }
+    void decideAuto(verdict, review, reviewTracker, key).then((decision) => {
+      if (reviewing.get(p.id) !== p) return
+      if (!current()) {
+        reviewing.delete(p.id)
+        return
+      }
       // I4: la revisión tarda hasta 25 s; si la conversación dejó de estar en «Automático», la decide la persona.
-      if (
-        decision.action !== 'card' &&
-        approvalKindOf(approvalSession(get().sessions, get().sessionProject, p.sessionID)?.permission) !== 'auto'
-      )
-        return showPermissionCard(p)
-      if (decision.action === 'card') return showPermissionCard(p, decision.note)
+      if (decision.action === 'card') return endReviewWithCard(p, decision.note)
+      if (approvalKindOf(approvalRoot(get(), p.sessionID)?.permission) !== 'auto') return endReviewWithCard(p)
       reviewing.delete(p.id)
-      // M2: tras aprobar o rechazar, si la respuesta al motor falla (`replyPermission` repone la tarjeta sin resolver la
-      // petición), se marca para la persona para no revisarla otra vez ni volver a contar el bloqueo.
-      const reply =
-        decision.action === 'once'
-          ? get().replyPermission(p, 'once', false, { auto: true })
-          : get().replyPermission(p, 'reject', true, { auto: true, message: decision.message })
-      void reply.finally(() => {
-        if (!resolvedPermissions.has(p.id)) remember(toPerson, p.id)
-      })
+      if (decision.action === 'once') void get().replyPermission(p, 'once', false, { auto: true })
+      else void get().replyPermission(p, 'reject', true, { auto: true, message: decision.message })
     })
     return true
   }
 
   /** Envía un prompt a `sid` (no necesariamente la sesión activa: lo usa también el auto-envío de la cola). */
   const doSend = async (
-    client: ReturnType<typeof requireClient>,
-    dir: string,
-    sid: string,
+    target: SendTarget,
     trimmed: string,
     files: string[],
     attachments: Attachment[],
-    agent: CodeAgent,
-    model: ModelRef | null,
-    variant: string | null,
     /** Bloques de elemento ya armados (reintentar un mensaje que los llevaba): se reenvían tal cual. */
-    keptElementTexts: string[] = []
+    keptElementTexts: string[] = [],
+    /** Encargo a un ayudante que creó un `/comando` (reintentar): no tiene texto, el motor lo vuelve a ejecutar tal cual. */
+    keptSubtasks: SubtaskPartInput[] = []
   ): Promise<boolean> => {
+    const { client, dir, sid, agent, variant } = target
     if (faseCompactacion(sid)) return false
+    if (!stillThere(target)) return gone(target)
     lastAccess.set(sid, ++accessTick)
-    const { choice, effective: sendModel, keepVariant, error, selection } = codeSendModel(get(), sid, agent, model)
+    const { choice, effective: sendModel, keepVariant, error, selection } = target.choice
     const sendVariant = selection ? selection.variant : variant
     if (!sendModel) {
       setError(sid, error)
@@ -1155,19 +1738,39 @@ export const useCode = create<CodeState>((set, get) => {
       const rf = refreshGlobalConfigRules()
       if (rf) await rf
     }
+    if (!stillThere(target)) return gone(target)
     const wantRules = rulesetForState(sessionMode(get(), sid), agent, linkedOf(dir), projectAskOf(dir, agent))
     if (!sessionRulesUpToDate(sid, get().sessions[sid]?.permission, wantRules)) {
       try {
         const updated = sdkData(
           await client.session.update({ sessionID: sid, directory: dir, permission: wantRules, ...PERMISSION_REPLACE_BODY })
         )
+        if (!stillThere(target)) return gone(target)
         noteRulesReplaced(sid)
-        set((st) => ({ sessions: { ...st.sessions, [updated.id]: updated } }))
+        set((st) => ({ sessions: withSession(st.sessions, updated.id, updated) }))
       } catch (err) {
+        if (!stillThere(target)) return gone(target)
         // Falla cerrado en TODOS los modos (D4): sin las reglas del modo y las `ask` de proyecto en la sesión no se envía.
         setError(sid, errorMessage(err))
         return false
       }
+    }
+    const turn: Turn = {
+      client,
+      dir,
+      before: target.before ?? lastRequest(sid),
+      waiting: interrupted.delete(sid),
+      accepted: false,
+      doubt: false,
+      failed: false,
+      checking: false
+    }
+    turns.set(sid, turn)
+    /** No salió: el reposo del turno cortado sigue pendiente para el próximo envío. */
+    const dropTurn = (): void => {
+      if (turns.get(sid) !== turn) return
+      turns.delete(sid)
+      if (turn.waiting) interrupted.add(sid)
     }
     set((s) => ({ runState: { ...s.runState, [sid]: 'busy' } }))
     const fileParts = [...new Set(files)].flatMap((rel) => {
@@ -1183,63 +1786,93 @@ export const useCode = create<CodeState>((set, get) => {
     const remote = isRemoteSurface()
     // Memoria aprobada al día (de usuario y de este proyecto): se relee justo antes de enviar, así lo que se aprobó hace un
     // momento ya vale en este mensaje. Nunca desde el celular (ver el comentario de `system` más abajo).
-    if (!remote && hasTasksBridge()) await loadCodeLearnedMemory(dir)
+    const memory = !remote && hasTasksBridge() ? await readCodeLearnedMemory(dir) : useCodeLearnedMemory.getState()
+    if (!stillThere(target)) return (dropTurn(), gone(target, true))
+    const origin: { messageID?: string } = target.automatic || target.queued ? {} : await startTurn(sid)
+    if (!stillThere(target)) return (dropTurn(), gone(target, true))
     if (sendModel.freeOnly) {
       try {
         await verifyFreeRequest(client, dir, sendModel)
       } catch (err) {
+        dropTurn()
         setError(sid, errorMessage(err))
         set((s) => ({ runState: { ...s.runState, [sid]: 'idle' } }))
         return false
       }
+      if (!stillThere(target)) return (dropTurn(), gone(target, true))
     }
-    if (faseCompactacion(sid)) return false
+    if (faseCompactacion(sid)) return (dropTurn(), false)
     const elementParts = [
       ...elementPartsOf(attachments.filter(isElementAttachment)),
       ...keptElementTexts.map((text) => ({ type: 'text' as const, text, synthetic: true as const, metadata: ELEMENT_METADATA }))
     ].map((p) => (remote && p.type === 'text' ? { type: 'text' as const, text: p.text } : p))
+    const chosenVariant = keepVariant ? sendVariant : null
+    const effort = videoEffort(trimmed, chosenVariant, catalogModel(sendModel))
+    const resume = !target.automatic && stopped.delete(sid)
     try {
       useRejectionNotices.getState().clearConversation({ mode: 'code', directory: dir, sessionID: sid })
+      latenciaEnvio('code', sid, sendModel, effort, { client, directory: dir })
+      const envio = client.session.promptAsync({
+        sessionID: sid,
+        ...origin,
+        directory: dir,
+        agent,
+        model: { providerID: sendModel.providerID, modelID: sendModel.modelID },
+        // El esfuerzo es del modelo elegido, nunca de un sustituto por disponibilidad o por rol.
+        variant: effort,
+        // Memoria aprendida (decisión del dueño, 2026-10-07): nunca desde el celular. `PROMPT_KEYS` en
+        // `remote/policy.ts` no incluye `system`, así que un `system` armado en el celular (con memoria
+        // que ese mismo celular pudo manipular en su copia local de los ajustes) sería una forma de colar
+        // instrucciones con el peso de "sistema" sin pasar por la aprobación del dueño en el Mac/PC.
+        system: remote
+          ? undefined
+          : withVideoPrompt(
+              buildCodeSystemPrompt({
+                learningEnabled: useSettings.getState().settings.learningEnabled,
+                instructions: useSettings.getState().settings.userInstructions,
+                learnedUser: memory.learnedUser,
+                learnedProject: memory.learnedProject,
+                projectName: dir.split(/[\\/]/).filter(Boolean).pop() ?? null
+              }),
+              trimmed,
+              agent === 'build' ? 'code' : undefined
+            ),
+        // H1: un adjunto sin texto es un mensaje válido (solo partes `file`); no se manda un bloque de texto vacío.
+        parts: freeRequestParts(
+          sendModel,
+          [...(trimmed ? [{ type: 'text' as const, text: trimmed }] : []), ...fileParts, ...elementParts, ...attachParts, ...keptSubtasks],
+          !!effort && !chosenVariant && !remote
+        )
+      })
       sdkData(
-        await client.session.promptAsync({
-          sessionID: sid,
-          directory: dir,
-          agent,
-          model: { providerID: sendModel.providerID, modelID: sendModel.modelID },
-          // El esfuerzo es del modelo elegido, nunca de un sustituto por disponibilidad o por rol.
-          variant: keepVariant ? (sendVariant ?? undefined) : undefined,
-          // Memoria aprendida (decisión del dueño, 2026-10-07): nunca desde el celular. `PROMPT_KEYS` en
-          // `remote/policy.ts` no incluye `system`, así que un `system` armado en el celular (con memoria
-          // que ese mismo celular pudo manipular en su copia local de los ajustes) sería una forma de colar
-          // instrucciones con el peso de "sistema" sin pasar por la aprobación del dueño en el Mac/PC.
-          system: remote
-            ? undefined
-            : withVideoPrompt(
-                buildCodeSystemPrompt({
-                  learningEnabled: useSettings.getState().settings.learningEnabled,
-                  instructions: useSettings.getState().settings.userInstructions,
-                  learnedUser: useCodeLearnedMemory.getState().learnedUser,
-                  learnedProject: useCodeLearnedMemory.getState().learnedProject,
-                  projectName: dir.split(/[\\/]/).filter(Boolean).pop() ?? null
-                }),
-                trimmed,
-                agent === 'build' && sessionMode(get(), sid) !== 'plan' ? 'code' : undefined
-              ),
-          // H1: un adjunto sin texto es un mensaje válido (solo partes `file`); no se manda un bloque de texto vacío.
-          parts: freeRequestParts(sendModel, [
-            ...(trimmed ? [{ type: 'text' as const, text: trimmed }] : []),
-            ...fileParts,
-            ...elementParts,
-            ...attachParts
-          ])
-        })
+        await latenciaAdmision(
+          sid,
+          acuseMensaje(envio, {
+            client,
+            directory: dir,
+            sessionID: sid,
+            messageID: origin.messageID,
+            vigente: () => stillThere(target) && turns.get(sid) === turn && !stopped.has(sid)
+          })
+        )
       )
+      turn.accepted = true
+      if (turn.waiting && turn.doubt) void checkTurn(sid, turn)
       if (trimmed) {
         markFirstStepDone('message')
         markFirstStepDone('model')
       }
       return true
     } catch (err) {
+      // Un rechazo del transporte anterior no debe publicar errores ni reposo sobre una sesión reabierta.
+      if (!stillThere(target)) {
+        if (turns.get(sid) === turn) turns.delete(sid)
+        return false
+      }
+      if (resume && turns.get(sid) === turn) stopped.set(sid, Date.now())
+      dropTurn()
+      // La conversación pudo cerrarse mientras el motor contestaba: no se le recrea estado.
+      if (target.registered && !known(sid)) return false
       setError(sid, errorMessage(err))
       set((s) => ({ runState: { ...s.runState, [sid]: 'idle' } }))
       return false
@@ -1268,24 +1901,111 @@ export const useCode = create<CodeState>((set, get) => {
   }
 
   // El idle que produce abort no debe sacar otro mensaje mientras se interrumpe la espera.
-  const restartingQueue = new Set<string>()
+  const restarting = new Map<string, number>()
+  const restartingQueue = {
+    has: (sid: string): boolean => restarting.has(sid),
+    add: (sid: string): void => void restarting.set(sid, (restarting.get(sid) ?? 0) + 1),
+    delete: (sid: string): void => {
+      const left = (restarting.get(sid) ?? 0) - 1
+      if (left > 0) restarting.set(sid, left)
+      else restarting.delete(sid)
+    }
+  }
+
+  /** Último envío que se adelanta a la cola («Enviar ahora», editar y reintentar), por conversación. */
+  const jumps = new Map<string, Promise<boolean>>()
+  /** Conversaciones cuyo turno se cortó y aún no tiene relevo aceptado. */
+  const unreplaced = new Set<string>()
+  /**
+   * Un envío que se adelanta a la cola: mientras corta el turno y se acepta no sale ningún otro. Los que se piden seguidos van uno tras
+   * otro; `joined` dice que el anterior se aceptó mientras este esperaba, así que ya no queda nada viejo que cortar. `send` devuelve si
+   * salió, y llama a `cut` si corta un turno; la cola sigue tras el turno nuevo, o ya mismo si ese turno no llegó a existir o ya acabó.
+   */
+  const jumpQueue = async (target: SendTarget, send: (joined: boolean, cut: () => void) => Promise<boolean>): Promise<boolean> => {
+    const { sid } = target
+    const previous = jumps.get(sid)
+    restartingQueue.add(sid)
+    const job = (async () => send(previous ? await previous.catch(() => false) : false, () => void unreplaced.add(sid)))()
+    jumps.set(sid, job)
+    let ok = false
+    try {
+      ok = await job
+      return ok
+    } finally {
+      restartingQueue.delete(sid)
+      if (jumps.get(sid) === job) jumps.delete(sid)
+      if (ok) {
+        unreplaced.delete(sid)
+        // El turno nuevo pudo empezar y acabar antes de que se confirmara el envío.
+        if (known(sid) && get().runState[sid] === 'idle') void maybeAutoSend(sid)
+      } else if (unreplaced.has(sid)) void resumeAfterReject(target)
+    }
+  }
+
+  /** Se cortó un turno y el envío que lo relevaba no salió: la cola sigue, si el motor de verdad quedó en reposo. */
+  const resumeAfterReject = async (target: SendTarget): Promise<void> => {
+    const { client, sid, dir } = target
+    const current = (): boolean =>
+      unreplaced.has(sid) &&
+      stillThere(target) &&
+      known(sid) &&
+      !restartingQueue.has(sid) &&
+      !faseCompactacion(sid) &&
+      get().runState[sid] === 'idle'
+    if (!current() || !get().queue[sid]?.length) {
+      if (!restartingQueue.has(sid)) unreplaced.delete(sid)
+      return
+    }
+    const status = await client.session.status({ directory: dir }).catch(() => null)
+    if (!current()) return
+    unreplaced.delete(sid)
+    if (
+      !status?.data ||
+      typeof status.data !== 'object' ||
+      Array.isArray(status.data) ||
+      status.error != null ||
+      status.response?.ok === false
+    )
+      return
+    if (!Object.values(status.data).every((s) => s?.type === 'idle' || s?.type === 'busy' || s?.type === 'retry')) return
+    const run = status.data[sid]?.type
+    // El corte no llegó a parar el turno: su reposo hará seguir la cola.
+    if (run && run !== 'idle') return set((s) => ({ runState: { ...s.runState, [sid]: run } }))
+    const reason = get().errors[sid]
+    await maybeAutoSend(sid)
+    // Que siga la cola no esconde por qué no salió el otro.
+    if (reason && known(sid) && !get().errors[sid]) setError(sid, reason)
+  }
+
+  /** Una salida anterior a Detener o a una reconexión queda a disposición de la persona. */
+  const currentQueue = (sid: string): QueuedMessage[] => {
+    const list = get().queue[sid] ?? []
+    const stale = (item: QueuedMessage) => !item.held && terminalShares.get(item)?.() === false
+    if (!list.some(stale)) return list
+    const queue = list.map((item) => (stale(item) ? { ...item, held: true as const, dir: linkedDir(sid) ?? undefined } : item))
+    set((s) => ({ queue: { ...s.queue, [sid]: queue } }))
+    return queue
+  }
 
   /** Envía un solo pendiente; el resto conserva su orden hasta que termine ese turno. */
-  const maybeAutoSend = (sessionID: string, selection?: Pick<CodeState, 'agent' | 'model' | 'variant'>): Promise<void> => {
-    const s = get()
-    const q = s.queue[sessionID]
-    if (faseCompactacion(sessionID) || (!selection && restartingQueue.has(sessionID)) || !q?.length) return Promise.resolve()
-    const dir = sessionDirectory(s, sessionID)
-    const client = getClient()
-    if (!dir || !client) return Promise.resolve()
-    const [next, ...rest] = q
-    set((st) => ({ queue: { ...st.queue, [sessionID]: rest } }))
-    const { agent, model, variant } = selection ?? s
+  const maybeAutoSend = (sessionID: string, from?: SendTarget): Promise<void> => {
+    const q = currentQueue(sessionID)
+    if (faseCompactacion(sessionID) || (!from && restartingQueue.has(sessionID))) return Promise.resolve()
+    // Lo que quedó sin enviar espera a la persona: no sale solo ni frena a los demás.
+    const at = q.findIndex((m) => !m.held)
+    if (at < 0) return Promise.resolve()
+    // Si la cola se vacía en segundo plano, no adopta el agente ni el modelo de la conversación visible.
+    const target = from ?? captureSend(sessionID)
+    if (!target) return Promise.resolve()
+    const next = q[at]
+    set((st) => ({ queue: { ...st.queue, [sessionID]: q.filter((m) => m !== next) } }))
     const restore = (): void => {
-      if (!known(sessionID)) return
-      set((st) => ({ queue: { ...st.queue, [sessionID]: [next, ...(st.queue[sessionID] ?? [])] } }))
+      // Su proyecto se cerró mientras salía: espera aparte, como el resto de esa cola.
+      if (!stillThere(target) || terminalShares.get(next)?.() === false) return get().holdUnsent(sessionID, target.dir, next)
+      const list = get().queue[sessionID] ?? []
+      set((st) => ({ queue: { ...st.queue, [sessionID]: [...list.slice(0, at), next, ...list.slice(at)] } }))
     }
-    return doSend(client, dir, sessionID, next.text, next.files, next.attachments, agent, model, variant).then(
+    return doSend({ ...target, automatic: terminalShares.has(next), queued: true }, next.text, next.files, next.attachments).then(
       (ok) => {
         if (!ok) restore()
       },
@@ -1298,15 +2018,19 @@ export const useCode = create<CodeState>((set, get) => {
 
   /** Retry es una espera, no trabajo: interrumpirla permite usar ya el modelo del selector. */
   const resumeRetryQueue = async (sessionID: string): Promise<void> => {
-    const s = get()
-    if (faseCompactacion(sessionID) || restartingQueue.has(sessionID) || !s.queue[sessionID]?.length) return
-    const dir = sessionDirectory(s, sessionID)
-    const client = getClient()
-    if (!dir || !client) return
+    if (
+      faseCompactacion(sessionID) ||
+      restartingQueue.has(sessionID) ||
+      !currentQueue(sessionID).some((m) => !m.held && !terminalShares.has(m))
+    )
+      return
+    const target = captureSend(sessionID)
+    if (!target) return
     restartingQueue.add(sessionID)
     try {
-      sdkData(await client.session.abort({ sessionID, directory: dir }))
-      if (getClient() === client && known(sessionID)) await maybeAutoSend(sessionID, s)
+      interrupted.add(sessionID)
+      sdkData(await abortTurn(target.client, sessionID, target.dir, { automatic: true }))
+      if (stillThere(target)) await maybeAutoSend(sessionID, target)
     } catch (err) {
       // No sacar nada de la cola si no se pudo interrumpir la espera.
       setError(sessionID, errorMessage(err))
@@ -1316,29 +2040,35 @@ export const useCode = create<CodeState>((set, get) => {
     }
   }
 
+  /** El del siguiente envío de esa conversación, con su límite. Si no está disponible se manda el elegido y el motor lo explica. */
+  const modelToCompact = (sid: string): ModelRef => {
+    const s = get()
+    const active = sid === s.activeSessionID
+    const { choice, effective } = codeSendModel(s, sid, active ? s.agent : sessionAgent(s, sid), active ? s.model : null)
+    return effective ?? choice.model
+  }
+
   // Solo un envío explícito puede reanudar. El idle del resumen no debe sacar otro mensaje en paralelo.
   const sendAfterCompaction = async (sid: string, text: string, files: string[], attachments: Attachment[]): Promise<boolean> => {
     const trimmed = text.trim()
     if ((!trimmed && !attachments.length) || restartingQueue.has(sid)) return false
-    const s = get()
-    const client = getClient()
-    const dir = sessionDirectory(s, sid)
-    if (!client || !dir) return false
+    const target = captureSend(sid)
+    if (!target) return false
     restartingQueue.add(sid)
     try {
       if (!(await prepararEnvioCompactado(sid))) return false
       const now = get()
-      if (now.activeSessionID !== sid || getClient() !== client || sessionDirectory(now, sid) !== dir) return false
+      if (now.activeSessionID !== sid || !stillThere(target)) return false
       if (faseCompactacion(sid)) return false
       // La confirmación HTTP de fin puede adelantarse a los dos idle por SSE.
       // El próximo busy confirmado por el motor abre el turno nuevo.
       idleSeen.set(sid, { kind: 'compact', at: Date.now() })
-      if (now.queue[sid]?.length) {
+      if (now.queue[sid]?.some((m) => !m.held)) {
         if (!now.enqueue(sid, trimmed, files, attachments)) return false
-        await maybeAutoSend(sid, s)
+        await maybeAutoSend(sid, target)
         return true
       }
-      return await doSend(client, dir, sid, trimmed, files, attachments, s.agent, s.model, s.variant)
+      return await doSend(target, trimmed, files, attachments)
     } finally {
       restartingQueue.delete(sid)
     }
@@ -1372,7 +2102,6 @@ export const useCode = create<CodeState>((set, get) => {
     rewindNotices: {},
     rewoundFiles: {},
     todos: {},
-    agent: initialAgent(),
     model: null,
     sessionModels: {},
     modelChanges: {},
@@ -1384,9 +2113,7 @@ export const useCode = create<CodeState>((set, get) => {
     loadingSessionsByDir: {},
     loadingMessages: {},
     globalError: null,
-    permissionMode: initialPermissionMode(),
-    lastPermissionMode: initialPermissionMode(),
-    sessionPermissionModes: readSessionModes(),
+    ...readPermissionState(),
     queue: {},
     unread: {},
     moreSessionsByDir: {},
@@ -1400,7 +2127,7 @@ export const useCode = create<CodeState>((set, get) => {
     openProject: async (directory, opts) => {
       // Al volver de Ajustes se verifica y recarga la misma carpeta. El borrador (null) también conserva el agente.
       const before = get()
-      const previousSession = before.directory && sameDir(before.directory, directory) ? before.activeSessionID : undefined
+      const previousSession = !before.directory || sameDir(before.directory, directory) ? before.activeSessionID : undefined
       // Celular: un solo proyecto a la vez, reemplaza (como siempre). Escritorio: agrega y da el foco.
       if (isRemoteSurface()) {
         touchFocus(directory)
@@ -1433,28 +2160,49 @@ export const useCode = create<CodeState>((set, get) => {
         })
       }
       void window.api.invoke('settings:addRecentFolder', { path: directory }).catch(() => undefined)
-      await get().loadSessions(directory)
+      restoreWhenListed = undefined
+      const opening = ++selectionVersion
+      const loaded = await get().loadSessions(directory)
       // Una elección posterior de carpeta o sesión tiene prioridad sobre esta carga.
       const current = get()
-      if (!current.directory || !sameDir(current.directory, directory) || current.activeSessionID !== null) return
+      if (opening !== selectionVersion || !current.directory || !sameDir(current.directory, directory) || current.activeSessionID !== null)
+        return
       // Chat nuevo pedido por la persona: se queda sin sesión activa (el compositor listo; la sesión se crea al enviar el primer mensaje).
       if (opts?.fresh) {
         await get().selectSession(null)
+        return
+      }
+      // Una lectura fallida no prueba que se haya borrado la última selección.
+      if (loaded === false) {
+        if (previousSession && current.sessions[previousSession] && sameDir(current.sessionProject[previousSession], directory)) {
+          set({ activeSessionID: previousSession })
+        } else {
+          if (previousSession !== null) await get().selectSession(null, { persist: false })
+          const id = lsGet(LS_SESSION + directory)
+          if (id) restoreWhenListed = { directory, id, version: selectionVersion }
+        }
         return
       }
       await resumeProjectSession(directory, previousSession)
     },
 
     closeProject: () => {
+      histories.clear()
+      sessionReads.clear()
+      questionReads.reset()
+      formReads.reset()
       // Solo lo usa el celular. En escritorio nadie la llama: ver `closeOneProject`.
       writeOpenProjects([], null)
-      set({ directory: null, restoredFocus: null, openDirectories: [], activeSessionID: null })
+      set({ directory: null, restoredFocus: null, openDirectories: [], activeSessionID: null, loadingMessages: {} })
     },
 
     closeOneProject: (directory) => {
       const s = get()
       if (!isOpenDir(s, directory)) return
       deltaQueue.flush()
+      for (const read of sessionReads) if (sameDir(read.dir, directory)) sessionReads.delete(read)
+      questionReads.reset(cardScope(directory))
+      formReads.reset(cardScope(directory))
       const ids = projectSessionIDs(s, directory)
       const openDirectories = openDirs(s).filter((d) => !sameDir(d, directory))
       focusAt.delete(directory)
@@ -1465,8 +2213,16 @@ export const useCode = create<CodeState>((set, get) => {
       const next = wasFocused ? nextFocusAfterClose(candidates, directory, focusRank) : (s.directory ?? null)
       // Si se cierra el proyecto con foco, el foco pasa al siguiente EN LA MISMA actualización: si no, `openDirs` seguiría
       // contando la carpeta cerrada (por ser `directory`) y `focusProject` la volvía a guardar en la lista (reaparecía al reiniciar).
+      for (const id of ids) released.set(id, 'cerrada')
+      // Lo que estaba en cola ya no puede salir solo, pero lo escribió la persona: la espera al reabrir el proyecto.
+      const waiting = Object.fromEntries(
+        Object.entries(s.queue)
+          .filter(([id, list]) => ids.has(id) && list.length)
+          .map(([id, list]) => [id, list.map((m) => ({ ...m, held: true as const, dir: s.sessionProject[id] ?? directory }))])
+      )
       set((st) => ({
         ...purgeManyPatch(st, ids),
+        queue: { ...purgeManyPatch(st, ids).queue, ...waiting },
         openDirectories,
         ...(st.restoredFocus && sameDir(st.restoredFocus, directory) ? { restoredFocus: null } : {}),
         ...(wasFocused ? { directory: next ?? null, activeSessionID: null } : {})
@@ -1541,18 +2297,80 @@ export const useCode = create<CodeState>((set, get) => {
     loadSessions: async (dirArg) => {
       const client = getClient()
       const dir = dirArg ?? get().directory
-      if (!client || !dir) return
-      set((s) => ({ loadingSessionsByDir: { ...s.loadingSessionsByDir, [dir]: true } }))
+      if (!client || !dir) return false
+      for (const [id, list] of Object.entries(takeHeld(dir)))
+        set((s) => ({ queue: { ...s.queue, [id]: [...list, ...(s.queue[id] ?? [])] } }))
+      const read: SessionRead = { dir, removed: new Set(), updated: new Set(), phase: 'roots' }
+      sessionReads.add(read)
       try {
+        set((s) => ({ loadingSessionsByDir: { ...s.loadingSessionsByDir, [dir]: true } }))
+        if (!sessionReads.has(read)) return false
         const limit = codeSessionLimits.get(dir) ?? SESSIONS_PAGE
-        const list = sdkData(await client.session.list({ directory: dir, roots: true, limit }))
+        const list = await readSessionRoots(client, dir, limit)
+        if (!sessionReads.has(read) || getClient() !== client) return false
+        // Si las raíces se sustituyeron durante la espera, no sobrescribirlas. La consulta
+        // de tarjetas aún no se hizo y puede recuperar una lista que haya fallado.
+        if (read.phase === 'superseded') {
+          read.phase = 'cards'
+          await loadPending(dir, read)
+          return sessionReads.has(read) && getClient() === client
+        }
+        read.phase = 'cards'
+        for (const prior of sessionReads) {
+          if (prior === read) break
+          if (prior.phase === 'roots' && sameDir(prior.dir, dir)) {
+            prior.phase = 'superseded'
+            prior.removed.clear()
+            prior.updated.clear()
+          }
+        }
         set((s) => ({ moreSessionsByDir: { ...s.moreSessionsByDir, [dir]: sessionsMayHaveMore(list.length, limit) } }))
-        set((s) => mergeProjectSessions(s, dir, list))
-        await loadPending(dir)
+        set((s) => {
+          if (!read.removed.size && !read.updated.size) return mergeProjectSessions(s, dir, list)
+          // Conservar la versión que llegó durante la espera, incluso al reabrir una sesión borrada.
+          const changed = new Set([...read.removed, ...read.updated])
+          const roots = list.filter((session) => !changed.has(session.id))
+          for (const id of changed) {
+            const session = s.sessions[id]
+            if (session && !session.parentID && s.sessionProject[id] === dir) roots.push(session)
+          }
+          return mergeProjectSessions(s, dir, roots)
+        })
+        if (listError && sameDir(listError.dir, dir)) {
+          if (get().globalError === listError.message) set({ globalError: null })
+          listError = undefined
+        }
+        // En una apertura en frío pudo fallar la lectura inicial y llegar luego una recarga.
+        // Una selección explícita, incluso «Nuevo», tiene prioridad sobre la guardada.
+        const restore = restoreWhenListed
+        const current = get()
+        if (
+          restore &&
+          sameDir(restore.directory, dir) &&
+          current.directory &&
+          sameDir(current.directory, dir) &&
+          selectionVersion === restore.version &&
+          !current.activeSessionID &&
+          current.sessionProject[restore.id] === dir
+        ) {
+          restoreWhenListed = undefined
+          void get().selectSession(sessionToResume(current, dir, restore.id))
+        }
+        if (sessionReads.has(read)) await loadPending(dir, read)
+        return sessionReads.has(read) && getClient() === client
       } catch (err) {
-        set({ globalError: errorMessage(err) })
+        if (read.phase !== 'superseded' && sessionReads.has(read) && getClient() === client) {
+          const message = errorMessage(err)
+          if (read.phase === 'roots') listError = { dir, message }
+          set({ globalError: message })
+        }
+        // Una lectura posterior que ya aplicó su lista, o un error solo de tarjetas,
+        // dejan raíces válidas para restaurar la última selección del proyecto.
+        return read.phase !== 'roots' && sessionReads.has(read) && getClient() === client
       } finally {
-        set((s) => ({ loadingSessionsByDir: { ...s.loadingSessionsByDir, [dir]: false } }))
+        sessionReads.delete(read)
+        if (![...sessionReads].some((other) => other.dir === dir && other.phase !== 'superseded'))
+          set((s) => ({ loadingSessionsByDir: { ...s.loadingSessionsByDir, [dir]: false } }))
       }
     },
 
@@ -1570,10 +2388,11 @@ export const useCode = create<CodeState>((set, get) => {
     },
 
     newSessionAt: async (dir, title) => {
+      const before = get().activeSessionID
       const mode = get().lastPermissionMode
       const draftModel =
         !get().activeSessionID && get().model ? { model: get().model!, variant: get().variant, requested: false } : undefined
-      const agent = get().activeSessionID ? (mode === 'plan' ? 'plan' : 'build') : get().agent
+      const agent = get().activeSessionID ? 'build' : get().agent
       try {
         const client = requireClient()
         {
@@ -1594,11 +2413,14 @@ export const useCode = create<CodeState>((set, get) => {
         set((s) => ({
           sessionPermissionModes,
           ...(draftModel ? { sessionModels: { ...s.sessionModels, [sess.id]: draftModel } } : {}),
-          sessions: { ...s.sessions, [sess.id]: sess },
+          // El modelo del paso elegido en el borrador es de esta conversación, no de las siguientes.
+          ...(!before && s.roleModels[''] ? { roleModels: { ...withoutKey(s.roleModels, ''), [sess.id]: s.roleModels[''] } } : {}),
+          sessions: withSession(s.sessions, sess.id, sess),
           sessionProject: { ...s.sessionProject, [sess.id]: dir },
           messages: { ...s.messages, [sess.id]: s.messages[sess.id] ?? [] }
         }))
-        if (dir === get().directory) {
+        // Si la persona abrió otra conversación mientras se creaba, no se la quita de delante.
+        if (dir === get().directory && get().activeSessionID === before) {
           const loading = get().selectSession(sess.id)
           if (get().activeSessionID === sess.id) set({ agent })
           await loading
@@ -1611,18 +2433,27 @@ export const useCode = create<CodeState>((set, get) => {
     },
 
     selectSession: async (sessionID, opts) => {
+      selectionVersion++
+      restoreWhenListed = undefined
       const mode = sessionID ? sessionMode(get(), sessionID) : get().lastPermissionMode
       const sessionPermissionModes = sessionID ? { ...get().sessionPermissionModes, [sessionID]: mode } : get().sessionPermissionModes
       lsSetJSON(LS_SESSION_MODES, sessionPermissionModes)
       const before = get()
       const sessionModels = { ...before.sessionModels }
-      if (before.activeSessionID && before.model)
-        sessionModels[before.activeSessionID] = {
-          model: before.model,
+      if (before.activeSessionID && before.model) {
+        const id = before.activeSessionID
+        // «Solo gratis» puesto en Ajustes valía ya aquí: no se pierde si después cambia el modelo del modo.
+        const model = conversationModel(before.model, resolveModelForMode('code'))
+        sessionModels[id] = {
+          model,
           variant: before.variant,
-          requested: sessionModels[before.activeSessionID]?.requested ?? false
+          requested: sessionModels[id]?.requested ?? false,
+          unusedSince: model.freeOnly && !before.model.freeOnly ? lastUserID(before.messages[id]) : sessionModels[id]?.unusedSince
         }
+      }
       const selection = sessionID ? sessionModels[sessionID] : undefined
+      // El borrador termina aquí: su elección no vuelve en otro ni al cerrar esta conversación.
+      draftPick = null
       set({
         activeSessionID: sessionID,
         permissionMode: mode,
@@ -1630,10 +2461,10 @@ export const useCode = create<CodeState>((set, get) => {
         sessionModels,
         model: selection?.model ?? null,
         variant: selection?.variant ?? null,
-        agent: opts?.keepAgent ? before.agent : mode === 'plan' ? 'plan' : 'build'
+        agent: opts?.keepAgent ? before.agent : sessionID ? sessionAgent(before, sessionID) : 'build'
       })
       const dir = get().directory
-      if (dir) lsSet(LS_SESSION + dir, sessionID)
+      if (dir && opts?.persist !== false) lsSet(LS_SESSION + dir, sessionID)
       if (!sessionID) return
       // Reabrir fija la sesión (activa + acceso) ANTES de cargar: no se desaloja a mitad de la recarga.
       get().touchSession(sessionID)
@@ -1651,53 +2482,65 @@ export const useCode = create<CodeState>((set, get) => {
         return
       }
       deltaQueue.flush()
+      removedDuringRead(sessionID)
+      released.set(sessionID, 'borrada')
       set((s) => purgePatch(s, sessionID))
       purgeSessionSideState(sessionID)
     },
 
-    submit: async (text, files = [], attachments = []) => {
-      const sid = get().activeSessionID
+    submit: async (text, files = [], attachments = [], from = get().activeSessionID) => {
+      const sid = from
       if (sid && faseCompactacion(sid)) return sendAfterCompaction(sid, text, files, attachments)
       if (
         sid &&
-        (restartingQueue.has(sid) || get().runState[sid] === 'busy' || get().runState[sid] === 'retry' || get().queue[sid]?.length)
+        (restartingQueue.has(sid) ||
+          get().runState[sid] === 'busy' ||
+          get().runState[sid] === 'retry' ||
+          get().queue[sid]?.some((m) => !m.held))
       ) {
         const accepted = get().enqueue(sid, text, files, attachments)
         if (accepted && get().runState[sid] === 'idle') void maybeAutoSend(sid)
         return accepted
       }
-      return get().send(text, files, attachments)
+      return get().send(text, files, attachments, sid)
     },
 
-    send: async (text, files = [], attachments = []) => {
+    terminalShareGuard: (sid) => {
+      const client = getClient()
+      const version = sendVersion(sid)
+      const dir = linkedDir(sid)
+      return () => client === getClient() && dir === linkedDir(sid) && version === sends.get(sid) && !stopped.has(sid)
+    },
+
+    send: async (text, files = [], attachments = [], from = get().activeSessionID, automatic = false) => {
       const trimmed = text.trim()
       if (!trimmed && attachments.length === 0) return false
-      let sid = get().activeSessionID
-      if (sid && faseCompactacion(sid)) return sendAfterCompaction(sid, trimmed, files, attachments)
-      if (!sid) sid = await get().newSession()
-      if (!sid) return false
-      const { client, dir } = activeDir()
-      const { agent, model, variant } = get()
-      return doSend(client, dir, sid, trimmed, files, attachments, agent, model, variant)
+      if (automatic && (!from || stopped.has(from) || faseCompactacion(from))) return false
+      if (from && faseCompactacion(from)) return sendAfterCompaction(from, trimmed, files, attachments)
+      const target = await sendTargetOf(from)
+      return !!target && doSend({ ...target, automatic }, trimmed, files, attachments)
     },
 
-    runCommand: async (name, args, config) => {
-      let sid = get().activeSessionID
-      if (!sid) sid = await get().newSession()
-      if (!sid || faseCompactacion(sid)) return
-      const { client, dir } = activeDir()
-      const { agent, variant } = get()
-      const { effective: model, error, keepVariant } = codeSendModel(get(), sid)
+    runCommand: async (name, args, config, from = get().activeSessionID) => {
+      const target = await sendTargetOf(from)
+      if (!target || faseCompactacion(target.sid)) return false
+      const { client, dir, sid, variant } = target
+      const agent = config?.agent === 'plan' ? 'plan' : target.agent
+      const {
+        effective: model,
+        error,
+        keepVariant
+      } = agent === target.agent ? target.choice : codeSendModel(get(), sid, agent, target.model)
       if (!model) {
         setError(sid, error)
-        return
+        return false
       }
       const modelID = `${model.providerID}/${model.modelID}`
       // Un comando con agente propio puede elegir otro modelo dentro del motor.
       const inheritsModel = config && !config.agent && (!config.model || config.model === modelID)
       if (model.freeOnly && !inheritsModel) {
         setError(sid, t('errors.freePrice'))
-        return
+        return false
       }
       setError(sid, null)
       // Igual que `doSend`: el comando `/…` también puede usar herramientas de los conectores de la carpeta, así que la sesión debe llevar ya
@@ -1706,43 +2549,62 @@ export const useCode = create<CodeState>((set, get) => {
         const rf = refreshGlobalConfigRules()
         if (rf) await rf
       }
+      if (!stillThere(target)) return gone(target)
       const wantRules = rulesetForState(sessionMode(get(), sid), agent, linkedOf(dir), projectAskOf(dir, agent))
       if (!sessionRulesUpToDate(sid, get().sessions[sid]?.permission, wantRules)) {
         try {
           const updated = sdkData(
             await client.session.update({ sessionID: sid, directory: dir, permission: wantRules, ...PERMISSION_REPLACE_BODY })
           )
+          if (!stillThere(target)) return gone(target)
           noteRulesReplaced(sid)
-          set((st) => ({ sessions: { ...st.sessions, [updated.id]: updated } }))
+          set((st) => ({ sessions: withSession(st.sessions, updated.id, updated) }))
         } catch (err) {
+          if (!stillThere(target)) return gone(target)
           setError(sid, errorMessage(err))
-          return
+          return false
         }
       }
       set((s) => ({ runState: { ...s.runState, [sid]: 'busy' } }))
+      let resume = false
       try {
         if (model.freeOnly) await verifyFreeRequest(client, dir, model)
+        const origin = await startTurn(sid)
+        if (!stillThere(target)) return gone(target, true)
         useRejectionNotices.getState().clearConversation({ mode: 'code', directory: dir, sessionID: sid })
+        resume = stopped.delete(sid)
         sdkData(
           await client.session.command({
             sessionID: sid,
+            ...origin,
             directory: dir,
             command: name,
             arguments: args,
             agent,
             model: modelID,
-            ...(inheritsModel && keepVariant && variant ? { variant } : {})
+            ...(inheritsModel && keepVariant && variant ? { variant } : {}),
+            ...(model.freeOnly ? FREE_ONLY_BODY : {})
           })
         )
+        return true
       } catch (err) {
+        if (resume) stopped.set(sid, Date.now())
+        if (target.registered && !known(sid)) return false
         setError(sid, errorMessage(err))
         set((s) => ({ runState: { ...s.runState, [sid]: 'idle' } }))
+        return false
       }
     },
 
-    abort: async () => {
+    abortHelper: async (client, id, directory, root) => {
+      if (!client || !root) throw new Error(t('code.store.noSession'))
+      sdkData(await abortTurn(client, id, directory, { helperRoot: root }))
+    },
+
+    abort: async (sessionID) => {
       try {
-        const { client, dir, sid } = activeDir()
+        const { client, dir, sid } = activeDir(sessionID ?? undefined)
+        const connection = useServer.getState().connection
         // Detener la conversación también detiene a sus ayudantes en segundo plano (el motor lo hace con la raíz; aquí se pide
         // explícitamente para no depender de ello y para cubrir hijas que sigan vivas tras abortar).
         const s = get()
@@ -1752,31 +2614,38 @@ export const useCode = create<CodeState>((set, get) => {
           status: s.runState,
           messages: s.messages,
           errors: s.errors,
-          pending: [...Object.values(s.permissions), ...Object.values(s.questions), ...Object.values(s.elicitations)].map(
-            (x) => x.sessionID
-          )
+          pending: [
+            ...Object.values(s.permissions),
+            ...reviewing.values(),
+            ...Object.values(s.questions),
+            ...Object.values(s.elicitations)
+          ].map((x) => x.sessionID)
         })
-        sdkData(await client.session.abort({ sessionID: sid, directory: dir }))
+        const turn = turns.get(sid)
+        sends.delete(sid)
+        // Detener invalida también la reanudación pendiente de la cola tras un relevo fallido.
+        unreplaced.delete(sid)
+        interrupted.add(sid)
+        sdkData(await abortTurn(client, sid, dir))
+        // Un turno cortado antes de confirmar su `busy` no tendrá respuesta que lo acredite: el motor acaba de cerrarlo.
+        if (turn?.waiting && turn.accepted && turns.get(sid) === turn) turnEnded(sid)
         await Promise.allSettled(kids.map((id) => client.session.abort({ sessionID: id, directory: s.sessionProject[id] ?? dir })))
-        // Detener con una tarjeta de permiso abierta: el motor sigue esperando esa respuesta y, si la persona la aprobaba después, la acción
-        // se ejecutaba tras «Detenido». Se rechazan las pendientes de la conversación detenida y de sus ayudantes (la tarjeta se va).
-        const stopped = new Set([sid, ...kids])
-        await Promise.allSettled(
-          Object.values(get().permissions)
-            .filter((p) => stopped.has(p.sessionID))
-            .map((p) => get().replyPermission(p, 'reject', true))
-        )
+        const affected = new Set([sid, ...kids])
         // Lo mismo con los formularios de conectores: el motor ya los cancela al abortar la llamada, pero aquí se piden explícitamente
         // (`cancel`) para no depender de él ni dejar una tarjeta a la que se podría contestar tras «Detenido».
+        // Un reinicio durante Detener no debe cancelar formularios del nuevo motor.
+        if (getClient() !== client || useServer.getState().connection !== connection) return
         const mine = Object.values(get().elicitations)
           // Ayudantes en segundo plano vivos Y cualquier hija de la conversación (también las de primer plano).
-          .filter((e) => stopped.has(e.sessionID) || rootSessionID(get().sessions, e.sessionID) === sid)
+          .filter((e) => affected.has(e.sessionID) || rootSessionID(get().sessions, e.sessionID) === sid)
         // Solo se cancelan los que el motor aún tiene pendientes: los que cerró al abortar ya no existen y contestarlos daría 404.
         const conn = elicitationConn()
         const { pending, closed } = conn
           ? await splitStillPending(conn, mine, (e) => sessionDirectory(get(), e.sessionID) ?? undefined)
           : { pending: mine, closed: [] }
+        if (getClient() !== client || useServer.getState().connection !== connection) return
         if (closed.length) {
+          for (const e of closed) cardChanged(formReads, e.id, e.sessionID, dir)
           set((s) => {
             const elicitations = { ...s.elicitations }
             for (const e of closed) delete elicitations[e.id]
@@ -1794,11 +2663,11 @@ export const useCode = create<CodeState>((set, get) => {
         const { client, dir, sid } = activeDir()
         const sess = get().sessions[sid]
         const boundary = sess?.revert?.messageID
-        const users = (get().messages[sid] ?? []).filter((m) => m.info.role === 'user' && (!boundary || m.info.id < boundary))
+        const users = (get().messages[sid] ?? []).filter((m) => isRequest(m) && (!boundary || m.info.id < boundary))
         const target = users[users.length - 1]
         if (!target) throw new Error(t('code.store.nothingToRevert'))
         const updated = sdkData(await client.session.revert({ sessionID: sid, directory: dir, messageID: target.info.id }))
-        set((s) => ({ sessions: { ...s.sessions, [updated.id]: updated }, fsVersion: s.fsVersion + 1 }))
+        set((s) => ({ sessions: withSession(s.sessions, updated.id, updated), fsVersion: s.fsVersion + 1 }))
       } catch (err) {
         set({ globalError: errorMessage(err) })
       }
@@ -1808,16 +2677,19 @@ export const useCode = create<CodeState>((set, get) => {
       try {
         const { client, dir, sid } = activeDir()
         const updated = sdkData(await client.session.revert({ sessionID: sid, directory: dir, messageID }))
-        set((s) => ({ sessions: { ...s.sessions, [updated.id]: updated }, fsVersion: s.fsVersion + 1 }))
+        set((s) => ({ sessions: withSession(s.sessions, updated.id, updated), fsVersion: s.fsVersion + 1 }))
       } catch (err) {
         set({ globalError: errorMessage(err) })
       }
     },
 
-    editAndRetry: async (messageID, text) => {
+    editAndRetry: async (messageID, text, sessionID) => {
       try {
-        const { client, dir, sid } = activeDir()
-        if (faseCompactacion(sid)) return false
+        const { client, dir, sid } = activeDir(sessionID)
+        // No encadenar dos reversiones del mismo historial si se vuelve a pulsar mientras se prepara el reintento.
+        if (restartingQueue.has(sid)) return false
+        const target = captureSend(sid)
+        if (!target || faseCompactacion(sid) || noModel(target)) return false
         const entry = (get().messages[sid] ?? []).find((m) => m.info.id === messageID && m.info.role === 'user')
         if (!entry) return false
         const trimmed = text.trim()
@@ -1826,41 +2698,137 @@ export const useCode = create<CodeState>((set, get) => {
           .filter((p): p is FilePart => p.type === 'file')
           .map((p) => ({ id: p.id, name: p.filename ?? p.url, mime: p.mime, url: p.url }))
         const elementTexts = elementTextsOf(entry.parts)
-        if (!trimmed && attachments.length === 0 && elementTexts.length === 0) return false
-        if (get().runState[sid] && get().runState[sid] !== 'idle') {
-          await client.session.abort({ sessionID: sid, directory: dir }).catch(() => null)
-          const until = Date.now() + 5000
-          while (Date.now() < until) {
-            const st = await client.session.status({ directory: dir }).catch(() => null)
-            const ty = st?.data?.[sid]?.type
-            if (!ty || ty === 'idle') break
-            await new Promise((r) => setTimeout(r, 200))
-          }
-          set((st) => ({ runState: { ...st.runState, [sid]: 'idle' } }))
-        }
-        const reverted = sdkData(await client.session.revert({ sessionID: sid, directory: dir, messageID }))
-        set((st) => ({
-          sessions: { ...st.sessions, [reverted.id]: reverted },
-          // Lo posterior se descarta ya en pantalla (el motor lo borra al aceptar el nuevo prompt).
-          messages: { ...st.messages, [sid]: (st.messages[sid] ?? []).filter((m) => m.info.id < messageID) },
-          fsVersion: st.fsVersion + 1
-        }))
-        const { agent, model, variant } = get()
-        // Los bloques de elemento (texto sintético) también vuelven, o el modelo perdería el contexto de la página.
-        const ok = await doSend(client, dir, sid, trimmed, [], attachments, agent, model, variant, elementTexts)
-        if (ok) {
-          // El motor consolidó el revert al aceptar el prompt: se quita la marca para no ocultar el mensaje nuevo.
-          set((st) => {
-            const cur = st.sessions[sid]
-            return cur?.revert ? { sessions: { ...st.sessions, [sid]: { ...cur, revert: undefined } } } : {}
+        const subtasks = entry.parts
+          .filter((p): p is SubtaskPart => p.type === 'subtask')
+          .map(({ prompt, description, agent, command, model }): SubtaskPartInput => {
+            // Con el modelo de la conversación, el reintento usa el de ahora: la persona pudo cambiarlo por el fallo.
+            const own = model && entry.info.role === 'user' && !sameModel(model, entry.info.model)
+            return { type: 'subtask', prompt, description, agent, command, ...(own ? { model } : {}) }
           })
-        } else {
-          // No se pudo enviar: se deshace el `revert` y se recarga para no dejar la sesión recortada.
-          const un = await client.session.unrevert({ sessionID: sid, directory: dir }).catch(() => null)
-          if (un?.data) set((st) => ({ sessions: { ...st.sessions, [un.data!.id]: un.data! } }))
-          await loadMessages(sid)
-        }
-        return ok
+        if (!trimmed && attachments.length === 0 && elementTexts.length === 0 && subtasks.length === 0) return false
+        return await jumpQueue(target, async (_joined, cut) => {
+          if (get().runState[sid] && get().runState[sid] !== 'idle') {
+            interrupted.add(sid)
+            // El evento de reposo puede adelantarse al acuse o llegar aunque este se pierda.
+            // La cola solo se libera tras confirmar de nuevo el reposo de esta sesión.
+            cut()
+            const idle = await esperarReposo({
+              client,
+              directory: dir,
+              sessionID: sid,
+              vigente: () => stillThere(target) && !faseCompactacion(sid),
+              detener: async (signal) => {
+                const stop = await abortTurn(client, sid, dir, { signal })
+                if (sdkData(stop) !== true || stop.response?.ok === false) throw new Error(t('code.bg.engine.stopFailed'))
+              }
+            })
+            if (!stillThere(target)) return gone(target)
+            if (faseCompactacion(sid)) return false
+            if (!idle) {
+              setError(sid, t('code.bg.engine.stopFailed'))
+              return false
+            }
+            set((st) => ({ runState: { ...st.runState, [sid]: 'idle' } }))
+          }
+          if (!stillThere(target)) return gone(target)
+          if (faseCompactacion(sid)) return false
+          const before = lastRequest(sid)
+          const reverted = await revertirParaReintento({
+            client,
+            sessionID: sid,
+            directory: dir,
+            messageID,
+            anterior: get().sessions[sid]?.revert,
+            incierto: () => void unreplaced.delete(sid),
+            restaurada: (session) => {
+              if (stillThere(target) && known(sid))
+                set((st) => ({ sessions: withSession(st.sessions, sid, session), fsVersion: st.fsVersion + 1 }))
+            }
+          })
+          deltaQueue.flush()
+          if (!stillThere(target) || faseCompactacion(sid)) {
+            // Se canceló mientras el motor recortaba. Deshacer en el origen sin recortar la vista ni soltar la cola.
+            unreplaced.delete(sid)
+            sdkData(await deshacerReintento(client, sid, dir))
+            return false
+          }
+          const tail = retryHistory(sid, get().messages[sid] ?? [], messageID)
+          const current = () => stillThere(target) && known(sid)
+          const pending = { tail, current, overlapped: false }
+          retryHistories.set(sid, pending)
+          try {
+            const omit = exclusions.get(sid)
+            if (omit && (!omit.from || messageID < omit.from)) omit.from = messageID
+            set((st) => ({
+              sessions: withSession(st.sessions, reverted.id, reverted),
+              messages: { ...st.messages, [sid]: (st.messages[sid] ?? []).filter((m) => m.info.id < messageID) },
+              fsVersion: st.fsVersion + 1
+            }))
+            const ok = await doSend({ ...target, before }, trimmed, [], attachments, elementTexts, subtasks)
+            if (ok) {
+              if (current() && get().sessions[sid]?.revert?.messageID === messageID)
+                set((st) => ({ sessions: withSession(st.sessions, sid, { ...st.sessions[sid], revert: undefined }) }))
+              // Una lectura iniciada durante el envío omitió el tramo nuevo. Si se perdió su evento,
+              // una sola consulta después del acuse recupera el mensaje ya persistido.
+              if (pending.overlapped && current() && retryHistories.get(sid) === pending) {
+                retryHistories.delete(sid)
+                void loadMessages(sid, false, true)
+              }
+              return true
+            }
+
+            // Un cierre local no borra el recorte del servidor. Una baja real sí invalida este reintento.
+            const closed = () => released.get(sid) === 'cerrada' && !known(sid)
+            const reopened = () =>
+              released.get(sid) === 'cerrada' &&
+              getClient() === client &&
+              get().sessionProject[sid] === dir &&
+              sameRetryCut(get().sessions[sid], reverted, messageID)
+            const wasPurged = retryHistories.get(sid) !== pending
+            if (wasPurged && !closed()) {
+              unreplaced.delete(sid)
+              if (!reopened()) return false
+              const state = await readPending((signal) => client.session.get({ sessionID: sid, directory: dir }, { signal })).catch(
+                () => null
+              )
+              if (!reopened() || state?.error != null || state?.response?.ok === false || !sameRetryCut(state?.data, reverted, messageID))
+                return false
+            }
+            const mark = current() && get().sessions[sid]?.revert
+            if (mark && (mark.messageID !== messageID || mark.partID)) {
+              unreplaced.delete(sid)
+              return false
+            }
+            // El motor no ofrece un identificador de persistencia compartido. No repetir la
+            // escritura en otra conexión si el cliente original perdió el acuse.
+            const un = await deshacerReintento(client, sid, dir).catch(() => null)
+            const restored = un?.error == null && un?.response?.ok !== false && un?.data?.id === sid ? un.data : undefined
+            const latest = get().sessions[sid]?.revert
+            if (!current() || retryHistories.get(sid) !== pending || (latest && (latest.messageID !== messageID || latest.partID))) {
+              unreplaced.delete(sid)
+              if (retryHistories.get(sid) !== pending && restored && !restored.revert && reopened()) {
+                set((st) => ({ sessions: withSession(st.sessions, sid, { ...st.sessions[sid], revert: undefined }) }))
+              } else if ((!restored || restored.revert) && known(sid) && getClient() !== client && !get().globalError) {
+                set({ globalError: t('common.error.retryUnconfirmed') })
+              }
+              return false
+            }
+            if (!restored || restored.revert) unreplaced.delete(sid)
+            deltaQueue.flush()
+            retryHistories.delete(sid)
+            if (restored && current()) {
+              // Reponer el tramo solo con acuse válido antes de releer. La lectura puede fallar o expirar.
+              set((st) => ({
+                sessions: withSession(st.sessions, sid, restored),
+                ...(!restored.revert && { messages: { ...st.messages, [sid]: tail.restore(st.messages[sid] ?? []) } })
+              }))
+            }
+            if (current()) await loadMessages(sid, false, true)
+            return false
+          } finally {
+            if (retryHistories.get(sid) === pending) retryHistories.delete(sid)
+          }
+        })
       } catch (err) {
         set({ globalError: errorMessage(err) })
         return false
@@ -1870,14 +2838,14 @@ export const useCode = create<CodeState>((set, get) => {
     retryLast: async () => {
       const sid = get().activeSessionID
       if (!sid) return false
-      const users = (get().messages[sid] ?? []).filter((m) => m.info.role === 'user')
+      const users = (get().messages[sid] ?? []).filter(isRequest)
       const target = users[users.length - 1]
       if (!target) return false
       const text = target.parts
         .filter((p): p is TextPart => p.type === 'text' && !p.synthetic)
         .map((p) => p.text)
         .join('\n')
-      return get().editAndRetry(target.info.id, text)
+      return get().editAndRetry(target.info.id, text, sid)
     },
 
     unrevert: async () => {
@@ -1889,7 +2857,7 @@ export const useCode = create<CodeState>((set, get) => {
         }
         const updated = sdkData(await client.session.unrevert({ sessionID: sid, directory: dir }))
         set((s) => ({
-          sessions: { ...s.sessions, [updated.id]: updated },
+          sessions: withSession(s.sessions, updated.id, updated),
           rewoundFiles: withoutKey(s.rewoundFiles, sid),
           fsVersion: s.fsVersion + 1
         }))
@@ -1962,7 +2930,7 @@ export const useCode = create<CodeState>((set, get) => {
       const client = getClient()
       if (client && dir) {
         const fresh = await client.session.get({ sessionID, directory: dir }).catch(() => null)
-        if (fresh?.data) set((s) => ({ sessions: { ...s.sessions, [fresh.data!.id]: fresh.data! } }))
+        if (fresh?.data) set((s) => ({ sessions: withSession(s.sessions, fresh.data!.id, fresh.data!) }))
       }
       void get().loadTurns(sessionID)
       return res
@@ -1992,7 +2960,7 @@ export const useCode = create<CodeState>((set, get) => {
         }))
         const client = getClient()
         const fresh = client ? await client.session.get({ sessionID: sid, directory: dir }).catch(() => null) : null
-        if (fresh?.data) set((s) => ({ sessions: { ...s.sessions, [fresh.data!.id]: fresh.data! } }))
+        if (fresh?.data) set((s) => ({ sessions: withSession(s.sessions, fresh.data!.id, fresh.data!) }))
         void get().loadTurns(sid)
         return 'undone'
       } catch (err) {
@@ -2016,9 +2984,13 @@ export const useCode = create<CodeState>((set, get) => {
 
     replyPermission: async (p, requested, quiet = false, extra = {}) => {
       if (resolvedPermissions.has(p.id) || replyingPermissions.has(p.id)) return
+      const canceled = isStopped(p)
+      const client = getClient()
+      if (owners.has(p) && owners.get(p) !== client) return
+      if (canceled && requested !== 'reject') return
       replyingPermissions.add(p.id)
       try {
-        const client = requireClient()
+        if (!client) throw new Error(t('code.client.notConnected'))
         const dir = sessionDirectory(get(), p.sessionID) ?? undefined
         // «Siempre» desde un subagente NO se concede: el motor lo guardaría para todo el proyecto y ampliaría lo que la persona
         // permitió a la conversación. Una hija solo recibe «una vez» o «rechazar» (la tarjeta tampoco ofrece «siempre»).
@@ -2061,22 +3033,29 @@ export const useCode = create<CodeState>((set, get) => {
         const message = reply === 'reject' && extra.message?.trim() ? extra.message.trim() : undefined
         const rules = reply === 'always' && extra.rules?.length ? extra.rules : undefined
         const body = { ...(message ? { message } : {}), ...(rules ? { $body_rules: rules } : {}) }
-        if (p.api === 'v2') {
-          sdkData(await client.v2.session.permission.reply({ sessionID: p.sessionID, requestID: p.id, reply, ...body } as never))
-        } else {
-          sdkData(await client.permission.reply({ requestID: p.id, reply, directory: dir, ...body } as never))
-        }
+        const result =
+          p.api === 'v2'
+            ? await client.v2.session.permission.reply({ sessionID: p.sessionID, requestID: p.id, reply, ...body } as never)
+            : await client.permission.reply({ requestID: p.id, reply, directory: dir, ...body } as never)
+        if (client !== getClient()) return
+        if (permissionClosed(result)) return resolvePermission(p.id)
+        const accepted = sdkData<boolean | void>(result)
+        if (p.api !== 'v2' && accepted === false) throw new Error(t('ovl.req.respondFailed', { error: t('common.error.unknown') }))
         // Una aprobación de la persona corta la racha de bloqueos seguidos del revisor automático.
         if (!extra.auto && reply !== 'reject') reviewTracker.personApproved(root)
         if (key && exterior) {
           if (externalApprovals.size >= 100) externalApprovals.delete(externalApprovals.keys().next().value!)
           externalApprovals.set(key, exterior)
         }
+        permissionProjects.delete(p.id)
         resolvedPermissions.add(p.id)
-        if (p.permission === 'external_directory') {
-          // Motor viejo: con la salida aprobada, el comando de la misma llamada se vuelve a clasificar.
-          for (const q of Object.values(get().permissions)) if (q.sessionID === p.sessionID) toPerson.delete(q.id)
-          retryPendingPermissions(p.sessionID)
+        if (key && exterior) {
+          // Motor viejo: solo reclasificar el comando de la llamada autorizada, nunca otros permisos ni un rechazo.
+          for (const q of Object.values(get().permissions)) {
+            if (callKey(q) !== key || q.permission !== 'bash' || q.metadata.command !== exterior.command) continue
+            toPerson.delete(q.id)
+            autoApprovePermission(q)
+          }
         }
         set((s) => {
           const permissions = { ...s.permissions }
@@ -2099,7 +3078,17 @@ export const useCode = create<CodeState>((set, get) => {
           })
         }
       } catch (err) {
-        if (!resolvedPermissions.has(p.id)) set((s) => ({ permissions: { ...s.permissions, [p.id]: p }, globalError: errorMessage(err) }))
+        if (client === getClient() && !resolvedPermissions.has(p.id)) {
+          if (permissionClosed(err)) return resolvePermission(p.id)
+          if (canceled || isStopped(p)) {
+            resolvePermission(p.id)
+            set({ globalError: errorMessage(err) })
+            return
+          }
+          // Después de un fallo, dejar la decisión a la persona incluso si se repite el evento.
+          remember(toPerson, p.id)
+          set((s) => ({ permissions: { ...s.permissions, [p.id]: p }, globalError: errorMessage(err) }))
+        }
       } finally {
         replyingPermissions.delete(p.id)
       }
@@ -2108,8 +3097,11 @@ export const useCode = create<CodeState>((set, get) => {
     replyQuestion: async (q, answers) => {
       try {
         const client = requireClient()
+        const connection = useServer.getState().connection
         const dir = sessionDirectory(get(), q.sessionID) ?? undefined
         sdkData(await client.question.reply({ requestID: q.id, answers, directory: dir }))
+        if (getClient() !== client || useServer.getState().connection !== connection) return
+        cardChanged(questionReads, q.id, q.sessionID, dir)
         set((s) => {
           const questions = { ...s.questions }
           delete questions[q.id]
@@ -2137,9 +3129,12 @@ export const useCode = create<CodeState>((set, get) => {
     rejectQuestion: async (q) => {
       try {
         const client = requireClient()
+        const connection = useServer.getState().connection
         const dir = sessionDirectory(get(), q.sessionID) ?? undefined
         const root = get().sessions[q.sessionID] ? rootSessionID(get().sessions, q.sessionID) : (get().activeSessionID ?? q.sessionID)
         sdkData(await client.question.reject({ requestID: q.id, directory: dir }))
+        if (getClient() !== client || useServer.getState().connection !== connection) return
+        cardChanged(questionReads, q.id, q.sessionID, dir)
         set((s) => {
           const questions = { ...s.questions }
           delete questions[q.id]
@@ -2160,12 +3155,15 @@ export const useCode = create<CodeState>((set, get) => {
     },
 
     replyElicitation: async (e, action, content) => {
+      const { client, connection } = useServer.getState()
       const conn = elicitationConn()
       if (!conn) return { ok: false, error: t('code.client.notConnected') }
       const dir = sessionDirectory(get(), e.sessionID) ?? undefined
       const res = await replyElicitation(conn, e.id, action, content, dir)
       // Contestado, o ya no existe (caducó o se cerró en otro lado): la tarjeta se va. Con 400 u otro error queda abierta.
+      if (getClient() !== client || useServer.getState().connection !== connection) return res
       if (res.ok || 'gone' in res) {
+        cardChanged(formReads, e.id, e.sessionID, dir)
         set((s) => {
           if (!(e.id in s.elicitations)) return {}
           const elicitations = { ...s.elicitations }
@@ -2187,20 +3185,28 @@ export const useCode = create<CodeState>((set, get) => {
     setAgent: (agent) => {
       if (deferCodeChange(() => get().setAgent(agent), agent === get().agent)) return
       lsSet(LS_AGENT, agent)
-      set({ agent })
-      // «Hacer» con el modo «Solo explorar» rige como «Preguntar siempre» (`effectiveModeFor`): el chip de permisos pasa a decirlo,
-      // para que lo que se ve sea lo que de verdad aplica el motor (y no «Solo explorar» mientras se pide permiso para editar).
-      if (agent === 'build' && get().permissionMode === 'plan') void get().setPermissionMode('manual')
+      const { activeSessionID, sessionAgents } = get()
+      if (!activeSessionID) return set({ agent })
+      const next = { ...sessionAgents, [activeSessionID]: agent }
+      lsSetJSON(LS_SESSION_AGENTS, next)
+      set({ agent, sessionAgents: next })
     },
 
     setModel: (model, remember = true) => {
+      // El compositor fija el modelo que muestra. Sin el historial aún es el del modo, no el de esta conversación (`modelKnown`).
+      const open = get().activeSessionID
+      if (!remember && open && modelPending(open) && unread.has(open)) return
       if (remember && deferCodeChange(() => get().setModel(model), false, true)) return
-      setLocalModel(model, sameModel(get().model, model) ? get().variant : null)
+      const picked = remember || (isDraftPick(get()) && sameModel(get().model, model))
+      setLocalModel(model, sameModel(get().model, model) ? get().variant : null, remember)
+      noteDraftPick(picked)
       if (remember) setModeModel('code', model)
     },
     setRoleModel: (role, model) => {
       if (deferCodeChange(() => get().setRoleModel(role, model))) return
       const key = get().activeSessionID ?? ''
+      if (key && model) rolePicks.set(key, { selection: { model, variant: null }, since: lastUserID(get().messages[key]) })
+      else rolePicks.delete(key)
       set((s) => ({ roleModels: { ...s.roleModels, [key]: withRoleModel(s.roleModels[key], role, model) } }))
     },
     dismissRoleNotice: (sessionID) =>
@@ -2213,15 +3219,23 @@ export const useCode = create<CodeState>((set, get) => {
     setVariant: (variant) => {
       if (deferCodeChange(() => get().setVariant(variant), variant === get().variant)) return
       // El selector muestra el modelo efectivo incluso antes de la primera conversación.
-      const wanted = get().model ?? resolveModelForMode('code')
-      setLocalModel(variant ? (currentAiGate(wanted).effective ?? wanted) : get().model, variant)
+      const wanted = conversationModel(get().model, resolveModelForMode('code'))
+      const picked = !!variant || isDraftPick(get())
+      setLocalModel(
+        variant
+          ? (currentAiGate(wanted, { strict: true, automatic: !get().model && automaticMode('code') }).effective ?? wanted)
+          : get().model,
+        variant
+      )
+      noteDraftPick(picked)
     },
 
     // -- Cola de mensajes --
-    enqueue: (sessionID, text, files = [], attachments = []) => {
+    enqueue: (sessionID, text, files = [], attachments = [], share) => {
       const trimmed = text.trim()
       if (!trimmed && attachments.length === 0) return false
       const item: QueuedMessage = { id: `q${Date.now()}${Math.random().toString(36).slice(2, 6)}`, text: trimmed, files, attachments }
+      if (share) terminalShares.set(item, share)
       set((s) => ({ queue: { ...s.queue, [sessionID]: [...(s.queue[sessionID] ?? []), item] } }))
       if (get().runState[sessionID] === 'retry') void resumeRetryQueue(sessionID)
       return true
@@ -2240,54 +3254,86 @@ export const useCode = create<CodeState>((set, get) => {
         return { queue: { ...s.queue, [sessionID]: next } }
       })
     },
-    sendNow: async (text, files = [], attachments = []) => {
+    sendNow: async (text, files = [], attachments = [], from = get().activeSessionID) => {
       const trimmed = text.trim()
       if (!trimmed && attachments.length === 0) return false
-      let sid = get().activeSessionID
-      if (!sid) sid = await get().newSession()
-      if (!sid) return false
-      if (faseCompactacion(sid)) return sendAfterCompaction(sid, trimmed, files, attachments)
-      const run = get().runState[sid]
-      if (run === 'busy' || run === 'retry') {
-        try {
-          const { client, dir } = activeDir()
-          sdkData(await client.session.abort({ sessionID: sid, directory: dir }))
-        } catch {
-          // si ya había terminado, seguimos igual
+      if (from && faseCompactacion(from)) return sendAfterCompaction(from, trimmed, files, attachments)
+      const target = await sendTargetOf(from)
+      if (!target || noModel(target)) return false
+      const { client, dir, sid } = target
+      return jumpQueue(target, async (joined, cut) => {
+        const run = get().runState[sid]
+        if (!joined && stillThere(target) && (run === 'busy' || run === 'retry')) {
+          cut()
+          interrupted.add(sid)
+          try {
+            sdkData(await abortTurn(client, sid, dir))
+          } catch {
+            // si ya había terminado, seguimos igual
+          }
         }
+        return doSend(target, trimmed, files, attachments)
+      })
+    },
+    sendQueuedNow: async (sessionID, id) => {
+      const index = (get().queue[sessionID] ?? []).findIndex((m) => m.id === id)
+      const item = get().queue[sessionID]?.[index]
+      if (!item || item.command) return false
+      const isNew = isNewQueueKey(sessionID)
+      const directory = item.dir ?? (isNew ? get().directory : linkedDir(sessionID))
+      get().dequeue(sessionID, id)
+      const ok = await get()
+        .sendNow(item.text, item.files, item.attachments, isNew ? null : sessionID)
+        .catch((err: unknown) => {
+          if (known(sessionID)) setError(sessionID, errorMessage(err))
+          return false
+        })
+      if (ok) return true
+      // No salió: vuelve a su sitio y espera a la persona. Si su conversación se borró, a la pantalla de conversación nueva del proyecto.
+      if (released.get(sessionID) === 'borrada' && !known(sessionID)) get().holdUnsent(null, directory, item)
+      else {
+        const list = get().queue[sessionID] ?? []
+        const unsent = { held: true as const, ...(directory ? { dir: directory } : {}) }
+        if (!list.some((m) => m.id === id))
+          set((s) => ({ queue: { ...s.queue, [sessionID]: [...list.slice(0, index), { ...item, ...unsent }, ...list.slice(index)] } }))
       }
-      const { client, dir } = activeDir()
-      const { agent, model, variant } = get()
-      return doSend(client, dir, sid, trimmed, files, attachments, agent, model, variant)
+      return false
+    },
+    holdUnsent: (sessionID, directory, message) => {
+      const gone = !!sessionID && released.get(sessionID) === 'borrada' && !known(sessionID)
+      const key = sessionID && !gone ? sessionID : newQueueKey(directory)
+      const item: QueuedMessage = {
+        ...message,
+        id: message.id ?? `q${Date.now()}${Math.random().toString(36).slice(2, 6)}`,
+        held: true,
+        ...(directory ? { dir: directory } : {})
+      }
+      set((s) => ({ queue: { ...s.queue, [key]: [...(s.queue[key] ?? []).filter((m) => m.id !== item.id), item] } }))
     },
 
     // -- Modo de permisos --
     setPermissionMode: async (mode) => {
-      if (deferCodeChange(() => get().setPermissionMode(mode), mode === get().permissionMode)) return
+      if (!isPermissionMode(mode) || deferCodeChange(() => get().setPermissionMode(mode), mode === get().permissionMode)) return
       lsSet(LS_PERM_MODE, mode)
-      const selected = get().activeSessionID
-      const sessionPermissionModes = selected ? { ...get().sessionPermissionModes, [selected]: mode } : get().sessionPermissionModes
+      const { activeSessionID: sid, agent } = get()
+      const sessionPermissionModes = sid ? { ...get().sessionPermissionModes, [sid]: mode } : get().sessionPermissionModes
       lsSetJSON(LS_SESSION_MODES, sessionPermissionModes)
       set({ permissionMode: mode, lastPermissionMode: mode, sessionPermissionModes })
-      // El agente se iguala AUNQUE todavía no haya conversación (borrador): `effectiveModeFor('plan', 'build')` es «manual», así que sin esto una
-      // conversación creada tras elegir «Solo explorar» en el borrador nacía con las reglas de «Preguntar siempre» (H3, 1.8.13).
-      if (mode === 'plan') get().setAgent('plan')
-      else if (get().agent === 'plan') get().setAgent('build')
-      const sid = get().activeSessionID
       if (!sid) return
-      // El bloque del modo se manda ya (también «Solo explorar»: tiene que anular lo que dejó el modo anterior en esta sesión).
+      // El permiso elegido nunca saca a la persona de Planear. Sus reglas siguen mandando hasta que elija Hacer.
       // No se reenvía si la sesión ya termina con él. Durante una respuesta se espera al fin del trabajo o a Detener.
       const { client, dir } = activeDir()
       {
         const rf = refreshGlobalConfigRules()
         if (rf) await rf
       }
-      const permission = rulesetForState(mode, get().agent, linkedOf(dir), projectAskOf(dir, get().agent))
+      if (get().activeSessionID !== sid || get().agent !== agent || get().permissionMode !== mode) return
+      const permission = rulesetForState(mode, agent, linkedOf(dir), projectAskOf(dir, agent))
       if (sessionRulesUpToDate(sid, get().sessions[sid]?.permission, permission)) return
       try {
         const updated = sdkData(await client.session.update({ sessionID: sid, directory: dir, permission, ...PERMISSION_REPLACE_BODY }))
         noteRulesReplaced(sid)
-        set((s) => ({ sessions: { ...s.sessions, [updated.id]: updated } }))
+        set((s) => ({ sessions: withSession(s.sessions, updated.id, updated) }))
       } catch (err) {
         set({ globalError: errorMessage(err) })
       }
@@ -2301,7 +3347,7 @@ export const useCode = create<CodeState>((set, get) => {
         const client = requireClient()
         const dir = sessionDirectory(get(), sessionID) ?? undefined
         const updated = sdkData(await client.session.update({ sessionID, directory: dir, title: trimmed }))
-        set((s) => ({ sessions: { ...s.sessions, [updated.id]: updated } }))
+        set((s) => ({ sessions: withSession(s.sessions, updated.id, updated) }))
       } catch (err) {
         set({ globalError: errorMessage(err) })
       }
@@ -2355,7 +3401,7 @@ export const useCode = create<CodeState>((set, get) => {
         const dir = sessionDirectory(get(), sessionID) ?? undefined
         const updated = sdkData(await client.session.update({ sessionID, directory: dir, time: { archived: Date.now() } }))
         set((s) => ({
-          sessions: { ...s.sessions, [updated.id]: updated },
+          sessions: withSession(s.sessions, updated.id, updated),
           activeSessionID: s.activeSessionID === sessionID ? null : s.activeSessionID
         }))
       } catch (err) {
@@ -2369,7 +3415,7 @@ export const useCode = create<CodeState>((set, get) => {
         // `archived: 0` es un timestamp falsy: `selectProjectSessions`/la vista de archivadas lo tratan
         // como "no archivada" (mismo criterio `!x.time.archived` que ya usa el resto del código).
         const updated = sdkData(await client.session.update({ sessionID, directory: dir, time: { archived: 0 } }))
-        set((s) => ({ sessions: { ...s.sessions, [updated.id]: updated } }))
+        set((s) => ({ sessions: withSession(s.sessions, updated.id, updated) }))
       } catch (err) {
         set({ globalError: errorMessage(err) })
       }
@@ -2380,14 +3426,20 @@ export const useCode = create<CodeState>((set, get) => {
       try {
         const client = requireClient()
         const dir = sessionDirectory(get(), sessionID) ?? undefined
+        const from = get()
+        const own = from.sessionModels[sessionID]
+        const unused = own?.unusedSince !== undefined && !!unusedPick(from.messages[sessionID] ?? [], own, own.unusedSince)
+        const shown = sessionID === from.activeSessionID ? from : own
         const forked = sdkData(await client.session.fork({ sessionID, directory: dir, messageID }))
         const targetDir = dir ?? get().directory
         if (targetDir) {
           set((s) => ({
-            sessions: { ...s.sessions, [forked.id]: forked },
+            sessions: withSession(s.sessions, forked.id, forked),
             sessionProject: { ...s.sessionProject, [forked.id]: targetDir }
           }))
           await get().selectSession(forked.id)
+          // Lo elegido y todavía sin usar no está en el historial copiado.
+          if (unused && shown?.model && get().activeSessionID === forked.id) setLocalModel(shown.model, shown.variant)
         }
         return forked.id
       } catch (err) {
@@ -2399,14 +3451,24 @@ export const useCode = create<CodeState>((set, get) => {
       if (faseCompactacion(sessionID)) return
       const finalizar = iniciarCompactacion(sessionID)
       try {
-        const { client, dir } = activeDir()
+        const { client, dir } = activeDir(sessionID)
+        if (!(await modelKnown(sessionID))) return
         setError(sessionID, null)
         set((s) => ({ runState: { ...s.runState, [sessionID]: 'busy' } }))
         // El motor publicado (hasta lazunox.9) EXIGE el modelo en `summarize`; sin él respondía 400 y «Compactar historial» no hacía nada.
         // Se manda el modelo elegido en esta sesión (o el de Code); los motores nuevos también aceptan que falte.
-        const m = get().sessionModels[sessionID]?.model ?? get().model ?? resolveModelForMode('code')
+        const m = modelToCompact(sessionID)
         if (m.freeOnly) await verifyFreeRequest(client, dir, m)
-        sdkData(await client.session.summarize({ sessionID, directory: dir, providerID: m.providerID, modelID: m.modelID }))
+        if (getClient() !== client) throw new Error(t('code.client.notConnected'))
+        sdkData(
+          await client.session.summarize({
+            sessionID,
+            directory: dir,
+            providerID: m.providerID,
+            modelID: m.modelID,
+            ...compactLimitBody(m, chosenWithoutLimit('code', limitPlace(get(), sessionID), m))
+          })
+        )
       } catch (err) {
         set({ globalError: errorMessage(err) })
         set((s) => ({ runState: { ...s.runState, [sessionID]: 'idle' } }))
@@ -2418,15 +3480,15 @@ export const useCode = create<CodeState>((set, get) => {
     compactUpTo: async (sessionID, upTo) => {
       if (faseCompactacion(sessionID)) return false
       const conn = elicitationConn()
-      const dir = sessionDirectory(get(), sessionID) ?? undefined
-      if (!conn || isRemoteSurface() || get().rewindSupport[sessionID] !== true) return false
+      const dir = linkedDir(sessionID)
+      if (!conn || !dir || isRemoteSurface() || get().rewindSupport[sessionID] !== true) return false
       // Misma comprobación que hará el motor (409): si ya se sabe que no, no se molesta.
       const blocked = compactBlockOf(get(), sessionID)
       if (blocked) {
         set({ globalError: t(`code.compaction.upTo.blocked.${blocked}`) })
         return false
       }
-      const m = get().sessionModels[sessionID]?.model ?? get().model ?? resolveModelForMode('code')
+      const m = modelToCompact(sessionID)
       if (m.freeOnly) {
         const client = getClient()
         try {
@@ -2445,6 +3507,7 @@ export const useCode = create<CodeState>((set, get) => {
         providerID: m.providerID,
         modelID: m.modelID,
         upTo,
+        freeOnly: compactLimit(m, chosenWithoutLimit('code', limitPlace(get(), sessionID), m)),
         directory: dir,
         enCurso: () => compactacionConfirmada(sessionID)
       }).finally(finalizar)
@@ -2548,8 +3611,18 @@ export const useCode = create<CodeState>((set, get) => {
     touchFs: () => set((s) => ({ fsVersion: s.fsVersion + 1 })),
 
     resync: async () => {
+      // El flujo global puede reabrirse con el mismo cliente. Invalidar antes de esperar las nuevas listas.
+      // Conservar las cargas que aún esperan las raíces del mismo cliente. Si la nueva
+      // lista falla, todavía pueden obtener tarjetas después de reabrir el flujo.
+      for (const read of sessionReads) if (read.phase === 'cards') sessionReads.delete(read)
+      questionReads.reset()
+      formReads.reset()
       const s = get()
       if (!s.directory) return
+      if (s.activeSessionID) {
+        deltaQueue.flush()
+        histories.checkpoint(s.activeSessionID)
+      }
       // Solo se recargan las carpetas de confianza YA verificadas en esta ejecución (las que esperan una re-pregunta no se cargan).
       const { isFolderVerified } = await import('./trust')
       await Promise.all(
@@ -2558,11 +3631,16 @@ export const useCode = create<CodeState>((set, get) => {
           .map((d) => get().loadSessions(d))
       )
       const sid = get().activeSessionID
-      if (sid) await loadMessages(sid)
+      if (sid) await loadMessages(sid, false, true)
     },
 
     applyEvent: (event, eventDir) => {
       if (event.id && !markSeen(buffers.seen, event.id)) return
+      if (retryHistories.size) {
+        const sid = messageEventSessionID(event)
+        const pending = sid && retryHistories.get(sid)
+        if (sid && pending && pending.current() && pending.tail.consume(event)) return
+      }
       if (event.type === 'message.part.delta') {
         if (known(event.properties.sessionID)) deltaQueue.push(event)
         return
@@ -2575,7 +3653,17 @@ export const useCode = create<CodeState>((set, get) => {
         const project = state.sessionProject[change.sessionID]
         // No adoptar sesiones desconocidas ni aceptar el id de otra carpeta/servidor.
         if (!project || !(sameDir(project, eventDir) || sameDir(state.sessions[change.sessionID]?.directory ?? '', eventDir))) return
-        const selection = { ...modelSelection({ model: change.nuevo }), requested: true }
+        const own = state.sessionModels[change.sessionID]
+        const messages = state.messages[change.sessionID] ?? []
+        const picked = own?.unusedSince !== undefined ? unusedPick(messages, own, own.unusedSince) : null
+        // «Solo gratis» elegido sin enviar o puesto en Ajustes para el modelo anterior. El ya enviado lo da el historial.
+        const limited = (picked?.model ?? conversationModel(change.anterior, resolveModelForMode('code'))).freeOnly
+        const since = picked ? own?.unusedSince : limited ? lastUserID(messages) : undefined
+        const selection = {
+          ...withLimit(engineSelection(modelSelection({ model: change.nuevo }), messages), limited),
+          requested: true,
+          ...(since === undefined ? {} : { unusedSince: since })
+        }
         set((s) => ({
           sessionModels: { ...s.sessionModels, [change.sessionID]: selection },
           modelChanges: {
@@ -2608,14 +3696,16 @@ export const useCode = create<CodeState>((set, get) => {
           const proj = projectForSession(get(), info)
           if (!proj) return
           set((s) => ({
-            sessions: { ...s.sessions, [info.id]: info },
+            sessions: withSession(s.sessions, info.id, info),
             sessionProject: { ...s.sessionProject, [info.id]: proj }
           }))
           break
         }
         case 'session.deleted': {
           const id = event.properties.info.id
+          removedDuringRead(id)
           if (!known(id)) return
+          released.set(id, 'borrada')
           set((s) => purgePatch(s, id))
           purgeSessionSideState(id)
           break
@@ -2625,6 +3715,9 @@ export const useCode = create<CodeState>((set, get) => {
           if (!known(sessionID)) return
           noteRetryStatus(event as never)
           const next = toRunState(status)
+          if (next === 'idle' && doubtful(sessionID)) return
+          const turn = turns.get(sessionID)
+          if (turn && next !== 'idle') turn.waiting = false
           const dir = sessionDirectory(get(), sessionID)
           if (dir)
             useRejectionNotices
@@ -2633,20 +3726,16 @@ export const useCode = create<CodeState>((set, get) => {
           if (next === 'idle' && isDupIdle(sessionID, 'status')) return // duplicado de `session.idle` ya tratado (F7-B18)
           if (next !== 'idle') idleSeen.delete(sessionID) // `busy` confirmado por el servidor: nueva ejecución
           const prev = get().runState[sessionID]
-          set((s) => ({ runState: { ...s.runState, [sessionID]: next } }))
-          if (next === 'retry') void resumeRetryQueue(sessionID)
           if (prev !== 'idle' && next === 'idle') {
             idleSeen.set(sessionID, { kind: 'status', at: Date.now() })
-            set((s) => ({ fsVersion: s.fsVersion + 1 }))
-            markUnread(sessionID)
-            notifyCode(sessionID, t('code.store.notifyDone'))
-            maybeAutoSend(sessionID)
-          }
+            turnEnded(sessionID)
+          } else set((s) => ({ runState: { ...s.runState, [sessionID]: next } }))
+          if (next === 'retry') void resumeRetryQueue(sessionID)
           break
         }
         case 'session.idle': {
           const { sessionID } = event.properties
-          if (!known(sessionID)) return
+          if (!known(sessionID) || doubtful(sessionID)) return
           const dir = sessionDirectory(get(), sessionID)
           if (dir)
             useRejectionNotices
@@ -2662,16 +3751,14 @@ export const useCode = create<CodeState>((set, get) => {
           }
           if (isDupIdle(sessionID, 'idle')) return
           idleSeen.set(sessionID, { kind: 'idle', at: Date.now() })
-          set((s) => ({ runState: { ...s.runState, [sessionID]: 'idle' }, fsVersion: s.fsVersion + 1 }))
-          markUnread(sessionID)
-          notifyCode(sessionID, t('code.store.notifyDone'))
-          maybeAutoSend(sessionID)
+          turnEnded(sessionID)
           break
         }
         case 'session.error': {
           const { sessionID, error } = event.properties
           if (sessionID && known(sessionID) && error && error.name !== 'MessageAbortedError') {
             setError(sessionID, error)
+            doubtful(sessionID, true)
           }
           break
         }
@@ -2703,7 +3790,7 @@ export const useCode = create<CodeState>((set, get) => {
           )
           if (slice.messages !== cur.messages) {
             set({ messages: slice.messages })
-            retryPendingPermissions(messageEventSessionID(event) ?? undefined)
+            retryPendingPermissions(eventDir, messageEventSessionID(event) ?? undefined)
             // Clave nueva en `messages` (sesión que empieza a tener contenido): puede pasarse del tope.
             const sid = messageEventSessionID(event)
             if (sid && !(sid in cur.messages)) scheduleEvict()
@@ -2712,7 +3799,7 @@ export const useCode = create<CodeState>((set, get) => {
         }
         case 'todo.updated': {
           const { sessionID, todos } = event.properties
-          if (!known(sessionID)) return
+          if (!known(sessionID) || !matchesTodoTurn(event.properties, get().messages[sessionID])) return
           set((s) => ({ todos: { ...s.todos, [sessionID]: todos } }))
           break
         }
@@ -2729,10 +3816,8 @@ export const useCode = create<CodeState>((set, get) => {
             tool: p.tool,
             api: 'v1'
           }
-          if (autoApproveCommand(pending)) break
-          markUnread(rootSessionID(get().sessions, p.sessionID))
-          notifyCode(p.sessionID, t('code.store.notifyApproval'), t('code.store.notifyApprovalSub'))
-          set((s) => ({ permissions: { ...s.permissions, [p.id]: pending } }))
+          trackPermission(pending, eventDir)
+          if (!autoApprovePermission(pending)) showPermissionCard(pending)
           break
         }
         case 'permission.v2.asked': {
@@ -2748,10 +3833,8 @@ export const useCode = create<CodeState>((set, get) => {
             tool: p.source ? { messageID: p.source.messageID, callID: p.source.callID } : undefined,
             api: 'v2'
           }
-          if (autoApproveCommand(pending)) break
-          markUnread(rootSessionID(get().sessions, p.sessionID))
-          notifyCode(p.sessionID, t('code.store.notifyApproval'), t('code.store.notifyApprovalSub'))
-          set((s) => ({ permissions: { ...s.permissions, [p.id]: pending } }))
+          trackPermission(pending, eventDir)
+          if (!autoApprovePermission(pending)) showPermissionCard(pending)
           break
         }
         case 'permission.replied':
@@ -2762,6 +3845,7 @@ export const useCode = create<CodeState>((set, get) => {
         case 'question.asked': {
           const q = event.properties
           if (!adopt(q.sessionID, eventDir)) return
+          cardChanged(questionReads, q.id, q.sessionID, eventDir)
           markUnread(rootSessionID(get().sessions, q.sessionID))
           notifyCode(q.sessionID, t('code.store.notifyQuestion'), t('code.store.notifyQuestionSub'))
           set((s) => ({
@@ -2772,6 +3856,7 @@ export const useCode = create<CodeState>((set, get) => {
         case 'question.replied':
         case 'question.rejected': {
           const { requestID } = event.properties
+          cardChanged(questionReads, requestID, event.properties.sessionID, eventDir)
           if (!(requestID in get().questions)) return
           const gone = get().questions[requestID]
           set((s) => {
@@ -2793,6 +3878,11 @@ export const useCode = create<CodeState>((set, get) => {
       }
     }
   }
+})
+
+// Lo que quedó sin enviar sobrevive a recargar la ventana.
+useCode.subscribe((s, before) => {
+  if (s.queue !== before.queue) saveHeld(s.queue)
 })
 
 /** `tool` de una pregunta del motor (`{ messageID, callID }`), solo si trae ids de texto; el SDK fijado puede no tenerlo tipado. */
@@ -2923,6 +4013,8 @@ export function ensureCodeSubscription(): () => void {
   }
 }
 
+trackModelPicks('code', () => limitPlace(useCode.getState(), useCode.getState().activeSessionID))
+
 // Si el modelo del modo Code cambia desde fuera del selector (Ajustes › Modelos, «Usar el predeterminado»), manda el del modo:
 // se descarta el elegido en memoria y su esfuerzo.
 useExtrasPrefs.subscribe((s, prev) => {
@@ -2931,7 +4023,19 @@ useExtrasPrefs.subscribe((s, prev) => {
   if (next?.providerID === before?.providerID && next?.modelID === before?.modelID) return
   const cur = useCode.getState().model
   if (cur && next && cur.providerID === next.providerID && cur.modelID === next.modelID) return
-  useCode.setState({ model: null, variant: null })
+  // También en la conversación abierta, y como elección sin usar: al recargarla o volver a ella no reaparece la anterior.
+  useCode.setState(({ activeSessionID: id, sessionModels, messages }) => ({
+    model: null,
+    variant: null,
+    ...(id && sessionModels[id]
+      ? {
+          sessionModels: {
+            ...sessionModels,
+            [id]: { ...sessionModels[id], model: resolveModelForMode('code'), variant: null, unusedSince: lastUserID(messages[id]) }
+          }
+        }
+      : {})
+  }))
 })
 
 // Si cambia el conjunto de proveedores conectados (conectar o desconectar una cuenta), el modelo elegido en memoria (p. ej. el que el
@@ -2945,7 +4049,12 @@ useProviders.subscribe((s) => {
     .join(',')
   const changed = providerIdsSig !== null && sig !== providerIdsSig
   providerIdsSig = sig
-  if (changed && useCode.getState().model) useCode.setState({ model: null, variant: null })
+  // Una conversación o un borrador con elección propia la conservan: conectar una cuenta no les cambia el modelo, el esfuerzo ni el límite.
+  if (changed && useCode.getState().model && !isDraftPick(useCode.getState()))
+    useCode.setState(({ activeSessionID: id, sessionModels }) => {
+      const own = id ? sessionModels[id] : undefined
+      return { model: own?.model ?? null, variant: own?.variant ?? null }
+    })
 })
 
 /** Protege también los atajos y los modelos de Planear/Hacer, con el estado visible del compositor. */
@@ -2960,7 +4069,7 @@ export function deferCodeChange(apply: () => void | Promise<void>, unchanged = f
       },
       current: () =>
         useCode.getState().activeSessionID === id && useCode.getState().directory === directory && useServer.getState().client === client,
-      stop: () => useCode.getState().abort(),
+      stop: () => useCode.getState().abort(id),
       subscribe: (listener) => {
         const offCode = useCode.subscribe(listener)
         const offServer = useServer.subscribe(listener)

@@ -136,14 +136,41 @@ function isExecutable(p: string): boolean {
   }
 }
 
-/** ¿La copia externa existe, es ejecutable y corresponde a la maestra actual? */
+/** Copias ya comprobadas en este proceso, por (huella de la maestra, inodo, ctime y tamaño): elegir el motor otra vez solo cuesta dos `stat`. */
+const intactCopies = new Set<string>()
+
+const copyKey = (app: string, want: string): string =>
+  [want, ...[exeOf(app), join(app, 'Contents', 'Info.plist')].map((f) => statSync(f)).map((s) => `${s.ino}:${s.ctimeMs}:${s.size}`)].join(
+    '|'
+  )
+
+/**
+ * ¿La copia es la maestra, íntegra? La marca `fuente.sha256` dice de qué maestra salió, no qué hay ahora: una sustitución que no llegó a
+ * anotarse y una vuelta atrás dejan otro motor con la marca buena (y dos motores pueden medir lo mismo). Se exige el mismo CDHash y que la
+ * firma valide, porque leer el CDHash no comprueba el contenido. Sin firma (pruebas) la huella ya es el contenido entero.
+ */
+function isIntactCopy(p: MotorPaths, want: string, run?: MotorRun): boolean {
+  const key = copyKey(p.app, want)
+  if (!run && intactCopies.has(key)) return true
+  try {
+    if (sourceFingerprint(p.app, run) !== want) throw new Error('no es el motor incluido')
+    if (want.startsWith('cd:')) verifyCopy(p.source, p.app, run ?? defaultRun)
+  } catch (err) {
+    console.error('[motor] no se usa la copia de «Lazunox Motor.app»:', err instanceof Error ? err.message : err)
+    return false
+  }
+  if (!run) intactCopies.add(key)
+  return true
+}
+
+/** ¿La copia externa existe, es ejecutable y es la maestra actual, íntegra? */
 export function installedMotorCurrent(p: MotorPaths, run?: MotorRun): boolean {
   const want = sourceFingerprint(p.source, run)
   if (!want) return false
   try {
     if (!isExecutable(p.exe)) return false
     if (readFileSync(join(p.installDir, FINGERPRINT_FILE), 'utf8').trim() !== want) return false
-    return statSync(p.exe).size === statSync(exeOf(p.source)).size
+    return isIntactCopy(p, want, run)
   } catch {
     return false
   }
@@ -167,16 +194,8 @@ export function installMotorApp(p: MotorPaths, deps: MotorInstallDeps = {}): Mot
   const run = deps.run ?? defaultRun
   const fp = sourceFingerprint(p.source, deps.run)
   if (!fp) return 'no-source'
-  if (installedMotorCurrent(p, deps.run)) {
-    // «Al día» mira la huella y el tamaño: además se comprueba la firma completa y que cumpla el requisito de la maestra (≈0,1 s). Si la
-    // copia fue alterada, reemplazada por otra firma o quedó a medias, no se da por buena y se reinstala desde la maestra firmada.
-    try {
-      verifyCopy(p.source, p.app, run)
-      return 'current'
-    } catch {
-      console.error('[motor] la copia de «Lazunox Motor.app» no valida su firma: se reinstala')
-    }
-  }
+  // Si la copia fue alterada, reemplazada o quedó a medias, no se da por buena y se reinstala desde la maestra firmada.
+  if (installedMotorCurrent(p, deps.run)) return 'current'
   const id = deps.pid ?? process.pid
   const tmpApp = join(p.installDir, `.nuevo-${id}`, MOTOR_APP_NAME)
   const oldApp = join(p.installDir, `.viejo-${id}`)
@@ -190,6 +209,9 @@ export function installMotorApp(p: MotorPaths, deps: MotorInstallDeps = {}): Mot
     run('/usr/bin/ditto', [p.source, tmpApp])
     // La copia debe ser válida y de la misma identidad que la maestra antes de ponerla en su sitio.
     verifyCopy(p.source, tmpApp, run)
+    if (sourceFingerprint(tmpApp, deps.run) !== fp) throw new Error('la copia no es el motor incluido')
+    // Mover la carpeta no cambia el inodo ni el ctime de estos archivos: el primer motor no repite la comprobación.
+    if (!deps.run) intactCopies.add(copyKey(tmpApp, fp))
     if (existsSync(p.app)) renameSync(p.app, oldApp)
     renameSync(tmpApp, p.app)
     writeFileSync(join(p.installDir, FINGERPRINT_FILE), `${fp}\n`, { mode: 0o600 })

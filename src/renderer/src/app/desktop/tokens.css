@@ -50,6 +50,8 @@
   --gutter-panel: 16px;
   --gutter-page: 24px;
   --measure-prose: 720px;
+  /* Compositor de Chat, Code y Overdrive: ancho de la caja. */
+  --composer-width: 736px;
 
   --radius-2xs: 4px;
   --radius-ctl-sm: 6px;

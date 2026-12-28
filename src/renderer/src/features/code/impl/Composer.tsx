@@ -27,8 +27,10 @@ import {
 } from 'lucide-react'
 import { t as tg } from '@shared/i18n'
 import { liveShellCount } from '@shared/engine-notes'
+import { sameModel } from '@shared/model-change'
 import { useComposerCompaction } from '../../../components/conversation/CompactionComposer'
 import { toChatAttachment } from '../../../lib/attachments'
+import { conClic } from '../../../lib/latencia'
 import { toCodeAttachment } from './attachments'
 import { splitPath } from '../../../lib/paths'
 import { isRemoteSurface, isWindowsPlatform } from '../../../lib/platform'
@@ -38,25 +40,31 @@ import { handlePaste } from '../../../lib/paste-attachments'
 import { isImeComposing, useAutosizeTextarea } from '../../../lib/textarea'
 import { VoiceDictationButton } from '../../../components/VoiceDictationButton'
 import { useClient } from './client'
+import { ComposerPlus, type ComposerAction } from '../../../components/composer/ComposerPlus'
+import { ComposerBar, ComposerContext, ComposerSend, COMPOSER_TEXT, COMPOSER_WIDTH } from '../../../components/composer/ComposerBar'
+import { useUsageAction } from '../../../components/UsageMeter'
 import {
   AgentChip,
-  ComposerMoreMenu,
   ModelControls,
   PermissionChip,
   ProjectChip,
-  useAgentShortcut,
-  useCodeAiGate
+  useAgentAction,
+  useCodeAiGate,
+  folderAction,
+  useCodeFolder
 } from './ComposerControls'
 import { subscribeComposerInbox } from './composer-inbox'
 import { usePendingTerminalOutput } from './terminal-output'
 import { TerminalOutputPill } from './TerminalOutputPill'
 import { getDraft, setDraft, useDraft } from '../../../stores/drafts'
 import { useCode } from './store'
+import { isNewQueueKey, newQueueKey } from './held-queue'
+import { UnsentMessage } from '../../../components/conversation/UnsentMessage'
 import type { Attachment, FileAttachment } from './types'
 import { ElementChipRow } from '../../browser/ElementChip'
 import { addElementAttachment, isElementAttachment, type ElementAttachment, type ElementInclude } from '../../browser/element-context'
 import { stopPicking } from '../../browser/pick-state'
-import { maybeInterceptSubmit, useCompareArmed } from '../../compare'
+import { CompareControls, maybeInterceptSubmit, useCompareAction, useCompareArmed } from '../../compare'
 import { Kbd, MOD } from './ui'
 import { validatePhoneAttachments } from './mobile-logic'
 import { SheetAction } from './SheetAction'
@@ -64,73 +72,106 @@ import { CodeHelpersBoard } from './HelpersBoardConnector'
 import { PptxFileActions } from '../../../components/artifacts/PptxFileActions'
 
 /** Cola de mensajes de la sesión activa: reordenable, quitar, "Enviar ahora". */
-function QueueList({ sessionID }: { sessionID: string }): React.JSX.Element | null {
+export function QueueList({ sessionID }: { sessionID: string }): React.JSX.Element | null {
   const t = useT()
   const items = useCode((s) => s.queue[sessionID])
   const dequeue = useCode((s) => s.dequeue)
   const moveQueued = useCode((s) => s.moveQueued)
-  const sendNow = useCode((s) => s.sendNow)
+  const sendQueuedNow = useCode((s) => s.sendQueuedNow)
+  const directory = useCode((s) => s.directory)
+  const box = `code:${directory ?? ''}:${isNewQueueKey(sessionID) ? 'new' : sessionID}`
+  const [text] = useDraft(box, '')
+  const [mentions] = useDraft<string[]>(`${box}:mentions`, NO_MENTIONS)
+  const [atts] = useDraft<Attachment[]>(`${box}:att`, NO_ATTACHMENTS)
+  const output = usePendingTerminalOutput((s) => (directory ? s.byDir[directory] : undefined))
   if (!items || items.length === 0) return null
   // En el celular los botones de la cola miden 44 px y bajan a una segunda línea.
   const touch = isRemoteSurface()
   const qbtn = touch ? 'h-11 w-11' : 'h-5 w-5'
   return (
-    <div className={`mx-auto mb-2 flex w-full max-w-3xl flex-col gap-1.5 desk:max-w-[var(--measure-prose)] ${touch ? 'px-3' : 'px-6'}`}>
-      {items.map((m, i) => (
-        <div
-          key={m.id}
-          className={`flex items-center gap-2 rounded-xl border border-dashed border-border bg-elevated/60 px-3 py-1.5 text-[13px] ${touch ? 'flex-wrap' : ''}`}
-        >
-          <span className="shrink-0 rounded bg-hover px-1.5 py-0.5 text-[10px] desk:text-meta font-medium text-subtle">
-            {t('code.queue.queued')}
-          </span>
-          <span className={`min-w-0 flex-1 truncate text-muted ${touch ? 'basis-40' : ''}`}>{m.text}</span>
-          {m.attachments.length > 0 && (
-            <span className="shrink-0 text-[11px] desk:text-meta text-subtle">
-              {t('code.queue.attachments', { count: m.attachments.length })}
+    <div
+      className={`mx-auto mb-2 flex w-full max-w-3xl flex-col gap-1.5 desk:max-w-[calc(var(--composer-width)+48px)] ${touch ? 'px-3' : 'px-6'}`}
+    >
+      {items.map((m, i) =>
+        m.held ? (
+          <UnsentMessage
+            key={m.id}
+            text={m.text}
+            attachments={m.attachments.length}
+            lost={m.lost}
+            boxEmpty={!text.trim() && !mentions.length && !atts.length && !output}
+            onEdit={() => {
+              dequeue(sessionID, m.id)
+              setDraft(box, m.text)
+              setDraft(`${box}:mentions`, m.files)
+              setDraft(`${box}:att`, m.attachments)
+            }}
+            onRemove={() => dequeue(sessionID, m.id)}
+          >
+            {!m.command && (
+              <button
+                type="button"
+                title={t('code.queue.sendNow')}
+                onClick={() => void sendQueuedNow(sessionID, m.id)}
+                className={`flex ${qbtn} shrink-0 items-center justify-center rounded text-accent hover:bg-accent-soft`}
+              >
+                <Send size={12} />
+              </button>
+            )}
+          </UnsentMessage>
+        ) : (
+          <div
+            key={m.id}
+            className={`flex items-center gap-2 rounded-xl border border-dashed border-border bg-elevated/60 px-3 py-1.5 text-[13px] ${touch ? 'flex-wrap' : ''}`}
+          >
+            <span className="shrink-0 rounded bg-hover px-1.5 py-0.5 text-[10px] desk:text-meta font-medium text-subtle">
+              {t('code.queue.queued')}
             </span>
-          )}
-          <span className={touch ? 'ml-auto flex shrink-0 items-center' : 'contents'}>
-            <button
-              type="button"
-              title={t('code.queue.up')}
-              disabled={i === 0}
-              onClick={() => moveQueued(sessionID, m.id, -1)}
-              className={`flex ${qbtn} shrink-0 items-center justify-center rounded text-subtle hover:bg-hover hover:text-fg disabled:opacity-30`}
-            >
-              <ArrowUp size={12} />
-            </button>
-            <button
-              type="button"
-              title={t('code.queue.down')}
-              disabled={i === items.length - 1}
-              onClick={() => moveQueued(sessionID, m.id, 1)}
-              className={`flex ${qbtn} shrink-0 items-center justify-center rounded text-subtle hover:bg-hover hover:text-fg disabled:opacity-30`}
-            >
-              <ArrowDown size={12} />
-            </button>
-            <button
-              type="button"
-              title={t('code.queue.sendNow')}
-              onClick={() => {
-                dequeue(sessionID, m.id)
-                void sendNow(m.text, m.files, m.attachments)
-              }}
-              className={`flex ${qbtn} shrink-0 items-center justify-center rounded text-accent hover:bg-accent-soft`}
-            >
-              <Send size={12} />
-            </button>
-            <button
-              type="button"
-              title={t('code.queue.remove')}
-              onClick={() => dequeue(sessionID, m.id)}
-              className={`flex ${qbtn} shrink-0 items-center justify-center rounded text-subtle hover:bg-hover hover:text-danger`}
-            >
-              <X size={12} />
-            </button>
-          </span>
-        </div>
-      ))}
+            <span className={`min-w-0 flex-1 truncate text-muted ${touch ? 'basis-40' : ''}`}>{m.text}</span>
+            {m.attachments.length > 0 && (
+              <span className="shrink-0 text-[11px] desk:text-meta text-subtle">
+                {t('code.queue.attachments', { count: m.attachments.length })}
+              </span>
+            )}
+            <span className={touch ? 'ml-auto flex shrink-0 items-center' : 'contents'}>
+              <button
+                type="button"
+                title={t('code.queue.up')}
+                disabled={i === 0}
+                onClick={() => moveQueued(sessionID, m.id, -1)}
+                className={`flex ${qbtn} shrink-0 items-center justify-center rounded text-subtle hover:bg-hover hover:text-fg disabled:opacity-30`}
+              >
+                <ArrowUp size={12} />
+              </button>
+              <button
+                type="button"
+                title={t('code.queue.down')}
+                disabled={i === items.length - 1}
+                onClick={() => moveQueued(sessionID, m.id, 1)}
+                className={`flex ${qbtn} shrink-0 items-center justify-center rounded text-subtle hover:bg-hover hover:text-fg disabled:opacity-30`}
+              >
+                <ArrowDown size={12} />
+              </button>
+              <button
+                type="button"
+                title={t('code.queue.sendNow')}
+                onClick={() => void sendQueuedNow(sessionID, m.id)}
+                className={`flex ${qbtn} shrink-0 items-center justify-center rounded text-accent hover:bg-accent-soft`}
+              >
+                <Send size={12} />
+              </button>
+              <button
+                type="button"
+                title={t('code.queue.remove')}
+                onClick={() => dequeue(sessionID, m.id)}
+                className={`flex ${qbtn} shrink-0 items-center justify-center rounded text-subtle hover:bg-hover hover:text-danger`}
+              >
+                <X size={12} />
+              </button>
+            </span>
+          </div>
+        )
+      )}
     </div>
   )
 }
@@ -210,13 +251,13 @@ function useFileSearch(directory: string | null, query: string | null): { files:
 
 const NO_MENTIONS: string[] = []
 const NO_ATTACHMENTS: Attachment[] = []
+const NO_ENTRIES: never[] = []
 
 /** Por debajo de este ancho (px) de la caja, el texto de ayuda largo no cabe en una línea: se usa el corto. */
 const COMPOSER_SHORT_HINT_PX = 560
 
 export function Composer({ busy: working, disabled }: { busy: boolean; disabled?: boolean }): React.JSX.Element {
   const t = useT()
-  const agentShortcut = useAgentShortcut()
   const [menuIndex, setMenuIndex] = useState(0)
   const [dismissed, setDismissed] = useState<number | null>(null)
   const [focused, setFocused] = useState(false)
@@ -226,7 +267,7 @@ export function Composer({ busy: working, disabled }: { busy: boolean; disabled?
   const activeSessionID = useCode((s) => s.activeSessionID)
   const draftKey = `code:${directory ?? ''}:${activeSessionID ?? 'new'}`
   const [text, setText] = useDraft(draftKey, '')
-  const { locked, paused, notice } = useComposerCompaction(activeSessionID, text)
+  const { locked, paused, notice } = useComposerCompaction(activeSessionID, text, ref)
   const busy = working && !paused
   // Caja estrecha (panel abierto, ventana pequeña): el texto de ayuda largo no cabe en una línea y se cortaba a media
   // frase; se usa el corto (el del celular).
@@ -299,6 +340,15 @@ export function Composer({ busy: working, disabled }: { busy: boolean; disabled?
   const newSession = useCode((s) => s.newSession)
   const aiGate = useCodeAiGate()
   const compareArmed = useCompareArmed('code', directory ?? null)
+  const variant = useCode((s) => s.variant)
+  const entries = useCode((s) => (s.activeSessionID ? s.messages[s.activeSessionID] : undefined))
+  const plusRef = useRef<HTMLButtonElement>(null)
+  const [comparing, setComparing] = useState(false)
+  const shownModel = aiGate.effective ?? aiGate.wanted
+  const agentAction = useAgentAction(agent, setAgent)
+  const folder = useCodeFolder()
+  const compareAction = useCompareAction(() => setComparing(true))
+  const usageAction = useUsageAction(entries ?? NO_ENTRIES, shownModel)
   const sendTitle =
     compareArmed.armed && !paused
       ? tg('compare.send', { count: compareArmed.count })
@@ -371,18 +421,39 @@ export function Composer({ busy: working, disabled }: { busy: boolean; disabled?
     setAttachments([])
   }
 
-  const restore = (d: { text: string; mentions: string[]; attachments: Attachment[] }): void => {
-    setText((cur) => (cur.trim() ? cur : d.text))
-    setMentions((cur) => (cur.length ? cur : d.mentions))
-    // Enviar desde una sesión nueva la crea ANTES de saber si el motor acepta el mensaje: el compositor ya mira
-    // el borrador de la sesión nueva, así que el texto también vuelve ahí (solo si está vacío).
+  /** Lo que había en la caja al enviar. `sessions`: las conversaciones que ya existían, para reconocer la que cree este envío. */
+  const snapshot = () => ({ text, mentions, attachments, output: termOut, sessions: useCode.getState().sessions })
+  /**
+   * El envío no salió: el mensaje vuelve ENTERO a la caja de su conversación, o ENTERO a «sin enviar» si en ella ya hay otra cosa (texto,
+   * menciones, adjuntos o salida de terminal). Nunca se mezclan ni se pisan. `command`: era un comando `/…`.
+   */
+  const restore = (d: ReturnType<typeof snapshot>, command = false): void => {
+    // Enviar desde una sesión nueva la crea ANTES de saber si el motor acepta el mensaje: si el compositor ya la mira, el texto vuelve
+    // ahí. Si la persona abrió otra conversación, vuelve a la de origen y nunca a la que tiene delante.
     const now = draftKeyRef.current
-    if (now !== draftKey && draftKey.endsWith(':new')) {
-      if (!getDraft(now, '').trim()) setDraft(now, d.text)
-      if (getDraft<string[]>(`${now}:mentions`, NO_MENTIONS).length === 0) setDraft(`${now}:mentions`, d.mentions)
-      if (getDraft<Attachment[]>(`${now}:att`, NO_ATTACHMENTS).length === 0) setDraft(`${now}:att`, d.attachments)
+    const base = `code:${directory ?? ''}:`
+    const created = !activeSessionID && now.startsWith(base) && now !== draftKey && !(now.slice(base.length) in d.sessions)
+    const key = created ? now : draftKey
+    const terminal = usePendingTerminalOutput.getState()
+    const busyBox =
+      !!getDraft(key, '').trim() ||
+      getDraft<string[]>(`${key}:mentions`, NO_MENTIONS).length > 0 ||
+      getDraft<Attachment[]>(`${key}:att`, NO_ATTACHMENTS).length > 0 ||
+      (!!directory && !!terminal.byDir[directory])
+    if (busyBox) {
+      const whole = d.output ? (d.text.trim() ? `${d.text.trim()}\n\n${d.output.text}` : d.output.text) : d.text.trim()
+      useCode.getState().holdUnsent(created ? now.slice(base.length) : activeSessionID, directory, {
+        text: whole,
+        files: d.mentions.filter((m) => d.text.includes(`@${m}`)),
+        attachments: d.attachments,
+        ...(command ? { command: true as const } : {})
+      })
+      return
     }
-    setAttachments((cur) => (cur.length ? cur : d.attachments))
+    setDraft(key, d.text)
+    setDraft(`${key}:mentions`, d.mentions)
+    setDraft(`${key}:att`, d.attachments)
+    if (d.output && directory) terminal.setPending(directory, d.output)
   }
 
   const localCommands: MenuItem[] = useMemo(
@@ -482,7 +553,10 @@ export function Composer({ busy: working, disabled }: { busy: boolean; disabled?
     const command = !busy && !paused && cmd && serverCommands.find((c) => c.name === cmd[1])
     if (command && cmd) {
       clear()
-      void runCommand(command.name, cmd[2], command)
+      const draft = snapshot()
+      void runCommand(command.name, cmd[2], command, activeSessionID).then((ok) => {
+        if (!ok) restore(draft, true)
+      })
       return
     }
     // «Comparar modelos…» armado: el envío se hace cargo la comparación (diálogo previo); el borrador se limpia al arrancar.
@@ -493,7 +567,9 @@ export function Composer({ busy: working, disabled }: { busy: boolean; disabled?
         mode: 'code',
         directory: directory ?? null,
         attachments,
-        permissionMode: useCode.getState().permissionMode,
+        // Comparar no tiene agente Planear. No hereda los permisos de ejecución durante un plan.
+        permissionMode: agent === 'plan' ? 'manual' : useCode.getState().permissionMode,
+        freeOnly: shownModel.freeOnly,
         onStarted: clear
       })
     ) {
@@ -503,7 +579,7 @@ export function Composer({ busy: working, disabled }: { busy: boolean; disabled?
     const atts = attachments
     const outgoing = termOut ? (t ? `${t}\n\n${termOut.text}` : termOut.text) : t
     if (termOut && directory && !paused) clearTermOut(directory)
-    const draft = { text, mentions, attachments: atts }
+    const draft = snapshot()
     if (!paused) clear()
     // Al enviar se apaga el modo «Seleccionar elemento» (si seguía activo en el navegador de este proyecto).
     if (directory) stopPicking({ kind: 'code', directory })
@@ -520,10 +596,10 @@ export function Composer({ busy: working, disabled }: { busy: boolean; disabled?
       if (!ok) restore(draft)
     }
     if (force) {
-      void sendNow(outgoing, used, atts).then(settle, () => settle(false))
+      void conClic(() => sendNow(outgoing, used, atts, activeSessionID), 'code')().then(settle, () => settle(false))
       return
     }
-    void send(outgoing, used, atts).then(settle, () => settle(false))
+    void conClic(() => send(outgoing, used, atts, activeSessionID), 'code')().then(settle, () => settle(false))
   }
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>): void => {
@@ -592,15 +668,28 @@ export function Composer({ busy: working, disabled }: { busy: boolean; disabled?
     if (el) setCaret(el.selectionStart ?? el.value.length)
   }
 
-  const width = `mx-auto w-full max-w-3xl desk:max-w-[var(--measure-prose)] ${mobile ? 'px-3' : 'px-6'}`
+  const width = mobile ? 'mx-auto w-full max-w-3xl px-3' : COMPOSER_WIDTH
   if (locked) return <div className={width}>{notice}</div>
+  const plusActions: ComposerAction[] = mobile
+    ? []
+    : [
+        {
+          id: 'attach',
+          label: t('code.composer.attach'),
+          icon: <Paperclip size={15} aria-hidden />,
+          run: () => fileInputRef.current?.click()
+        },
+        { id: 'mention', label: t('code.composer.mention'), icon: <AtSign size={15} aria-hidden />, shortcut: '@', run: insertMention },
+        agentAction,
+        ...[folderAction(folder), compareAction, usageAction].filter((a) => a !== null)
+      ]
   const cannotSend = (!text.trim() && attachments.length === 0 && !termOut) || disabled || pausedCommand
 
   return (
-    <div data-effort-scope="" className={`group/cc ${mobile ? 'pb-2' : 'pb-4'}`}>
+    <div data-effort-scope="" className={mobile ? 'pb-2' : 'pb-4'}>
       {mobile && <MobileCodeBackgroundJobs />}
       <CodeHelpersBoard />
-      {activeSessionID && !paused && <QueueList sessionID={activeSessionID} />}
+      {!paused && <QueueList sessionID={activeSessionID ?? newQueueKey(directory)} />}
       <div
         className={width}
         onDragOver={(e) => {
@@ -613,7 +702,7 @@ export function Composer({ busy: working, disabled }: { busy: boolean; disabled?
         {notice}
         <div className="relative">
           {dragOver && (
-            <div className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center rounded-2xl border-2 border-dashed border-accent bg-accent-soft/80 text-sm font-medium text-accent">
+            <div className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center rounded-[20px] border-2 border-dashed border-accent bg-accent-soft/80 text-sm font-medium text-accent">
               {t('code.composer.drop')}
             </div>
           )}
@@ -672,8 +761,27 @@ export function Composer({ busy: working, disabled }: { busy: boolean; disabled?
             </div>
           )}
           <div
-            className={`${mobile ? 'rounded-[24px]' : 'rounded-2xl'} border border-border bg-elevated shadow-sm transition focus-within:border-border-strong focus-within:shadow-md desk:rounded-2xl desk:border-transparent desk:shadow-[var(--elev-edge),var(--shadow-md)] desk:focus-within:border-transparent desk:focus-within:shadow-[var(--elev-edge),var(--shadow-md),0_0_0_1px_color-mix(in_srgb,var(--accent)_40%,transparent)]`}
+            data-composer-box={mobile ? undefined : ''}
+            className={
+              mobile
+                ? 'rounded-[24px] border border-border bg-elevated shadow-sm transition focus-within:border-border-strong focus-within:shadow-md'
+                : ''
+            }
           >
+            {!mobile && (
+              <ComposerContext>
+                <ProjectChip folder={folder} />
+                <CompareControls
+                  mode="code"
+                  directory={directory}
+                  current={shownModel}
+                  variant={sameModel(shownModel, model ?? shownModel) ? variant : null}
+                  open={comparing}
+                  onClose={() => setComparing(false)}
+                  anchor={plusRef}
+                />
+              </ComposerContext>
+            )}
             {termOut && (
               <TerminalOutputPill
                 item={termOut}
@@ -800,7 +908,11 @@ export function Composer({ busy: working, disabled }: { busy: boolean; disabled?
                       ? t('code.composer.placeholderPlan')
                       : t('code.composer.placeholderBuild')
               }
-              className="block max-h-64 w-full resize-none bg-transparent px-4 pt-3.5 pb-1 text-[15px] leading-relaxed outline-none placeholder:text-subtle desk:max-h-72 desk:leading-6 desk:placeholder:truncate"
+              className={
+                mobile
+                  ? 'block max-h-64 w-full resize-none bg-transparent px-4 pt-3.5 pb-1 text-[15px] leading-relaxed outline-none placeholder:text-subtle'
+                  : `${COMPOSER_TEXT} max-h-64 placeholder:text-subtle`
+              }
             />
             {mobile ? (
               <>
@@ -836,7 +948,7 @@ export function Composer({ busy: working, disabled }: { busy: boolean; disabled?
                     <button
                       type="button"
                       onMouseDown={keepFocus}
-                      onClick={() => void abort()}
+                      onClick={() => void abort(activeSessionID)}
                       aria-label={t('code.toolbar.stop')}
                       title={t('code.toolbar.stop')}
                       className="flex h-9 w-9 items-center justify-center rounded-full bg-fg text-bg active:opacity-80"
@@ -875,57 +987,51 @@ export function Composer({ busy: working, disabled }: { busy: boolean; disabled?
                 )}
               </>
             ) : (
-              <div className="flex min-w-0 flex-nowrap items-center gap-1 px-3 pb-2.5 desk:@container">
-                <AgentChip agent={agent} onChange={setAgent} />
-                <button
-                  type="button"
-                  title={t('code.composer.mention')}
-                  aria-label={t('code.composer.mention')}
-                  onClick={insertMention}
-                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted hover:bg-hover hover:text-fg desk:h-7 desk:w-7 desk:rounded-lg desk:@max-[34rem]:hidden"
-                >
-                  <AtSign size={14} />
-                </button>
-                <VoiceDictationButton
-                  onText={insertDictated}
-                  size={14}
-                  className="h-6 w-6 shrink-0 rounded-md desk:h-7 desk:w-7 desk:rounded-lg desk:@max-[17rem]:hidden"
-                />
-                <button
-                  type="button"
-                  title={t('code.composer.attach')}
-                  aria-label={t('code.composer.attach')}
-                  onClick={() => fileInputRef.current?.click()}
-                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted hover:bg-hover hover:text-fg desk:h-7 desk:w-7 desk:rounded-lg desk:@max-[34rem]:hidden"
-                >
-                  <Paperclip size={14} />
-                </button>
-                <PermissionChip />
-                <ProjectChip />
-                <ComposerMoreMenu onMention={insertMention} onAttach={() => fileInputRef.current?.click()} />
-                <ModelControls />
-                {busy && (
-                  <button
-                    type="button"
-                    onClick={() => void abort()}
-                    title={shells > 0 ? tg('engine.stop.bg', { count: shells }) : t('code.composer.stop')}
-                    aria-label={t('code.composer.stop')}
-                    className="flex h-8 w-8 items-center justify-center rounded-full bg-fg text-bg transition hover:opacity-85 desk:shrink-0"
-                  >
-                    <Square size={12} fill="currentColor" />
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => submit(false)}
-                  disabled={cannotSend}
-                  title={sendTitle}
-                  aria-label={sendTitle}
-                  className="relative z-10 flex h-8 w-8 items-center justify-center rounded-full bg-accent text-accent-fg transition hover:opacity-90 disabled:opacity-30 desk:shrink-0 desk:disabled:bg-hover desk:disabled:text-muted desk:disabled:opacity-100"
-                >
-                  {busy ? <Send size={14} /> : <ArrowUp size={16} />}
-                </button>
-              </div>
+              <ComposerBar
+                start={
+                  <>
+                    <ComposerPlus
+                      anchor={plusRef}
+                      onOpen={() => setComparing(false)}
+                      actions={plusActions}
+                      hints={
+                        <>
+                          <span>
+                            <Kbd>/</Kbd> {t('code.composer.hintCommands')}
+                          </span>
+                          <span>
+                            <Kbd>@</Kbd> {t('code.composer.hintFiles')}
+                          </span>
+                          <span>
+                            <Kbd>{isWindowsPlatform() ? 'Shift+Enter' : '⇧↵'}</Kbd> {t('code.composer.hintNewline')}
+                          </span>
+                        </>
+                      }
+                    />
+                    <PermissionChip />
+                    {agent === 'plan' && <AgentChip agent={agent} onChange={setAgent} />}
+                  </>
+                }
+                model={<ModelControls />}
+                end={
+                  <>
+                    <VoiceDictationButton onText={insertDictated} size={16} className="size-7 shrink-0 justify-center" />
+                    <ComposerSend
+                      stop={
+                        busy
+                          ? {
+                              label: t('code.composer.stop'),
+                              title: shells > 0 ? tg('engine.stop.bg', { count: shells }) : undefined,
+                              onClick: () => void abort(activeSessionID)
+                            }
+                          : undefined
+                      }
+                      // Trabajando y sin nada escrito solo queda detener; con algo escrito, la flecha lo pone en cola.
+                      send={busy && cannotSend ? undefined : { label: sendTitle, disabled: cannotSend, onClick: () => submit(false) }}
+                    />
+                  </>
+                }
+              />
             )}
           </div>
         </div>
@@ -951,24 +1057,11 @@ export function Composer({ busy: working, disabled }: { busy: boolean; disabled?
           <p className="px-4 py-3 text-xs text-subtle">{t('code.m.attach.limits')}</p>
         </Sheet>
       )}
-      <div
-        className={`mx-auto mt-1.5 max-h-[1.1rem] max-w-3xl flex-wrap overflow-hidden desk:max-w-[var(--measure-prose)] justify-center gap-x-3 px-6 text-[11px] text-subtle desk:text-meta desk:opacity-0 desk:transition-opacity desk:duration-150 desk:group-focus-within/cc:opacity-100 ${mobile ? 'hidden' : 'flex'}`}
-      >
-        <span>
-          <Kbd>/</Kbd> {t('code.composer.hintCommands')}
-        </span>
-        <span>
-          <Kbd>@</Kbd> {t('code.composer.hintFiles')}
-        </span>
-        {agentShortcut && (
-          <span>
-            <Kbd>{agentShortcut}</Kbd> {t('code.agent.plan') + ' / ' + t('code.agent.build')}
-          </span>
-        )}
-        <span>
-          <Kbd>{isWindowsPlatform() ? 'Shift+Enter' : '⇧↵'}</Kbd> {t('code.composer.hintNewline')}
-        </span>
-      </div>
+      {!mobile && attachError && (
+        <p role="alert" className="mx-auto mt-2 max-w-3xl px-6 text-center text-meta text-danger">
+          {attachError}
+        </p>
+      )}
     </div>
   )
 }

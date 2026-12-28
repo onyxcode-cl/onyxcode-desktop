@@ -155,7 +155,7 @@ describe.skipIf(MODE === 'prod')(`calidad R2-C: Ajustes, Rutinas y diálogos (${
     await nav(page, 'Rutinas')
     const sw = page.getByRole('switch', { name: /Activar/ }).first()
     await sw.click()
-    const dlg = page.getByRole('alertdialog', { name: 'Rutinas y los términos de OpenCode' })
+    const dlg = page.getByRole('alertdialog', { name: 'Rutinas y condiciones de Zen y Go' })
     await expectVisible(dlg)
     await clean(page, 'dialogo:confirmacion')
     await shot(app(), SHOTS, 'dialogo-confirmacion')
@@ -257,7 +257,7 @@ describe.skipIf(MODE === 'prod')(`calidad R2-C: asistente de primer uso (${MODE}
 
     await stubDialog(a.electronApp, { openPaths: [fakeBin.bin] })
     await d.getByRole('button', { name: 'Elegir el programa…' }).click()
-    await expectVisible(d.getByText('Lazunox Motor está en marcha.'))
+    await expectVisible(d.getByText('El motor externo está en marcha.'))
     await expect.poll(() => d.getByRole('button', { name: 'Continuar' }).isEnabled()).toBe(true)
     await clean(a.page, 'asistente:paso1-listo')
     await a.connectFake()

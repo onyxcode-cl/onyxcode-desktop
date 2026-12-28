@@ -1,6 +1,9 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
+import { setLang, t } from './i18n'
+import { MODEL_FALLBACK_MAX } from './model-fallback'
 import { DEFAULT_MODEL } from './types'
 import {
+  admitsFreeOnly,
   aiAvailability,
   automaticFallbacks,
   FREE_MODEL_PREFERENCE,
@@ -8,6 +11,8 @@ import {
   hasZeroCost,
   isChoiceUnavailable,
   isConfiguredProvider,
+  isVerifiedFreeChoice,
+  priceStatus,
   reconcileChoices,
   resolveModel,
   sendGate,
@@ -253,21 +258,34 @@ describe('reconcileChoices', () => {
   const gpt = { providerID: 'openai', modelID: 'gpt-5' }
   const openai: ProviderLike = { id: 'openai', source: 'custom', models: { 'gpt-5': {} } }
   const base = { defaultModel: gpt, modelsByMode: { chat: gpt, code: { providerID: 'opencode-go', modelID: 'other-go' } } }
-  it('al conectar Go puede volver a DEFAULT_MODEL y limpiar el modo si el destino es gratuito', () => {
-    const r = reconcileChoices(base, [openai, freeGo], defaults, ['openai'])
-    expect(r.changed).toBe(true)
-    expect(r.choices.defaultModel).toEqual(DEFAULT_MODEL)
-    expect(r.choices.modelsByMode).toEqual({ code: { providerID: 'opencode-go', modelID: 'other-go' } })
-    expect(r.switchedTo).toEqual(DEFAULT_MODEL)
-    expect(r.previous.defaultModel).toEqual(gpt)
+  it('conectar una cuenta o recibir una lista incompleta no autoriza a cambiar las elecciones', () => {
+    for (const previous of [null, [], ['openai']]) {
+      for (const providers of [[openai, freeGo], [freeGo]]) {
+        expect(reconcileChoices(base, providers, defaults, previous)).toMatchObject({ changed: false, choices: base, switchedTo: null })
+      }
+    }
   })
   it('si Go ya estaba conectado no toca la elección explícita', () => {
     expect(reconcileChoices(base, [openai, go], defaults, ['openai', 'opencode-go']).changed).toBe(false)
   })
-  it('al desconectar el proveedor sustituye el predeterminado y limpia los modos', () => {
-    const r = reconcileChoices(base, [freeGo], defaults, ['openai', 'opencode-go'])
-    expect(r.choices.defaultModel).toEqual({ providerID: 'opencode-go', modelID: 'other-go' })
-    expect(r.choices.modelsByMode.chat).toBeUndefined()
+  it('solo mueve las elecciones de la cuenta desconectada a una alternativa protegida', () => {
+    const r = reconcileChoices(base, [freeGo], defaults, ['openai', 'opencode-go'], 'openai')
+    expect(r.choices.defaultModel).toEqual({ providerID: 'opencode-go', modelID: 'other-go', freeOnly: true })
+    expect(r.choices.modelsByMode.chat).toEqual(r.choices.defaultModel)
+    expect(r.choices.modelsByMode.code).toEqual(base.modelsByMode.code)
+    expect(r.previous).toEqual(base)
+  })
+  it('una desconexión no implica aceptar cambios para otras cuentas ni «solo gratis»', () => {
+    const limited = { ...gpt, freeOnly: true as const }
+    const third = { providerID: 'otra', modelID: 'sin-listar' }
+    const x = { defaultModel: third, modelsByMode: { chat: limited, code: gpt, tasks: third } }
+    expect(reconcileChoices(x, [freeGo], defaults, null, 'openai').changed).toBe(false)
+    expect(reconcileChoices(x, [freeGo, openai], defaults, ['openai'], 'openai').changed).toBe(false)
+    const after = reconcileChoices(x, [freeGo], defaults, ['openai'], 'openai')
+    expect(after.choices).toEqual({
+      ...x,
+      modelsByMode: { chat: limited, code: { ...base.modelsByMode.code, freeOnly: true }, tasks: third }
+    })
   })
   it('conectar Go o perder un proveedor no lleva a pago el predeterminado ni las elecciones de cada modo', () => {
     const ref = { providerID: 'opencode', modelID: 'retirado' }
@@ -275,16 +293,16 @@ describe('reconcileChoices', () => {
     for (const defaultModel of [ref, saved]) {
       const choices = { defaultModel, modelsByMode: { code: ref, tasks: ref } }
       expect(reconcileChoices(choices, [paid], defaults, ['opencode']).changed).toBe(false)
-      expect(reconcileChoices(choices, [paid], defaults, ['opencode', 'opencode-go']).changed).toBe(false)
+      expect(reconcileChoices(choices, [paid], defaults, ['opencode', 'opencode-go'], 'opencode').changed).toBe(false)
     }
   })
   it('sin lista cargada o sin IA configurada no cambia nada', () => {
     expect(reconcileChoices(base, null, defaults, []).changed).toBe(false)
     expect(reconcileChoices(base, [free], defaults, []).changed).toBe(false)
   })
-  it('si Go no tiene DEFAULT_MODEL usa su predeterminado', () => {
+  it('si Go no tiene DEFAULT_MODEL tampoco reescribe la selección', () => {
     const g2: ProviderLike = { id: 'opencode-go', source: 'api', models: { 'other-go': verified } }
-    expect(reconcileChoices(base, [openai, g2], defaults, ['openai']).choices.defaultModel.modelID).toBe('other-go')
+    expect(reconcileChoices(base, [openai, g2], defaults, ['openai']).choices).toEqual(base)
   })
 })
 
@@ -332,6 +350,8 @@ describe('respaldo automático y preferencia (motor-respaldo)', () => {
   const tool = { ...verified, capabilities: { toolcall: true } }
   it('la preferencia empieza por modelos con entregas y no nombra retirados ni sin datos a favor', () => {
     expect(FREE_MODEL_PREFERENCE.slice(0, 2)).toEqual(['muse-ember-1.1-free', 'hy4-flash-free'])
+    // Con cuota agotada en los primeros, el motor sigue por esta lista: un modelo que ya entregó no puede depender del orden del catálogo.
+    expect(FREE_MODEL_PREFERENCE.slice(2)).toEqual(['deepseek-v4.1-flash-free', 'iceman-free', 'flint-v1.1-free'])
     for (const sinEntregas of ['ling-3.1-flash-free', 'mimo-v2.6-flash-free', 'nemotron-3.5-lightning-free', 'big-pickle'])
       expect(FREE_MODEL_PREFERENCE).not.toContain(sinEntregas)
   })
@@ -358,5 +378,50 @@ describe('respaldo automático y preferencia (motor-respaldo)', () => {
     // nunca desde un modelo de pago o desconocido
     expect(automaticFallbacks(providers, { providerID: 'opencode', modelID: 'caro' })).toEqual([])
     expect(automaticFallbacks(providers, { providerID: 'acme', modelID: 'acme-1' })).toEqual([])
+  })
+})
+
+describe('textos del respaldo en Ajustes', () => {
+  afterEach(() => setLang('es'))
+  // El tope de MODEL_FALLBACK_MAX es el de la lista elegida a mano. El automático depende del motor (3 el fijado, hasta 12 por cuota uno
+  // posterior): no se promete un número y la lista mostrada se presenta como «los primeros».
+  it.each([
+    ['es', /^Puedes elegir hasta 3 modelos gratuitos a mano/, /primeros/, /Lazunox prueba hasta/],
+    ['en', /^You can choose up to 3 free models yourself/, /first/, /Lazunox tries up to/]
+  ] as const)('%s: el límite de 3 se refiere a la elección propia', (lang, chosen, first, promise) => {
+    setLang(lang)
+    const description = t('models.fallback.description', { max: MODEL_FALLBACK_MAX })
+    expect(description).toMatch(chosen)
+    expect(description).not.toMatch(promise)
+    expect(t('models.fallback.auto')).toMatch(first)
+  })
+})
+
+describe('priceStatus: el precio que muestra un selector', () => {
+  const zero = { input: 0, output: 0, cache: { read: 0, write: 0 } }
+  const list = (cost?: object, id = 'p'): ProviderLike[] => [{ id, source: 'api', models: { m: { ...(cost ? { cost } : {}) } } }]
+  it.each([
+    ['cero vigente', zero, 'free'],
+    ['de pago', { ...zero, input: 3 }, 'paid'],
+    ['cobra solo la caché', { ...zero, cache: { read: 0.1, write: 0 } }, 'paid'],
+    ['caducado', { ...zero, stale: true }, 'unknown'],
+    ['sin respaldo del catálogo', { ...zero, unverified: true }, 'unknown'],
+    ['sin tarifa', undefined, 'unknown']
+  ] as const)('%s', (_, cost, status) => {
+    const ref = { providerID: 'p', modelID: 'm' }
+    expect(priceStatus(list(cost), ref)).toBe(status)
+    expect(isVerifiedFreeChoice(list(cost), ref)).toBe(status === 'free')
+    // Con «solo gratis» sale lo confirmado. Lo caducado llega al motor, que lo renueva o lo detiene.
+    const asked = status === 'free' || !!(cost && 'stale' in cost)
+    expect(admitsFreeOnly(list(cost), ref)).toBe(asked)
+    expect(isChoiceUnavailable({ ...ref, freeOnly: true }, list(cost))).toBe(!asked)
+    expect(resolveModel({ ...ref, freeOnly: true }, list(cost), {})).toEqual(asked ? { ...ref, freeOnly: true } : null)
+    // Sin el límite se puede elegir cualquiera.
+    expect(isChoiceUnavailable(ref, list(cost))).toBe(false)
+  })
+  it('un modelo ausente no tiene precio, y una ruta de OpenRouter sin garantía no figura gratis', () => {
+    expect(priceStatus(list(zero), { providerID: 'p', modelID: 'otro' })).toBeNull()
+    expect(priceStatus(null, { providerID: 'p', modelID: 'm' })).toBeNull()
+    expect(priceStatus(list(zero, 'openrouter'), { providerID: 'openrouter', modelID: 'm' })).toBe('unknown')
   })
 })

@@ -36,12 +36,15 @@ async function setup(promptAsync: () => Promise<unknown>, active: string | null)
     phase: 'ready',
     attachments: [ATT as never]
   })
-  return { S, C, A, create, del }
+  return { S, C, A, create, del, client }
 }
 
 describe('sendToTask: deshacer la tarea nueva si el primer mensaje no sale', () => {
-  it('create OK + promptAsync con error: borra la sesión, limpia activeTaskId y restaura borrador y adjuntos', async () => {
-    const { S, C, A, del } = await setup(async () => ({ error: new Error('Failed to fetch') }), null)
+  it('un rechazo HTTP confirmado descarta la tarea nueva y restaura el borrador', async () => {
+    const { S, C, A, del } = await setup(
+      async () => ({ error: new Error('Failed to fetch'), response: new Response(null, { status: 400 }) }),
+      null
+    )
     await expect(A.sendToTask('hola', model)).rejects.toThrow('Failed to fetch')
     expect(del).toHaveBeenCalledTimes(1)
     expect(C.useTasks.getState().activeTaskId).toBeNull()
@@ -51,10 +54,60 @@ describe('sendToTask: deshacer la tarea nueva si el primer mensaje no sale', () 
     expect(C.useTasks.getState().sending).toBe(false)
   })
 
-  it('promptAsync que rechaza: mismo deshacer', async () => {
+  it('si la persona vació la caja y adjuntó otra cosa mientras tanto, el texto rechazado no se mezcla con ella', async () => {
+    let fail!: (e: Error) => void
+    const { C, A } = await setup(() => new Promise((_, no) => (fail = no)), 'ses_1')
+    const sent = A.sendToTask('hola', model).catch(() => false)
+    await vi.waitFor(() => expect(fail).toBeTruthy())
+    const other = { ...ATT, relPath: 'b.txt', path: '/tmp/p/b.txt' } as never
+    C.useTasks.setState({ draft: '', attachments: [other] })
+    fail(new Error('boom'))
+    expect(await sent).toBe(false)
+    expect(C.useTasks.getState()).toMatchObject({ draft: '', attachments: [other] })
+  })
+
+  it('el acuse se pierde tras guardar el primer mensaje y se recupera sin repetirlo ni borrar la tarea', async () => {
+    const turns = await import('../../code/impl/turn-origin')
+    const { A, C, del, client } = await setup(async () => {
+      throw new Error('transporte')
+    }, null)
+    const messageID = 'msg_persistido'
+    const origin = vi.spyOn(turns, 'startTurn').mockResolvedValue({ messageID })
+    const message = vi.fn(async () => ({ data: { info: { role: 'user', sessionID: 'ses_new', id: messageID }, parts: [] } }))
+    Object.assign(client.session, { message })
+    try {
+      await A.sendToTask('hola', model)
+      expect(client.session.promptAsync).toHaveBeenCalledTimes(1)
+      expect(client.session.promptAsync).toHaveBeenCalledWith(expect.objectContaining({ messageID }))
+      expect(message).toHaveBeenCalledTimes(1)
+      expect(message).toHaveBeenCalledWith({ sessionID: 'ses_new', messageID, directory: '/tmp/p' }, expect.anything())
+      expect(del).not.toHaveBeenCalled()
+      expect(C.useTasks.getState().activeTaskId).toBe('ses_new')
+    } finally {
+      origin.mockRestore()
+    }
+  })
+
+  it.each([false, true])(
+    'declara a main si el envío es de Control total (%s), para que toda parada del control lo alcance',
+    async (full) => {
+      const turns = await import('../../code/impl/turn-origin')
+      const { A, C } = await setup(async () => ({ data: {} }), null)
+      C.useTasks.setState((s) => ({ fullAccess: full, conn: { ...s.conn!, fullAccess: full } }))
+      const origin = vi.spyOn(turns, 'startTurn').mockResolvedValue({ messageID: 'msg_1' })
+      try {
+        await A.sendToTask('hola', model)
+        expect(origin.mock.calls).toEqual([['ses_new', full]])
+      } finally {
+        origin.mockRestore()
+      }
+    }
+  )
+
+  it('si se pierde el acuse y no se identifica el mensaje se conserva la tarea y el borrador', async () => {
     const { C, A, del } = await setup(async () => Promise.reject(new Error('boom')), null)
     await expect(A.sendToTask('hola', model)).rejects.toThrow('boom')
-    expect(del).toHaveBeenCalledTimes(1)
+    expect(del).not.toHaveBeenCalled()
     expect(C.useTasks.getState().activeTaskId).toBeNull()
     expect(C.useTasks.getState().draft).toBe('hola')
   })
@@ -80,7 +133,7 @@ describe('sendToTask: deshacer la tarea nueva si el primer mensaje no sale', () 
   })
 })
 
-it('la creación pendiente no toma el control del compositor de otra tarea', async () => {
+it('la creación pendiente sigue en su tarea sin tomar el control del compositor de otra', async () => {
   const prompt = vi.fn(async () => ({ data: {} }))
   const { C, A, create, del } = await setup(prompt, null)
   const gate = Promise.withResolvers<void>()
@@ -96,7 +149,8 @@ it('la creación pendiente no toma el control del compositor de otra tarea', asy
   gate.resolve()
   await sending
 
-  expect(prompt).not.toHaveBeenCalled()
-  expect(del).toHaveBeenCalledWith({ sessionID: 'ses_new', directory: '/tmp/p' })
+  expect(prompt).toHaveBeenCalledTimes(1)
+  expect(prompt).toHaveBeenCalledWith(expect.objectContaining({ sessionID: 'ses_new', directory: '/tmp/p' }))
+  expect(del).not.toHaveBeenCalled()
   expect(C.useTasks.getState()).toMatchObject({ activeTaskId: 'otra', draft: 'otro borrador', attachments: [other] })
 })

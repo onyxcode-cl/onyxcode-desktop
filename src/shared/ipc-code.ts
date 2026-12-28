@@ -348,6 +348,8 @@ export interface DocFileInfo {
   path: string
   name: string
   bytes: number
+  /** Solo MP4: distingue dos exportaciones a la misma ruta. */
+  version?: string
 }
 
 export interface FilesOpResult {
@@ -380,12 +382,15 @@ export type CompareMode = 'code' | 'chat'
 export type CompareColumnState = 'queued' | 'starting' | 'running' | 'done' | 'error' | 'rateLimited' | 'cancelled'
 /** Modo de permisos de las sesiones de la comparación: mismos valores que Code, salvo «Solo explorar». */
 export type ComparePermissionMode = 'manual' | 'acceptEdits' | 'auto' | 'bypass'
-export type CompareErrorKind = 'no-ai' | 'model-not-found' | 'auth' | 'network' | 'quota' | 'context' | 'unavailable' | 'unknown'
+export type CompareErrorKind =
+  'no-ai' | 'model-not-found' | 'auth' | 'network' | 'quota' | 'context' | 'unavailable' | 'free-price' | 'unknown'
 
 export interface CompareModelRef {
   providerID: string
   modelID: string
   variant?: string
+  /** «Solo gratis»: cada envío de la columna, también los reintentos, exige tarifa cero verificada. */
+  freeOnly?: true
 }
 
 /** `null` = el motor no lo informó (nunca se rellena con 0). `costUsd` también es `null` si el motor da 0. */

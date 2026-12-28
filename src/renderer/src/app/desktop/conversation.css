@@ -214,71 +214,44 @@
     var(--composer-shadow),
     0 0 0 3px color-mix(in srgb, var(--accent) 13%, transparent);
 }
-:root[data-shell='desktop'] [data-chat-box] {
-  container: chat-input / inline-size;
+
+/* Compositor de Chat, Code y Overdrive: 736 × 98 px con una línea de texto. Aquí solo su forma; el material es el de arriba. */
+:root[data-shell='desktop'] [data-effort-scope] [data-composer-box]:has(> textarea[data-kb-composer]) {
+  border-width: 1px;
+  border-radius: 20px;
 }
-:root[data-shell='desktop'] [data-chat-box='home'] {
-  padding-bottom: 0;
-}
-:root[data-shell='desktop'] [data-chat-box='home'] > div:has(> textarea) {
-  border-radius: 24px;
-}
-:root[data-shell='desktop'] [data-chat-actions] [data-model-picker] {
+/* Chat destaca el modelo y da relieve a su botón de enviar; Code y Overdrive usan los tonos de la propia fila. */
+:root[data-shell='desktop'] [data-composer-box='chat'] [data-model-picker] {
   color: var(--fg);
 }
-:root[data-shell='desktop'] [data-chat-send]:disabled {
+:root[data-shell='desktop'] [data-composer-box='chat'] [data-composer-send]:disabled {
   color: color-mix(in srgb, var(--accent-fg) 85%, transparent);
   background-color: color-mix(in srgb, var(--accent) 66%, var(--bg-elevated));
 }
-:root[data-shell='desktop'] [data-chat-send]:enabled {
+:root[data-shell='desktop'] [data-composer-box='chat'] [data-composer-send]:enabled {
   box-shadow:
     inset 0 1px color-mix(in srgb, white 35%, transparent),
     var(--shadow-sm);
 }
-@container chat-input (min-width: 34rem) {
-  :root[data-shell='desktop'] [data-chat-actions] {
-    padding-inline: 12px;
-    padding-bottom: 12px;
-  }
-  :root[data-shell='desktop'] [data-chat-box] textarea[data-kb-composer] {
-    font-size: 1rem;
-    padding-inline: 20px;
-    padding-top: 18px;
-    min-height: 56px;
-  }
-  :root[data-shell='desktop'] [data-chat-box='home'] textarea[data-kb-composer] {
-    min-height: 80px;
-  }
-  :root[data-shell='desktop'] [data-chat-actions] > button:last-child {
-    width: 36px;
-    height: 36px;
-  }
-  :root[data-shell='desktop'] [data-chat-actions] > button:not(:last-child) > svg {
-    width: 18px;
-    height: 18px;
-  }
-}
-@container chat-input (min-width: 40rem) {
-  /* El hueco libre va ANTES del modelo, nunca entre el modelo y el esfuerzo. */
-  :root[data-shell='desktop'] [data-chat-actions] div:has(> [data-model-picker]) {
-    margin-inline-start: auto;
-  }
-  :root[data-shell='desktop'] [data-chat-actions] div:has(> [data-model-picker]) ~ .ml-auto {
-    margin-inline-start: 0;
-  }
+:root[data-shell='desktop'] [data-composer-box='chat'] [data-composer-send]:enabled:hover {
+  background-color: var(--accent-hover);
+  opacity: 1;
 }
 @media (prefers-reduced-motion: no-preference) {
-  :root[data-shell='desktop'] [data-chat-send] > svg {
+  :root[data-shell='desktop'] [data-composer-box='chat'] [data-composer-send] > svg {
     transition: translate var(--dur-fast) var(--ease-out);
   }
-  :root[data-shell='desktop'] [data-chat-send]:enabled:is(:hover, :focus-visible) > svg {
+  :root[data-shell='desktop'] [data-composer-box='chat'] [data-composer-send]:enabled:is(:hover, :focus-visible) > svg {
     translate: 0 -2px;
   }
-  :root[data-shell='desktop'] [data-chat-send]:enabled:active > svg {
+  :root[data-shell='desktop'] [data-composer-box='chat'] [data-composer-send]:enabled:active > svg {
     translate: 0 0;
   }
 }
 @media (forced-colors: active) {
+  :root[data-shell='desktop'] [data-composer-row] > [data-composer-round] {
+    border: 1px solid ButtonText;
+  }
   :root[data-shell='desktop'] [data-effort-scope] div:has(> textarea[data-kb-composer]) {
     border-color: CanvasText;
   }

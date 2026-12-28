@@ -15,19 +15,23 @@ const element = makeElementAttachment(pickedElement())
 async function setup(fullAccess = true) {
   vi.resetModules()
   localStorage.clear()
-  const { useTasks } = await import('./store')
-  const { useSessions } = await import('../../../stores/sessions')
-  const { useProviders } = await import('../../../stores/providers')
-  const { sendControlInstruction } = await import('./actions')
   const check = vi.fn(async () => true)
   const invoke = vi.fn(async (channel: string, req?: unknown) => {
     if (channel === 'computer:chatLayout') {
       expect(req).toEqual({ sessionId: sid, layout: 'check' })
       return { ok: true, data: await check() }
     }
+    if (channel === 'tasks:catalog:confirm') return { ok: true, data: true }
     return { ok: true, data: channel === 'computer:state' ? { stopped: false } : null }
   })
-  ;(window as unknown as { api: unknown }).api = { tasks: { invoke, on: () => () => undefined } }
+  ;(window as unknown as { api: unknown }).api = {
+    invoke: async () => ({ ok: true, data: null }),
+    tasks: { invoke, on: () => () => undefined }
+  }
+  const { useTasks } = await import('./store')
+  const { useSessions } = await import('../../../stores/sessions')
+  const { useProviders } = await import('../../../stores/providers')
+  const { sendControlInstruction } = await import('./actions')
   const cost = { input: 0, output: 0, cache: { read: 0, write: 0 } }
   const catalog = [{ id: model.providerID, models: { [model.modelID]: { id: model.modelID, cost } } }]
   useProviders.setState({ providers: catalog as never, loaded: true })
@@ -69,6 +73,23 @@ afterEach(() => {
 })
 
 describe('Instrucción durante el control del equipo', () => {
+  it.each([true, false])('registra su origen en main y declara si es de Control total (%s)', async (full) => {
+    const { send, session, invoke } = await setup(full)
+    const { api } = await import('../../../lib/api')
+    const turns = vi.spyOn(api, 'invoke').mockImplementation((async (channel: string) => ({
+      ok: true,
+      data: channel === 'turns:start' ? 'msg_origen' : null
+    })) as never)
+    expect(await send()).toBe(true)
+    expect(turns.mock.calls.filter(([c]) => c === 'turns:start')).toEqual([
+      ['turns:start', full ? { sessionID: sid, fullAccess: true } : { sessionID: sid }]
+    ])
+    // El mensaje sale con el id que registró main.
+    expect(session.promptAsync.mock.calls[0][0]).toMatchObject({ messageID: 'msg_origen' })
+    expect(turns.mock.invocationCallOrder[0]).toBeLessThan(session.promptAsync.mock.invocationCallOrder[0])
+    expect(invoke.mock.calls.map(([c]) => c)).toContain('computer:chatLayout')
+  })
+
   it.each([true, false])('envía una vez al turno original con sus adjuntos, modelo y tarifa (control total %s)', async (full) => {
     const { useTasks, useSessions, session, providers, invoke, check, send, agent, directory } = await setup(full)
     const sending = send()
@@ -181,5 +202,25 @@ describe('Instrucción durante el control del equipo', () => {
     expect(session.promptAsync).not.toHaveBeenCalled()
     expect(session.abort).not.toHaveBeenCalled()
     expect(useTasks.getState()).toMatchObject({ draft, attachments: [file], elements: [element], sending: false })
+  })
+
+  it.each([true, false])('conserva el esfuerzo del turno en curso; si lo puso la app (%s), sigue sin ser una elección', async (auto) => {
+    const { useSessions, session, send } = await setup()
+    const [entry] = useSessions.getState().messages[sid]!
+    const metadata = { lazunox_free_only: true, ...(auto ? { lazunox_auto_variant: true } : {}) }
+    useSessions.setState({
+      messages: {
+        [sid]: [
+          {
+            info: { ...entry!.info, model: { ...model, variant: 'low' } },
+            parts: [{ type: 'text', text: 'Haz un video', metadata }]
+          } as never
+        ]
+      }
+    })
+    expect(await send()).toBe(true)
+    const body = session.promptAsync.mock.calls[0][0] as { parts: { metadata: unknown }[] }
+    expect(body).toMatchObject({ variant: 'low' })
+    expect(body.parts[0]!.metadata).toEqual(metadata)
   })
 })

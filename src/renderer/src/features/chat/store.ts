@@ -8,6 +8,7 @@ import {
   type ElicitationNotice,
   type ElicitationRequest
 } from '@shared/mcp-elicitation'
+import { pendingReads } from '../../lib/pending-reads'
 import type { OcEvent } from '../../lib/opencode'
 
 /** Pregunta estructurada pendiente (herramienta `question`) de una conversación de Chat. */
@@ -16,6 +17,9 @@ export interface ChatPendingQuestion {
   sessionID: string
   questions: QuestionInfo[]
 }
+
+export const questionReads = pendingReads()
+export const formReads = pendingReads()
 
 /** Fijadas de Chat: mismo formato que `code.pinned` de Code (`{ [carpeta]: ids[] }`), solo en este equipo (localStorage). */
 export const LS_CHAT_PINNED = 'chat.pinned'
@@ -111,14 +115,19 @@ export const useChat = create<ChatState>((set) => ({
   elicitations: {},
   elicitationNotices: {},
   setElicitations: (elicitations) => set({ elicitations }),
-  addElicitation: (e) => set((s) => ({ elicitations: { ...s.elicitations, [e.id]: e } })),
-  removeElicitation: (id) =>
+  addElicitation: (e) => {
+    formReads.changed(e.id)
+    set((s) => ({ elicitations: { ...s.elicitations, [e.id]: e } }))
+  },
+  removeElicitation: (id) => {
+    formReads.changed(id)
     set((s) => {
       if (!(id in s.elicitations)) return s
       const elicitations = { ...s.elicitations }
       delete elicitations[id]
       return { elicitations }
-    }),
+    })
+  },
   addElicitationNotice: (n) => set((s) => ({ elicitationNotices: { ...s.elicitationNotices, [n.id]: n } })),
   dismissElicitationNotice: (id) =>
     set((s) => {
@@ -130,14 +139,19 @@ export const useChat = create<ChatState>((set) => ({
   setActive: (activeSessionId) => set({ activeSessionId }),
   setListState: (s) => set(s),
   setQuestions: (questions) => set({ questions }),
-  addQuestion: (q) => set((s) => ({ questions: { ...s.questions, [q.id]: q } })),
-  removeQuestion: (id) =>
+  addQuestion: (q) => {
+    questionReads.changed(q.id)
+    set((s) => ({ questions: { ...s.questions, [q.id]: q } }))
+  },
+  removeQuestion: (id) => {
+    questionReads.changed(id)
     set((s) => {
       if (!(id in s.questions)) return s
       const questions = { ...s.questions }
       delete questions[id]
       return { questions }
     })
+  }
 }))
 
 /**

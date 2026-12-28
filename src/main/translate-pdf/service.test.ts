@@ -373,7 +373,7 @@ describe('apply / open / save / discard', () => {
     expect(existsSync(join(root, 'jobs', jobId, 'Informe (en).pdf'))).toBe(true)
     if (!r.ok || !r.viewPath) throw new Error('Falta la copia para el visor')
     expect(readFileSync(r.viewPath)).toEqual(readFileSync(join(root, 'jobs', jobId, r.outName)))
-    expect(assertNativeViewable([join(root, 'chat-docs')], r.viewPath)).toBe(realpathSync(r.viewPath))
+    expect(assertNativeViewable([join(root, 'chat-docs')], r.viewPath)).toBe(realpathSync.native(r.viewPath))
     expect(() => assertNativeViewable([join(root, 'chat-docs')], join(root, 'jobs', jobId, r.outName))).toThrow()
   })
 

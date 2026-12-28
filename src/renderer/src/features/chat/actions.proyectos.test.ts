@@ -5,7 +5,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { OpencodeClient } from '../../lib/opencode'
 import type { ProjectsState } from '@shared/ipc-extras'
-import { makeSession } from '../../../../test/fixtures/events'
+import { makeChatSession } from '../../../../test/fixtures/events'
 
 vi.mock('../../lib/notify', () => ({ sendNotification: vi.fn(), setAttentionCount: vi.fn() }))
 
@@ -23,7 +23,7 @@ async function setup(
   opts: { assignments?: Record<string, string>; context?: unknown; contextFails?: boolean; active?: string | null } = {}
 ) {
   const promptAsync = vi.fn(() => Promise.resolve({ data: undefined }))
-  const create = vi.fn(() => Promise.resolve({ data: makeSession('nueva', CHAT) }))
+  const create = vi.fn(() => Promise.resolve({ data: makeChatSession('nueva', CHAT) }))
   const extrasInvoke = vi.fn(async (channel: string) => {
     if (channel === 'projects:context') {
       if (opts.contextFails) throw new Error('boom')
@@ -54,8 +54,8 @@ async function setup(
   const { useSessions } = await import('../../stores/sessions')
   const { useChat } = await import('./store')
   const { useProjects } = await import('../projects/store')
-  useSessions.getState().upsertSession(makeSession('c1', CHAT))
-  useSessions.getState().upsertSession(makeSession('c2', CHAT))
+  useSessions.getState().upsertSession(makeChatSession('c1', CHAT))
+  useSessions.getState().upsertSession(makeChatSession('c2', CHAT))
   useProjects.setState({ state: state(opts.assignments ?? {}) })
   useChat.getState().setActive(opts.active === undefined ? 'c1' : opts.active)
   const { sendChatMessage } = await import('./actions')

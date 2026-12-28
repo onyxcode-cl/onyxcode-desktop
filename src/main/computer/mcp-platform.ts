@@ -7,7 +7,7 @@
  *     Comportamiento y salidas BYTE A BYTE iguales (`mcp-server.equivalence.test.ts`).
  *   - `mcp-platform-win32.ts`: `cu-helper.exe` por el MISMO protocolo de línea de comandos + JSON (`resources/computer-use/protocol.json`).
  *
- * Este archivo solo define tipos: NO importa `electron` ni módulos de la app (el MCP se empaqueta como entrada aparte,
+ * Este archivo solo define tipos y funciones puras. NO importa `electron` ni módulos de la app (el MCP se empaqueta como entrada aparte,
  * `out/main/computer-mcp.js`, y un import compartido crearía un chunk que el utilityProcess no espera). Cualquier módulo que
  * importe el MCP debe usarse SOLO desde el MCP.
  */
@@ -261,7 +261,7 @@ export interface PlatformBackend {
    */
   openAppKeys?: () => Promise<Set<string>>
 
-  // ── textos para el modelo (los de macOS son los de siempre) ──
+  // ── textos para el modelo ──
   text: {
     instructions: string
     /** Reemplazos de descripción de herramientas en `tools/list` (por nombre). */
@@ -270,6 +270,17 @@ export interface PlatformBackend {
     appNotFound: (name: string) => string
     noAppsFound: (missing: string[]) => string
   }
+}
+
+/** initialize se comparte entre modos. Solo al ejecutar una herramienta se valida el origen de la llamada. */
+export function controlInstructions(equipo: 'Mac' | 'PC con Windows'): string {
+  return (
+    `Controla el ${equipo} del usuario. ` +
+    'Con los permisos vigentes, prioriza la accesibilidad (computer_app_find). ' +
+    'En modo de apps, captura solo la ventana autorizada con computer_app_screenshot. ' +
+    'En «El computador completo» con plan aprobado, usa computer_screenshot si necesitas ver la pantalla. ' +
+    'Para x/y usa píxeles de la última captura válida de tu modo.'
+  )
 }
 
 /** Origen aislado: atajo de pegar fijo por plataforma (macOS `cmd+v`; Windows `ctrl+v`, la política de teclas rechaza `cmd`). */

@@ -12,9 +12,10 @@ export function WorkingCard({ entries }: { entries: MessageEntry[] }): React.JSX
   const t = useT()
   const showPath = useShowPath()
   // Todo se calcula solo del turno actual: un plan de una petición anterior no cuenta.
-  const w = workProgress(entries)
-  const { tool, total, startedAt, steps, currentIdx, partial, toolCount, activity, target } = w
   const sessionID = entries[0]?.info.sessionID
+  const update = useTasks((s) => (sessionID ? s.todoUpdates[sessionID] : undefined))
+  const w = workProgress(entries, update)
+  const { tool, total, startedAt, steps, currentIdx, partial, toolCount, activity, target } = w
   const created = useTasks((s) => (sessionID ? s.deliverables[sessionID] : undefined))
   const ctx = useMemo(() => buildContext(turnEntries(entries)), [entries])
   // El reloj arranca al montar (no en el render): el marcado estático de las pruebas no depende de la hora.

@@ -1,9 +1,9 @@
 // Guardia de `e2e/win-skip.json` (specs E2E que NO corren en Windows): cada entrada lleva motivo, el archivo existe y no
 // puede ser una spec de la v1 de Windows (Chat, Code, Rutinas en modo Code, Ajustes, sin cuenta, idioma, Diagnóstico, catálogo
-// MCP, puntos de restauración/Git de Code, accesibilidad). Si una spec de la lista necesita saltarse, se parte o se usa
+// MCP, puntos de restauración/Git de Code, accesibilidad, aviso de versión nueva). Si una spec de la lista necesita saltarse, se parte o se usa
 // `describe.skipIf(IS_WIN)` solo en los bloques de Tareas/Control/actualizador, con comentario.
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 const root = join(__dirname, '..', '..')
@@ -38,6 +38,7 @@ const V1_SPECS = [
   'onboarding',
   'own-auth',
   'sin-cuenta',
+  'update-check',
   'perf',
   'routines-terms'
 ]
@@ -52,5 +53,29 @@ describe('e2e/win-skip.json', () => {
       expect(V1_SPECS, `${e.spec} es de la v1`).not.toContain(e.spec.replace(/\.e2e\.(ts|mjs)$/, ''))
     }
     expect(new Set(list.map((e) => e.spec)).size).toBe(list.length)
+  })
+
+  it('las pruebas que cada motivo da como cobertura existen', () => {
+    const tests = new Set(readdirSync(join(root, 'src'), { recursive: true, encoding: 'utf8' }).map((p) => basename(p)))
+    for (const e of list)
+      for (const name of e.reason.match(/[\w.-]+\.test\.tsx?/g) ?? []) expect(tests.has(name), `${e.spec}: ${name}`).toBe(true)
+  })
+
+  it('un recorrido dado como equivalente existe y no está excluido', () => {
+    for (const e of list)
+      for (const name of e.reason.match(/[\w.-]+\.e2e\.ts/g) ?? []) {
+        expect(existsSync(join(root, 'e2e', 'specs', name)), `${e.spec}: ${name}`).toBe(true)
+        expect(
+          list.map((x) => x.spec),
+          `${e.spec}: ${name}`
+        ).not.toContain(name)
+      }
+  })
+
+  it('cada motivo dice dónde se cubre y ninguno se apoya en el alcance antiguo: Tareas y el actualizador ya están en Windows', () => {
+    for (const e of list) {
+      expect(e.reason, e.spec).toMatch(/\.test\.tsx?/)
+      expect(e.reason, e.spec).not.toMatch(/fuera de la v1/)
+    }
   })
 })

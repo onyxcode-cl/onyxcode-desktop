@@ -114,6 +114,77 @@ describe('lo que NO es una secuencia sigue avisándose', () => {
     expect(contentWarnings([caption('3 de cada 4', '#a'), caption('2 por 1', '#b'), caption('1 vez', '#c')], PEDIDO)).toHaveLength(3)
   })
 
+  it('insignias numeradas, una por escena y en orden, son el índice de un tutorial', () => {
+    const badge = (n: string, i: number, selector = `#panel${i + 2}`): string => caption(n, selector, `(${6 * (i + 1)}–${6 * (i + 2)} s)`)
+    expect(
+      contentWarnings(
+        ['1', '2', '3', '4', '5'].map((n, i) => badge(n, i)),
+        PEDIDO
+      )
+    ).toEqual([])
+    // Dos escenas no bastan, un orden distinto no es un índice, y un contador cambia dentro del mismo elemento.
+    expect(
+      contentWarnings(
+        ['1', '2'].map((n, i) => badge(n, i)),
+        PEDIDO
+      )
+    ).toHaveLength(2)
+    expect(
+      contentWarnings(
+        ['3', '2', '1'].map((n, i) => badge(n, i)),
+        PEDIDO
+      )
+    ).toHaveLength(3)
+    expect(
+      contentWarnings(
+        ['1', '2', '3'].map((n, i) => badge(n, i, '#clientes')),
+        PEDIDO
+      )
+    ).toHaveLength(3)
+    // Un dato ajeno a la secuencia se sigue avisando, aunque repita uno de sus números.
+    expect(
+      contentWarnings([...['1', '2', '3'].map((n, i) => badge(n, i)), caption('3', '#ventas'), caption('90', '#kpi')], PEDIDO)
+    ).toEqual([dato('3', '#ventas'), dato('90', '#kpi')])
+  })
+
+  it('«PASO 1 Texto» sin separador necesita la secuencia completa y no tapa los datos del paso', () => {
+    const steps = ['PASO 1 Las placas se mueven', 'PASO 2 El magma sube con gases', 'PASO 3 La presión causa la erupción']
+    expect(
+      contentWarnings(
+        steps.map((t, i) => caption(t, `#p${i}`)),
+        PEDIDO
+      )
+    ).toEqual([])
+    expect(
+      contentWarnings(
+        steps.slice(0, 2).map((t, i) => caption(t, `#p${i}`)),
+        PEDIDO
+      )
+    ).toHaveLength(2)
+    const wrong = [...steps.slice(0, 2), 'PASO 3 Ahorra 20 %']
+    expect(
+      contentWarnings(
+        wrong.map((t, i) => caption(t, `#p${i}`)),
+        PEDIDO
+      )
+    ).toEqual([dato('PASO 3 Ahorra 20 %', '#p2')])
+  })
+
+  it('«1 · TÍTULO» repartido en escenas es un índice; las cifras que lo acompañan se comprueban igual', () => {
+    const at = (texts: string[]): string[] =>
+      contentWarnings(
+        texts.map((t, i) => caption(t, `#c${i}`)),
+        PEDIDO
+      )
+    expect(at(['1 · EVAPORACIÓN El sol calienta', '2 · CONDENSACIÓN', '3 · LLUVIA'])).toEqual([])
+    expect(at(['MARCA 01 · PEDIR', 'MARCA 02 · EJECUTAR', 'MARCA 03 · REVISAR'])).toEqual([])
+    expect(at(['1 · EVAPORACIÓN', '3 · LLUVIA'])).toHaveLength(2)
+    expect(at(['1 · Abre', '2 · Gana 500 $', '3 · Cierra'])).toEqual([dato('2 · Gana 500 $', '#c1')])
+    expect(at(['PASO 1 Mezcla', 'PASO 2 Calienta', 'PASO 3 2 minutos por lado', 'PASO 4 Sirve'])).toEqual([
+      dato('PASO 3 2 minutos por lado', '#c2')
+    ])
+  })
+
   it('la narración nunca se beneficia de la secuencia visual', () => {
     const narration = '@video-text:"Paso 1 y 2. Escribe 3" en narración (0–3 s)'
     expect(contentWarnings([...sequence, narration], PEDIDO)).toHaveLength(1)
@@ -122,4 +193,12 @@ describe('lo que NO es una secuencia sigue avisándose', () => {
   it('un valor que desaparece en menos de 0,4 s sigue siendo un paso intermedio y no un dato', () => {
     expect(contentWarnings([caption('7', '#reloj', '(1–1.2 s)')], PEDIDO)).toEqual([])
   })
+})
+
+it('la exención de una insignia vale para esa aparición, no para otra cifra del mismo elemento', () => {
+  const steps = ['1', '2', '3'].map((n, i) => caption(n, `#p${i}`, `(${i}–${i + 1} s)`))
+  expect(contentWarnings(steps, PEDIDO)).toEqual([])
+  expect(contentWarnings([...steps, caption('99', '#p0', '(3–4 s)')], PEDIDO)).toEqual([dato('99', '#p0', '(3–4 s)')])
+  // El orden en que llegan los avisos no cambia cuál es el paso.
+  expect(contentWarnings([caption('99', '#p0', '(3–4 s)'), ...steps], PEDIDO)).toEqual([dato('99', '#p0', '(3–4 s)')])
 })

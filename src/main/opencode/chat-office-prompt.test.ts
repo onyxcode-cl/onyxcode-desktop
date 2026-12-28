@@ -10,6 +10,28 @@ const inline = (buildInlineConfig() as { agent: { chat: { prompt: string } } }).
 const rule =
   'Si piden editar un Word, Excel o PowerPoint adjunto, no lo reconstruyas ni lo sustituyas por uno nuevo: indica que la edición del original se hace en Overdrive.'
 
+// F8-B514: única frase de la guía de Excel autorizada a cambiar. Mandaba citar el valor del archivo aunque nadie lo hubiera comprobado.
+const before =
+  'La revisión compara cada value que declaras con el que calcula el programa: si no coincide, en tu resumen usa el valor del archivo, no el tuyo.'
+const now =
+  'La revisión compara cada value que declaras con el del archivo: solo cuenta como comprobado el que ella recalcula y, si no coincide, en tu resumen usa ese, no el tuyo. Si un valor queda sin comprobar, verifícalo por separado antes de citarlo o di que no está comprobado.'
+
+/** El texto con esa frase como estaba. Si falta o se repite, la huella no serviría de prueba. */
+function reverted(source: string): string {
+  const parts = source.split(now)
+  expect(parts).toHaveLength(2)
+  return parts.join(before)
+}
+
+it('Chat, su copia integrada y la skill de Excel solo dan por comprobado lo recalculado', () => {
+  const skill = readFileSync(resolve(root, 'resources/opencode/skills/xlsx/SKILL.md'), 'utf8')
+  for (const text of [raw, inline, skill]) {
+    expect(text.split(now)).toHaveLength(2)
+    expect(text).not.toContain(before)
+    expect(text).not.toMatch(/usa(?:r)? (?:siempre )?el (?:valor )?(?:del archivo|guardado)/i)
+  }
+})
+
 it('la regla de edición es una sola frase idéntica al final de ambas guías, lejos de las presentaciones', () => {
   expect(raw.trimEnd().split('\n').at(-1)).toBe(`- ${rule}`)
   for (const text of [raw, inline]) {
@@ -42,8 +64,13 @@ it.each([
   // F8-B338 paso 10 importa path para las rutas relativas de video; no cambia ninguna frase de la guía.
   // F8-B367 añade una marca de inicio antes del manual cuando hay MCP de video. Se conserva el texto.
   // El cambio de marca en chat.md afecta solo a un comentario del encabezado YAML.
+  // F8-B514 cambia una sola frase, la de los valores declarados del Excel: al revertirla sale la huella anterior, sin tocarla.
   // La pregunta original de formato se congela además por separado abajo.
-  expect(createHash('sha256').update(source.slice(0, endIndex)).digest('hex')).toBe(sha256)
+  expect(
+    createHash('sha256')
+      .update(reverted(source.slice(0, endIndex)))
+      .digest('hex')
+  ).toBe(sha256)
 })
 
 // Esta pregunta no está autorizada a cambiar en V26.

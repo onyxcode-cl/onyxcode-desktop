@@ -74,9 +74,9 @@ it('mata con SIGKILL al decodificador atascado y libera el cupo; sin candidatos 
   expect(seekOf(state.args)).toBe('6')
   expect(state.args).not.toContain(path)
   await vi.advanceTimersByTimeAsync(8000)
-  await expect(pending).resolves.toEqual({ duration: 15 })
+  await expect(pending).resolves.toEqual({ version: expect.any(String), duration: 15 })
   expect(state.children[1]!.kill).toHaveBeenCalledWith('SIGKILL')
-  await expect(videoPreview(path, realpathSync)).resolves.toEqual({ duration: 15 })
+  await expect(videoPreview(path, realpathSync)).resolves.toEqual({ version: expect.any(String), duration: 15 })
 })
 
 it('la miniatura usa el candidato con más contenido, no un fundido con solo el fondo', async () => {
@@ -92,5 +92,5 @@ it('la miniatura usa el candidato con más contenido, no un fundido con solo el 
   await vi.waitFor(() => expect(state.calls).toHaveLength(2))
   expect(seekOf(state.args)).toBe('8.25')
   state.children[1]!.emit('close', 1)
-  await expect(pending).resolves.toEqual({ duration: 15 })
+  await expect(pending).resolves.toEqual({ version: expect.any(String), duration: 15 })
 })

@@ -70,6 +70,12 @@ luego `sign-update.mjs --platform win32-x64`) y `verify-update.mjs --platform wi
 `update-win32-x64.json`, `update-win32-x64.json.sig`, `Lazunox-X.Y.Z-win32-x64.zip` y `Lazunox-Setup-X.Y.Z-x64.exe`; la **versión** de
 `package.json` debe ser la misma que la del Mac.
 
+Desde Lazunox 2, los tres scripts exigen en Windows el motor aprobado y se detienen antes de firmar si no lo encuentran. Antes de
+empezar, copia `lazunox-motor-windows-x64.zip` de la entrega aprobada a `dist/motor/` (o pásalo con `--motor`). Debe ser el archivo que
+fija `pin.json`, y su manifiesto, el de `motor-aprobado.json`. Se cotejan `opencode.exe`, el pin incluido y las dos imágenes de WSL.
+`release.sh win` comprueba esa referencia antes de contactar con el PC; `draft` y `publish` repiten siempre el control completo sobre
+`dist/github` antes de contactar con GitHub. No cubre `Lazunox-Setup-X.Y.Z-x64.exe`: genera el instalador y `win-unpacked` en la misma ejecución de `package:win`.
+
 - Sin certificado de firma de código, el primer instalador muestra el aviso de SmartScreen; las actualizaciones que hace la app no
   lo muestran. Si **Smart App Control** está activado en el equipo, bloquea la app entera y no hay arreglo sin firma.
 - Defender puede dar un falso positivo con una app Electron sin firmar. Antes de publicar, sube el `.exe` y el ZIP a
@@ -92,6 +98,12 @@ luego `sign-update.mjs --platform win32-x64`) y `verify-update.mjs --platform wi
 ## 7. Canal beta (apagado por defecto)
 
 `src/main/update/channel.ts` implementa la selección (`GET /releases?per_page=10`, semver mayor incluidas las prereleases, `0.4.0-beta.1 < 0.4.0`) y `UpdateChecker` acepta `channel: () => 'stable' | 'beta'`, pero **nada en Ajustes lo activa todavía** y el instalador (`validateManifest` en `src/shared/update-install.ts`) sigue rechazando versiones con prerelease cuando la instalada es estable. Pendiente para activarlo: opción «Recibir versiones beta» en Ajustes › Acerca de, cablear el canal en `src/main/ipc/update.ts` y admitir prereleases en `validateManifest`. Hasta entonces una beta solo sirve para repartir el `.dmg` a mano.
+
+### Candidatas (`X.Y.Z-rc.N`)
+
+- Siempre como **pre-release** y nunca como «Latest». `scripts/publish-github.mjs` y `release.yml` lo marcan solos por el sufijo de la etiqueta. `scripts/release.sh` y `scripts/publish-vps.mjs` no las admiten: ambos publican como última versión estable.
+- La versión estable instalada no la avisa ni la instala. Se reparte a mano. Desde la candidata, el actualizador solo instala la versión estable; la siguiente candidata también se instala a mano.
+- Antes de empaquetar, `node scripts/verificar-pin-motor.mjs --distribucion` debe dar OK. Lazunox 2 solo se empaqueta con el motor cuya huella está en `scripts/fork-motor/motor-aprobado.json` (`docs/MANTENIMIENTO-MOTOR.md` §3). La CI de Windows lo comprueba aunque omita el paquete.
 
 ## 8. Fijar el equipo de Apple en el actualizador (`UPDATE_TEAM_ID`)
 

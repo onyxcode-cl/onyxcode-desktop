@@ -93,6 +93,8 @@ describe('computer:promptVisible', () => {
     expect(prompts()).toEqual([])
     await Promise.resolve()
     expect(prompts()).toEqual(auto ? [] : [{ visible: true, sessionId: 'raiz' }])
+    expect(useTasks.getState().autoPending).toEqual({})
+    expect(Object.keys(useTasks.getState().permissions)).toEqual(auto ? [] : ['p'])
   })
 
   it('en modo aislado espera a conocer la raíz y descarta sesiones de otro servidor o directorio', async () => {

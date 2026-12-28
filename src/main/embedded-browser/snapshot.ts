@@ -1,15 +1,21 @@
 /**
  * `take_snapshot` (Lote D, B.6): convierte `Accessibility.getFullAXTree` en una representación de
- * texto con `uid`s estables (`s<seq>_<n>`) que las demás herramientas (`click`, `fill`…) resuelven
- * a un `backendDOMNodeId` de CDP. Los `uid`s caducan al navegar: se detecta por cambio de URL de
- * la pestaña (no hay otra señal fiable sin acoplarse a `service.ts`) y se sube `seq`, así un uid
- * de antes de navegar nunca se confunde con un nodo de la página nueva aunque coincida el índice.
+ * texto con `uid`s (`s<seq>_<n>`) que las demás herramientas (`click`, `fill`…) resuelven a un
+ * `backendDOMNodeId` de CDP.
  *
- * Tope de 1500 nodos y 60 KB de texto (B.6): por encima, se corta y se avisa en el propio texto.
+ * Un `uid` es la identidad de UN nodo: se conserva entre instantáneas mientras ese nodo siga en la
+ * página y no se reutiliza nunca para otro (ni al reordenar, ni al recargar, ni en otra pestaña).
+ * El documento se distingue por su `loaderId`, no por la URL: una recarga conserva la URL pero
+ * cambia los nodos, y un proceso de render nuevo puede repetir los mismos `backendDOMNodeId`.
+ *
+ * Tope de 1500 nodos y 60 KB de texto (B.6): por encima se da prioridad a lo que está en pantalla,
+ * se completa con el principio de la página y se avisa en el propio texto.
  */
 
 const MAX_NODES = 1500
 const MAX_BYTES = 60_000
+/** Uids recordados por pestaña. Al pasarse caducan los que llevan más tiempo sin mostrarse. */
+const MAX_UIDS = 6000
 
 interface AXValue {
   type?: string
@@ -19,6 +25,7 @@ interface AXValue {
 /** Forma de un nodo de `Accessibility.getFullAXTree` (subconjunto que usamos). */
 export interface AXNode {
   nodeId: string
+  parentId?: string
   ignored?: boolean
   role?: AXValue
   name?: AXValue
@@ -31,43 +38,43 @@ export interface AXNode {
 
 export interface UidInfo {
   backendNodeId: number
-  /** Nombre accesible del nodo (para la guarda de acciones sensibles, B.6 punto 6). */
+  /** Nombre accesible que se le mostró al agente (también para la guarda de acciones sensibles, B.6 punto 6). */
   name: string
   role: string
+  /** `loaderId` del documento al que pertenece el nodo. */
+  documentId: string
 }
 
 interface TabSnapshotState {
   seq: number
-  url: string
+  documentId: string
+  /** Siguiente número de uid: solo crece. */
+  next: number
   uidToInfo: Map<string, UidInfo>
+  nodeToUid: Map<number, string>
 }
 
-/** Estado por pestaña (uid → nodo, y la URL con la que se tomó). Vive en memoria del proceso. */
+/** Estado por pestaña. Vive en memoria del proceso. */
 const tabStates = new Map<string, TabSnapshotState>()
+/** Global y sin reinicios: si volviera a 0 al olvidar una pestaña, un uid viejo valdría para un nodo de la página nueva. */
+let nextSeq = 0
 
 /** Al cerrar una pestaña o soltarla, libera su estado (evita crecer sin límite). */
 export function forgetTabSnapshot(tabId: string): void {
   tabStates.delete(tabId)
 }
 
-function stateFor(tabId: string, url: string): TabSnapshotState {
+function stateFor(tabId: string, documentId: string): TabSnapshotState {
   const cur = tabStates.get(tabId)
-  if (cur && cur.url === url) return cur
-  const next: TabSnapshotState = { seq: (cur?.seq ?? -1) + 1, url, uidToInfo: new Map() }
+  if (cur && cur.documentId === documentId) return cur
+  const next: TabSnapshotState = { seq: nextSeq++, documentId, next: 0, uidToInfo: new Map(), nodeToUid: new Map() }
   tabStates.set(tabId, next)
   return next
 }
 
-/** Info de un `uid` de la ÚLTIMA instantánea de esa pestaña, o null si caducó/no existe. */
+/** Info de un `uid` de esa pestaña, o null si caducó/no existe. */
 export function infoForUid(tabId: string, uid: string): UidInfo | null {
-  const st = tabStates.get(tabId)
-  if (!st) return null
-  return st.uidToInfo.get(uid) ?? null
-}
-
-/** `backendNodeId` de un `uid` (atajo sobre `infoForUid`). */
-export function backendIdForUid(tabId: string, uid: string): number | null {
-  return infoForUid(tabId, uid)?.backendNodeId ?? null
+  return tabStates.get(tabId)?.uidToInfo.get(uid) ?? null
 }
 
 export interface SnapshotResult {
@@ -76,79 +83,156 @@ export interface SnapshotResult {
   nodeCount: number
 }
 
-const INTERESTING_FLAGS = new Set(['disabled', 'focused', 'checked', 'expanded', 'selected', 'required', 'invalid', 'pressed'])
+export interface SnapshotOptions {
+  verbose?: boolean
+  /** Nodos en pantalla (`backendDOMNodeId`). Solo se pide si la página no cabe entera. */
+  visibleNodes?: () => Promise<Set<number>>
+}
+
+/** Estados que cambian lo que haría una acción sobre el control: se muestran siempre. El resto, solo con `verbose`. */
+const STATE_FLAGS = new Set(['disabled', 'checked', 'pressed', 'selected', 'expanded'])
+const VERBOSE_FLAGS = new Set(['focused', 'required', 'invalid'])
+/** De estos también importa el «no»: sin él no se distingue «desmarcado» de «no se sabe». */
+const SHOW_FALSE = new Set(['checked', 'pressed', 'expanded'])
+
+/** Chromium da unos estados como booleano y otros (tristate/token) como texto: "true", "false", "mixed". */
+function flagText(prop: { name: string; value?: AXValue }, verbose: boolean): string | null {
+  if (!STATE_FLAGS.has(prop.name) && !(verbose && VERBOSE_FLAGS.has(prop.name))) return null
+  const v = String(prop.value?.value ?? '')
+  if (v === 'true') return prop.name
+  if (v === 'mixed') return `${prop.name}=mixed`
+  return v === 'false' && SHOW_FALSE.has(prop.name) ? `${prop.name}=false` : null
+}
+
+const CONTROL_ROLES =
+  /^(button|link|textbox|searchbox|combobox|listbox|option|checkbox|radio|switch|slider|spinbutton|tab|menuitem\w*|treeitem|gridcell)$/i
 
 function textOf(v?: AXValue): string {
   return v && v.value !== undefined && v.value !== null ? String(v.value) : ''
 }
 
-/**
- * Construye el texto de la instantánea y (re)genera los `uid`s de esta pestaña. `url` es la URL
- * actual de la pestaña (para decidir si los `uid`s anteriores siguen valiendo).
- */
-export function buildSnapshot(tabId: string, url: string, nodes: AXNode[], opts: { verbose?: boolean } = {}): SnapshotResult {
-  const state = stateFor(tabId, url)
-  state.uidToInfo.clear()
+/** Una línea posible de la instantánea, en orden de documento. */
+interface Entry {
+  node: AXNode
+  parent: number
+  role: string
+  name: string
+  line: string
+  bytes: number
+}
+
+function flatten(nodes: AXNode[], uidBytes: number, verbose: boolean): Entry[] {
   const byId = new Map(nodes.map((n) => [n.nodeId, n] as const))
-  const childOf = new Map<string, string>()
-  for (const n of nodes) for (const c of n.childIds ?? []) childOf.set(c, n.nodeId)
-  const roots = nodes.filter((n) => !childOf.has(n.nodeId))
-
-  const lines: string[] = []
-  let count = 0
-  let bytes = 0
-  let truncated = false
-  let counter = 0
+  const children = new Set(nodes.flatMap((n) => n.childIds ?? []))
+  const entries: Entry[] = []
   const seen = new Set<string>()
-
-  const visit = (node: AXNode, depth: number): void => {
-    if (truncated || seen.has(node.nodeId)) return
+  const visit = (node: AXNode, parent: number, depth: number): void => {
+    if (seen.has(node.nodeId)) return
     seen.add(node.nodeId)
-    if (node.ignored) {
-      for (const cid of node.childIds ?? []) {
-        const c = byId.get(cid)
-        if (c) visit(c, depth)
-      }
-      return
-    }
-    if (count >= MAX_NODES) {
-      truncated = true
-      return
-    }
-    const role = textOf(node.role) || 'generic'
-    const name = textOf(node.name)
-    const value = textOf(node.value)
-    let uid = ''
-    if (typeof node.backendDOMNodeId === 'number') {
-      uid = `s${state.seq}_${counter++}`
-      state.uidToInfo.set(uid, { backendNodeId: node.backendDOMNodeId, name, role })
-    }
-    let line = `${'  '.repeat(depth)}- ${role}`
-    if (name) line += ` "${name}"`
-    if (value) line += ` value="${value}"`
-    if (opts.verbose) {
-      const flags: string[] = []
-      for (const p of node.properties ?? []) {
-        if (p.value?.value === true && INTERESTING_FLAGS.has(p.name)) flags.push(p.name)
-      }
+    let self = parent
+    if (!node.ignored) {
+      const role = textOf(node.role) || 'generic'
+      const name = textOf(node.name)
+      const value = textOf(node.value)
+      let line = `${'  '.repeat(depth)}- ${role}`
+      if (name) line += ` "${name}"`
+      if (value) line += ` value="${value}"`
+      const flags = (node.properties ?? []).map((p) => flagText(p, verbose)).filter(Boolean)
       if (flags.length) line += ` (${flags.join(', ')})`
+      self = entries.length
+      entries.push({ node, parent, role, name, line, bytes: Buffer.byteLength(`${line}\n`, 'utf8') + uidBytes })
     }
-    if (uid) line += ` [uid=${uid}]`
-    const lineBytes = Buffer.byteLength(`${line}\n`, 'utf8')
-    if (bytes + lineBytes > MAX_BYTES) {
-      truncated = true
-      return
-    }
-    lines.push(line)
-    bytes += lineBytes
-    count++
     for (const cid of node.childIds ?? []) {
       const c = byId.get(cid)
-      if (c) visit(c, depth + 1)
+      if (c) visit(c, self, node.ignored ? depth : depth + 1)
     }
   }
+  for (const n of nodes) if (!children.has(n.nodeId)) visit(n, -1, 0)
+  return entries
+}
 
-  for (const r of roots) visit(r, 0)
-  if (truncated) lines.push('… (árbol truncado: demasiados nodos o demasiado texto; usa uids ya visibles o pide de nuevo tras interactuar)')
-  return { text: lines.join('\n'), truncated, nodeCount: count }
+const NOTICE_VISIBLE =
+  '… (árbol truncado: la página no cabe entera. Se incluye lo que está ahora en pantalla y el principio de la página; «…» marca lo omitido. Para ver otra parte, usa scroll y pide otra instantánea)'
+const NOTICE_TOP =
+  '… (árbol truncado: la página no cabe entera y solo se incluye el principio; puede faltar lo que está en pantalla. Usa get_page_text o take_screenshot para ver el resto)'
+const GAP = '…'
+const GAP_BYTES = Buffer.byteLength(`${GAP}\n`, 'utf8')
+
+/**
+ * Construye el texto de la instantánea y actualiza los `uid`s de esta pestaña. `documentId` es el
+ * `loaderId` del documento del que salió `nodes`.
+ */
+export async function buildSnapshot(
+  tabId: string,
+  documentId: string,
+  nodes: AXNode[],
+  opts: SnapshotOptions = {}
+): Promise<SnapshotResult> {
+  const state = stateFor(tabId, documentId)
+  // Los uids se reparten al final, solo a lo que se muestra: aquí se reserva su longitud máxima.
+  const uidBytes = ` [uid=s${state.seq}_${state.next + MAX_NODES}]`.length
+  const entries = flatten(nodes, uidBytes, opts.verbose === true)
+
+  const chosen = new Set<number>()
+  let bytes = 0
+  const add = (i: number, extra = 0): boolean => {
+    if (chosen.has(i)) return true
+    if (chosen.size >= MAX_NODES || bytes + entries[i].bytes + extra > MAX_BYTES) return false
+    chosen.add(i)
+    bytes += entries[i].bytes + extra
+    return true
+  }
+  const addFromTop = (): boolean => entries.every((_, i) => add(i))
+
+  const truncated = !addFromTop()
+  let notice = ''
+  if (truncated) {
+    const visible = (await opts.visibleNodes?.().catch(() => null)) ?? new Set<number>()
+    const onScreen = [...entries.keys()].filter((i) => visible.has(entries[i].node.backendDOMNodeId ?? -1))
+    notice = onScreen.length ? NOTICE_VISIBLE : NOTICE_TOP
+    chosen.clear()
+    bytes = Buffer.byteLength(notice, 'utf8')
+    const isControl = (i: number): boolean => CONTROL_ROLES.test(entries[i].role)
+    // Primero los controles en pantalla (con sus contenedores, para que se entienda dónde están), luego el resto de lo visible.
+    for (const i of [...onScreen.filter(isControl), ...onScreen.filter((i) => !isControl(i))]) {
+      const path = [i]
+      for (let p = entries[i].parent; p >= 0 && !chosen.has(p); p = entries[p].parent) path.unshift(p)
+      for (const p of path) add(p, GAP_BYTES)
+    }
+    addFromTop()
+  }
+
+  // Caducan los uids de nodos que ya no están. Los que siguen pero no caben en el texto conservan el suyo.
+  const alive = new Set(entries.map((e) => e.node.backendDOMNodeId))
+  for (const [uid, info] of state.uidToInfo) {
+    if (alive.has(info.backendNodeId)) continue
+    state.uidToInfo.delete(uid)
+    state.nodeToUid.delete(info.backendNodeId)
+  }
+
+  const lines: string[] = []
+  let previous = -1
+  for (const i of [...chosen].sort((a, b) => a - b)) {
+    const { node, line, name, role } = entries[i]
+    if (i !== previous + 1) lines.push(GAP)
+    previous = i
+    const id = node.backendDOMNodeId
+    if (typeof id !== 'number') {
+      lines.push(line)
+      continue
+    }
+    const uid = state.nodeToUid.get(id) ?? `s${state.seq}_${state.next++}`
+    // Se reinserta para que quede entre los más recientes.
+    state.uidToInfo.delete(uid)
+    state.uidToInfo.set(uid, { backendNodeId: id, name, role, documentId })
+    state.nodeToUid.set(id, uid)
+    lines.push(`${line} [uid=${uid}]`)
+  }
+  for (const [uid, info] of state.uidToInfo) {
+    if (state.uidToInfo.size <= MAX_UIDS) break
+    state.uidToInfo.delete(uid)
+    state.nodeToUid.delete(info.backendNodeId)
+  }
+  if (notice) lines.push(notice)
+  return { text: lines.join('\n'), truncated, nodeCount: chosen.size }
 }

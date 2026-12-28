@@ -5,7 +5,7 @@ import { WIN_CONSENT_MISSING_MARK } from '@shared/unified-bridge'
 import type { Message, Part, PermissionRequest, Session, ToolPart } from '@opencode-ai/sdk/v2/client'
 import { MAIN_SOURCE, type MessageEntry, type SessionRunState } from '../../../stores/sessions'
 import type { ConvError } from '../../../lib/session-reducer'
-import { parseTodos } from '../../../lib/conversation/parts'
+import { todoResult } from '../../../lib/conversation/parts'
 import { shortenPath } from '../../../lib/paths'
 import { t, type MsgKey } from '@shared/i18n'
 import { isProtectedPermission } from '@shared/protected-path'
@@ -305,9 +305,11 @@ export function groupActivityBySteps(entries: MessageEntry[]): StepGroup[] {
     for (const p of e.parts) {
       if (p.type !== 'tool') continue
       if (p.tool === 'todowrite') {
-        const todos = parseTodos(p.state.input?.todos)
-        const active = todos?.find((t) => t.status === 'in_progress')?.content ?? null
-        if (active && active !== current?.title) current = push(active)
+        const todos = todoResult(p.state)
+        if (!todos) continue
+        const active = todos.find((t) => t.status === 'in_progress')?.content ?? null
+        if (!active) current = null
+        else if (active !== current?.title) current = push(active)
         continue
       }
       if (isInternalNoiseStep(p)) continue

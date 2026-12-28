@@ -20,6 +20,7 @@ import {
   X,
   XCircle
 } from 'lucide-react'
+import { routineApprovalMode } from '@shared/approval-mode'
 import { TASKS_TERMS } from '@shared/tasks-glossary'
 import { needsRoutinesNotice } from '@shared/routines-terms'
 import type { RoutineInput, RoutineMode, RoutineRunRecord, ScheduledRoutine } from '@shared/ipc-tasks'
@@ -83,6 +84,7 @@ function toInput(r: ScheduledRoutine): RoutineInput {
     name: r.name,
     prompt: r.prompt,
     mode: r.mode,
+    approvalMode: r.approvalMode,
     folder: r.folder ?? null,
     model: r.model,
     schedule: r.schedule,
@@ -346,6 +348,7 @@ export function RoutineDetail({ r, now }: { r: ScheduledRoutine; now: number }):
   )
   const [starting, setStarting] = useState(false)
   const [showPrompt, setShowPrompt] = useState(false)
+  const approval = routineApprovalMode(r)
   const Icon = MODE_META[r.mode].icon
   const unavailable = r.mode === 'tasks' && !platformCaps().tasks
   const running = r.running || history.some((h) => h.status === 'running')
@@ -425,6 +428,10 @@ export function RoutineDetail({ r, now }: { r: ScheduledRoutine; now: number }):
           <dd className="truncate font-mono text-fg" title={`${r.model.providerID}/${r.model.modelID}`}>
             {r.model.modelID}
           </dd>
+          <dt className="text-subtle">{t('code.mode.title')}</dt>
+          <dd className={approval === 'bypass' ? 'text-warning' : 'text-fg'} data-testid="routine-detail-approval">
+            {t(`code.mode.${approval}`)}
+          </dd>
           {r.folder && (
             <>
               <dt className="text-subtle">{t('routines.detail.folder')}</dt>
@@ -453,7 +460,7 @@ export function RoutineDetail({ r, now }: { r: ScheduledRoutine; now: number }):
                   </dd>
                 </>
               )}
-              {r.fullAccess && (
+              {r.fullAccess && !r.approvalMode && (
                 <>
                   <dt className="text-subtle">{TASKS_TERMS.fullControlShort}</dt>
                   <dd className="text-warning">{t('routines.detail.fullActive')}</dd>

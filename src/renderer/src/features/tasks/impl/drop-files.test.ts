@@ -11,7 +11,10 @@ const h = vi.hoisted(() => ({
     folders: [] as unknown[],
     phase: 'ready',
     error: null as string | null,
-    attachments: [] as unknown[]
+    attachments: [] as unknown[],
+    elements: [] as unknown[],
+    draft: '',
+    boxes: {}
   }
 }))
 vi.mock('../bridge', () => ({ cw: h.cw }))
@@ -29,7 +32,7 @@ const file = (name: string, content = 'PPTX') =>
   ({ name, size: content.length, arrayBuffer: async () => Uint8Array.from(Buffer.from(content)).buffer }) as File
 beforeEach(() => {
   vi.clearAllMocks()
-  Object.assign(h.state, { folder: '/tarea', activeTaskId: null, folders: [], phase: 'ready', error: null, attachments: [] })
+  Object.assign(h.state, { folder: '/tarea', activeTaskId: null, folders: [], phase: 'ready', error: null, attachments: [], boxes: {} })
   h.cw.mockImplementation(async (channel, req) =>
     channel === 'tasks:chatFolder:create'
       ? { path: '/chat-propio', name: 'Chat', approvedAt: 1 }

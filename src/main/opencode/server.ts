@@ -26,8 +26,8 @@ import { modelFallbackKey } from '@shared/model-fallback'
 import { bearerOf } from '../util/loopback-mcp'
 import { CHAT_PHOTOS_SERVER, CODE_BINDING_FOLDER, DOCUMENTS_SERVER, documentsConfigPermission } from '@shared/documents-permissions'
 import { codeDocsInstructions } from './code-docs-instructions'
-import { cachedCliVersion, pickOpencode, warmCliVersion, type ResolvedOpencode } from './binary'
-import { killPids, killTree, trackPid, untrackPid } from './pids'
+import { pickOpencode, type ResolvedOpencode } from './binary'
+import { killPids, killTree, stopWindowsChild, trackPid, untrackPid } from './pids'
 import { EXTRA_PATH_DIRS, minimalEnv } from '../process/child-env'
 import { catalogFile, waitForCatalog } from './catalog-wait'
 import { withDisclaim } from '../process/disclaim'
@@ -83,8 +83,12 @@ interface ServerEvents {
 export class OpencodeServer extends EventEmitter<ServerEvents> {
   private child: ChildProcess | null = null
   private connection: OpencodeConnection | null = null
+  /** Binario con el que se lanzó `child` y de dónde salió. */
+  private engine: ResolvedOpencode | null = null
   private status: ServerStatus = { state: 'stopped', restarts: 0 }
   private stopping = false
+  private stopVersion = 0
+  private closing: Promise<void> | null = null
   private startPromise: Promise<OpencodeConnection> | null = null
   private restartTimer: NodeJS.Timeout | null = null
   private consecutiveFailures = 0
@@ -217,8 +221,22 @@ export class OpencodeServer extends EventEmitter<ServerEvents> {
     return this.inlineStale()
   }
 
+  /** Motor que está funcionando ahora (no el que tocaría al reiniciar), o null si no hay ninguno listo. */
+  getEngine(): ResolvedOpencode | null {
+    return this.status.state === 'ready' && this.engine ? { ...this.engine, version: this.connection?.version ?? null } : null
+  }
+
   /** Arranca (o espera el arranque en curso) y resuelve con la conexión lista. */
   start(): Promise<OpencodeConnection> {
+    if (this.stopping) {
+      // Una preparación invalidada debe salir antes de crear el próximo proceso en cualquier plataforma.
+      const pending = this.closing ?? this.startPromise?.catch(() => undefined)
+      if (pending) {
+        const version = this.stopVersion
+        return pending.then(() => this.startIfCurrent(version))
+      }
+      if (process.platform === 'win32' && this.child) return Promise.reject(new Error(t('merr.engine.previousStopUnconfirmed')))
+    }
     if (this.status.state === 'ready' && this.connection) return Promise.resolve(this.connection)
     if (this.startPromise) return this.startPromise
     this.stopping = false
@@ -228,15 +246,29 @@ export class OpencodeServer extends EventEmitter<ServerEvents> {
     return this.startPromise
   }
 
-  async restart(): Promise<OpencodeConnection> {
-    await this.stop()
-    this.consecutiveFailures = 0
+  private startIfCurrent(version: number): Promise<OpencodeConnection> {
+    if (version !== this.stopVersion) return Promise.reject(new Error(t('merr.engine.stoppedAtStart')))
     return this.start()
+  }
+
+  async restart(): Promise<OpencodeConnection> {
+    const stopping = this.stop()
+    const version = this.stopVersion
+    await stopping
+    this.consecutiveFailures = 0
+    return this.startIfCurrent(version)
   }
 
   /** Detiene el proceso (SIGTERM y SIGKILL tras un período de gracia). */
   async stop(): Promise<void> {
+    this.stopVersion++
     this.stopping = true
+    return this.closeCurrent()
+  }
+
+  /** Limpiar un arranque fallido no equivale a solicitar una parada. Los reintentos siguen vigentes. */
+  private async closeCurrent(): Promise<void> {
+    if (this.closing) return this.closing
     this.stopShellBgWake()
     this.revokeDocumentsToken()
     if (this.restartTimer) {
@@ -244,10 +276,30 @@ export class OpencodeServer extends EventEmitter<ServerEvents> {
       this.restartTimer = null
     }
     const child = this.child
-    this.child = null
     this.connection = null
+    if (process.platform === 'win32' && child) {
+      // Mantener el hijo para killSync y para un reintento si no conseguimos confirmar su salida.
+      this.closing = stopWindowsChild(child)
+        .then(() => {
+          if (this.child === child) this.child = null
+          if (this.stopping) this.setStatus({ state: 'stopped' })
+        })
+        .catch((err: unknown) => {
+          const error = err instanceof Error ? err.message : String(err)
+          // Si no se confirmó la salida, bloquear un segundo motor hasta que el cierre tenga éxito.
+          this.stopping = true
+          console.error('[Lazunox Motor] cierre:', error)
+          this.setStatus({ state: 'error', error })
+          throw err
+        })
+        .finally(() => {
+          this.closing = null
+        })
+      return this.closing
+    }
+    this.child = null
     if (child && child.exitCode === null && child.signalCode === null) {
-      await new Promise<void>((resolve) => {
+      this.closing = new Promise<void>((resolve) => {
         // Descendientes vistos al pedir el cierre: al morir el líder (p. ej. un `sleep` que lanzó un subagente) pasan a
         // ser huérfanos y `killTree` ya no los encuentra por parentesco; hay que rematarlos por PID.
         let seen: number[] = []
@@ -265,25 +317,39 @@ export class OpencodeServer extends EventEmitter<ServerEvents> {
         })
         seen = killTree(child.pid, 'SIGTERM') ?? []
       })
+        .then(() => this.setStatus({ state: 'stopped' }))
+        .finally(() => {
+          this.closing = null
+        })
+      return this.closing
     }
     this.setStatus({ state: 'stopped' })
   }
 
   /** Kill síncrono para `process.on('exit')`. */
   killSync(): void {
+    this.stopVersion++
     this.stopping = true
     this.stopShellBgWake()
     this.revokeDocumentsToken()
-    if (this.child) killTree(this.child.pid, 'SIGKILL')
+    if (process.platform === 'win32' && this.child?.stdin) {
+      try {
+        this.child.kill('SIGKILL')
+      } catch {
+        // Al salir Electron se cierra igualmente el pipe de vida.
+      }
+    } else if (this.child) killTree(this.child.pid, 'SIGKILL')
   }
 
   private async spawnAndWait(): Promise<OpencodeConnection> {
     this.setStatus({ state: 'starting', error: undefined })
     try {
-      const bin = (await resolveOpencodeAsync())?.path
-      if (!bin) {
+      const engine = await resolveOpencodeAsync()
+      if (this.stopping) throw new Error(t('merr.engine.stoppedAtStart'))
+      if (!engine) {
         throw new Error(t('merr.engine.noBinary'))
       }
+      const bin = engine.path
       mkdirSync(this.options.chatDirectory, { recursive: true })
       const port = await getFreePort()
       const username = APP_SLUG
@@ -296,7 +362,9 @@ export class OpencodeServer extends EventEmitter<ServerEvents> {
       const cors = this.options.corsOrigins ?? []
       const serveArgs = ['serve', '--port', String(port), '--hostname', HOST, ...cors.flatMap((o) => ['--cors', o])]
       // Sin heredar los permisos TCC de la app (S6) y con entorno mínimo.
-      const launch = withDisclaim(bin, serveArgs)
+      // Solo el motor que incluimos en la app usa el supervisor. No ejecutar nada junto al CLI del usuario.
+      const hosted = process.platform === 'win32' && appIsPackaged() && engine.source === 'bundled'
+      const launch = withDisclaim(hosted ? join(process.resourcesPath, 'opencode', 'lzx-engine-host.exe') : bin, serveArgs)
       // Solo pruebas: el OpenCode falso `.mjs` se lanza con node en Windows (nunca empaquetado).
       const exec = testLauncher(launch.command, launch.args, { isPackaged: appIsPackaged() })
 
@@ -306,7 +374,7 @@ export class OpencodeServer extends EventEmitter<ServerEvents> {
       // se asegura de que el MCP del navegador conoce la implementación real.
       embeddedBrowserMcp.setApi(embeddedBrowser)
       const browserMcp = await embeddedBrowserMcp.configFor({ product: 'code', sandboxed: false, folder: null })
-      // Shell en segundo plano (F8-B204): carpetas privadas recién vaciadas (avisos de un proceso anterior no cuentan) y bloque `mcp`.
+      // Shell en segundo plano (F8-B204): carpetas privadas, con los avisos de un proceso anterior apartados para retomarlos, y bloque `mcp`.
       // Sin Node incluido o sin el `.cjs`, el motor arranca igual sin `bgshell`.
       this.stopShellBgWake()
       const shellBg = prepareMainShellBg()
@@ -369,16 +437,20 @@ export class OpencodeServer extends EventEmitter<ServerEvents> {
         )
       })
       Object.assign(childEnv, appRuntimePathEnv(childEnv))
+      if (this.stopping) throw new Error(t('merr.engine.stoppedAtStart'))
       const child = spawn(exec.command, exec.args, {
         cwd: this.options.chatDirectory,
         env: childEnv,
-        stdio: ['ignore', 'pipe', 'pipe'],
+        // Solo el supervisor recibe un pipe de vida. Su EOF cierra el Job completo incluso ante un cierre de Electron.
+        stdio: [hosted ? 'pipe' : 'ignore', 'pipe', 'pipe'],
         // Líder de su propio grupo POSIX: `killTree` mata también MCP/bash (AUDIT.md B3). En Windows
-        // `detached` abriría una consola y no hay grupos: se mata el árbol con `taskkill /T`.
+        // `detached` abriría una consola y el supervisor ya agrupa al motor y sus auxiliares.
         detached: process.platform !== 'win32',
         windowsHide: true
       })
+      if (hosted) child.stdin?.on('error', (err) => this.log(`[host stdin] ${err.message}`))
       this.child = child
+      this.engine = engine
       trackPid(child.pid, 'main')
       const spawnedAt = Date.now()
       child.stdout?.on('data', (d: Buffer) => this.log(d.toString()))
@@ -389,27 +461,30 @@ export class OpencodeServer extends EventEmitter<ServerEvents> {
         this.onExit(child, code, signal, spawnedAt)
       })
 
+      let capabilities: string[] = []
       const version = await waitForHealth(baseUrl, authorization, child, {
         label: 'opencode serve',
         timeoutMs: HEALTH_TIMEOUT_MS,
-        intervalMs: HEALTH_INTERVAL_MS
+        intervalMs: HEALTH_INTERVAL_MS,
+        onCapabilities: (list) => (capabilities = list)
       })
-      if (this.child !== child) throw new Error(t('merr.engine.stoppedAtStart'))
+      if (this.child !== child || this.stopping) throw new Error(t('merr.engine.stoppedAtStart'))
 
-      // Sin caché del catálogo de modelos el motor lo baja al arrancar; si le piden la lista antes se queda con la de respaldo
-      // (sin los modelos gratuitos nuevos). Nadie lo consulta hasta que `ready` se emite, así que se espera aquí (con tope).
-      // Con un binario indicado por entorno (OPENCODE_BIN, pruebas con el motor falso) no hay catálogo que esperar.
-      if (!process.env.OPENCODE_BIN && !process.env[TEST_BUNDLED_ENV]) {
+      // Sin caché del catálogo de modelos el motor lo baja al arrancar. Uno anterior se queda con su lista de respaldo si se la piden antes
+      // (`catalog-wait.ts`): nadie la consulta hasta que `ready` se emite, así que se espera aquí (con tope). El que lo adopta al llegar
+      // no se espera: sin red solo retrasaría el arranque.
+      // Con el binario de OPENCODE_BIN o el incluido de pruebas no hay catálogo que esperar (cuenta el motor elegido, no la variable).
+      if (!adoptsLateCatalog(engine, capabilities) && !skipsCatalogWait(engine)) {
         const catalog = await waitForCatalog(catalogFile(childEnv))
         if (catalog !== 'present') console.log(`[Lazunox Motor] catálogo de modelos: ${catalog}`)
       }
-      if (this.child !== child) throw new Error(t('merr.engine.stoppedAtStart'))
+      if (this.child !== child || this.stopping) throw new Error(t('merr.engine.stoppedAtStart'))
 
       // Confianza obligatoria (lazunox.16): la lista de carpetas confiables del motor es de memoria y nace vacía. ANTES de decir «listo» (nadie
       // le pide nada hasta entonces) se vuelven a declarar la carpeta del Chat y las que la app ya tenía como confiables.
       const notDeclared = await engineTrust.declareAll({ baseUrl, authorization }, [this.options.chatDirectory])
       if (notDeclared.length) console.warn(`[Lazunox Motor] confianza: no se pudo declarar ${notDeclared.length} carpeta(s) al arrancar`)
-      if (this.child !== child) throw new Error(t('merr.engine.stoppedAtStart'))
+      if (this.child !== child || this.stopping) throw new Error(t('merr.engine.stoppedAtStart'))
 
       const connection: OpencodeConnection = {
         baseUrl,
@@ -420,7 +495,7 @@ export class OpencodeServer extends EventEmitter<ServerEvents> {
       }
       this.connection = connection
       console.log(
-        `[Lazunox Motor] listo en ${baseUrl} (v${version ?? '?'}) pid=${child.pid}${launch.disclaimed ? ' (TCC desvinculado)' : ''}`
+        `[Lazunox Motor] listo en ${baseUrl} (v${version ?? '?'}, ${engine.source}) pid=${child.pid}${launch.disclaimed ? ' (TCC desvinculado)' : ''}`
       )
       this.setStatus({ state: 'ready', error: undefined, version })
       if (shellBg) {
@@ -430,13 +505,23 @@ export class OpencodeServer extends EventEmitter<ServerEvents> {
       this.emit('connection', connection)
       return connection
     } catch (err) {
+      if (this.stopping) {
+        this.revokeDocumentsToken()
+        throw err
+      }
       const message = err instanceof Error ? err.message : String(err)
       const tail = this.logRing.tail(5).trim()
       const error = tail ? `${message}\n${tail}` : message
       console.error('[Lazunox Motor] fallo al arrancar:', error)
       const child = this.child
-      this.child = null
-      if (child) killTree(child.pid, 'SIGKILL')
+      if (process.platform === 'win32' && child) {
+        // También al vencer el arranque hay que confirmar la salida antes de permitir otro motor.
+        await this.closeCurrent()
+        if (this.stopping) throw err
+      } else {
+        this.child = null
+        if (child) killTree(child.pid, 'SIGKILL')
+      }
       this.revokeDocumentsToken()
       this.setStatus({ state: 'error', error })
       throw new Error(error)
@@ -448,6 +533,7 @@ export class OpencodeServer extends EventEmitter<ServerEvents> {
     this.stopShellBgWake()
     const wake = new ShellBgWake({
       eventsFile,
+      heldFile: `${eventsFile}.detenidos`,
       engine: createSdkWakeEngine(conn),
       onError: (err) => console.warn('[Lazunox Motor] bgshell: aviso de fin no entregado:', err instanceof Error ? err.message : err)
     })
@@ -541,7 +627,7 @@ export class OpencodeServer extends EventEmitter<ServerEvents> {
     this.revokeDocumentsToken()
     this.child = null
     this.connection = null
-    if (this.stopping) return
+    if (this.stopping || this.closing) return
     if (Date.now() - spawnedAt > STABLE_AFTER_MS) this.consecutiveFailures = 0
     this.scheduleRestart(t('merr.engine.closed', { code: String(code) }))
   }
@@ -596,7 +682,7 @@ function inlineKey(permission: Record<string, unknown>, chatSubagents: boolean, 
 
 /**
  * `bgshell` del sidecar principal (F8-B204): `userData/shell-bg/code` (una carpeta por motor), preparada ANTES de cada arranque (0700,
- * avisos vaciados) y su bloque `mcp`. El MCP se lanza con el Node incluido de la app y, en macOS/Linux, con `MCP_ENV_WRAPPER` (no
+ * avisos anteriores apartados) y su bloque `mcp`. El MCP se lanza con el Node incluido de la app y, en macOS/Linux, con `MCP_ENV_WRAPPER` (no
  * hereda la contraseña del motor ni la config inline). `null` si no se puede ofrecer o algo falla: el motor arranca igual sin él.
  */
 function prepareMainShellBg(): { block: Record<string, unknown>; eventsFile: string } | null {
@@ -620,6 +706,21 @@ function prepareMainShellBg(): { block: Record<string, unknown>; eventsFile: str
   }
 }
 
+/**
+ * ¿Adopta el catálogo de modelos aunque llegue después de pedirle la lista? El motor no declara esa capacidad por separado: el primero
+ * publicado que declara `aviso-turno` ya lo hace, y los anteriores no declaran ninguna. Solo se confía en el incluido: uno elegido a mano
+ * puede ser una compilación intermedia. Ante la duda, se espera.
+ */
+function adoptsLateCatalog(engine: ResolvedOpencode, capabilities: readonly string[]): boolean {
+  return engine.source === 'bundled' && capabilities.includes('aviso-turno')
+}
+
+/** ¿Se eligió de verdad el binario de `OPENCODE_BIN` o el incluido de pruebas (`LAZUNOX_TEST_BUNDLED_DIR`, nunca en la app empaquetada)? */
+function skipsCatalogWait(engine: ResolvedOpencode): boolean {
+  if (engine.source === 'env') return true
+  return engine.source === 'bundled' && !appIsPackaged() && Boolean(process.env[TEST_BUNDLED_ENV])
+}
+
 function isExecutable(path: string): boolean {
   try {
     accessSync(path, constants.X_OK)
@@ -629,7 +730,7 @@ function isExecutable(path: string): boolean {
   }
 }
 
-/** Ruta del asistente, cadena vacía para detección automática o null para usar el incluido. */
+/** Ruta del asistente, cadena vacía si no eligió ninguna (el incluido o, si falta, el del PATH) o null para usar solo el incluido. */
 function configuredBinary(): string | null {
   try {
     const settings = settingsStore.get()
@@ -725,10 +826,7 @@ function findCliBinary(): string | null {
   return null
 }
 
-/**
- * Resolución SÍNCRONA (solo usa la versión del CLI ya cacheada): `OPENCODE_BIN` → `settings.opencodeBin`
- * → CLI compatible → embebido → CLI incompatible. Sin embebido nunca mide versiones.
- */
+/** Motor que toca usar: `OPENCODE_BIN` → `settings.opencodeBin` → embebido → CLI del usuario (`pickOpencode`). */
 export function resolveOpencode(
   configured: string | null = configuredBinary(),
   bundled: string | null = bundledOpencodePath()
@@ -736,26 +834,18 @@ export function resolveOpencode(
   return pickOpencode({
     env: process.env.OPENCODE_BIN,
     configured: configured ?? undefined,
-    cli: configured === null ? null : findCliBinary(),
+    findCli: () => (configured === null ? null : findCliBinary()),
     bundled,
-    isExecutable,
-    cliVersion: cachedCliVersion
+    isExecutable
   })
 }
 
-/** Igual que `resolveOpencode`, pero midiendo antes (async, con timeout y cacheado por ruta+mtime) la versión del CLI si hace falta. */
+/** `resolveOpencode` con la firma async que ya usan Tareas (zona intocable), el diagnóstico inicial y los IPC. */
 export async function resolveOpencodeAsync(configured: string | null = configuredBinary()): Promise<ResolvedOpencode | null> {
-  const bundled = bundledOpencodePath()
-  if (bundled && configured !== null) {
-    const env = process.env.OPENCODE_BIN
-    const decided = (env && isExecutable(env)) || (configured && isExecutable(configured))
-    const cli = decided ? null : findCliBinary()
-    if (cli) await warmCliVersion(cli)
-  }
-  return resolveOpencode(configured, bundled)
+  return resolveOpencode(configured)
 }
 
-/** Ruta del binario según `resolveOpencode` (firma histórica; sin medir versiones). */
+/** Ruta del binario según `resolveOpencode` (firma histórica). */
 export function findOpencodeBinary(configured: string | null = configuredBinary()): string | null {
   return resolveOpencode(configured)?.path ?? null
 }

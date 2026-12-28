@@ -2,7 +2,7 @@ import { create } from 'zustand'
 import type { SummarizeConn } from '@shared/compaction'
 
 export type FaseCompactacion = 'activa' | 'pausando' | 'pausada' | 'reanudando'
-type Vista = { fase?: FaseCompactacion; permitePausa?: boolean; error?: boolean; envio?: boolean }
+type Vista = { fase?: FaseCompactacion; permitePausa?: boolean; error?: boolean; falloPausa?: boolean; envio?: boolean }
 type Accion = 'estado' | 'pausar' | 'reanudar' | 'enviar'
 type Control = {
   conn: SummarizeConn
@@ -33,6 +33,7 @@ export const compactacionConfirmada = (id: string): boolean => controles.has(id)
 export const useFaseCompactacion = (id?: string | null): FaseCompactacion | undefined => useEstado((s) => (id ? s[id]?.fase : undefined))
 export const usePuedePausarCompactacion = (id?: string | null): boolean => useEstado((s) => !!id && s[id]?.permitePausa === true)
 export const useErrorCompactacion = (id?: string | null): boolean => useEstado((s) => !!id && s[id]?.error === true)
+export const useFalloPausa = (id?: string | null): boolean => useEstado((s) => !!id && s[id]?.falloPausa === true)
 export const useEnvioPendiente = (id?: string | null): boolean => useEstado((s) => !!id && s[id]?.envio === true)
 
 /** Cubre también la espera de una compactación manual antes del primer evento del motor. */
@@ -84,6 +85,12 @@ function cerrar(c: Control, error = false): void {
   mostrar(c.sessionID, error ? { error: true } : undefined)
 }
 
+// El cierre por eventos puede llegar durante la consulta o después del fallo de envío.
+// No borrar el aviso al desbloquear el editor.
+function cerrarPorEvento(c: Control): void {
+  cerrar(c, !!c.enviando || useEstado.getState()[c.sessionID]?.error === true)
+}
+
 async function consultar(c: Control, reconexion = false): Promise<void> {
   const fase = faseCompactacion(c.sessionID)
   if (!vigente(c) || (fase !== 'activa' && fase !== 'pausada')) return
@@ -91,9 +98,12 @@ async function consultar(c: Control, reconexion = false): Promise<void> {
   c.consulta = consulta
   const estado = await solicitar(c, 'estado')
   if (!vigente(c) || c.consulta !== consulta || fase !== faseCompactacion(c.sessionID)) return
-  const error = useEstado.getState()[c.sessionID]?.error
-  if (estado === 'activa' || estado === 'pausada') mostrar(c.sessionID, { fase: estado, permitePausa: true, error })
-  else if (reconexion && estado === 'inactiva') cerrar(c, error)
+  const vista = useEstado.getState()[c.sessionID]
+  const error = vista?.error
+  if (estado === 'activa' || estado === 'pausada') {
+    const falloPausa = estado === 'pausada' && fase === 'pausada' && vista?.falloPausa
+    mostrar(c.sessionID, { fase: estado, permitePausa: true, error, falloPausa })
+  } else if (reconexion && estado === 'inactiva') cerrar(c, error)
 }
 
 export async function pausarCompactacion(id: string): Promise<void> {
@@ -102,11 +112,13 @@ export async function pausarCompactacion(id: string): Promise<void> {
   mostrar(id, { fase: 'pausando' })
   const estado = await solicitar(c, 'pausar')
   if (!vigente(c)) return
-  if (estado === 'pausada') mostrar(id, { fase: 'pausada', permitePausa: true })
-  else {
-    mostrar(id, { fase: 'activa' })
-    await consultar(c, true)
-  }
+  // Si se perdió el acuse, mantener la transición hasta saber si la pausa se aplicó.
+  // Si tampoco hay respuesta al consultar, permitir otro intento aunque el flujo siga conectado.
+  const confirmado = estado === 'pausada' || estado === 'inactiva' ? estado : await solicitar(c, 'estado')
+  if (!vigente(c)) return
+  if (confirmado === 'pausada') mostrar(id, { fase: 'pausada', permitePausa: true })
+  else if (confirmado === 'inactiva') cerrar(c)
+  else mostrar(id, { fase: 'activa', permitePausa: true, falloPausa: true })
 }
 
 async function reanudar(id: string, enviar: boolean): Promise<boolean> {
@@ -126,9 +138,11 @@ async function reanudar(id: string, enviar: boolean): Promise<boolean> {
   }
   // No se pierde el borrador si se cortó la respuesta o el resumen falló.
   c.enviando = false
-  if (c.final || estado === 'error' || estado === 'inactiva') cerrar(c, true)
+  // Un error también puede significar que el motor ya reanudó el resumen y se perdió el acuse.
+  // Solo un cierre o un estado inactivo permiten liberar el editor sin confirmación de envío.
+  if (c.final || estado === 'inactiva') cerrar(c, enviar)
   else {
-    mostrar(id, { fase: 'pausada', permitePausa: true, error: true })
+    mostrar(id, { fase: 'pausada', permitePausa: true, error: enviar, falloPausa: !enviar })
     await consultar(c, true)
   }
   return false
@@ -199,13 +213,17 @@ export function eventoCompactacion(conn: SummarizeConn, directory: string, event
       mostrar(id)
     return
   }
-  if (event.type === 'session.error' || event.type === 'session.deleted') {
-    cerrar(c, !!c.enviando)
+  if (event.type === 'session.deleted') {
+    cerrar(c)
+    return
+  }
+  if (event.type === 'session.error') {
+    cerrarPorEvento(c)
     return
   }
   if (event.type !== 'session.compacted' && !idle) return
   if (c.enviando) c.final = true
-  else cerrar(c)
+  else cerrarPorEvento(c)
 }
 
 export function reconectarCompactaciones(conn: SummarizeConn): void {
@@ -213,6 +231,6 @@ export function reconectarCompactaciones(conn: SummarizeConn): void {
 }
 
 export function desconectarCompactaciones(conn: SummarizeConn): void {
-  for (const c of controles.values()) if (c.conn === conn) cerrar(c, !!c.enviando)
+  for (const c of controles.values()) if (c.conn === conn) cerrarPorEvento(c)
   for (const c of pendientes.values()) if (c.conn === conn) pendientes.delete(c.sessionID)
 }

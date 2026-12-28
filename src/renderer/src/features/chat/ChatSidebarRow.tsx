@@ -33,6 +33,7 @@ export function ChatSidebarRow({
   session,
   active,
   busy,
+  waiting = false,
   onSelect,
   onRename,
   onDelete,
@@ -45,6 +46,8 @@ export function ChatSidebarRow({
   session: Session
   active: boolean
   busy: boolean
+  /** Hay un permiso pendiente (de la conversación o de su ayudante). */
+  waiting?: boolean
   onSelect: () => void
   onRename: (title: string) => void
   onDelete: () => void
@@ -70,7 +73,7 @@ export function ChatSidebarRow({
   }, [editing])
 
   const title = displayTitle(session.title, t('chat.newConversation'))
-  const state = busy ? 'working' : null
+  const state = waiting ? 'waiting' : busy ? 'working' : null
 
   const commit = (): void => {
     const next = draft.trim()
@@ -142,12 +145,17 @@ export function ChatSidebarRow({
         ) : (
           <div className={`truncate ${active ? 'text-fg' : 'text-muted'}`}>{title}</div>
         )}
-        <div data-testid="chat-row-meta" className={`mt-0.5 truncate text-meta ${busy ? 'text-accent' : 'text-subtle'}`}>
-          {busy
-            ? t('app.sidebar.working')
-            : archivedView
-              ? t('chat.list.archivedAgo', { when: timeAgo(session.time.archived ?? session.time.updated) })
-              : `${t('tasks.status.done')} · ${timeAgo(session.time.updated)}`}
+        <div
+          data-testid="chat-row-meta"
+          className={`mt-0.5 truncate text-meta ${waiting ? 'text-warning' : busy ? 'text-accent' : 'text-subtle'}`}
+        >
+          {waiting
+            ? t('tasks.status.waiting')
+            : busy
+              ? t('app.sidebar.working')
+              : archivedView
+                ? t('chat.list.archivedAgo', { when: timeAgo(session.time.archived ?? session.time.updated) })
+                : `${t('tasks.status.done')} · ${timeAgo(session.time.updated)}`}
         </div>
       </button>
       {archivedView && onRestore && (

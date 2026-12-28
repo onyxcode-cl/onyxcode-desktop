@@ -3,7 +3,7 @@
  * y, al abrirlo, el contexto, el gasto de la sesión y el de hoy / últimos 30 días (todos los proyectos).
  * Los datos salen de los mensajes ya cargados y de `experimental.session.list` (cacheado 60 s).
  */
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { BarChart3 } from 'lucide-react'
 import type { AssistantMessage, Message } from '@opencode-ai/sdk/v2/client'
 import type { ModelRef } from '@shared/types'
@@ -15,6 +15,8 @@ import { useServer } from '../stores/server'
 import { useUi } from '../stores/ui'
 import { isRemoteSurface } from '../lib/platform'
 import { contextUsage, contextTone } from '../lib/context-usage'
+import { useDismiss } from '../lib/use-dismiss'
+import type { ComposerAction } from './composer/ComposerPlus'
 
 interface Agg {
   cost: number
@@ -99,19 +101,23 @@ function Stat({ label, value }: { label: string; value: string }): React.JSX.Ele
   )
 }
 
-export function UsageMeter({ messages, model }: { messages: { info: Message }[]; model: ModelRef }): React.JSX.Element | null {
-  const t = useT()
+interface Usage {
+  pct: number
+  limit: number
+  name: string
+  session: { cost: number; input: number; output: number; reasoning: number; cache: number; context: number }
+}
+
+/** Uso real de la conversación, o `null` si no hay nada que medir (sin respuestas, sin ventana declarada o un 0 % redondeado). */
+function useUsage(messages: { info: Message }[], model: ModelRef): Usage | null {
   const providers = useProviders((s) => s.providers)
-  const client = useServer((s) => s.client)
-  const [open, setOpen] = useState(false)
-  const [global, setGlobal] = useState<GlobalUsage | 'loading' | 'error'>('loading')
-  const rootRef = useRef<HTMLDivElement>(null)
-
-  const usage = useMemo(() => contextUsage(messages, model, providers), [messages, model, providers])
-
-  const session = useMemo(() => {
+  return useMemo(() => {
+    const usage = contextUsage(messages, model, providers)
     const assistants = messages.map((m) => m.info).filter((i): i is AssistantMessage => i.role === 'assistant')
-    const sum = { cost: 0, input: 0, output: 0, reasoning: 0, cache: 0 }
+    // Sin ningún turno del asistente no hay nada que medir (el aro vacío se leía como «cargando»; también en el celular).
+    // El uso es el del último mensaje que ya trae tokens y la ventana, la del modelo que lo respondió.
+    if (usage.kind !== 'ready' || assistants.length === 0 || usage.used === 0 || usage.pct === 0) return null
+    const sum = { cost: 0, input: 0, output: 0, reasoning: 0, cache: 0, context: usage.used }
     for (const a of assistants) {
       sum.cost += a.cost ?? 0
       sum.input += a.tokens.input
@@ -119,29 +125,19 @@ export function UsageMeter({ messages, model }: { messages: { info: Message }[];
       sum.reasoning += a.tokens.reasoning
       sum.cache += a.tokens.cache.read + a.tokens.cache.write
     }
-    // Uso real: el último mensaje que ya trae tokens (el que está en curso aún no los tiene) y la ventana del modelo que lo respondió.
-    const context = usage.kind === 'waiting' ? 0 : usage.used
-    return { ...sum, context, turns: assistants.length }
-  }, [messages, usage])
+    return { pct: usage.pct, limit: usage.limit, name: usage.name, session: sum }
+  }, [messages, model, providers])
+}
+
+/** Contexto, gasto de la sesión y totales: el contenido del globo del medidor y del panel «Uso» del «+». */
+function UsageDetail({ usage, onLeave }: { usage: Usage; onLeave?: () => void }): React.JSX.Element {
+  const t = useT()
+  const client = useServer((s) => s.client)
+  const [global, setGlobal] = useState<GlobalUsage | 'loading' | 'error'>('loading')
+  const { pct, limit, session } = usage
 
   useEffect(() => {
-    if (!open) return
-    const onDown = (e: MouseEvent): void => {
-      if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false)
-    }
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') setOpen(false)
-    }
-    document.addEventListener('mousedown', onDown)
-    document.addEventListener('keydown', onKey)
-    return () => {
-      document.removeEventListener('mousedown', onDown)
-      document.removeEventListener('keydown', onKey)
-    }
-  }, [open])
-
-  useEffect(() => {
-    if (!open || !client) return
+    if (!client) return
     let cancelled = false
     setGlobal('loading')
     loadGlobalUsage(client)
@@ -150,24 +146,104 @@ export function UsageMeter({ messages, model }: { messages: { info: Message }[];
     return () => {
       cancelled = true
     }
-  }, [open, client])
-
-  // Sin ningún turno del asistente no hay nada que medir (el aro vacío se leía como «cargando»; también en el celular).
-  if (usage.kind !== 'ready' || session.turns === 0 || session.context === 0) return null
-  const info = { name: usage.name }
-
-  const limit = usage.limit
-  const pct = limit > 0 ? Math.min(100, Math.round((session.context / limit) * 100)) : 0
-  // Un 0 % redondeado tampoco es uso que mostrar.
-  if (pct === 0) return null
+  }, [client])
 
   const openDetail = (): void => {
-    setOpen(false)
+    onLeave?.()
     useUi.getState().openSettingsAt('usage')
   }
 
   return (
-    <div ref={rootRef} data-usage-meter className="no-drag relative">
+    <>
+      <div className="mb-1.5 flex items-baseline justify-between">
+        <span className="text-[13px] font-medium">{t('settings.usage.meter.context')}</span>
+        <span className="text-[13px] tabular-nums text-muted">{pct}%</span>
+      </div>
+      <div className="h-1.5 overflow-hidden rounded-full bg-inset">
+        <div
+          className={`h-full rounded-full transition-[width] duration-500 ${contextTone(pct) === 'danger' ? 'bg-danger' : contextTone(pct) === 'warn' ? 'bg-warning' : 'bg-accent'}`}
+          style={{ width: `${Math.max(pct, pct > 0 ? 2 : 0)}%` }}
+        />
+      </div>
+      <p className="mt-1.5 text-[12px] text-subtle">
+        {t('settings.usage.meter.contextOf', { used: formatTokens(session.context), limit: formatTokens(limit), model: usage.name })}
+      </p>
+
+      <div className="my-3 border-t border-border" />
+
+      <div className="mb-1.5 text-[13px] font-medium">{t('settings.usage.meter.thisSession')}</div>
+      <div className="flex flex-col gap-1">
+        <Stat label={t('settings.usage.stat.cost')} value={formatCost(session.cost)} />
+        <Stat label={t('settings.usage.meter.input')} value={formatTokens(session.input)} />
+        <Stat label={t('settings.usage.meter.output')} value={formatTokens(session.output + session.reasoning)} />
+        <Stat label={t('settings.usage.meter.cache')} value={formatTokens(session.cache)} />
+      </div>
+
+      <div className="my-3 border-t border-border" />
+
+      <div className="mb-1.5 text-[13px] font-medium">{t('settings.usage.meter.allProjects')}</div>
+      {global === 'loading' && <p className="text-[12.5px] text-subtle">{t('settings.usage.meter.calculating')}</p>}
+      {global === 'error' && <p className="text-[12.5px] text-danger">{t('settings.usage.meter.error')}</p>}
+      {typeof global === 'object' && (
+        <div className="flex flex-col gap-1">
+          <Stat label={t('settings.usage.meter.today', { count: global.today.sessions })} value={formatCost(global.today.cost)} />
+          <Stat label={t('settings.usage.meter.days30', { count: global.month.sessions })} value={formatCost(global.month.cost)} />
+        </div>
+      )}
+
+      <button
+        type="button"
+        onClick={openDetail}
+        className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-lg border border-border py-1.5 text-[12.5px] text-muted transition-colors hover:border-border-strong hover:bg-hover hover:text-fg"
+      >
+        <BarChart3 size={13} /> {t('settings.usage.meter.detail')}
+      </button>
+    </>
+  )
+}
+
+/** Fila «Espacio de conversación» del «+» del compositor. */
+export function useUsageAction(messages: { info: Message }[], model: ModelRef): ComposerAction | null {
+  const t = useT()
+  const usage = useUsage(messages, model)
+  if (!usage) return null
+  return {
+    id: 'usage',
+    label: t('settings.usage.meter.context'),
+    icon: <Ring pct={usage.pct} />,
+    value: `${usage.pct} %`,
+    panel: (close) => <UsageDetail usage={usage} onLeave={close} />
+  }
+}
+
+export function UsageMeter({
+  messages,
+  model,
+  onlyHigh = false
+}: {
+  messages: { info: Message }[]
+  model: ModelRef
+  /** Compositor simple: el aro solo sale cuando el espacio empieza a faltar (ámbar o rojo); antes, el uso está en el «+». */
+  onlyHigh?: boolean
+}): React.JSX.Element | null {
+  const t = useT()
+  const [open, setOpen] = useState(false)
+  const rootRef = useDismiss(
+    open,
+    useCallback(() => setOpen(false), [])
+  )
+  const usage = useUsage(messages, model)
+  if (!usage || (onlyHigh && contextTone(usage.pct) === 'ok')) return null
+  const { pct, session } = usage
+
+  return (
+    <div
+      ref={rootRef}
+      data-usage-meter
+      className="no-drag relative"
+      // Con el globo abierto, Esc solo lo cierra: no llega al atajo global que detiene la tarea.
+      onKeyDown={(e) => open && e.key === 'Escape' && e.preventDefault()}
+    >
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
@@ -177,54 +253,16 @@ export function UsageMeter({ messages, model }: { messages: { info: Message }[];
         className={`flex h-7 items-center gap-1.5 rounded-md px-1.5 text-muted transition-colors hover:bg-hover hover:text-fg ${open ? 'bg-hover text-fg' : ''}`}
       >
         <Ring pct={pct} />
-        {!isRemoteSurface() && <span className="text-[12px] whitespace-nowrap tabular-nums text-subtle">{pct} %</span>}
+        {!isRemoteSurface() && (
+          <span className={`text-[12px] whitespace-nowrap tabular-nums text-subtle ${onlyHigh ? 'inline desk:@max-[30rem]:hidden' : ''}`}>
+            {pct} %
+          </span>
+        )}
       </button>
 
       {open && (
         <div className="absolute right-0 bottom-full z-50 mb-2 w-72 animate-pop-in origin-bottom-right rounded-xl border border-border bg-elevated p-3.5 shadow-xl">
-          <div className="mb-1.5 flex items-baseline justify-between">
-            <span className="text-[13px] font-medium">{t('settings.usage.meter.context')}</span>
-            <span className="text-[13px] tabular-nums text-muted">{pct}%</span>
-          </div>
-          <div className="h-1.5 overflow-hidden rounded-full bg-inset">
-            <div
-              className={`h-full rounded-full transition-[width] duration-500 ${contextTone(pct) === 'danger' ? 'bg-danger' : contextTone(pct) === 'warn' ? 'bg-warning' : 'bg-accent'}`}
-              style={{ width: `${Math.max(pct, pct > 0 ? 2 : 0)}%` }}
-            />
-          </div>
-          <p className="mt-1.5 text-[12px] text-subtle">
-            {t('settings.usage.meter.contextOf', { used: formatTokens(session.context), limit: formatTokens(limit), model: info.name })}
-          </p>
-
-          <div className="my-3 border-t border-border" />
-
-          <div className="mb-1.5 text-[13px] font-medium">{t('settings.usage.meter.thisSession')}</div>
-          <div className="flex flex-col gap-1">
-            <Stat label={t('settings.usage.stat.cost')} value={formatCost(session.cost)} />
-            <Stat label={t('settings.usage.meter.input')} value={formatTokens(session.input)} />
-            <Stat label={t('settings.usage.meter.output')} value={formatTokens(session.output + session.reasoning)} />
-            <Stat label={t('settings.usage.meter.cache')} value={formatTokens(session.cache)} />
-          </div>
-
-          <div className="my-3 border-t border-border" />
-
-          <div className="mb-1.5 text-[13px] font-medium">{t('settings.usage.meter.allProjects')}</div>
-          {global === 'loading' && <p className="text-[12.5px] text-subtle">{t('settings.usage.meter.calculating')}</p>}
-          {global === 'error' && <p className="text-[12.5px] text-danger">{t('settings.usage.meter.error')}</p>}
-          {typeof global === 'object' && (
-            <div className="flex flex-col gap-1">
-              <Stat label={t('settings.usage.meter.today', { count: global.today.sessions })} value={formatCost(global.today.cost)} />
-              <Stat label={t('settings.usage.meter.days30', { count: global.month.sessions })} value={formatCost(global.month.cost)} />
-            </div>
-          )}
-
-          <button
-            type="button"
-            onClick={openDetail}
-            className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-lg border border-border py-1.5 text-[12.5px] text-muted transition-colors hover:border-border-strong hover:bg-hover hover:text-fg"
-          >
-            <BarChart3 size={13} /> {t('settings.usage.meter.detail')}
-          </button>
+          <UsageDetail usage={usage} onLeave={() => setOpen(false)} />
         </div>
       )}
     </div>

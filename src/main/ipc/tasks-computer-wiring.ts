@@ -24,7 +24,8 @@ import { SkillRecorder } from '../computer/recorder'
 import { AppVisibility } from '../computer/app-visibility'
 import { createAppIconResolver, createMacAppFinder } from '../computer/app-icons'
 import { SYSTEM_EXEMPT_BUNDLE_IDS } from '../computer/grants'
-import { abortFullAccessSessions } from '../computer/abort'
+import { abortFullAccessSessions, abortIsolatedSession } from '../computer/abort'
+import { turnOrigins } from '../opencode/turn-origin'
 import { getAutoApprover } from '../tasks/auto-approver'
 import { createBridgeSessionProbe } from '../computer/bridge-session-probe'
 import { getBridgeSecret } from '../tasks/bridge-secret'
@@ -161,14 +162,37 @@ export function wireComputer(parts: ComputerParts, deps: ComputerWiringDeps): { 
   const { tasks, send, handle, getWindow } = deps
   // Modo unificado (H4): el puente solo acepta sesiones que el servidor aislado de origen conoce (sin bandera no se usa nunca).
   if (isUnifiedAppsEnabled()) computer.bridgeSessionProbe = createBridgeSessionProbe({ server: (k) => tasks.bridgeServerRef(k) })
-  // Kill-switch desde main: aborta las sesiones de TODOS los servidores de Control total (y detiene
-  // el servidor si no responde), sin depender de la vista que muestre el renderer.
-  computer.abortSessions = () => abortFullAccessSessions(tasks.fullAccessConnections(), (srv) => tasks.stop(srv.folder, true))
   const chat = new ControlChatWindow(getWindow, screen, (win, id) => emitTo(win, 'app:openTarget', { mode: 'tasks', id }))
   type Session = TasksRequest<'computer:session'>
   type Waiting = { sessionId?: string; access?: AccessRequest }
   let sessionWanted: Session | null = null
-  let acting: { sessionId?: string } | null = null
+  let acting: { sessionId?: string; isolatedFolder?: string } | null = null
+  computer.isolatedController = () =>
+    acting?.sessionId && acting.isolatedFolder ? { sessionId: acting.sessionId, folder: acting.isolatedFolder } : undefined
+  computer.abortSessions = async (owner, requestedBy) => {
+    // Detener una tarea aislada no es la parada global: no puede invalidar los turnos de conversaciones que siguen trabajando.
+    if (requestedBy) turnOrigins.stopControl(owner ? [requestedBy, owner.sessionId] : [requestedBy])
+    else turnOrigins.stopAll()
+    // El servidor de Control total sigue teniendo parada de emergencia incluso si no responde.
+    const full = abortFullAccessSessions(
+      tasks.fullAccessConnections(),
+      (srv) => tasks.stop(srv.folder, true),
+      (ids) => ids.forEach((id) => turnOrigins.stop(id))
+    )
+    if (!owner) return full
+    const { folder, sessionId, at } = owner
+    const server = tasks.bridgeServerRef(folder)
+    if (!server) return full
+    getAutoApprover()?.setTurn({ folder, fullAccess: false, sessionId, stopped: true })
+    const isolated = abortIsolatedSession(server, sessionId)
+    const win = getWindow()
+    if (win && !win.isDestroyed()) {
+      const event: TasksEventContract['computer:isolatedStopped'] = { at, sessionIds: [sessionId] }
+      emitTo(win, 'computer:isolatedStopped', event)
+    }
+    const [a, b] = await Promise.all([full, isolated])
+    return { aborted: a.aborted + b.aborted, failed: a.failed + b.failed }
+  }
   const accesses = new Map<string, Waiting>()
   const prompts = new Map<string, Waiting>()
   let displayed: Waiting | undefined
@@ -244,6 +268,8 @@ export function wireComputer(parts: ComputerParts, deps: ComputerWiringDeps): { 
       if (first && !sessionWanted?.isolated && prefs.mode === 'full' && prefs.hideOtherApps) void appVisibility.hide(keepVisibleBundleIds())
     }
     if (owner && acting && owner.sessionId === acting.sessionId) {
+      // Solo una acción identificada puede detener una tarea aislada. No basta la selección o una concesión sin uso.
+      if (!passive && sessionId && sessionWanted?.isolated) acting.isolatedFolder = sessionWanted.folder
       const from = !passive && ev.fromX !== undefined && ev.fromY !== undefined ? toDip({ x: ev.fromX, y: ev.fromY }) : undefined
       chat.action(point, displayId, passive, owner.sessionId, from)
       syncNote()
@@ -252,7 +278,10 @@ export function wireComputer(parts: ComputerParts, deps: ComputerWiringDeps): { 
     send('computer:action', ev)
     overlay.handleAction(ev, monitor)
   })
-  computer.on('killState', (st) => send('computer:killState', st))
+  computer.on('killState', (st) => {
+    getAutoApprover()?.setComputerStopped(st.stopped)
+    send('computer:killState', st)
+  })
   // Lote C: Teach mode (globo junto al elemento) y "Grabar una skill" (píldora arriba, bajo la de
   // control): la ventana `assist` los muestra; `computer:recordDone` además se difunde para que la
   // ventana principal pinte la tarjeta de revisión (`RecordSkill.tsx`, C5).
@@ -419,7 +448,7 @@ export function wireComputer(parts: ComputerParts, deps: ComputerWiringDeps): { 
   // «Detener» de un chat aislado: solo para el control si esa sesión lo estaba usando (ver el contrato en ipc-tasks.ts).
   handle('computer:stopSession', async ({ sessionId }) => {
     if (!computer.hasSessionActivity(sessionId)) return { stopped: false }
-    await computer.stop()
+    await computer.stop(undefined, sessionId)
     return { stopped: true }
   })
   handle('computer:resume', () => computer.resume())
@@ -465,6 +494,7 @@ export function wireComputer(parts: ComputerParts, deps: ComputerWiringDeps): { 
     updateSession(null, 'server')
   })
   computer.on('stopped', (ev) => {
+    getAutoApprover()?.setComputerStopped(true)
     send('computer:stopped', ev)
     overlay.stopped()
     updateSession(null, 'stop')

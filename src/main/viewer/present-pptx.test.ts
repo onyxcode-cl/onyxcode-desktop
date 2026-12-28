@@ -118,7 +118,7 @@ it.skipIf(!posixOnly)('rechaza un enlace final y una carpeta cambiada antes de c
       symlinkSync(outside, owned, 'dir')
       return path
     }
-    if (path.startsWith(outside)) throw new Error('scope revoked')
+    if (path.startsWith(realpathSync.native(outside))) throw new Error('scope revoked')
     return path
   }
   await expect(presentPptxFile(join(owned, 'deck.pptx'), authorize)).rejects.toThrow('scope revoked')

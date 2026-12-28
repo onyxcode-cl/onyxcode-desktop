@@ -17,6 +17,7 @@
  */
 import { homedir } from 'node:os'
 import { isAbsolute, resolve, sep } from 'node:path'
+import { approvalModes, routineApprovalMode, savedRoutineApproval } from '@shared/approval-mode'
 import { parseHostPlatform, type RemoteText } from '@shared/ipc-remote'
 import { approvalVerdict } from './command-denylist'
 import { cleanCommandDetail, cleanDetail, previewText } from './confirm-detail'
@@ -64,6 +65,8 @@ export interface PolicyContext {
   routineFolder?: (routineId: string) => string | null | undefined
   /** ¿La rutina ya tiene un disparador por archivo? (`undefined` = desconocida: editarla desde el celular se rechaza.) */
   routineHasFileTrigger?: (routineId: string) => boolean | undefined
+  /** Permisos guardados de una rutina por id, para que la confirmación diga el modo real cuando el celular no manda ninguno. */
+  routineApproval?: (routineId: string) => Parameters<typeof routineApprovalMode>[0] | undefined
   /** Carpeta de una tarea de Tareas por id de sesión (`undefined` = desconocida → se rechaza). */
   taskFolder?: (sessionId: string) => string | undefined
   /** ¿Es carpeta? `undefined` = no se sabe → se trata como carpeta (D). */
@@ -274,6 +277,7 @@ const ownedBy =
   }
 const routineScoped = (cls: PolicyClass): IpcFn => ownedBy(cls, 'id', (c) => c.routineFolder)
 const taskScoped = (cls: PolicyClass): IpcFn => ownedBy(cls, 'sessionId', (c) => c.taskFolder)
+const sessionScoped = (cls: PolicyClass): IpcFn => ownedBy(cls, 'sessionID', (c) => c.sessionDir)
 
 const MAX_DISCARD_FILES = 20
 
@@ -288,6 +292,10 @@ export const CELULAR_POLICY: Record<string, IpcSpec> = {
   'app:relaunch': 'X', // reinicia la app del Mac: nunca desde el celular
   'app:notify': 'X',
   'app:setAttention': 'X',
+  // Origen de los turnos: sobre una conversación que el celular ya puede usar. No envía, detiene ni aprueba nada.
+  'turns:start': sessionScoped('M'),
+  'turns:stop': sessionScoped('M'),
+  'turns:check': sessionScoped('R'),
   'app:opencodeInfo': 'X', // revela la ruta del binario
   'app:opencodeAction': 'X',
   'app:pickOpencodeBin': 'X',
@@ -337,6 +345,7 @@ export const CELULAR_POLICY: Record<string, IpcSpec> = {
   'attach:extractOffice': 'X', // parsea documentos en el Mac con bytes que manda la ventana: el celular no lo usa
   'diag:export': 'X',
   'diag:problem': 'X',
+  'diag:latency': 'X',
   'rating:set': 'X', // la valoración se guarda en el Mac y solo se hace desde la ventana de Code; el celular queda fuera
   'rating:list': 'X',
   // ── ajustes ──
@@ -359,6 +368,7 @@ export const CELULAR_POLICY: Record<string, IpcSpec> = {
   'tasks:chatIndex:remove': 'X',
   'tasks:removeFolder': scoped('M', 'folder'),
   'tasks:start': (p, ctx) => (!inDirs(p.folder, scopeIpc(ctx)) ? deny('out-of-scope') : p.fullAccess === true ? 'D' : 'M'),
+  'tasks:catalog:confirm': 'R', // sin datos: solo dice si la copia del catálogo público está al día
   'tasks:grantFullAccess': scoped('D', 'folder'),
   'tasks:revokeFullAccess': scoped('M', 'folder'),
   'tasks:fullAccess:state': 'R',
@@ -563,6 +573,7 @@ export const CELULAR_POLICY: Record<string, IpcSpec> = {
   'tasks:auto:revoke': 'M',
   'tasks:auto:clearLog': 'D', // borra el registro de auditoría
   'tasks:auto:consider': 'D',
+  'tasks:auto:turn': 'X', // la ventana principal notifica la interrupción local y el siguiente envío
   'tasks:auto:personApproved': 'X', // solo la ventana principal: corta la racha de bloqueos del revisor
 
   // ── extras ──
@@ -798,6 +809,7 @@ export type EventPolicy = 'allow' | 'sanitize' | 'deny'
 export const CELULAR_EVENTS: Record<string, EventPolicy> = {
   'opencode:status': 'allow',
   'opencode:connection': 'sanitize', // `baseUrl`/`authorization` reescritos por el puente
+  'opencode:catalog': 'deny', // el celular no sondea precios: relee al volver o al abrir el selector
   'settings:changed': 'sanitize', // sin `opencodeBin` ni carpetas fuera del ámbito
   'app:openTarget': 'deny',
   'app:updateState': 'allow',
@@ -813,6 +825,7 @@ export const CELULAR_EVENTS: Record<string, EventPolicy> = {
   'computer:chatStatus': 'deny',
   'computer:action': 'deny', // capturas de pantalla
   'computer:stopped': 'allow',
+  'computer:isolatedStopped': 'deny',
   'computer:killState': 'allow',
   'computer:overlay': 'deny',
   'computer:accessRequest': 'sanitize',
@@ -1023,7 +1036,8 @@ const sessionCommand: HttpSpec = (h, ctx) => {
   const s = httpScope(h, ctx)
   if (s) return s
   const body = rec(h.req.body)
-  if (!hasOnly(body, ['command', 'arguments', 'agent', 'model', 'variant', 'messageID'])) return deny('body-field-forbidden')
+  if (!hasOnly(body, ['command', 'arguments', 'agent', 'model', 'variant', 'messageID', 'freeOnly'])) return deny('body-field-forbidden')
+  if (body.freeOnly !== undefined && body.freeOnly !== true) return deny('body-invalid')
   if (!isStr(body.command)) return deny('body-invalid')
   const a = agentOutcome(body.agent, directoryOf(h) as string, ctx)
   if (a) return a
@@ -1038,7 +1052,8 @@ const sessionSummarize: HttpSpec = (h, ctx) => {
   const s = httpScope(h, ctx)
   if (s) return s
   const body = rec(h.req.body)
-  if (!hasOnly(body, ['providerID', 'modelID', 'auto'])) return deny('body-field-forbidden')
+  if (!hasOnly(body, ['providerID', 'modelID', 'auto', 'freeOnly'])) return deny('body-field-forbidden')
+  if (body.freeOnly !== undefined && body.freeOnly !== true) return deny('body-invalid')
   if (body.providerID !== undefined || body.modelID !== undefined) {
     const m = modelOutcome({ providerID: body.providerID, modelID: body.modelID }, ctx)
     if (m) return m
@@ -1369,11 +1384,17 @@ const ROUTES: RouteEntry[] = Object.entries(CELULAR_HTTP_POLICY)
 
 const SEG_RE = /^[A-Za-z0-9_.:-]{1,200}$/
 
+/**
+ * ¿Es la forma única de escribir una ruta? Sin barra final o doble, `.`/`..`, codificación `%`, consulta ni otros caracteres. Lo que decide
+ * la política, lo que se compara al filtrar y lo que recibe el motor es así la misma cadena.
+ */
+export const isCanonicalPath = (path: unknown): path is string =>
+  isStr(path) && /^(?:\/[A-Za-z0-9_.:-]{1,200})+$/.test(path) && !/\/\.{1,2}(?:\/|$)/.test(path)
+
 /** Busca la entrada de una ruta concreta; `undefined` = ruta desconocida. */
 function matchRoute(method: string, path: string): { entry: RouteEntry; params: Record<string, string> } | undefined {
-  if (!path.startsWith('/') || /[\0?#\\]|%2e|%2f|%5c|\/\//i.test(path)) return undefined
-  const segs = path.split('/').filter(Boolean)
-  if (segs.some((s) => s === '.' || s === '..')) return undefined
+  if (!isCanonicalPath(path)) return undefined
+  const segs = path.slice(1).split('/')
   for (const entry of ROUTES) {
     if (entry.method !== method) continue
     const fixed = entry.wildcard ? entry.segs.length - 1 : entry.segs.length
@@ -1434,6 +1455,19 @@ function scheduleLine(s: unknown): string {
 
 const folderLine = (p: Record<string, unknown>, key: string, home: string): string[] => (isStr(p[key]) ? [tilde(p[key], home)] : [])
 const t = (es: string, en: string): RemoteText => ({ es, en })
+
+/** El modo con el que va a quedar la rutina: el pedido o, si el celular no manda ninguno, el que pondrá el planificador. */
+function routineApprovalLine(p: Record<string, unknown>, ctx: PolicyContext): string {
+  const where = p.mode === 'tasks' || p.mode === 'code' ? p.mode : 'chat'
+  const asked = approvalModes.find((m) => m === p.approvalMode)
+  const next = { mode: where, approvalMode: asked, fullAccess: p.fullAccess === true } as const
+  const stored = isStr(p.id) && p.id !== '' ? ctx.routineApproval?.(p.id) : null
+  if (!asked && stored === undefined) return 'permisos: los que ya tenía'
+  const mode = routineApprovalMode({ ...next, approvalMode: savedRoutineApproval(next, stored) })
+  const label = { manual: 'Solicitar aprobación', auto: 'Aprobar por mí', bypass: 'Acceso completo' }[mode]
+  if (mode !== 'bypass' || where === 'tasks') return `permisos: ${label}`
+  return `permisos: ${label} (${where === 'code' ? 'edita, ejecuta comandos y usa internet' : 'usa internet'} sin preguntar)`
+}
 
 /** Resumen legible (es/en) de cada acción D. Las claves son canales IPC o `MÉTODO /ruta`. */
 export const CELULAR_SUMMARIES: Record<string, Summary> = {
@@ -1502,12 +1536,13 @@ export const CELULAR_SUMMARIES: Record<string, Summary> = {
         : t('Quitar el permiso de borrar archivos', 'Remove the permission to delete files'),
     detail: folderLine(p, 'folder', h)
   }),
-  'routines:save': (p, h) => ({
+  'routines:save': (p, h, x) => ({
     text: t('Crear o cambiar una rutina que se ejecuta sola', 'Create or change a routine that runs on its own'),
     detail: [
       String(p.name ?? ''),
       ...folderLine(p, 'folder', h),
       `${scheduleLine(p.schedule)}${p.enabled === false ? ' (apagada)' : ''}`,
+      routineApprovalLine(p, x.ctx),
       ...(p.fullAccess === true ? [t('Con control total', 'With full control').es] : []),
       ...previewText(p.prompt, 6, 200),
       ...(Array.isArray(p.allowHosts) && p.allowHosts.length > 0 ? [`sitios permitidos: ${p.allowHosts.map(String).join(', ')}`] : []),

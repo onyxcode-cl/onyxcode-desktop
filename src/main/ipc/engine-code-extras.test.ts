@@ -175,6 +175,8 @@ describe('revisar cambios (/review)', () => {
     expect(init!.method).toBe('POST')
     expect(JSON.parse(init!.body as string)).toEqual({ command: 'review', arguments: '', model: 'opencode/big-pickle' })
     expect(f).toHaveBeenCalledTimes(1)
+    await runReview(conn, { sessionID: 'ses_1', model: 'opencode/big-pickle', freeOnly: true }, f as never)
+    expect(JSON.parse(callsOf(f)[1]![1]!.body as string).freeOnly).toBe(true)
   })
 
   it('si la respuesta del comando no trae el informe, mira el final de la conversación (solo mensajes del asistente)', async () => {

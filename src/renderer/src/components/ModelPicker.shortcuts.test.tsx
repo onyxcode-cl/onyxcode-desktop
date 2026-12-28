@@ -10,6 +10,7 @@ import type { Provider } from '@opencode-ai/sdk/v2/client'
 import { DEFAULT_SETTINGS } from '@shared/types'
 import { useLang } from '../lib/i18n'
 import { useProviders } from '../stores/providers'
+import { useServer } from '../stores/server'
 import { useSettings } from '../stores/settings'
 import { ModelPicker } from './ModelPicker'
 
@@ -141,5 +142,32 @@ describe('ModelPicker: atajos numéricos, predeterminado y altura', () => {
     open()
     press('Escape', {})
     expect(document.body.querySelector('[role="listbox"]')).toBeNull()
+  })
+})
+
+describe('ModelPicker: precio', () => {
+  const priced = (cost?: object): Provider[] => [
+    { id: 'p', name: 'P', source: 'api', models: { m: { ...model('m', 'M'), ...(cost ? { cost } : {}) } } } as unknown as Provider
+  ]
+  const shown = (): string | null => rows()[0]!.querySelector('[data-price]')?.textContent ?? null
+
+  it('distingue gratis, de pago y sin confirmar, y se pone al día al abrir', async () => {
+    const zero = { input: 0, output: 0, cache: { read: 0, write: 0 } }
+    const providers = vi.fn().mockResolvedValue({ data: { providers: priced({ ...zero, input: 3 }), default: {} } })
+    const client = { config: { providers } } as never
+    act(() => {
+      useServer.setState({ client })
+      useProviders.setState({ providers: priced(zero), client })
+    })
+    open()
+    expect(shown()).toBe('Gratis')
+    await act(async () => undefined)
+    expect(providers).toHaveBeenCalledTimes(1)
+    expect(shown()).toBe('De pago')
+    for (const cost of [{ ...zero, stale: true }, { ...zero, unverified: true }, undefined]) {
+      act(() => useProviders.setState({ providers: priced(cost) }))
+      expect(shown()).toBe('Precio sin confirmar')
+    }
+    act(() => useServer.setState({ client: null }))
   })
 })

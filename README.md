@@ -65,7 +65,7 @@ Entre sus funciones se incluyen
 
 Varias funciones están apagadas por defecto hasta que se demuestren con el banco de pruebas: **no prometemos ahorro de tokens sin una medición** (ver el CHANGELOG de la 1.7.7 y de la 1.7.8). La comparación con otros asistentes, y lo que falta para igualarlos, está en [`docs/PLAN-MOTOR-OLA7.md`](./docs/PLAN-MOTOR-OLA7.md). Cómo se empaqueta y se actualiza: [`docs/DISTRIBUCION.md`](./docs/DISTRIBUCION.md) y [`docs/MANTENIMIENTO-MOTOR.md`](./docs/MANTENIMIENTO-MOTOR.md). Los avisos de licencia de lo que incluimos: [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md).
 
-Si tienes un programa externo compatible, puedes elegirlo («Usar un programa que ya tengo…» en el asistente o en Ajustes); la app te avisa si no es la versión probada. Aun así usa su propio almacén de claves y de sesiones. Con `OPENCODE_BIN=/ruta/al/binario` se fuerza uno concreto.
+La app instalada usa su propio motor: un programa externo que solo esté en el PATH no lo sustituye. Si elegiste uno en el asistente se respeta, y la app te avisa si no es la versión probada. En Ajustes › Acerca de ves cuál está en uso y puedes volver al incluido. Aun así usa su propio almacén de claves y de sesiones. Con `OPENCODE_BIN=/ruta/al/binario` se fuerza uno concreto.
 
 ## Seguridad y privacidad
 

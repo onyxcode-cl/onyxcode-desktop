@@ -10,8 +10,10 @@ import JSZip from 'jszip'
 import { htmlFontSizesPt, pdfPageCount } from '../extras/pdf-options'
 import type { PptxSpec } from '@shared/chat-doc-spec'
 import { foldSubtitles, layoutOf } from '../office/craft/chat-deck'
-import { isXlsxSpec } from '@shared/chat-doc-spec'
+import { isXlsxSpec, type XlsxCell } from '@shared/chat-doc-spec'
+import { analyzeFormulas, DIV_ZERO, XLSX_MAX_COL, XLSX_MAX_ROW, type SumSheet } from '@shared/xlsx-sums'
 import { colLetter } from '../office/craft/chat-grid'
+import { sheetFiles, unescapeXml } from '../office/craft/xlsx-parts'
 import { reviewFormulas } from './formula-review'
 import {
   docxContrastProblems,
@@ -75,17 +77,6 @@ function checkTemplate(r: Builder, text: string): void {
 
 function short(list: string[], n = 5): string {
   return list.slice(0, n).join(', ') + (list.length > n ? ` y ${list.length - n} más` : '')
-}
-
-function unescapeXml(s: string): string {
-  return s
-    .replace(/&#x([0-9a-f]+);/gi, (_, h: string) => String.fromCodePoint(parseInt(h, 16)))
-    .replace(/&#(\d+);/g, (_, d: string) => String.fromCodePoint(Number(d)))
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&amp;/g, '&')
 }
 
 function textOf(xml: string): string {
@@ -435,32 +426,12 @@ function colNumber(ref: string): number {
   return [...letters].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0)
 }
 
-/** Hojas del libro en su orden y con su nombre real (`xl/workbook.xml` + sus relaciones), no por el nombre del archivo. */
-async function sheetFiles(zip: JSZip): Promise<Array<{ path: string; title: string }>> {
-  const all = Object.keys(zip.files).filter((n) => /^xl\/worksheets\/sheet\d+\.xml$/.test(n))
-  try {
-    const wb = (await zip.file('xl/workbook.xml')?.async('string')) ?? ''
-    const rels = (await zip.file('xl/_rels/workbook.xml.rels')?.async('string')) ?? ''
-    const target = new Map<string, string>()
-    for (const m of rels.matchAll(/<Relationship\b[^>]*>/g)) {
-      const id = /\sId="([^"]+)"/.exec(m[0])?.[1]
-      const t = /\sTarget="([^"]+)"/.exec(m[0])?.[1]
-      if (id && t) target.set(id, 'xl/' + t.replace(/^\/?(xl\/)?/, ''))
-    }
-    const ordered: Array<{ path: string; title: string }> = []
-    for (const m of wb.matchAll(/<sheet\b[^>]*>/g)) {
-      const name = /\sname="([^"]*)"/.exec(m[0])?.[1]
-      const rid = /\sr:id="([^"]+)"/.exec(m[0])?.[1]
-      const path = rid ? target.get(rid) : undefined
-      if (name && path && zip.file(path)) ordered.push({ path, title: unescapeXml(name) })
-    }
-    if (ordered.length === all.length) return ordered
-  } catch {
-    // sin nombres: cae al orden numérico
-  }
-  return all
-    .sort((a, b) => Number(/(\d+)\.xml$/.exec(a)![1]) - Number(/(\d+)\.xml$/.exec(b)![1]))
-    .map((path, i) => ({ path, title: `Hoja${i + 1}` }))
+/** Celda leída del archivo para recalcular sus fórmulas. Lo que no se sabe interpretar (fórmula compartida, error, lógico) va como fórmula opaca. */
+function storedCell(c: { type: string; f: boolean; fText?: string; v?: string; text: string | null }): XlsxCell {
+  if (c.f) return { formula: c.fText || '?', value: 0 }
+  if (c.text !== null) return c.text
+  if (c.v === undefined || c.v === '') return null
+  return c.type === 'n' && Number.isFinite(Number(c.v)) ? Number(c.v) : { formula: '?', value: 0 }
 }
 
 async function reviewXlsx(zip: JSZip, spec?: unknown): Promise<ReviewResult> {
@@ -476,18 +447,22 @@ async function reviewXlsx(zip: JSZip, spec?: unknown): Promise<ReviewResult> {
   }
   const errors: string[] = []
   const pasted: string[] = []
-  const noValue: string[] = []
+  const noValue: Array<{ at: string; label: string }> = []
   const brokenRefs: string[] = []
   const textAsNumber: string[] = []
   const naCells: string[] = []
-  /** Resultado numérico guardado en el archivo para cada celda con fórmula, por posición de hoja y celda. */
-  const computed = new Map<string, number>()
+  /** Valor guardado en el archivo para cada fórmula, por posición de hoja y celda. Los errores no entran: van en `errors`. */
+  const withValue = new Map<string, number | string>()
+  /** Contenido leído del archivo, para recalcular sobre lo que de verdad quedó guardado. */
+  const stored: SumSheet[] = []
   const known = new Set(sheets.map((x) => x.title.toLowerCase()))
   let allText = ''
   let formulas = 0
   for (const [sheetIndex, { path: name, title }] of sheets.entries()) {
     const xml = (await zip.file(name)!.async('string')) ?? ''
     const sheet = title
+    const rows: (XlsxCell | undefined)[][] = []
+    stored.push({ name: title, rows })
     for (const row of xml.match(/<row\b[\s\S]*?<\/row>/g) ?? []) {
       const cells = [...row.matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)].map((m) => {
         const attrs = m[1]
@@ -505,6 +480,9 @@ async function reviewXlsx(zip: JSZip, spec?: unknown): Promise<ReviewResult> {
       })
       const label = cells.find((c) => c.text && !c.f && TOTAL_LABEL.test(c.text))
       for (const c of cells) {
+        const at = Number(/\d+$/.exec(c.ref)?.[0] ?? 0)
+        const col = colNumber(c.ref)
+        if (at && at <= XLSX_MAX_ROW && col <= XLSX_MAX_COL) (rows[at - 1] ??= [])[col - 1] = storedCell(c)
         if (c.text) allText += '\n' + c.text
         if (c.text && isNaCell(c.text)) naCells.push(`${sheet}!${c.ref}`)
         // Número escrito como texto en una celda que no es un encabezado ni un código con ceros a la izquierda.
@@ -517,16 +495,56 @@ async function reviewXlsx(zip: JSZip, spec?: unknown): Promise<ReviewResult> {
         }
         if (c.f) {
           formulas++
-          if (c.v === undefined || c.v === '') noValue.push(`${sheet}!${c.ref}`)
-          else if (c.type === 'n' && Number.isFinite(Number(c.v))) computed.set(`${sheetIndex}:${c.ref}`, Number(c.v))
+          if (c.v === undefined || c.v === '') noValue.push({ at: `${sheetIndex}:${c.ref}`, label: `${sheet}!${c.ref}` })
+          else if (c.type !== 'e' && !(c.text && ERRORS.includes(c.text.trim())))
+            withValue.set(`${sheetIndex}:${c.ref}`, c.type === 'n' && Number.isFinite(Number(c.v)) ? Number(c.v) : (c.text ?? c.v))
         }
-        if (c.type === 'e' || (c.text && ERRORS.includes(c.text.trim())))
-          errors.push(`${sheet}!${c.ref} (${c.type === 'e' ? c.v : c.text})`)
+        // Un texto que imita un error se sigue marcando: quien abre el archivo ve lo mismo. Se dice que es texto.
+        if (c.type === 'e') errors.push(`${sheet}!${c.ref} (${c.v})`)
+        else if (c.text && ERRORS.includes(c.text.trim())) errors.push(`${sheet}!${c.ref} (texto «${c.text.trim()}»)`)
         if (label && c !== label && colNumber(c.ref) > colNumber(label.ref) && !c.f && c.type === 'n' && c.v !== undefined)
           pasted.push(`${sheet}!${c.ref}`)
       }
     }
   }
+  // Solo se da por comprobado lo que se vuelve a demostrar con las celdas del propio archivo. Que `docProps/app.xml` diga GridCraft no cuenta:
+  // es un dato más del archivo, no prueba quién calculó, y GridCraft pone 0 en un ciclo.
+  const analysis = analyzeFormulas(stored)
+  const place = (key: string): { at: string; label: string } => {
+    const [si, ri, ci] = key.split(':').map(Number)
+    const ref = `${colLetter(ci)}${ri + 1}`
+    return { at: `${si}:${ref}`, label: `${stored[si].name}!${ref}` }
+  }
+  const checked = new Set<string>()
+  const wrong = new Map<string, string>()
+  const near = new Map<string, string>()
+  /** Resultado recalculado aquí, en las celdas donde el archivo guarda ese mismo número. */
+  const settled = new Map<string, number>()
+  for (const [key, value] of analysis.values) {
+    const { at, label } = place(key)
+    const saved = withValue.get(at)
+    if (saved === undefined) continue
+    const says = `${label} (guarda ${typeof saved === 'number' ? saved : `«${saved}»`}, la fórmula da ${value})`
+    const diff = typeof saved === 'number' ? Math.abs(saved - value) : Infinity
+    if (diff > Math.max(1e-6, Math.abs(value) * 1e-6)) {
+      wrong.set(at, says)
+      continue
+    }
+    settled.set(at, value)
+    if (diff <= Math.max(1e-9, Math.abs(value) * 1e-9)) checked.add(at)
+    // Puede ser el resto binario de otro calculador al restar cifras grandes: ni se certifica ni es un fallo.
+    else near.set(at, says)
+  }
+  for (const key of analysis.divZero) {
+    const { at, label } = place(key)
+    const saved = withValue.get(at)
+    if (saved !== undefined)
+      wrong.set(at, `${label} (guarda ${typeof saved === 'number' ? saved : `«${saved}»`}, la fórmula da ${DIV_ZERO})`)
+  }
+  const circular = new Map([...analysis.circular].map((key) => [place(key).at, place(key).label]))
+  const maybeCircular = new Map([...analysis.maybeCircular].map((key) => [place(key).at, place(key).label]))
+  /** Con un valor guardado que aquí no se pudo ni confirmar ni desmentir. */
+  const pending = [...withValue.keys()].filter((at) => !settled.has(at) && !wrong.has(at) && !circular.has(at))
   r.check(errors.length === 0, 'Ninguna celda con error', `Celdas con error: ${short(errors)}`)
   r.check(
     brokenRefs.length === 0,
@@ -565,34 +583,46 @@ async function reviewXlsx(zip: JSZip, spec?: unknown): Promise<ReviewResult> {
         `Columnas en porcentaje con cifras mayores que 1,5 (¿quisiste 22 % o 0,22?): ${short(misfits, 4)}. Escribe 0,22 para el 22 %`
       )
     }
-    // Valor declarado (`value`) contra el que calculó el programa: si el modelo se equivocó en la cuenta, también se equivocará en su resumen.
-    const app = (await zip.file('docProps/app.xml')?.async('string')) ?? ''
-    if (/<Application>GridCraft<\/Application>/.test(app)) {
-      const big: string[] = []
-      const small: string[] = []
-      spec.sheets.forEach((sh, si) =>
-        sh.rows.forEach((row, ri) =>
-          row.forEach((cell, ci) => {
-            if (cell === null || typeof cell !== 'object' || typeof cell.value !== 'number') return
-            const ref = `${colLetter(ci)}${ri + 1}`
-            const real = computed.get(`${si}:${ref}`)
-            if (real === undefined) return
-            const diff = Math.abs(cell.value - real)
-            const tol = Math.max(1e-6, Math.abs(real) * 1e-6)
-            if (diff <= tol) return
-            const label = `${sh.name}!${ref} (declaraste ${cell.value}, la fórmula da ${Math.round(real * 1e6) / 1e6})`
-            if (diff > Math.max(0.01, Math.abs(real) * 0.01)) big.push(label)
-            else small.push(label)
-          })
-        )
+    // Valor declarado (`value`) contra el recalculado aquí: si el modelo se equivocó en la cuenta, también se equivocará en su resumen.
+    // Contra uno que solo está guardado también se compara, pero no se sabe cuál vale: se muestran los dos y no se elige.
+    const unproven = new Set(pending)
+    const big: string[] = []
+    const small: string[] = []
+    const open: string[] = []
+    let compared = 0
+    spec.sheets.forEach((sh, si) =>
+      sh.rows.forEach((row, ri) =>
+        row.forEach((cell, ci) => {
+          if (cell === null || typeof cell !== 'object' || typeof cell.value !== 'number') return
+          const ref = `${colLetter(ci)}${ri + 1}`
+          const at = `${si}:${ref}`
+          const real = settled.get(at)
+          const other = real ?? (unproven.has(at) ? withValue.get(at) : undefined)
+          if (other === undefined) return
+          if (real !== undefined) compared++
+          const diff = typeof other === 'number' ? Math.abs(cell.value - other) : Infinity
+          if (typeof other === 'number' && diff <= Math.max(1e-6, Math.abs(other) * 1e-6)) return
+          if (real === undefined) {
+            open.push(`${sh.name}!${ref} (declaraste ${cell.value}, el archivo guarda ${typeof other === 'number' ? other : `«${other}»`})`)
+            return
+          }
+          const label = `${sh.name}!${ref} (declaraste ${cell.value}, la fórmula da ${Math.round(real * 1e6) / 1e6})`
+          if (diff > Math.max(0.01, Math.abs(real) * 0.01)) big.push(label)
+          else small.push(label)
+        })
       )
+    )
+    if (compared)
       r.check(
         big.length === 0,
-        'Los valores declarados coinciden con los calculados',
-        `Valores declarados que no coinciden con el cálculo real: ${short(big, 4)}. El archivo ya guarda el valor calculado; usa ESE en tu resumen o corrige la fórmula`
+        `Los valores declarados coinciden con los recalculados (${compared} fórmula(s) comparada(s))`,
+        `Valores declarados que no coinciden con el cálculo real: ${short(big, 4)}. El archivo ya guarda el valor recalculado; usa ESE en tu resumen o corrige la fórmula`
       )
-      if (small.length) r.note(`Diferencia menor al 1 % entre lo declarado y lo calculado: ${short(small, 3)}`)
-    }
+    if (small.length) r.note(`Diferencia menor al 1 % o a 0,01 entre lo declarado y lo recalculado: ${short(small, 3)}`)
+    if (open.length)
+      r.note(
+        `Lo declarado y lo guardado difieren, y ninguno de los dos está comprobado: ${short(open, 4)}. Que uno esté en el archivo no lo hace correcto. Calcula el resultado por separado antes de citar cualquiera de los dos`
+      )
   }
   if (textAsNumber.length)
     r.note(
@@ -604,23 +634,31 @@ async function reviewXlsx(zip: JSZip, spec?: unknown): Promise<ReviewResult> {
     `Fila de total con número pegado, no fórmula: ${short(pasted)}`
   )
   if (formulas) {
-    const app = (await zip.file('docProps/app.xml')?.async('string')) ?? ''
-    const calculated = /<Application>GridCraft<\/Application>/.test(app)
-    if (noValue.length)
+    if (circular.size)
       r.check(
         false,
         '',
-        `${noValue.length} fórmula(s) sin valor recalculado (se verán vacías en visores que no calculan): ${short(noValue)}`
+        `Referencia circular en ${circular.size} fórmula(s): ${short([...circular.values()])}. Dependen de sí mismas o de otra que lo hace, así que no tienen resultado: ` +
+          'cualquier número guardado ahí no es un cálculo. Corrige la fórmula para que no se cite, ni directa ni indirectamente'
       )
-    else if (calculated) r.check(true, `Las ${formulas} fórmula(s) tienen su valor calculado por GridCraft`, '')
-    else
-      r.items.push({
-        ok: true,
-        note: true,
-        text:
-          `El archivo guarda resultados para ${formulas} fórmula${formulas === 1 ? '' : 's'}. El valor de cada fórmula NO se recalculó en esta revisión. ` +
+    const empty = noValue.filter((x) => !circular.has(x.at)).map((x) => x.label)
+    if (empty.length)
+      r.check(false, '', `${empty.length} fórmula(s) sin valor recalculado (se verán vacías en visores que no calculan): ${short(empty)}`)
+    if (wrong.size) r.check(false, '', `Fórmulas cuyo valor guardado no es el que dan sus celdas: ${short([...wrong.values()], 4)}`)
+    if (checked.size)
+      r.check(true, `${checked.size} de ${formulas} fórmula(s) recalculadas con las celdas del archivo: el valor guardado coincide`, '')
+    const unsure = pending.filter((at) => maybeCircular.has(at))
+    if (unsure.length)
+      r.note(
+        `Posible referencia circular, sin comprobar: ${short(unsure.map((at) => maybeCircular.get(at)!))}. Se citan a sí mismas dentro de una condición o de otra función; no des su valor por bueno sin revisarlas`
+      )
+    if (near.size) r.note(`Diferencia mínima entre lo guardado y lo recalculado, sin dar por buena: ${short([...near.values()], 3)}`)
+    const rest = pending.length - unsure.length
+    if (rest)
+      r.note(
+        `El archivo guarda resultados para ${rest} fórmula${rest === 1 ? '' : 's'} sin comprobar. El valor de cada una NO se recalculó en esta revisión: no se sabe si está bien o mal. ` +
           'Compruébalos por separado antes de citarlos como verificados. Indica en «Para revisar» los que no puedas comprobar.'
-      })
+      )
   } else r.items.push({ ok: true, text: 'No hay fórmulas que recalcular' })
   return r.done()
 }

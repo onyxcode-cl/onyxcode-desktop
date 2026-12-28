@@ -210,3 +210,21 @@ it.each(['/proyecto', 'C:\\Proyecto'])('detecta ruta MP4 de video_render complet
   expect(detectDocFiles({ parts: [tool('video_render', {}, JSON.stringify({ ruta, bytes: 12345, duracion: 15 }))], root })).toEqual([ruta])
   expect(detectDocFiles({ parts: [tool('video_render', {}, 'Faltan piezas de video')], root })).toEqual([])
 })
+
+describe('nombres cortos 8.3 de Windows', () => {
+  const root = 'C:\\PROYEC~1'
+  const bash = (out: string): Part => tool('bash', {}, out)
+  it('propone el alias de Word, Excel y PowerPoint, y la página abreviada: la identidad la decide main', () => {
+    for (const name of ['INFORM~7.DOC', 'INFORM~7.XLS', 'IN3F2A~1.PPT', 'INFORM~7.HTM']) {
+      const path = `${root}\\${name}`
+      for (const part of [text(`Archivo creado en ${path}`), bash(path), tool('write', { filePath: path })])
+        expect(detectDocFiles({ parts: [part], root })).toEqual([path])
+      expect(detectDocFiles({ parts: [bash(`creado ${name}`)], root })).toEqual([path])
+    }
+  })
+  it('no propone un .doc/.xls/.ppt corriente, una carpeta abreviada ni rutas que no son de Windows', () => {
+    for (const path of [`${root}\\informe.doc`, `${root}\\informe.xls`, `${root}\\v~2 final.ppt`, `${ROOT}/INFORM~7.DOC`])
+      expect(detectDocFiles({ parts: [text(path), bash(path)], root })).toEqual([])
+    expect(detectDocFiles({ parts: [text(`${root}\\COPIA~1.DOC\\acta.pdf`)], root })).toEqual([`${root}\\COPIA~1.DOC\\acta.pdf`])
+  })
+})

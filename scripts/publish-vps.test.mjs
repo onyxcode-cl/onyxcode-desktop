@@ -40,3 +40,15 @@ test('rechaza etiquetas, nombres y archivos inválidos', () => {
   writeFileSync(join(src, 'd', 'raro nombre.zip'), 'x')
   assert.throws(() => publishVps({ tag: 'v1.0.0', outDir: join(src, 'o'), files: [join(src, 'd', 'raro nombre.zip')] }), /no permitido/)
 })
+
+test('una candidata nunca se convierte en «latest» del servidor propio ni toca la carpeta de salida', () => {
+  const src = tmp()
+  const f = join(src, 'a.zip')
+  writeFileSync(f, 'x')
+  const outDir = join(src, 'o')
+  mkdirSync(outDir)
+  writeFileSync(join(outDir, 'previo'), 'x')
+  for (const o of [{ tag: 'v2.0.0-rc.1' }, { tag: 'v2.0.0', prerelease: true }])
+    assert.throws(() => publishVps({ ...o, outDir, files: [f] }), /solo tiene canal estable/)
+  assert.ok(existsSync(join(outDir, 'previo')))
+})

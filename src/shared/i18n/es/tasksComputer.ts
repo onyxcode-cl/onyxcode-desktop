@@ -372,12 +372,6 @@ export const tasksComputer = {
   'tasksComputer.net.allowOnce': 'Permitir esta vez',
   'tasksComputer.net.keepBlocked': 'Mantener bloqueado',
   'tasksComputer.auto.approved': 'Aprobado automáticamente: {summary}',
-  'tasksComputer.auto.title': 'Aprobación automática: aprueba sola lo de bajo riesgo para esta carpeta o tarea',
-  'tasksComputer.auto.folder': 'Activarlo en esta carpeta',
-  'tasksComputer.auto.folderDesc': 'Vale para todas las tareas de esta carpeta.',
-  'tasksComputer.auto.task': 'Activarlo solo en esta tarea',
-  'tasksComputer.auto.taskDesc': 'Vale mientras exista esta tarea.',
-  'tasksComputer.auto.taskNone': 'Abre o empieza una tarea primero.',
   'tasksComputer.onb.tip1':
     'Empieza en {sandbox}: solo escribe en la carpeta elegida y en las adicionales que añadas (puede leer otras carpetas de tu cuenta, menos claves). Usa {full} solo cuando de verdad lo necesites.',
   'tasksComputer.onb.tip1.win':
@@ -552,14 +546,6 @@ export const tasksComputer = {
   'tasksComputer.fixedApp.mmc': 'Consola de administración (mmc)',
   'tasksComputer.fixedApp.regedit': 'Editor del Registro (regedit)',
   'tasksComputer.fixedApp.taskmgr': 'Administrador de tareas',
-  'tasksComputer.scope.folder': 'Una carpeta',
-  'tasksComputer.scope.folder.desc': 'Carpeta aislada y obligatoria. El agente trabaja solo dentro de ella.',
-  'tasksComputer.scope.computer': 'El computador completo',
-  'tasksComputer.scope.computer.desc': 'Sin límite de carpeta. Usa ratón, teclado y pantalla; la carpeta es opcional.',
-  'tasksComputer.scope.manual': 'Manual',
-  'tasksComputer.scope.manual.desc': 'Te pide permiso antes de cada acción sensible.',
-  'tasksComputer.scope.auto': 'Automático',
-  'tasksComputer.scope.auto.desc': 'Aprueba las acciones dentro del alcance elegido y solo te pregunta por lo importante.',
   'tasksComputer.unified.folder': 'Carpeta: {name}',
   'tasksComputer.unified.folderNone': 'Chat sin carpeta',
   'tasksComputer.unified.noFolderShort': 'Sin carpeta',
@@ -569,16 +555,11 @@ export const tasksComputer = {
   'tasksComputer.unified.chooseOptional': 'Carpeta (opcional)',
   'tasksComputer.unified.noFolderChat': 'Chat sin carpeta',
   'tasksComputer.unified.scopeTitle': 'Carpeta en la que trabaja el agente',
-  'tasksComputer.unified.modeAria': 'Manual o automático',
-  'tasksComputer.unified.advanced': 'Avanzado: sin aislamiento',
-  'tasksComputer.unified.advancedWarn': 'Si lo pulsas, los comandos y archivos de la IA ya no quedarían en una carpeta.',
-  'tasksComputer.unified.noIsolation': 'Sin aislamiento (avanzado)',
   'tasksComputer.unified.continueElsewhere': 'Seguir en otra carpeta…',
   'tasksComputer.unified.continueElsewhereHint':
     'Abre una tarea nueva en la carpeta que elijas y deja aquí tu último mensaje para que lo edites.',
   'tasksComputer.unified.continueNote': 'Este chat se queda donde está; el nuevo empieza en la carpeta que elijas.',
   'tasksComputer.unified.continueMenu': 'Dónde sigue el trabajo',
-  'tasksComputer.unified.noIsolationBack': 'Sin aislamiento: pulsa para volver a trabajar en una carpeta.',
   'tasksComputer.unified.chatFolderError':
     'No se pudo preparar el espacio de este chat: {detail} Tu texto sigue aquí; vuelve a intentarlo o elige una carpeta.'
 } as const

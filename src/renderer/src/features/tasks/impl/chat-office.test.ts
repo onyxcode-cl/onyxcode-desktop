@@ -20,7 +20,7 @@ import { prepareOfficeTask } from './chat-office'
 const files = [{ name: 'propuesta.docx', base64: 'UEsDBA==' }]
 beforeEach(() => {
   vi.clearAllMocks()
-  h.state = { folders: [{ path: '/anterior' }], fullAccess: true, draft: 'anterior', attachments: [] }
+  h.state = { folders: [{ path: '/anterior' }], fullAccess: true, draft: 'anterior', attachments: [], elements: [], boxes: {} }
   h.available.mockResolvedValue(true)
 })
 describe('preparar una tarea Office sin enviar', () => {

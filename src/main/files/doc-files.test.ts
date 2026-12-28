@@ -1,8 +1,8 @@
-import { mkdtempSync, mkdirSync, symlinkSync, writeFileSync, chmodSync, realpathSync } from 'node:fs'
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it, vi } from 'vitest'
-import { posixOnly } from '../../test/platform'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { enlaceDeArchivo, posixOnly } from '../../test/platform'
 
 vi.mock('@shared/i18n', () => ({ t: (k: string) => k }))
 import { docFilesInfo, resolveDocFile } from './doc-files'
@@ -47,13 +47,21 @@ describe('resolveDocFile', () => {
     chmodSync(exec, 0o755)
     expect(() => resolveDocFile(root, exec)).toThrow()
   })
-  it('rechaza un enlace simbólico que escapa del proyecto o apunta a otro tipo', () => {
+  it('rechaza un documento leído mediante una carpeta enlazada fuera del proyecto', () => {
     const { root, outside } = setup()
     writeFileSync(join(outside, 'secreto.pdf'), 'x')
-    symlinkSync(join(outside, 'secreto.pdf'), join(root, 'enlace.pdf'))
+    symlinkSync(outside, join(root, 'alias'), 'junction')
+    const alias = join(root, 'alias', 'secreto.pdf')
+    expect(realpathSync(alias)).toBe(realpathSync(join(outside, 'secreto.pdf')))
+    expect(() => resolveDocFile(root, alias)).toThrow(/fuera/)
+  })
+  it('rechaza un enlace simbólico que escapa del proyecto o apunta a otro tipo', ({ skip }) => {
+    const { root, outside } = setup()
+    writeFileSync(join(outside, 'secreto.pdf'), 'x')
+    enlaceDeArchivo(() => symlinkSync(join(outside, 'secreto.pdf'), join(root, 'enlace.pdf'), 'file'), skip)
     expect(() => resolveDocFile(root, join(root, 'enlace.pdf'))).toThrow(/fuera/)
     writeFileSync(join(root, 'real.sh'), 'x')
-    symlinkSync(join(root, 'real.sh'), join(root, 'disfraz.pdf'))
+    enlaceDeArchivo(() => symlinkSync(join(root, 'real.sh'), join(root, 'disfraz.pdf'), 'file'), skip)
     expect(() => resolveDocFile(root, join(root, 'disfraz.pdf'))).toThrow()
   })
 })
@@ -66,5 +74,57 @@ describe('docFilesInfo', () => {
     writeFileSync(join(outside, 'b.pdf'), 'x')
     const r = docFilesInfo(root, [a, a, join(outside, 'b.pdf'), join(root, 'c.pdf')])
     expect(r.map((i) => i.path)).toEqual([a])
+  })
+})
+
+describe('nombre corto 8.3 del propio archivo (simulado)', () => {
+  /** `short` es otra forma de escribir `long`: un enlace duro que la resolución nativa devuelve con el nombre largo. */
+  function alias(root: string, name: string, short: string): { long: string; short: string } {
+    const paths = { long: join(root, name), short: join(root, short) }
+    writeFileSync(paths.long, 'PK')
+    if (!existsSync(paths.short)) linkSync(paths.long, paths.short)
+    const native = realpathSync.native
+    vi.spyOn(realpathSync, 'native').mockImplementation(((p: string) => (p === paths.short ? paths.long : native(p))) as typeof native)
+    return paths
+  }
+  afterEach(() => vi.restoreAllMocks())
+
+  it.each([
+    ['Informe anual.docx', 'INFORM~7.DOC'],
+    ['Informe anual.xlsx', 'INFORM~7.XLS'],
+    ['Informe anual.xlsm', 'INFORM~8.XLS'],
+    ['Informe anual.pptx', 'INFORM~7.PPT']
+  ])('%s llega como %s y se ofrece con su ruta y nombre reales', (name, shortName) => {
+    const { root } = setup()
+    const { long, short } = alias(root, name, shortName)
+    expect(docFilesInfo(root, [short])).toEqual([{ path: long, name, bytes: 2 }])
+    expect(docFilesInfo(root, [short, long])).toHaveLength(1)
+    expect(resolveDocFile(root, short).path).toBe(long)
+  })
+  it('un PDF nombrado corto y largo da una sola tarjeta, con el nombre real', () => {
+    const { root } = setup()
+    const { long, short } = alias(root, 'Informe anual.pdf', 'INFORM~7.PDF')
+    expect(docFilesInfo(root, [short, long])).toEqual([{ path: short, name: 'Informe anual.pdf', bytes: 2 }])
+  })
+  it('sigue rechazando .doc/.xls/.ppt de verdad y los alias que no son ese documento', () => {
+    const { root } = setup()
+    for (const n of ['viejo.doc', 'viejo.xls', 'viejo.ppt', 'INFORM~1.DOC']) {
+      writeFileSync(join(root, n), 'x')
+      expect(() => resolveDocFile(root, join(root, n))).toThrow(/no permitido/)
+    }
+    const { short } = alias(root, 'hoja.xlsx', 'HOJA~1.DOC')
+    expect(() => resolveDocFile(root, short)).toThrow(/no permitido/)
+  })
+  it('no acepta un enlace con extensión antigua que apunta a un DOCX', ({ skip }) => {
+    const { root } = setup()
+    writeFileSync(join(root, 'carta.docx'), 'x')
+    enlaceDeArchivo(() => symlinkSync(join(root, 'carta.docx'), join(root, 'enlace.doc'), 'file'), skip)
+    expect(() => resolveDocFile(root, join(root, 'enlace.doc'))).toThrow(/no permitido/)
+  })
+  it('una página abreviada solo cuenta si su nombre real dice que es un documento', () => {
+    const { root } = setup()
+    expect(resolveDocFile(root, alias(root, 'informe final.html', 'INFORM~1.HTM').short).name).toBe('informe final.html')
+    const web = alias(root, 'index.html', 'INDEX~1.HTM')
+    expect(() => resolveDocFile(root, web.short)).toThrow(/No es un documento/)
   })
 })

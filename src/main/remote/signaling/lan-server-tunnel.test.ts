@@ -127,11 +127,15 @@ describe('ligado solo a 127.0.0.1', () => {
       await expect(s.start({ authorize: () => true })).rejects.toThrow('tunnel-must-bind-loopback')
     }
   })
-  it('no escucha en la IP de la red local', async () => {
+  it('el socket en modo viaje escucha únicamente en 127.0.0.1 y en el puerto anunciado', () => {
+    // Dirección efectiva que devuelve el SO. Un cortafuegos puede rechazar la conexión aun si se escucha en todas las interfaces.
+    expect(server['server']?.address()).toEqual({ address: '127.0.0.1', family: 'IPv4', port })
+  })
+  it('no escucha en la IP de la red local', async ({ skip }) => {
     const lan = Object.values(networkInterfaces())
       .flat()
       .find((a) => a && a.family === 'IPv4' && !a.internal)
-    if (!lan) return
+    if (!lan) return skip('Sin interfaz IPv4 de red local')
     const refused = await new Promise<boolean>((resolve) => {
       const c = tcpConnect({ host: lan.address, port, timeout: 1500 })
       c.once('connect', () => (c.destroy(), resolve(false)))

@@ -7,7 +7,7 @@ import { RotateCcw } from 'lucide-react'
 import { Button } from '../../../components/Button'
 import { useT } from '../../../lib/i18n'
 import { errorMessage } from '../../../lib/opencode'
-import { sendToTask } from './actions'
+import { APP_MESSAGE, sendToTask } from './actions'
 import { clearInterrupted, currentTasksModel, useTasks } from './store'
 
 export function InterruptedNotice({ taskId }: { taskId: string }): React.JSX.Element | null {
@@ -16,7 +16,7 @@ export function InterruptedNotice({ taskId }: { taskId: string }): React.JSX.Ele
   if (!marked) return null
   const resume = (): void => {
     clearInterrupted(taskId)
-    void sendToTask(t('tasks.interrupted.prompt'), currentTasksModel()).catch((e: unknown) => {
+    void sendToTask(t('tasks.interrupted.prompt'), currentTasksModel(), APP_MESSAGE).catch((e: unknown) => {
       useTasks.setState((s) => ({ interrupted: { ...s.interrupted, [taskId]: true }, error: errorMessage(e) }))
     })
   }

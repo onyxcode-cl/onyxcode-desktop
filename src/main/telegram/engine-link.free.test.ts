@@ -1,5 +1,7 @@
+import { turnOrigins } from '../opencode/turn-origin'
+import { getLang, setLang } from '@shared/i18n'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { createEngineLink, toEngineMessage } from './engine-link'
+import { createEngineLink, describeEngineError, toEngineMessage } from './engine-link'
 
 const client = vi.hoisted(() => ({
   config: { providers: vi.fn() },
@@ -38,10 +40,13 @@ describe('turnos gratuitos desde Telegram', () => {
     expect(client.session.promptAsync).toHaveBeenCalledWith({
       directory: '/proj',
       sessionID: 's',
+      messageID: expect.stringMatching(/^msg_/),
       agent: 'build',
       model: ids,
       parts: [{ type: 'text', text: 'Sigue', metadata }]
     })
+    const { messageID } = (client.session.promptAsync.mock.calls as unknown as [[{ messageID: string }]])[0][0]
+    expect(turnOrigins.has('s', messageID)).toBe(true)
     await expect(send()).rejects.toMatchObject({ reason: 'failed' })
     await expect(send()).rejects.toMatchObject({ reason: 'failed' })
     expect(client.session.promptAsync).toHaveBeenCalledTimes(1)
@@ -63,4 +68,16 @@ describe('turnos gratuitos desde Telegram', () => {
       })
     )
   })
+})
+
+it('el bloqueo de «solo gratis» llega a Telegram en el idioma de la app', () => {
+  const message = 'Lazunox no envió la solicitud: no pudo actualizar las tarifas y no sabe si este modelo sigue siendo gratuito.'
+  const before = getLang()
+  try {
+    setLang('en')
+    expect(describeEngineError({ name: 'UnknownError', data: { message } })).toMatch(/could not update prices/)
+    expect(describeEngineError({ name: 'UnknownError', data: { message: 'otro fallo' } })).toBe('otro fallo')
+  } finally {
+    setLang(before)
+  }
 })

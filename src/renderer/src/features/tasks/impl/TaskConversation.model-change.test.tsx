@@ -73,8 +73,8 @@ describe('selector y línea de cambio en Overdrive', () => {
     expect(note.textContent).toBe('Cambié a Nuevo visible porque lo pediste.')
     expect(note.children).toHaveLength(0)
     expect(note.className).toContain('text-xs text-muted')
-    expect(mounted.host.querySelector('button[title="p/new"]')?.textContent).toContain('Nuevo visible')
-    expect(mounted.host.querySelector('button[title="p/old"]')).toBeNull()
+    expect(mounted.host.querySelector('button[title$="p/new"]')?.textContent).toContain('Nuevo visible')
+    expect(mounted.host.querySelector('button[title$="p/old"]')).toBeNull()
   })
   it('muestra el aviso únicamente en el chat de la tarea correspondiente', () => {
     mounted = mount(<TaskConversation entries={entries} busy={false} permissions={[]} taskId="s1" />)
