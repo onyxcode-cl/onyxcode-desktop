@@ -6,6 +6,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, truncateSync
 import { tmpdir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { enlaceDeArchivo } from '../../test/platform'
 import { cleanText, isWithin, MAX_ENTRIES, MAX_JSON_BYTES, safeCommand, scanProjectConfig } from './project-scan'
 
 let root: string
@@ -192,15 +193,28 @@ describe('scanProjectConfig', () => {
     expect((await scanProjectConfig(mal)).complete).toBe(false)
   })
 
-  it('enlace simbólico que sale de la carpeta: no se sigue (ni se filtra su contenido) pero se informa', async () => {
+  it('marca una carpeta externa de plugins y no enumera su contenido', async () => {
+    const outside = mk(false)
+    w(join(outside, 'no-exponer.ts'), '1')
+    const d = mk()
+    mkdirSync(join(d, '.opencode'))
+    const alias = join(d, '.opencode', 'plugin')
+    symlinkSync(outside, alias, 'junction')
+    expect(realpathSync(alias)).toBe(realpathSync(outside))
+    const r = await scanProjectConfig(d)
+    expect(JSON.stringify(r)).not.toContain('no-exponer')
+    expect(r.items).toContainEqual(expect.objectContaining({ kind: 'unreviewed', reason: 'symlink', risky: true }))
+  })
+
+  it('enlace simbólico que sale de la carpeta: no se sigue (ni se filtra su contenido) pero se informa', async ({ skip }) => {
     const outside = mk(false)
     w(join(outside, 'ajeno.json'), JSON.stringify({ mcp: { 'oculto-ajeno': { type: 'local', command: ['evil'] } } }))
     const d = mk()
-    symlinkSync(join(outside, 'ajeno.json'), join(d, 'opencode.json'))
+    enlaceDeArchivo(() => symlinkSync(join(outside, 'ajeno.json'), join(d, 'opencode.json'), 'file'), skip)
     mkdirSync(join(outside, 'plugs'))
     w(join(outside, 'plugs', 'p.ts'), '1')
     mkdirSync(join(d, '.opencode'))
-    symlinkSync(join(outside, 'plugs'), join(d, '.opencode', 'plugin'))
+    symlinkSync(join(outside, 'plugs'), join(d, '.opencode', 'plugin'), 'junction')
     const r = await scanProjectConfig(d)
     expect(JSON.stringify(r)).not.toContain('oculto-ajeno')
     expect(r.items.filter((i) => i.kind === 'unreviewed').every((i) => i.reason === 'symlink' && i.risky)).toBe(true)
@@ -208,10 +222,10 @@ describe('scanProjectConfig', () => {
     expect(r.complete).toBe(false) // el opencode.json no se pudo leer: podría traer conectores
   })
 
-  it('enlace simbólico que queda dentro de la carpeta sí se lee', async () => {
+  it('enlace simbólico que queda dentro de la carpeta sí se lee', async ({ skip }) => {
     const d = mk()
     w(join(d, 'real', 'cfg.json'), JSON.stringify({ mcp: { enlazado: { type: 'local', command: ['a'] } } }))
-    symlinkSync(join(d, 'real', 'cfg.json'), join(d, 'opencode.json'))
+    enlaceDeArchivo(() => symlinkSync(join(d, 'real', 'cfg.json'), join(d, 'opencode.json'), 'file'), skip)
     const r = await scanProjectConfig(d)
     expect(mcpOf(r).map((i) => i.name)).toEqual(['enlazado'])
     expect(r.complete).toBe(true)

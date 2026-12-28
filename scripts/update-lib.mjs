@@ -479,10 +479,24 @@ function assertAsarVersion(info, version) {
   if (info.version !== version) throw new Error(`app.asar: versión «${info.version.slice(0, 40)}» distinta de ${version}`)
 }
 
-/** Carpeta win-unpacked lista para empaquetar: sin enlaces, con los ficheros imprescindibles y el asar de la versión esperada. */
-export function checkWinApp(dir, { version }) {
-  const files = new Set()
-  for (const e of winTree(dir)) if (!e.dir) files.add(e.rel.toLowerCase())
+/** Las versiones 1.x conservan sus reglas. Una versión que no se entiende se trata como 2.x. */
+export const needsWinMotorCheck = (version) => !/^[01]\.\d+\.\d+(?:[-+]|$)/.test(String(version))
+
+/**
+ * Desde 2.x la app debe llevar el motor aprobado. `motor` es la referencia de winMotorReference (motor-empaquetado.mjs).
+ * Sin referencia se rechaza; `motor: false` queda solo para pruebas locales que no firman ni publican.
+ */
+function assertWinMotor(version, motor, read) {
+  if (!needsWinMotorCheck(version)) return []
+  if (motor === false) return ['motor SIN comprobar: prueba local, no sirve para distribuir']
+  if (typeof motor?.check !== 'function') throw new Error('falta la referencia del motor aprobado: no se puede distribuir esta app')
+  return motor.check(read)
+}
+
+/** Carpeta win-unpacked lista para empaquetar: sin enlaces, con los ficheros imprescindibles, el asar de la versión y el motor aprobado. */
+export function checkWinApp(dir, { version, motor }) {
+  const files = new Map()
+  for (const e of winTree(dir)) if (!e.dir) files.set(e.rel.toLowerCase(), e.abs)
   for (const r of WIN_REQUIRED) if (!files.has(r)) throw new Error(`falta ${r} en ${dir}`)
   const asarName = readdirSync(join(dir, 'resources')).find((n) => n.toLowerCase() === 'app.asar')
   const fd = openSync(join(dir, 'resources', asarName), 'r')
@@ -491,14 +505,20 @@ export function checkWinApp(dir, { version }) {
   } finally {
     closeSync(fd)
   }
-  return [`carpeta de la app: ${files.size} ficheros, imprescindibles presentes`, `app.asar: lazunox ${version}`]
+  const read = (rel) => (files.has(rel) ? readFileSync(files.get(rel)) : undefined)
+  return [
+    `carpeta de la app: ${files.size} ficheros, imprescindibles presentes`,
+    `app.asar: lazunox ${version}`,
+    ...assertWinMotor(version, motor, read)
+  ]
 }
 
 /**
  * Lo que el cliente comprobará antes de extraer: nombres seguros bajo Lazunox/ (checkZipEntriesWin), sin enlaces ni duplicados,
- * ficheros imprescindibles, tope descomprimido y versión del app.asar frente a la del manifiesto. Lanza con el motivo.
+ * ficheros imprescindibles, tope descomprimido y versión del app.asar frente a la del manifiesto. Además, desde 2.x, el motor aprobado
+ * (el cliente no lo comprueba). Lanza con el motivo.
  */
-export function checkWinZip(zipPath, { version }) {
+export function checkWinZip(zipPath, { version, motor }) {
   const fd = openSync(zipPath, 'r')
   try {
     const src = fdSource(fd)
@@ -515,7 +535,8 @@ export function checkWinZip(zipPath, { version }) {
     return [
       `listado del ZIP: ${entries.length} entradas, todas dentro de ${WIN_ZIP_ROOT}, sin enlaces ni duplicados`,
       `ficheros imprescindibles presentes (${WIN_REQUIRED.join(', ')})`,
-      `app.asar del ZIP: lazunox ${version}`
+      `app.asar del ZIP: lazunox ${version}`,
+      ...assertWinMotor(version, motor, (rel) => (byRel.has(rel) ? readZipEntryJs(src, byRel.get(rel)) : undefined))
     ]
   } finally {
     closeSync(fd)

@@ -11,6 +11,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import {
   HELPER_EXE,
+  HOST_EXE,
+  checkEngineHost,
   PYTHON_WIN_EXE,
   PYTHON_WIN_SEAL,
   RIPGREP_WIN_EXE,
@@ -93,6 +95,45 @@ test('config real, puerta encendida: entran solo esos dos archivos, solo en win'
   assert.ok(!all(cfg.extraResources).includes('cu-helper.exe'))
   // y la comprobación detecta que con la función «apagada» eso sería un error
   assert.ok(checkComputerWinPackaging(cfg, false).length >= 2)
+})
+
+test('el supervisor del motor va solo en Windows junto al motor, incluso sin Control del PC', () => {
+  for (const active of [true, false]) {
+    const cfg = loadConfig({ flagLiteral: String(active) })
+    const win = cfg.win.extraResources
+    const i = win.findIndex((e) => e.filter?.includes('lzx-engine-host.exe'))
+    assert.deepEqual(win[i], { from: 'resources/computer-use/win/bin', to: 'opencode', filter: ['lzx-engine-host.exe'] })
+    const rejected = () => assert.ok(checkComputerWinPackaging(cfg, active).length)
+    const [host] = win.splice(i, 1)
+    rejected()
+    win.push({ ...host, to: 'computer-use/bin' })
+    rejected()
+    win.pop()
+    win.push(host, host)
+    rejected()
+    win.pop()
+    cfg.mac.extraResources.push(host)
+    rejected()
+  }
+})
+
+test('rechaza un paquete sin supervisor, vacío o diferente al compilado', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'lzx-host-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const resources = join(dir, 'paquete/resources')
+  const staged = join(dir, HOST_EXE)
+  const packaged = join(resources, 'opencode/lzx-engine-host.exe')
+  fsMod.mkdirSync(dirname(staged), { recursive: true })
+  fsMod.mkdirSync(dirname(packaged), { recursive: true })
+  assert.throws(() => checkEngineHost(dir), /--win-helper/)
+  writeFileSync(staged, 'supervisor de prueba')
+  assert.throws(() => checkEngineHost(dir, resources), /Falta resources\/opencode/)
+  writeFileSync(packaged, '')
+  assert.throws(() => checkEngineHost(dir, resources), /Falta resources\/opencode/)
+  writeFileSync(packaged, 'otro')
+  assert.throws(() => checkEngineHost(dir, resources), /otro lzx-engine-host/)
+  fsMod.copyFileSync(staged, packaged)
+  checkEngineHost(dir, resources)
 })
 
 test('detecta configuraciones peligrosas', () => {
@@ -213,6 +254,7 @@ const packagingStaged = (() => {
   // El Python de Windows (fetch-python.mjs, solo se baja en un PC con Windows) también es un artefacto local.
   if (!fsMod.existsSync(join(root, PYTHON_WIN_SEAL))) return false
   if (!fsMod.existsSync(join(root, RIPGREP_WIN_EXE))) return false
+  if (!fsMod.existsSync(join(root, HOST_EXE))) return false
   if (!wslBundlePackExpected(flagsSource)) return true
   const pinForStaging = JSON.parse(readFileSync(join(root, 'resources', 'opencode-bin', 'pin.json'), 'utf8'))
   const imagesOk = bundleFilesFromPin(pinForStaging).files.every((f) => fsMod.existsSync(join(root, STAGING_DIR, f.name)))
@@ -224,7 +266,7 @@ test(
   {
     skip: packagingStaged
       ? false
-      : 'faltan artefactos locales (no están en git): resources/python-bin/win-x64 (npm run fetch:python en Windows), resources/ripgrep-bin/bin/rg.exe (npm run fetch:ripgrep) o, con la función activa, resources/wsl-images/* o cu-helper.exe'
+      : 'faltan artefactos locales (no están en git): lzx-engine-host.exe, resources/python-bin/win-x64, resources/ripgrep-bin/bin/rg.exe o, con la función activa, resources/wsl-images/* o cu-helper.exe'
   },
   () => {
     const out = execFileSync(process.execPath, [script, '--config-only'], { encoding: 'utf8' })

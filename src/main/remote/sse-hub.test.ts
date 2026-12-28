@@ -46,7 +46,6 @@ beforeEach(() => {
   outside = join(root, 'outside')
   mkdirSync(proj)
   mkdirSync(outside)
-  symlinkSync(outside, join(proj, 'link'))
   PASS = randomBytes(18).toString('base64url')
   AUTH = `Basic ${Buffer.from(`opencode:${PASS}`).toString('base64')}`
 })
@@ -54,6 +53,7 @@ afterEach(() => rmSync(root, { recursive: true, force: true }))
 
 describe('recorte de eventos del motor', () => {
   it('lista blanca de tipos y ámbito por directorio', async () => {
+    symlinkSync(outside, join(proj, 'link'), 'junction')
     const { scope, trim } = setup(async () => feed([]))
     await scope.get()
     expect(trimOcEvent(ge('session.idle', proj, { sessionID: 's' }), 'main', trim)?.oc).toBe('session.idle')
@@ -63,6 +63,32 @@ describe('recorte de eventos del motor', () => {
     expect(trimOcEvent(ge('session.idle', join(proj, 'link')), 'main', trim)).toBeNull() // enlace que escapa
     expect(trimOcEvent({ payload: { type: 'session.idle' } }, 'main', trim)?.p.directory).toBe('global')
     expect(trimOcEvent('basura', 'main', trim)).toBeNull()
+  })
+
+  it('F8-B552: los errores de los eventos salen sin configuración; el resto del evento no cambia', async () => {
+    const { scope, trim } = setup(async () => feed([]))
+    await scope.get()
+    const message = '--- JSONC Input ---\n{"apiKey":"FICTICIO"}'
+    const props = (type: string, p: unknown): unknown => trimOcEvent(ge(type, proj, p), 'main', trim)?.p.properties
+    const bad = { name: 'ConfigJsonError', data: { path: '/Users/FICTICIO', message } }
+    expect(props('session.error', { sessionID: 's', error: bad })).toEqual({ sessionID: 's', error: { name: 'ConfigJsonError' } })
+    expect(props('message.updated', { info: { id: 'm', role: 'assistant', error: bad } })).toEqual({
+      info: { id: 'm', role: 'assistant', error: { name: 'ConfigJsonError' } }
+    })
+    const retry = { type: 'retry', attempt: 2, next: 5, message: 'Too many requests', action: { reason: 'free_tier_limit' } }
+    expect(props('session.status', { sessionID: 's', status: retry })).toEqual({ sessionID: 's', status: retry })
+    expect(JSON.stringify(props('session.status', { sessionID: 's', status: { ...retry, message } }))).not.toContain('FICTICIO')
+    const part = { type: 'text', text: message }
+    expect(props('message.part.updated', { part })).toEqual({ part })
+  })
+
+  it('una parada llega entera: el error de la respuesta detenida y qué tarea se detuvo', async () => {
+    const { scope, trim } = setup(async () => feed([]))
+    await scope.get()
+    const info = { id: 'm', role: 'assistant', parentID: 'u', error: { name: 'MessageAbortedError', data: { message: 'Aborted' } } }
+    expect(trimOcEvent(ge('message.updated', proj, { info }), 'main', trim)?.p.properties).toEqual({ info })
+    const stop = { stopped: true, stoppedAt: 5, shortcutRegistered: true, shortcut: 'x', requestedBy: 'ses_1' }
+    expect(trimIpcEvent('computer:killState', stop, trim)).toEqual(stop)
   })
 
   it('los formularios de conectores (mcp.elicitation.*) NUNCA salen hacia el celular, ni dentro del ámbito ni sin carpeta', async () => {
@@ -188,6 +214,16 @@ describe('recorte de eventos del motor', () => {
       command: 'open "x y"'
     })
     expect(trimIpcEvent('opencode:status', { state: 'ready' }, trim)).toEqual({ state: 'ready' })
+    // F8-B553: el error que va dentro del evento sale sin la configuración.
+    const roto = '--- JSONC Input ---\n{"apiKey":"FICTICIO"}'
+    for (const [ch, p] of [
+      ['opencode:status', { state: 'error', error: roto }],
+      ['routines:run', { id: 'r', error: roto }],
+      ['routines:inbox', [{ id: 'r', error: roto }]],
+      ['routines:changed', [{ id: 'a', lastResult: { error: roto } }]],
+      ['tasks:server', { folder: proj, state: 'error', error: roto }]
+    ] as const)
+      expect(JSON.stringify(trimIpcEvent(ch, p, trim)), ch).not.toMatch(/FICTICIO|JSONC/)
   })
 
   it('computer:accessRequest hacia el celular no lleva el icono de la app (ni infla el evento)', async () => {

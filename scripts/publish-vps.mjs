@@ -38,6 +38,9 @@ const sha256 = (p) => createHash('sha256').update(readFileSync(p)).digest('hex')
  */
 export function publishVps({ tag, outDir, files, prerelease = false, root = defaultRoot }) {
   if (!TAG_RE.test(tag)) throw new Error(`--tag debe ser vX.Y.Z (recibí «${tag}»)`)
+  // El servidor propio solo tiene canal estable: aquí se escribe `releases/latest`, lo que leen todas las apps y los instaladores.
+  if (prerelease || tag.includes('-'))
+    throw new Error(`${tag} es una versión de prueba: este servidor solo tiene canal estable y la dejaría como la última versión`)
   if (!files.length) throw new Error('Faltan archivos que publicar')
   const { origin, repo } = readReleasesBrand(root)
   const stage = resolve(outDir)

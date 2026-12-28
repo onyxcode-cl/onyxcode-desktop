@@ -98,6 +98,16 @@ describe('cobertura 100 %', () => {
     expect(ALL_INVOKE.length).toBeGreaterThan(200)
     expect(ALL_INVOKE.filter((c) => !Object.hasOwn(CELULAR_POLICY, c))).toEqual([])
   })
+  it('el origen de los turnos solo vale para una conversación conocida y dentro del ámbito', () => {
+    const c: PolicyContext = { ...ctx, sessionDir: (id) => ({ ses_a: P, ses_b: '/etc', ses_c: '/chat' })[id] }
+    const of = (channel: string, sessionID: string) => cls(ipc(channel, { sessionID, messageID: 'msg_1' }), c)
+    expect(['turns:start', 'turns:stop', 'turns:check'].map((ch) => of(ch, 'ses_a'))).toEqual(['M', 'M', 'R'])
+    expect(of('turns:start', 'ses_c')).toBe('M')
+    for (const ch of ['turns:start', 'turns:stop', 'turns:check']) {
+      expect(of(ch, 'ses_b')).toBe('deny:out-of-scope')
+      expect(of(ch, 'ses_x')).toBe('deny:scope-unknown')
+    }
+  })
   it('no quedan entradas de canales que ya no existen', () => {
     expect(Object.keys(CELULAR_POLICY).filter((c) => !ALL_INVOKE.includes(c))).toEqual([])
   })

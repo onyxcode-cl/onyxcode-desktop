@@ -23,11 +23,11 @@ import { useAiGate } from '../../lib/ai-gate'
 import { useT } from '../../lib/i18n'
 import { useFaseCompactacion } from '../../lib/compactacion'
 import { useRetryLabel } from '../../lib/retry-info'
-import { onStreamReconnect, useServer } from '../../stores/server'
+import { useServer } from '../../stores/server'
 import { ExportMenuButton } from '../../components/ExportConversation'
 import { exportChatConversation } from './export'
 import { useSessions, type MessageEntry } from '../../stores/sessions'
-import { useModeModel } from '../settings/preferences'
+import { useAutomaticMode, useModeModel } from '../settings/preferences'
 import type { ChatAttachment } from '../../lib/attachments'
 import {
   CompareConfirmDialog,
@@ -144,7 +144,7 @@ export function ChatView(): React.JSX.Element {
   const model = useModeModel('chat')
   const variant = useChat((s) => (s.activeSessionId ? (s.variants[s.activeSessionId] ?? null) : s.lastVariant))
   const providers = useProviders((s) => s.providers)
-  const { effective, gate, free, unavailable } = useAiGate(model, { strict: true })
+  const { effective, gate, free, unavailable } = useAiGate(model, { strict: true, automatic: useAutomaticMode('chat') })
   useEffect(() => {
     if (effective) reconcileChatVariant(effective)
   }, [effective, activeId, providers])
@@ -156,23 +156,6 @@ export function ChatView(): React.JSX.Element {
   const home = useChatHome()
   const projectViewId = useProjects((s) => s.viewId)
   const pendingProject = useProjects((s) => s.pendingId)
-
-  // Si la conversación abierta se eliminó (aquí o desde otro cliente), volver a "nueva".
-  const listLoading = useChat((s) => s.listLoading)
-  useEffect(() => {
-    if (activeId && !session && !listLoading) useChat.getState().setActive(null)
-  }, [activeId, session, listLoading])
-
-  // Tras reconectar el stream, recargar los mensajes de la conversación abierta.
-  useEffect(
-    () =>
-      onStreamReconnect(() => {
-        const id = useChat.getState().activeSessionId
-        const { client, connection } = useServer.getState()
-        if (id && client && connection) void useSessions.getState().loadMessages(client, id, connection.chatDirectory)
-      }),
-    []
-  )
 
   /** `false` = no se envió: el compositor restaura el borrador. */
   const send = async (text: string, files: ChatAttachment[] = []): Promise<boolean> => {

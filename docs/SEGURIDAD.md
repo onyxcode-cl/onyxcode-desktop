@@ -1,5 +1,9 @@
 # Seguridad de Lazunox — modelo actual
 
+En Windows, al recuperar procesos tras un reinicio, una consulta de identidad denegada conserva la referencia al proceso vivo y aplaza su cierre. Antes de reintentar se vuelven a validar los datos del proceso, incluidas las referencias de creación disponibles. Se comprueba la salida del proceso antes de contabilizar el cierre.
+
+Al empaquetar, el marcador del motor permite localizar la caché. La descarga pública y su copia en caché requieren el tamaño y SHA-256 del ZIP fijados en el proyecto. Se consulta la versión del ejecutable extraído en un directorio temporal privado. Solo se reutiliza un ejecutable instalado si su contenido coincide con esa extracción. La candidata local verifica la huella del ejecutable del manifiesto de revisión y no recurre a la descarga pública.
+
 En Windows, al verificar una escritura por accesibilidad, solo se acepta el cambio de posición de un campo si su identificador es único en la misma ventana y contenedor y coinciden su rol, nombre y descripción. La comprobación es de solo lectura, no concede permisos y no vuelve a escribir. La marca de avance es opaca y no incluye el texto introducido.
 
 > **Estado 2026-11 (2026-11-06).** Tareas en Windows (Overdrive en la interfaz) va encendida en la compilación (`TASKS_WIN_BUILD = true`) y funciona sin administrador con WSL listo; el control remoto en Windows también está encendido (`REMOTE_WIN_BUILD = true`, desde 2026-10-07). Las frases sobre «apagado» o «DESACTIVADA» en Windows que aparecen más abajo son historia de cada fecha: manda la decisión más reciente de cada sección (la del 2026-10-07 y la nota de `docs/WINDOWS-TAREAS.md`).
@@ -529,6 +533,9 @@ S4 (§2) sobre `tasks:openPath`.
 `Emulation.*`, `Security.*` ni `Page.setDownloadBehavior`. Verificado por inspección directa del
 array en cada paquete que tocó el archivo (D1–D5): ninguno de esos métodos aparece nunca en la
 lista.
+Única excepción, interna y con valores fijos de la app (F8-B591): al hacer una captura con la vista de escritorio o móvil emulada,
+`cdp.ts` envía `Emulation.setDeviceMetricsOverride` y `Emulation.clearDeviceMetricsOverride` para que la página no cambie de ancho. El
+agente no puede pedirlos: siguen fuera de la lista.
 
 ## 3 quinquies. Aviso de versión nueva
 
@@ -750,7 +757,8 @@ lleno real), y todo lo que dependa de un modelo real (el orden exacto en que el 
 de ese archivo y hace un GET gratuito al proveedor; el renderer solo manda el id del proveedor (esquema `^[A-Za-z0-9._-]+$`) y recibe un estado. La clave nunca cruza el IPC, no se registra y
 no forma parte de ningún mensaje de error (se construyen a mano). Salida a internet con `net.fetch` desde main (no se tocó la CSP ni `connect-src`), `redirect: 'manual'`, 10 s, solo el código HTTP.
 La clave de Google va en cabecera (`x-goog-api-key`), nunca en la URL. Cada entrada de `PROBES` se verificó con una clave inválida; `opencode` y `opencode-go` quedan fuera porque su listado es público.
-Un intento por proveedor a la vez y 5 s entre pruebas. Para proveedores `@ai-sdk/openai-compatible` la clave se envía al `api` https que declara el catálogo del motor (el mismo host al que iría el chat).
+Un intento por proveedor a la vez y 5 s entre pruebas. La clave solo sale si
+el motor confirma que ese proveedor va a la dirección oficial de `provider-targets.generated.ts` (`confirmedDestination`, F8-B558). Si es propia, ambigua o no se puede confirmar, no se envía nada (`destination`).
 `LAZUNOX_E2E_KEY_PROBE_BASE` solo se honra sin empaquetar y solo con `http://127.0.0.1:<puerto>` (guardia estática en `key-probe.test.ts`).
 
 **Diagnóstico** (`diag:logs`, `diag:copy`, `diag:export`, `src/main/diagnostics/`). Los registros del motor (stdout/stderr de `opencode serve`, su `.log` y un informe) salen de main **solo** por
@@ -761,6 +769,7 @@ handlers no lean registros por su cuenta. No incluye los registros del sandbox d
 | Amenaza                                      | Defensa                                                                                                                                      |
 | -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
 | La clave llega al renderer o a un registro   | Solo main la lee; el resultado es un estado; propiedad en `key-probe.test.ts` con claves aleatorias; E2E comprueba DOM y salida de Electron. |
+| La clave de un servidor propio va al oficial | El destino se confirma con el motor, no por el nombre del proveedor; sin confirmación no hay petición (F8-B558).                              |
 | Redirección que reenvíe la clave a otro host | `redirect: 'manual'`: un 3xx es «respuesta inesperada», no se sigue.                                                                         |
 | Falso «funciona» por un listado público      | Cada sonda se verificó con curl y clave inválida; los proveedores con listado público son `unsupported`.                                     |
 | Un registro filtra un secreto                | Redacción exacta + patrones antes de salir de main; el anillo guarda el texto crudo solo en memoria.                                         |
@@ -1076,7 +1085,13 @@ respondiendo `unavailable`).
   (`path-guard.ts`: `.env*` salvo `.example/.sample/.template`, claves y almacenes `.pem .key .p12 .pfx .keystore .jks .kdbx`, `id_*` sin `.pub`,
   `.ssh .aws .gnupg .kube .docker`, `.git/config` y `.git/hooks`, `.npmrc .netrc .git-credentials`, credenciales de gcloud/gh/opencode, Llavero;
   se comprueba la ruta léxica Y la real, de modo que `notas.txt -> .env` no cuela). Los listados (`/file`, `/find`, `/find/file`) quitan esos
-  archivos y `GET /session`, `/experimental/session` y `children` se filtran por ámbito; `provider.list`/`config.providers` salen sin claves.
+  archivos y `GET /session`, `/experimental/session` y `children` se filtran por ámbito; `provider.list`/`config.providers` salen con una lista de campos
+  permitidos (`publicProviderList`, F8-B551): sin `key`, `options`, cabeceras ni contenido de variantes, y con la dirección solo si es la oficial.
+  Un campo nuevo del motor no llega al celular hasta añadirlo ahí.
+  La ruta debe venir en su forma única (`isCanonicalPath`, F8-B552): política, permisos, motor y filtro comparan la misma cadena, y una barra
+  final, `%` o `..` se rechazan. Todo error hacia el celular (HTTP, IPC, eventos e historial) pasa por `public-error.ts`, que solo deja campos
+  permitidos: el motor cita entero el archivo de configuración mal escrito. Los contratos IPC que declaran un error dentro de un resultado
+  correcto están en `RESULT_ERRORS` (F8-B553): uno nuevo que lleve texto del motor o del sistema debe añadirse ahí.
   Cuerpo ≤ 12 MiB, respuesta ≤ 6 MiB (`too-large`), 120 s de tope y cancelación con el `AbortSignal` de la conexión. La política recibe lo que
   necesita (directorio de la sesión, tipo del permiso, modelos de `provider.list`) aprendido de respuestas y eventos YA filtrados; solo se
   consulta al motor, y solo para directorios dentro del ámbito, cuando `decide` lo pide.
@@ -1935,7 +1950,7 @@ Resumen de superficie y límites; el detalle y las pruebas de cada punto están 
 | Cambio                                                       | Canal / archivo                                                                                   | Quién puede invocarlo                                                                                            | Límite que importa                                                                                                                                                                                                                                                                            |
 | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Nombre del equipo (F8-B168)                                  | `app:hostName` (`main/ipc/app.ts`)                                                                | Solo la ventana principal (sin entrada en `CHANNEL_ROLES`); celular: **X**                                       | Sin argumentos (esquema `none`); devuelve `os.hostname()` recortado a 100 caracteres. Solo se muestra en el panel «Entorno».                                                                                                                                                                  |
-| Volver al motor incluido (F8-B169, F8-B342)                           | `app:useBundledEngine` (`main/ipc/onboarding.ts`, `opencode/use-bundled.ts`)                      | Solo la ventana principal; celular: **X**                                                                        | Borra `settings.opencodeBin` y guarda `preferBundledEngine` para omitir el CLI de PATH. Solo el selector local puede guardar esa preferencia. Si `OPENCODE_BIN` fija otro motor devuelve `pinned` sin cambios. Si falta el incluido devuelve `unavailable`. Comprueba el origen tras reiniciar.                                                                       |
+| Volver al motor incluido (F8-B169, F8-B342)                           | `app:useBundledEngine` (`main/ipc/onboarding.ts`, `opencode/use-bundled.ts`)                      | Solo la ventana principal; celular: **X**                                                                        | Borra `settings.opencodeBin` y guarda `preferBundledEngine`. Desde F8-B578 el CLI de PATH no sustituye al incluido aunque no se haya pulsado. Solo el selector local puede guardar esa preferencia. Si `OPENCODE_BIN` fija otro motor devuelve `pinned` sin cambios. Si falta el incluido devuelve `unavailable`. Comprueba el origen tras reiniciar.                                                                       |
 | Punto de restauración con Control total en el home (F8-B170) | `tasks:restore:create` con `wholeHome` (`main/ipc/tasks-restore-handlers.ts`)                     | Ventana principal; celular **M** acotado al ámbito (`scoped('M','folder')`, sin cambio)                          | La carpeta sigue pasando por `assertInsideApproved`. Si cubre la carpeta personal no se copia nada (`status:'skipped'`, `wholeHome:true`): en ese caso no hay punto de restauración, a propósito.                                                                                             |
 | Avisos del sistema de Tareas (F8-B171)                       | `TasksPrefs.notify.enabled` y `notify.{done,approval,question,error}` (`main/tasks/os-notify.ts`) | Cambiar el ajuste: `tasks:prefs:set` (celular: campo `notify` **M**). Disparar el aviso: solo el monitor de main | Solo con la ventana sin foco y con los dos interruptores (app y Tareas) encendidos; un aviso por tarea y tipo cada 60 s; el aviso lleva solo el título de la tarea (≤ 80 caracteres, una línea), sin rutas ni contenido. Ni el renderer ni el celular pueden crear avisos con este mecanismo. |
 | Pegar archivos en el compositor (F8-B172)                    | `clipboard:readFilesForPaste`, `tasks:pasteFromClipboard` (`main/clipboard/paste-files.ts`)       | Ventana principal con el foco; celular: **X**                                                                    | El renderer no manda rutas: main las lee del portapapeles. Solo archivos regulares (sin carpetas, enlaces ni dispositivos), sin ejecutables ni extensiones bloqueadas (`BLOCKED_OPEN_EXTENSIONS`), máx. 10 archivos / 25 MB cada uno / 50 MB en total; `fstat` sobre el descriptor abierto.   |
@@ -2565,8 +2580,9 @@ Lazunox y deniega sin avisar); suelta, `subject=<appId>.motor` y macOS pregunta.
 
 - La carpeta externa es escribible por la misma persona (como `userData`). TCC guarda «identificador + certificado» (requisito designado
   `identifier "<appId>.motor" and certificate leaf = H"<pin>"`), así que un ejecutable alterado o reemplazado NO hereda la concesión de
-  Documentos. Además `installMotorApp` comprueba `codesign --verify --strict` de la copia en cada arranque y, si no valida, la reinstala desde
-  la maestra firmada (sellada por la firma de la app). La instalación copia con `ditto` a un nombre temporal, verifica la firma y sustituye
+  Documentos. Además `installMotorApp` comprueba en cada arranque que la copia sea la maestra (mismo CDHash y `codesign --verify --strict`) y,
+  si no, la reinstala desde la maestra firmada (sellada por la firma de la app). Si no se puede, o si la copia cambia con la app abierta, se
+  usa la maestra anidada (F8-B584). La instalación copia con `ditto` a un nombre temporal, verifica la firma y sustituye
   por `rename` (nunca queda una copia a medias en uso).
 - Sandbox de Tareas: la ruta externa no está en la lista de lectura denegada y el perfil no permite escribir ahí; `verify:bundled --engine`
   prueba el motor desde esa ruta DENTRO del Seatbelt real (healthy, y control negativo de `userData`).
@@ -3179,7 +3195,8 @@ persistente por carpeta, reconecta y pide al modelo reintentar en la raíz. Para
 ni se aprueba una solicitud del motor; cancelar descarta la oferta y deja el aviso local de rechazo con el comando
 pendiente (F8-B284). El aviso desaparece al enviar la siguiente instrucción en esa conversación o al cerrarlo a mano.
 Se comprueban carpeta/conexión y tarea
-activa para evitar continuar en otra. Ni mostrar la tarjeta ni recibir un error cambia permisos. El perfil Seatbelt,
+activa para evitar continuar en otra. Con una solicitud pendiente, el permiso solo se guarda si el motor confirma que la cerró. Un 404,
+una respuesta sin confirmar, Detener, la parada global o un cambio de tarea o conexión antes de guardarlo no conceden nada (F8-B555). Ni mostrar la tarjeta ni recibir un error cambia permisos. El perfil Seatbelt,
 Landlock, IPC, la validación real de carpetas y las restricciones de rutas protegidas permanecen bajo los mismos controles.
 
 Un comando opaco cuyo resultado no identifica la eliminación no se puede clasificar universalmente desde la app.
@@ -3579,3 +3596,29 @@ Las rutas relativas que escribe el modelo siguen rechazando `~` y los nombres co
 Abrir con el programa del sistema (F8-B464): Windows quita los puntos y espacios finales de cada nombre y lee `:` como un flujo del mismo
 archivo, así que `x.exe.` abriría `x.exe`. `windowsReadsOtherFile` rechaza esas rutas en `tasks/open-policy.ts` y en `files/chat-files.ts`, y la
 extensión se decide también con la forma del disco. Pruebas: `open-policy.test.ts`, con archivos reales en Windows.
+
+### Detener con permisos pendientes en Chat, Code y Overdrive
+
+Al interrumpir una conversación se rechazan los permisos de la raíz y sus ayudantes conocidos, también los que Code está revisando sin tarjeta. Hasta el siguiente envío se rechazan las solicitudes tardías. La revisión se valida contra la solicitud, el cliente, la carpeta y la raíz de origen. Si el motor ya retiró un permiso, se cierra la tarjeta. Los demás fallos siguen comunicándose y una interrupción fallida no autoriza la acción.
+
+El escritorio no puede retirar una respuesta que ya salió hacia el motor. El motor debe cancelar la espera de permiso. Pruebas en `features/code/impl/store.permisos.test.ts`, `features/chat/approvals.test.ts` y `features/chat/actions.calidad-t2.test.ts` del renderer.
+
+En Code la tarjeta solo se muestra si la raíz está identificada y coincide con la conversación abierta. En Overdrive un permiso sin confirmar, retirado o caducado no habilita una regla de carpeta ni una vinculación nueva. Las reconexiones conservan las peticiones recibidas después de iniciar la consulta y descartan respuestas de otra conexión. Pruebas en `features/code/impl/CodeWorkspace.toolbar.render.test.tsx` y `features/tasks/impl/subagent-permisos.test.tsx`.
+
+Al permitir otra carpeta en Overdrive, la tarea queda pendiente de continuar mientras el motor aislado se reinicia. «Detener» actúa sobre esa tarea aunque no haya ninguna abierta y cancela la continuación. Solo corta el control del equipo si esa sesión lo usaba. La parada global también la cancela (F8-B547).
+
+El aviso local `tasks:auto:turn` solo interrumpe la evaluación o marca la admisión de un envío nuevo. No concede permisos ni cambia preferencias. El proceso principal comprueba las paradas ocurridas desde el inicio de cada sondeo o revisión antes de contestar. El atajo global de control interrumpe todas las carpetas con acceso completo. En el entorno aislado también interrumpe a la sesión que ejercía el control físico cuando el proceso principal puede identificar a su dueño. Las demás tareas aisladas conservan sus permisos. Una respuesta ya enviada depende de la cancelación en el motor. Pruebas en `auto-approver.commands.test.ts`, `monitor.directory.test.ts`, `tasks-computer-chat.test.ts` y `tasks-auto-handlers.test.ts`.
+
+Tras reanudar la conversación principal, los ayudantes que ya se conocían en la parada mantienen la hora de corte. Cada permiso debe enlazar la respuesta del ayudante con un encargo posterior de esa misma sesión. Un cambio de estado o un aviso automático no bastan. Si faltan los mensajes necesarios para validar el enlace, el permiso se rechaza. Esto puede exigir volver a pedir la tarea. Pruebas en `features/chat/approvals.test.ts`, `features/code/impl/store.subagent-permisos.test.ts` y `features/tasks/impl/subagent-permisos.test.tsx`.
+
+#### Continuar una conversación desde otro dispositivo (F8-B546)
+
+El proceso principal genera el identificador de un mensaje explícito mediante `turns:start`. Cuando una vista ha detenido la conversación, comprueba con el motor si la solicitud de permiso procede de un mensaje posterior a la parada. Para ello usa el cliente, la sesión y la carpeta de la petición. Comprueba la respuesta y su mensaje padre en el historial y consulta el registro con `turns:check`. Un ayudante debe poder asociarse además a una única llamada anterior con el encargo correspondiente. Si no hay evidencia suficiente, la petición sigue bloqueada.
+
+El registro se mantiene en memoria y tiene un tamaño limitado. `turns:stop` invalida los envíos anteriores de la conversación. La parada global (atajo, píldora, bloqueo de la sesión, retirada del consentimiento) invalida todas las entradas. Detener una tarea aislada que usaba el control del equipo revoca el control igual, pero solo invalida las entradas de esa tarea, las de la que tuviera el control y las de Control total. Las demás conversaciones siguen y conservan la suya. El celular solo puede utilizar los tres canales en sesiones de su ámbito. Una solicitud admitida continúa por el flujo de permisos elegido por la persona. La excepción queda limitada al cliente, conversación raíz, sesión, mensaje, llamada e identificador de la solicitud. Mientras se comprueba el origen, un envío local nuevo no levanta el bloqueo de esa petición. Los rechazos recientes se conservan por cliente incluso si la respuesta no llega al motor.
+
+Una continuación tras compactar solo conserva el origen si incluye el identificador que grabó el motor y un marcador automático de la misma sesión, en el orden correcto. El registro debe seguir reconociendo el pedido original. Una parada posterior lo invalida. La hora de corte de un ayudante incluye los encargos que la ventana ya conocía aunque el reloj del equipo remoto esté adelantado.
+
+Ante un fallo de transporte, la app consulta el mensaje una sola vez en el motor original. La consulta tiene un límite de 1,5 segundos y el envío no se repite. Solo se confirma un mensaje de usuario persistido en esa sesión con el identificador enviado y sin marca de parada. Cuando la entrega es incierta se conservan los datos de la tarea. Un rechazo HTTP explícito mantiene el tratamiento de errores habitual.
+
+Pruebas en `src/test/detener-otra-superficie.test.ts`, `src/test/detener-a-no-afecta-b.test.ts`, `src/main/opencode/turn-origin.test.ts`, `src/main/remote/policy.test.ts`, `src/renderer/src/lib/acuse-mensaje.test.ts` y `src/renderer/src/features/tasks/impl/send-rollback.test.ts`.

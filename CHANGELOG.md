@@ -4,6 +4,34 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). L
 Cada sección se usa tal cual como notas de la release en GitHub (`scripts/release-notes.mjs`), así que se escribe en lenguaje llano para
 quien usa la app. El detalle técnico de cada cambio está en `CHANGELOG-FASE6.md`, `CHANGELOG-FASE7.md` y `CHANGELOG-FASE8.md`.
 
+## [2.0.0-rc.1] - 2026-12-27
+
+**Es una versión de prueba, no la 2.0 definitiva.** Lazunox 1.9.2 no la ofrece ni la instala sola: hay que descargarla a mano. Úsala si quieres probarla y contarnos qué falla; para el trabajo diario, sigue con la 1.9.2.
+
+### Mejoras
+
+- **Una sola caja para escribir.** Chat, Code y Overdrive comparten la misma caja, con los permisos, el modelo y el botón de enviar o detener siempre a la vista. El resto está en el botón «+».
+- **Permisos más claros.** Hay tres opciones en todos los espacios: Solicitar aprobación, Aprobar por mí y Acceso completo.
+- **Precio de los modelos.** El selector muestra si un modelo es gratis, de pago o con precio sin confirmar, y se pone al día con la app abierta.
+- **Planes según el resultado.** Code y Overdrive muestran una lista de pasos cuando el pedido tiene varios resultados o cuando la pides.
+- **Conversaciones largas.** La app hace menos trabajo mientras llega una respuesta.
+
+### Correcciones
+
+- **Detener.** Al detener se retiran los permisos pendientes de esa conversación y de sus ayudantes. Un trabajo en segundo plano lanzado antes ya no la pone en marcha otra vez: deja una nota.
+- **Celular y computador.** Puedes detener en un dispositivo y continuar en el otro sin que los permisos nuevos queden bloqueados.
+- **Mensajes que no se envían.** Si no se pudo guardar tu mensaje, Lazunox explica el motivo y lo devuelve a la caja.
+- **Solo gratis.** El límite también se respeta al comparar modelos, al resumir la conversación, en las rutinas y en las conversaciones ya abiertas.
+- **Modelo elegido.** Overdrive y Code conservan el modelo que elegiste al cambiar de tarea o al reconectar.
+- **Compras en el navegador.** Lazunox pregunta antes de comprar también cuando la compra se activa con el teclado, un icono o el envío de un formulario.
+- **Excel.** Las sumas y operaciones básicas guardan su resultado real. Si no se puede calcular, la celda queda vacía en lugar de mostrar una cifra inventada.
+- **Videos.** La revisión detecta más textos tapados o ilegibles, y un video reemplazado ya no hereda la revisión del anterior.
+
+### Antes de instalarla
+
+- Haz una copia de lo que te importe. No hemos comprobado qué pasa si vuelves a la 1.9.2 después de usar esta versión.
+- La siguiente versión de prueba también se descarga a mano. La 2.0.0 definitiva sí aparecerá como actualización.
+
 ## [1.9.2] - 2026-12-21
 
 ### Mejoras

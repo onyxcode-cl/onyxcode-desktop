@@ -704,8 +704,9 @@ function EmptySession({ directory, error }: { directory: string; error: ConvErro
 }
 
 function belongs(sessions: Record<string, Session>, sessionID: string, active: string): boolean {
+  // La petición puede llegar antes que su sesión o una de sus madres. Queda pendiente hasta conocer la raíz.
   const root = rootSessionID(sessions, sessionID)
-  return root === active || !sessions[root]
+  return root === active && sessions[root]?.id === root && !sessions[root].parentID
 }
 
 /**
@@ -781,7 +782,6 @@ function ChatColumn({ directory }: { directory: string }): React.JSX.Element {
   const noticesAll = useCode(useShallow((s) => Object.values(s.elicitationNotices)))
   const sessions = useCode((s) => s.sessions)
   const permissions = useMemo(
-    // Permisos de sesiones desconocidas (subagentes aún no listados) se muestran en la sesión activa.
     () => permissionsAll.filter((p) => !!sid && belongs(sessions, p.sessionID, sid)),
     [permissionsAll, sessions, sid]
   )

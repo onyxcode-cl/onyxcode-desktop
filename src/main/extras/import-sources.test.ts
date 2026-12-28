@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { enlaceDeArchivo } from '../../test/platform'
 import {
   IMPORT_MAX_BYTES,
   ImportError,
@@ -160,11 +161,27 @@ describe('import: carpeta de proyecto y lectura segura', () => {
     expect(names).toEqual(['uno', 'dos'])
   })
 
-  it('rutas: un enlace simbólico que sale de la carpeta no se sigue; tamaño y tipo se validan', () => {
+  it('no importa conectores a través de una carpeta enlazada a otro proyecto', () => {
+    const outside = mkdtempSync(join(tmpdir(), 'lzx-outside-'))
+    try {
+      const file = join(outside, 'mcp.json')
+      writeFileSync(file, JSON.stringify({ servers: { fuera: { command: 'npx' } } }))
+      symlinkSync(outside, join(dir, '.vscode'), 'junction')
+      const alias = join(dir, '.vscode', 'mcp.json')
+      expect(realpathSync(alias)).toBe(realpathSync(file))
+      const scan = scanProjectFolder(dir, NONE)
+      expect(scan.items).toEqual([])
+      expect(scan.unreadable).toContainEqual(expect.objectContaining({ code: 'outside' }))
+      expect(() => readImportFile(alias, dir)).toThrow(ImportError)
+    } finally {
+      rmSync(outside, { recursive: true, force: true })
+    }
+  })
+  it('no sigue un enlace de archivo que sale de la carpeta', ({ skip }) => {
     const outside = mkdtempSync(join(tmpdir(), 'lzx-outside-'))
     try {
       writeFileSync(join(outside, 'secreto.md'), 'privado')
-      symlinkSync(join(outside, 'secreto.md'), join(dir, 'CLAUDE.md'))
+      enlaceDeArchivo(() => symlinkSync(join(outside, 'secreto.md'), join(dir, 'CLAUDE.md'), 'file'), skip)
       const scan = scanProjectFolder(dir, NONE)
       expect(scan.items).toEqual([])
       expect(scan.unreadable).toEqual([{ file: 'CLAUDE.md', code: 'outside' }])
@@ -172,6 +189,8 @@ describe('import: carpeta de proyecto y lectura segura', () => {
     } finally {
       rmSync(outside, { recursive: true, force: true })
     }
+  })
+  it('valida el tamaño, el tipo y la ausencia del archivo', () => {
     writeFileSync(join(dir, 'grande.json'), 'x'.repeat(IMPORT_MAX_BYTES + 1))
     expect(() => readImportFile(join(dir, 'grande.json'))).toThrowError(expect.objectContaining({ code: 'too-big' }))
     mkdirSync(join(dir, 'carpeta'))

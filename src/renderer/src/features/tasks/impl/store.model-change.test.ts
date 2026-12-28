@@ -130,22 +130,39 @@ describe('cambio de modelo pedido con palabras en Overdrive', () => {
     expect(promptAsync).toHaveBeenCalledWith(expect.objectContaining({ model: next }))
     expect(promptAsync.mock.calls[0][0]).not.toHaveProperty('variant')
   })
-  it('no transfiere el esfuerzo a un proveedor de reemplazo gratuito si el modelo deja de estar disponible', async () => {
+  it('si el modelo deja de estar disponible no envía con otro gratuito, y al reaparecer sale con su esfuerzo', async () => {
     const { useProviders } = await import('../../../stores/providers')
-    useProviders.setState({ providers: [{ id: 'p', models: { old: { cost: { input: 0, output: 0 } } } }] as never })
-    C.useTasks.setState({ taskModel: { providerID: 'gone', modelID: 'old' }, taskVariant: 'high' })
+    const gone = { providerID: 'gone', modelID: 'old' }
+    const free = { id: 'p', models: { old: { cost: { input: 0, output: 0 } } } }
+    useProviders.setState({ providers: [free] as never })
+    C.useTasks.setState({ taskModel: gone, taskVariant: 'high', draft: 'dale' })
+    await expect(A.sendToTask('dale')).rejects.toThrow('«old»')
+    expect(promptAsync).not.toHaveBeenCalled()
+    expect(C.useTasks.getState()).toMatchObject({ sending: false, draft: 'dale' })
+    expect(C.currentTasksModel()).toEqual(gone)
+    expect(C.currentTasksVariant()).toBe('high')
+    useProviders.setState({ providers: [free, { id: 'gone', models: { old: {} } }] as never })
     await A.sendToTask('dale')
+    expect(promptAsync).toHaveBeenCalledTimes(1)
+    expect(promptAsync).toHaveBeenCalledWith(expect.objectContaining({ model: gone, variant: 'high' }))
+  })
+  it('el esfuerzo elegido sin el modelo disponible sigue siendo suyo y no pasa al que se elija después', async () => {
+    const { useProviders } = await import('../../../stores/providers')
+    const gone = { providerID: 'gone', modelID: 'old' }
+    useProviders.setState({ providers: [{ id: 'p', models: { old: { cost: { input: 0, output: 0 } } } }] as never })
+    C.useTasks.setState({ taskModel: gone, taskVariant: null })
+    C.setTaskVariant('high')
+    expect(C.currentTasksModel()).toEqual(gone)
+    expect(C.currentTasksVariant()).toBe('high')
+    await expect(A.sendToTask('dale')).rejects.toThrow('«old»')
+    expect(promptAsync).not.toHaveBeenCalled()
+    C.setTaskModel(old)
+    expect(C.currentTasksModel()).toEqual(old)
+    expect(C.currentTasksVariant()).toBeUndefined()
+    await A.sendToTask('dale')
+    expect(promptAsync).toHaveBeenCalledTimes(1)
     expect(promptAsync).toHaveBeenCalledWith(expect.objectContaining({ model: old }))
     expect(promptAsync.mock.calls[0][0]).not.toHaveProperty('variant')
-  })
-  it('asocia el esfuerzo elegido al modelo que se muestra aunque sea un reemplazo', async () => {
-    const { useProviders } = await import('../../../stores/providers')
-    useProviders.setState({ providers: [{ id: 'p', models: { old: { cost: { input: 0, output: 0 } } } }] as never })
-    C.useTasks.setState({ taskModel: { providerID: 'gone', modelID: 'old' }, taskVariant: null })
-    C.setTaskVariant('high')
-    expect(C.currentTasksModel()).toEqual(old)
-    await A.sendToTask('dale')
-    expect(promptAsync).toHaveBeenCalledWith(expect.objectContaining({ model: old, variant: 'high' }))
   })
   it('si falta el modelo guardado, conserva el borrador y espera una elección antes de usar uno de pago', async () => {
     const { useProviders } = await import('../../../stores/providers')
@@ -338,9 +355,17 @@ describe('modelo elegido sin enviar en Overdrive', () => {
   )
   it('si después envió sin ese límite (p. ej. desde el celular), un cambio de modelo del motor no lo recupera', async () => {
     C.setTaskModel({ ...old, freeOnly: true })
+    // Simula también el cambio explícito de preferencia. Sin él, el tope del modo sigue vigente.
+    prefs.setState((s) => ({ prefs: { ...s.prefs, modelsByMode: { tasks: old } } }))
     S.setState((s) => ({ messages: { ...s.messages, s1: [entry('m1'), entry('m2')] } }))
     apply()
     expect(C.currentTasksModel()).toEqual(next)
+  })
+  it('sin quitar el límite del modo, otro mensaje no autoriza pasar a una opción de pago', () => {
+    C.setTaskModel({ ...old, freeOnly: true })
+    S.setState((s) => ({ messages: { ...s.messages, s1: [entry('m1'), entry('m2')] } }))
+    apply()
+    expect(C.currentTasksModel()).toEqual({ ...next, freeOnly: true })
   })
   it('«solo gratis» de Ajustes alcanza a las tareas que usan ese modelo, abiertas o no, y a ninguna otra', async () => {
     log.s3 = [entry('o1', next, 's3')]

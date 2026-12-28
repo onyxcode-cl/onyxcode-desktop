@@ -64,7 +64,7 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true })
 })
 
-// Salto en Windows: Control total sin carpeta es del modo Tareas (Seatbelt), fuera de la v1 y no se carga allí.
+// Solo macOS: usa carpetas y rutas reales del Mac. Windows se cubre en `manager.fullaccess.win.test.ts`.
 describe.skipIf(!macOnly)('Control total sin carpeta', () => {
   it('sin consentimiento del equipo no arranca', async () => {
     const m = new TasksManager()

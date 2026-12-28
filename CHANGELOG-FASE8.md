@@ -1,5 +1,357 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B627 — Recuperación del historial y verificación del motor
+
+- Se evita perder o repetir texto al coincidir el historial con mensajes en curso. Se comprueba en Chat, Comparar y el reductor de sesiones.
+- Windows conserva la referencia de un servidor que no puede identificar y vuelve a comprobar el proceso antes de intentar cerrarlo. Se cubren las consultas denegadas, los fallos de cierre y la reutilización de identificadores en `pids.win.test.ts`.
+- El empaquetador contrasta los bytes del motor con el ZIP verificado antes de reutilizarlo. `fetch-opencode.test.ts` comprueba la sustitución del ejecutable y la alteración de la caché.
+- La interfaz remota carga desde el inicio los cinco avisos de historial, sesiones y reintento. Se valida con `i18n-core.test.ts`.
+
+## F8-B626 — Avisos al terminar la compactación
+
+- Si el envío falla durante la compactación, el aviso se mantiene al volver a mostrar el borrador y la persona puede reintentarlo. Si se elimina la conversación se descarta el aviso.
+- Chat, Code y Overdrive tienen pruebas contra la sustitución automática por un modelo de precio desconocido y contra la pérdida de una elección manual.
+
+## F8-B625 — Continuidad de la sesión y cierre del motor
+
+- Chat, Code y Overdrive vuelven a consultar al motor si se pierde la respuesta al pausar o reanudar la compactación. El borrador se conserva y se puede reintentar la operación. El aviso de envío fallido queda reservado para quien pulsó Enviar.
+- Detener mientras el motor se prepara cancela ese arranque. Al coincidir varios cierres, esperan al mismo proceso. Una parada posterior tiene prioridad sobre un reinicio pendiente.
+- Los instaladores de conectores dejan de recibir la ruta privada del motor. La aplicación remota carga el texto de cambio de proveedor con Ajustes.
+- Se comprueban la cola, los avisos de Overdrive y la selección manual o automática de modelo. Las pruebas de acceso remoto separan la creación de enlaces de archivo de los casos que se pueden comprobar con una cuenta normal de Windows.
+
+## F8-B624 — Reintentos y arranque del motor
+
+- Chat, Code y Overdrive confirman que el motor quedó inactivo antes de reemplazar un turno ocupado. El tiempo máximo incluye la petición de parada y la consulta del estado.
+- Los clics repetidos no duplican el envío. Detener o iniciar la compactación durante una edición cancela el reintento. Code conserva los mensajes pendientes.
+- Si se pierde la respuesta al recortar el historial, se consulta la sesión original. Solo se intenta deshacer un recorte nuevo que coincide con el mensaje solicitado. No se reenvía el texto automáticamente ante ese fallo.
+- El anuncio de escucha del motor adelanta la comprobación de salud autenticada. Si no llega, se mantiene el sondeo periódico. La salida del proceso cancela la espera.
+
+## F8-B623 — Recuperación del motor en Windows
+
+- Si un reinicio automático no obtiene respuesta, se cierra el proceso de ese intento antes del siguiente. Una parada solicitada durante la limpieza cancela los reintentos y conserva el estado detenido.
+- Los dos casos de regresión fallaban con B622 y pasan tras separar la limpieza de la parada explícita en el servidor principal.
+
+## F8-B622 — Cierre del motor principal en Windows
+
+- El motor incluido se inicia dentro de un grupo privado de Windows (Job Object). Al cerrar la aplicación o interrumpirse la comunicación con el supervisor se cierran también sus procesos auxiliares. El instalador exige el supervisor fuera del archivo ASAR.
+- El cierre espera la salida del proceso, comparte la espera entre solicitudes simultáneas e impide un reinicio si la salida no se confirmó. En desarrollo y con un motor externo se conserva el intento de cerrar el árbol mediante taskkill sin bloquear la interfaz. Si Windows rechaza esa operación, solo puede confirmarse la terminación del hijo directo.
+- Se añadieron pruebas de salida tardía, error, reinicio y empaquetado. En Windows x64 se verificó el cierre normal y forzado del supervisor con tres procesos desechables. En macOS se ejecutaron 80 casos de servidor y procesos. El caso exclusivo de Windows se omite en macOS.
+
+## F8-B620 — Actualización en cuentas estándar
+
+- Las pruebas usan enlaces de directorio nativos en Windows y enlaces simbólicos en macOS. Comprueban también el rechazo de una carpeta redirigida con contenido idéntico y que el destino quede intacto.
+- Las pruebas de cancelación esperan la primera escritura y comprueban la señal de aborto, el fin de la limpieza y el reintento. Las comprobaciones de Info.plist esperan la limpieza entre descargas.
+- En `installer.test.ts`, `installer-win.test.ts` y `wsl-real-pin.test.ts` pasaron 102 casos en Mac y 101 en Windows. Solo se omite en Windows la prueba que usa `mkfifo`.
+
+## F8-B619 — Espacio para actualizar y terminal de Windows
+
+- El actualizador reconoce falta de espacio y cuota al abrir, escribir y cerrar el ZIP. Mide de nuevo el espacio disponible antes de extraer y cuando la extracción falla. Conserva el error de ZIP si no puede confirmar que el disco se llenó.
+- La preparación local para Windows comprueba los tres componentes x64 de ConPTY antes y después de empaquetar. La prueba del motor mantiene la versión .41 para distribución y coteja la candidata local .42 con su manifiesto.
+- Verificado con `installer.test.ts`, `installer-win.test.ts`, `preparar-candidata.test.mjs`, `wsl-real-pin.test.ts` y el paquete de prueba de Windows x64.
+
+## F8-B618 — El modelo elegido se distingue del automático
+
+- Al elegir a mano el mismo modelo que viene de fábrica, Chat, Code y Overdrive respetan la selección aunque el catálogo llegue incompleto. Las elecciones globales nuevas se recuerdan al reiniciar. Las versiones anteriores no guardaban esa distinción.
+- Conectar otra cuenta mantiene las elecciones. Al quitar una cuenta, el aviso de cambio solo afecta a los modelos de esa cuenta y exige una alternativa gratuita verificada. «Deshacer» respeta cambios posteriores.
+- Ajustes y Bienvenida avisan si falla el guardado global. Si se deshace una desconexión que afectó al modelo automático, solo se admiten sustitutos de tarifa cero verificada. Una elección posterior de la persona se conserva.
+- Las pruebas incluyen `store.model.test.ts`, `extras.persistence.test.ts`, `ai-gate.test.ts`, `ai-availability.test.ts` y `reconcileModels.test.ts`.
+
+## F8-B617 — Selección y borradores durante la carga de modelos
+
+- Code y Overdrive conservan el modelo y el esfuerzo elegidos al actualizar la lista de servicios. Si falta el modelo, se comprueba antes de cancelar un turno o restaurar archivos.
+- Las pruebas incluyen `store.providers-change.test.ts`, `store.model-change.test.ts` y `actions.model-unavailable.test.ts`.
+
+## F8-B616 — Sin internet ni catálogo guardado, la app no espera 6 segundos de más al abrir
+
+- Con el motor incluido de Lazunox 2, el arranque ya no espera a que se descargue el catálogo de modelos: ese motor lo adopta cuando llega y no confirma ningún modelo gratuito hasta tenerlo. Con uno anterior, o elegido en Ajustes, se sigue esperando.
+- Un catálogo que llega durante la primera carga de modelos ya no se pierde hasta un minuto. La lista de servicios de Ajustes y del asistente también se pone al día sola.
+- Pruebas: `server.catalog.test.ts`, `net.test.ts`, `catalog-watch.test.ts` y `providerCatalog.refresh.test.tsx`.
+
+## F8-B612 — Una actualización de Windows no se firma si no lleva el motor aprobado
+
+- Desde Lazunox 2, `publish-update`, `sign-update` y `verify-update` comprueban en Windows que la app empaquetada lleva el motor aprobado: `opencode.exe`, el pin incluido y las dos imágenes de WSL. Si algo falta o no coincide, se detienen antes de firmar.
+- Hace falta `lazunox-motor-windows-x64.zip` de la entrega aprobada en `dist/motor/`, o indicarlo con `--motor`. Las versiones 1.x no cambian. No cubre el instalador `Lazunox-Setup`.
+- Pruebas: `scripts/motor-empaquetado.test.mjs`.
+
+## F8-B611 — Si se rechaza volver a Control total, no se pierde lo que esperaba allí
+
+- Overdrive: si main rechaza volver a Control total, el texto y los archivos que esperaban en esa tarea siguen en ella y salen al autorizarlo. Antes se borraban. No se mezclan con lo escrito en el entorno aislado.
+
+## F8-B606 — El ensayo local de Windows avisa al empezar si falta Electron
+
+- `npm run package:win:local` comprueba `node_modules/electron/dist/electron.exe` antes de cambiar el pin, descargar o compilar. `npm ci` no lo descarga, y antes la orden fallaba en el empaquetador, con la copia ya modificada e inservible para repetir.
+- No vale un archivo vacío, una carpeta, un enlace ni el Electron de un Mac. Si también falta `cu-helper.exe`, avisa de los dos a la vez.
+- `docs/MANTENIMIENTO-MOTOR.md` incluye la orden para descargarlo y cómo recuperarse.
+- Pruebas: `scripts/preparar-candidata.test.mjs`.
+
+## F8-B605 — Detener el navegador retira la tarjeta pendiente y cancela la acción; reanudar ya no la deja seguir
+
+## F8-B604 — Actualizar no se queda esperando si el sistema no contesta
+
+- Si el sistema no contestaba al comprobar la carpeta de la app, «Buscar ahora» no daba resultado, y «Actualizar» y «Reiniciar ahora» no hacían nada ni lo explicaban. Ahora se esperan 10 segundos; después, la carpeta cuenta como no válida: no se descarga, reemplaza ni cierra nada, y queda la descarga manual.
+- Una respuesta que llega más tarde no cambia nada. «Buscar ahora» vuelve a comprobarla.
+- Pruebas: `src/main/ipc/update.win.test.ts`, `src/main/ipc/update.mac.test.ts` y `src/test/actualizador-buscar-ahora.test.ts`.
+
+## F8-B603 — Al perder una carpeta no se juntan dos borradores ni se pierden los archivos
+
+- Overdrive: al quitar una carpeta o retirar su Control total, si ya esperaba otra tarea nueva en el destino, sale esa y se envía sola. La que estaba abierta se queda en su sitio, con su texto, sus archivos y lo que aún esté por llegar, y sale al volver a tener acceso. Antes los dos textos se juntaban.
+- Los archivos ya adjuntos de una tarea nueva ya no se pierden. Siguen con ella si la persona se queda en la carpeta. Si no, esperan en ella, y no se ven ni se envían en otro sitio.
+- Al dejar Control total en una carpeta no autorizada para el entorno aislado, el borrador que ya esperaba sin carpeta ya no queda oculto.
+- No cambia qué se permite. No se vuelve a leer ningún archivo.
+
+## F8-B600 — Cambiar de modo no cambia de tarea lo que no se envió
+
+- Overdrive: lo que llegó tarde a una tarea nueva (un dictado, un archivo) va con ella al cambiar entre el entorno aislado y Control total, y ya no pasa a la siguiente tarea que se abra. También si llega durante el cambio o main lo rechaza.
+- Si en el otro modo ya esperaba otra tarea nueva, cada una conserva lo suyo.
+- Lo que se dejó escrito en una tarea antes de cambiar de modo ya no se pierde al pasar por otra carpeta, y sale también al abrirla desde la lista. Antes solo volvía con el selector.
+- No cambia qué se permite en cada modo.
+
+## F8-B597 — «Buscar ahora» vuelve a comprobar si la app se puede actualizar sola
+
+- Si «Reiniciar ahora» fallaba porque la carpeta de la app no valía, arreglarla no servía de nada hasta reiniciar: «Buscar ahora» seguía ofreciendo solo la descarga manual. Ahora comprueba también la carpeta y vuelve a ofrecer «Reintentar» o «Actualizar», en Mac y en Windows.
+- Si la carpeta sigue sin valer, el aviso no cambia. Buscar nunca descarga ni instala.
+- Pruebas: `src/test/actualizador-buscar-ahora.test.ts`, `src/main/ipc/update.win.test.ts` y `src/main/ipc/update.mac.test.ts`.
+
+## F8-B596 — El ensayo local de Windows avisa al empezar si falta `cu-helper.exe`
+
+- `npm run package:win:local` comprueba el ayudante de Control del PC antes de cambiar el pin, descargar o compilar, y dice cómo compilarlo. Antes fallaba tras la compilación, con la copia ya modificada.
+- Un archivo vacío, una carpeta o un enlace con ese nombre tampoco valen.
+- Solo se pide con `TASKS_WIN_BUILD` activa. `check-win-bundle` sigue comprobándolo al final y la ruta de distribución no cambia.
+- Pruebas: `scripts/preparar-candidata.test.mjs`.
+
+## F8-B593 — Perder el acceso a una carpeta no cambia de tarea lo que no se envió
+
+- Overdrive: al retirar el Control total en Ajustes, o al quitar la carpeta abierta, lo que había llegado tarde a una tarea (un dictado, un archivo) ya no pasa a la tarea nueva, donde podía enviarse. Espera en la suya.
+- Si estaba en una tarea nueva, el texto sigue con la persona. Al quedarse sin carpeta, los archivos esperan en ella.
+- El texto que esperaba en el otro modo de esa carpeta ya no queda oculto: sale al abrir su tarea.
+- Si la persona abre otra carpeta mientras se retira el consentimiento, se queda en ella. Antes volvía a la anterior.
+- No cambia qué se permite ni qué se detiene al retirarlo.
+
+## F8-B591 — Una captura del navegador integrado ya no cambia la página ni muestra otra cosa
+
+- Tras cualquier captura del agente, la página perdía el ancho de escritorio (1280 px) y se quedaba con el del panel. Los clics siguientes caían en otro sitio y la herramienta decía que habían ido bien. Ahora se conserva.
+- La captura de un elemento fuera de la vista, o cortado por su borde, mostraba lo que había detrás. Ahora sale el elemento, sin mover la página.
+- El ratón apoyado sobre el navegador integrado ya no bloquea al agente.
+- Pruebas: `cdp-capture.test.ts` y `e2e/specs/navegador-captura.e2e.ts` (píxeles, ancho y quién recibe el clic).
+
+## F8-B590 — Cancelar la actualización la cancela del todo y «Reiniciar ahora» vuelve a comprobar la carpeta
+
+- Una petición de descarga que seguía comprobando la carpeta podía empezar otra descarga después de cancelar, o repetirla sola tras un error. Ahora se descarta. Volver a pedirla justo después de cancelar funciona: antes podía no hacer nada.
+- «Reiniciar ahora» comprueba otra vez la carpeta instalada, en Mac y en Windows. Si ya no vale, no reemplaza ni cierra la app y lo dice.
+- Pulsarlo dos veces lanza un solo reemplazo, y cancelar mientras se comprueba lo detiene.
+- Pruebas: `src/main/ipc/update.win.test.ts` y `src/main/ipc/update.mac.test.ts`.
+
+## F8-B589 — La actualización solo se ofrece y descarga con la última comprobación de la carpeta
+
+- Si dos comprobaciones de la carpeta de instalación se cruzaban, la antigua podía terminar después y volver a ofrecer la instalación en una carpeta que ya no valía. Con dos peticiones a la vez podía incluso empezar la descarga. Ahora manda la última comprobación empezada, y cada petición de descarga espera su resultado.
+- Pruebas: `src/main/ipc/update.win.test.ts`.
+
+## F8-B584 — En Mac solo arranca el motor incluido o su copia íntegra
+
+- Si una actualización se cortaba justo después de copiar el motor nuevo y se volvía a la versión anterior, la app podía seguir con el motor de la otra versión. Ahora compara la copia con el motor incluido y la rehace.
+- Si la copia está dañada y no se puede rehacer, o cambia con la app abierta, se usa el motor incluido. Antes se usaba la dañada.
+- La copia se comprueba una vez por arranque. El motor elegido en Ajustes, `OPENCODE_BIN` y los permisos de macOS no cambian.
+- Pruebas: `src/main/opencode/motor-app.test.ts`.
+
+## F8-B583 — «Nueva tarea» desde el chat de una carpeta automática no mezcla borradores
+
+- Overdrive: con un borrador esperando en una tarea nueva sin carpeta, pulsar «Nueva tarea» desde un chat sin carpeta le añadía lo escrito en ese chat y podía enviarse. Ahora cada uno conserva lo suyo.
+- Lo que se está transcribiendo ya no se pierde al pasar de una tarea nueva a otra, ni al cambiar de carpeta o de modo: espera en el borrador donde se dictó. Cerrar Overdrive o salir mientras aún se graba lo sigue cancelando.
+- Un archivo soltado en una tarea nueva sin carpeta que llega tarde espera en ella, y «Nueva tarea» vuelve a abrirla.
+- Un dictado en el que no se oye nada ya no hace que lo escrito deje de acompañar a la persona a otra tarea.
+
+## F8-B579 — Lo que llega tarde a una tarea tampoco la acompaña a otra carpeta
+
+- Overdrive: si a una tarea le llega tarde un dictado o un archivo, elegir otra carpeta o «Sin carpeta» ya no se lleva lo suyo a la tarea nueva, donde podía enviarse, ni le quita los archivos. Vale también al soltar una carpeta, al cambiar la de trabajo en Control total y al abrir un aviso de otra carpeta.
+- Al enviar una tarea nueva, lo que se escribe después en ella vuelve a acompañar a la persona, como siempre.
+
+## F8-B578 — La app instalada usa su propio motor
+
+- Un `opencode` que solo está en el PATH ya no sustituye al motor incluido. Antes ganaba si declaraba la misma versión mayor y menor, y como todos los motores de Lazunox declaran `1.19.0`, tras actualizar podía seguir corriendo uno anterior sin aviso.
+- Lo que la persona eligió se respeta: `OPENCODE_BIN` y la ruta guardada van antes que el incluido. Si la ruta guardada ya no existe se usa el incluido, no el del PATH.
+- Ajustes › Acerca de muestra el motor que está en marcha, la versión con la que arrancó, de dónde sale y su ruta si es de fuera. Con una ruta elegida ofrece «Usar el motor incluido», también cuando la versión es la misma y no hay aviso. Si lo fija `OPENCODE_BIN` lo explica y no pone el botón.
+- Con el motor en marcha, mostrarlo no ejecuta nada: si el archivo cambia o se retira, se sigue viendo el que corre y se actualiza al reiniciar.
+- El PATH solo se recorre si no hay entorno, ruta válida ni motor incluido.
+- Sin avisos nuevos. En desarrollo, donde no hay motor incluido, sigue mandando el del PATH. Overdrive en WSL no cambia: usa siempre el suyo.
+- Pruebas: `motor-origen.test.ts` (dos ejecutables que declaran `1.19.0`, por ruta y contenido), `binary.test.ts`, `server.engine-flags.test.ts` (`getEngine`), `engine-notice.test.ts` y `EngineRow.test.tsx`.
+
+## F8-B572 — Lo que llega tarde a una tarea no la acompaña a otra
+
+- Overdrive: si se dicta o se adjunta en una tarea y, antes de que termine, se pasa a otra, cada una se queda con lo suyo sin enviar. Antes, al volver a la primera e ir otra vez a la segunda, el dictado o el archivo iban también y podían enviarse en ella.
+- Solo cambia mientras hay algo así, y hasta que esa caja se vacía o se envía. En los demás casos, lo escrito sigue acompañando a la persona a la tarea que abra.
+
+## F8-B571 — Un dictado que termina tarde no cambia otro texto
+
+- Overdrive: si mientras se transcribe la persona pasa a otra tarea de la misma carpeta, lo dictado espera en la tarea donde empezó a grabar. Antes se escribía en la otra y reemplazaba su texto.
+- Lo que se escribe, se borra o se envía mientras se transcribe ya no se pierde ni vuelve a la caja: lo dictado se añade al texto de ese momento.
+
+## F8-B568 — El aviso de versión nueva se prueba también en Windows
+
+- `update-check.e2e.ts` ya no se salta en Windows: usa un servidor local, no descarga ni instala y no depende del Mac. El motivo que lo excluía decía que el actualizador no se cargaba allí, y ya no es así.
+- `update-install.e2e.ts` se sigue saltando porque monta una `Lazunox.app`. Su motivo nombra ahora el recorrido equivalente de Windows y las pruebas que lo cubren. `win-skip.test.ts` no deja apoyar ninguna exclusión en el alcance antiguo ni citar un recorrido que no exista.
+- `src/main/ipc/update.win.test.ts` recorre el proceso principal con un disco `C:` simulado: aviso, carpeta válida, descarga firmada, lanzamiento de `swap.ps1`, cancelar, vuelta atrás y qué motor queda en cada caso.
+- `tasks-detener-reconexion.e2e.ts` usa los tipos del store en vez de `any`. Comprueba lo mismo.
+- Solo pruebas y documentación: la app no cambia. Falta ejecutar los recorridos en el PC y una actualización real.
+
+## F8-B567 — Lo que llega tarde va a donde se pidió
+
+- Adjuntar, pegar y soltar archivos: si mientras se copian la persona pasa a otra tarea, carpeta o modo, el archivo espera en el borrador donde se pidió. Antes se añadía al que estuviera delante, y podía enviarse a otra tarea.
+- El error, los rechazos o el texto de un pegado que termina tarde tampoco aparecen en otra tarea.
+- Una tarea nueva que cambia de modo conserva sus adjuntos y elementos, igual que ya conservaba el texto.
+- «Volver a preguntar a macOS» ya no reabre la carpeta si mientras tanto se cerró la tarjeta, se fue a otro sitio o se cambió entre Code y Overdrive, y no quita la tarjeta de otra carpeta.
+
+## F8-B565 — Al elegir dos carpetas seguidas, se abre la última
+
+- Si se elige o se suelta una carpeta y, mientras se comprueba si se puede leer, se elige otra, vale la última, conteste antes la que conteste. Antes se podía acabar en la primera, o pedir que se aprobara la primera en lugar de la última.
+- Una carpeta abandonada ya no deja su aviso de macOS ni su error sobre la que se abrió después. Tampoco vuelve a pedir el permiso por ella.
+- Una tarea o un aviso que termina de conectar no anula la carpeta que se eligió después.
+- Cancelar el selector sigue sin cambiar nada.
+- Al cambiar de modo, lo que se escribe mientras conecta ya no se pisa: va detrás de lo que había. Tampoco se pierde si el motor no arranca, si se reintenta o si la tarea ya no está.
+
+## F8-B564 — Recorridos de Detener con borrador y cobertura de Overdrive en Windows
+
+- `tasks-detener-reconexion.e2e.ts` añade dos casos fijos con un borrador en la caja: la tarea continúa sola, o llega la parada global mientras se comprueba la carpeta. En ambos el borrador se queda y no se envía; con la parada no se reenvía nada.
+- `e2e/win-skip.json` ya no dice que Overdrive está fuera de Windows. Cada motivo da la causa actual, las pruebas que lo cubren y lo que falta en el PC. `win-skip.test.ts` exige que esas pruebas existan.
+- Pruebas nuevas con Windows inyectado: Control total (`manager.fullaccess.win.test.ts` y `AccessChip.test.tsx`), aviso de inactividad y «Cambios en archivos» (`ChangesPanel.test.tsx`). Deshacer y rehacer con archivos ya no se saltan en Windows.
+- Solo pruebas y documentación: la app no cambia. Falta el recorrido con WSL y el helper del PC reales.
+
+## F8-B563 — Al pulsar una tarea y luego otra, se abre la última
+
+- Si se abre una tarea, «Seguir en otra carpeta…», un aviso o un chat del índice y, antes de que conecte, se va a otro sitio, vale lo último que se pulsó, conteste antes el motor que conteste. Antes podía volver a lo primero, o dejar su borrador en el destino nuevo.
+- Lo mismo al aprobar o soltar una carpeta y al cambiar de modo: si la persona se va mientras tanto, no se la trae de vuelta, y lo que tenía sin enviar en cada modo se conserva.
+- Un arranque que no contesta ya no retiene a los demás. Abrir otro chat del índice mientras uno conecta deja de ignorarse.
+- Cambiar de tarea mientras se retira el Control total ya no deja la app sin conexión.
+- Reiniciar el motor donde ya se está, al cambiar carpetas o permisos, no cuenta como ir a otro sitio.
+
+## F8-B559 — Agregar o quitar carpetas no saca a la persona de donde está
+
+- Al agregar o quitar una carpeta desde el menú o la Ficha, el motor aislado se reinicia, pero sigue abierta la tarea que se esté viendo, con su borrador, adjuntos y elementos. Antes se pasaba al inicio.
+- Si mientras tanto la persona cambia de carpeta o pasa a Control total, la app ya no vuelve a la carpeta anterior. Si vuelve a ella, conecta con el motor nuevo.
+- Lo que quedó sin enviar en el otro modo se conserva tras el reinicio.
+- Si dos reinicios de la misma carpeta y modo coinciden, lo que esperaba el primero sigue con el último: abrir una tarea, recuperar un borrador o continuar tras permitir otra carpeta, una sola vez. «Detener» la cancela igual.
+
+## F8-B558 — «Probar clave» respeta el destino configurado
+
+- **Fallo:** la prueba elegía el servidor por el nombre del proveedor. Si alguien usa `groq` u otro proveedor conocido a través de su propio servidor, la app mandaba la clave de ese servidor al proveedor oficial.
+- **Ahora:** main pregunta al motor adónde va cada proveedor (`confirmedDestination`, `src/main/providers/key-probe.ts`) y solo envía si todo lo declarado apunta a la dirección oficial de la tabla versionada `provider-targets.generated.ts`. Con una dirección o un paquete propios, varias direcciones, la configuración sin aplicar o el motor sin respuesta, no envía nada y muestra «Comprobación no disponible». Ni el resultado ni el texto dicen cuál es la dirección.
+- La prueba de los proveedores compatibles con OpenAI usa la dirección de esa tabla, no la que da el motor. Los del catálogo que no están en la tabla dejan de poder probarse.
+- Sirve con el motor que muestra la dirección y con el que solo dice `personalizado`.
+- `src/test/probar-clave-recarga.test.ts` guarda y prueba una clave con el motor recargado, sin recargar y con la recarga fallida: solo se envía en el primer caso.
+- Pruebas «F8-B558» en `src/main/providers/key-probe.test.ts` y `src/shared/key-test.test.ts`. No probado: claves ni proveedores reales.
+
+## F8-B557 — Cancelar «Permitir otra carpeta» no saca a la persona de su tarea
+
+- Si se cancela la continuación mientras la app comprueba o vincula la carpeta, el motor se reinicia igual, pero la tarea que se estaba viendo sigue abierta, con su borrador, adjuntos y elementos. Antes se pasaba al inicio y el siguiente mensaje creaba una tarea nueva.
+- Vale para «Detener», la parada global, abrir otra tarea e ir y volver. Con «Nueva tarea» se sigue en el inicio.
+- Si la conexión cambia mientras se vincula, la app conecta con el motor nuevo. Antes se quedaba en el que se acababa de cerrar.
+- `tasks-permisos-cancelar.e2e.ts` recorre este caso y «Activar permiso y reintentar» en la app, con un motor simulado y sin conceder ni borrar nada.
+- Los mismos casos corren con la conexión de Windows en `TasksWorkspace.reconexion.wsl.test.tsx`, y `manager.winpaths.test.ts` comprueba que permitir borrar u otra carpeta reinicia el motor aislado. Ese recorrido no corre allí porque el motor falso no entra en la distro. Falta con WSL real.
+
+## F8-B556 — El contrato de rutas distingue comparar un prefijo de pedir una ruta
+
+- `opencode-contract-lib.mjs` tomaba `path.startsWith('/session/')`, del proxy del celular, por una petición a `GET /session/`, que no existe. Un texto que solo es el argumento de `startsWith` ya no cuenta como ruta usada.
+- No hay excepciones por archivo ni por ruta: la misma ruta pedida con `fetch`, guardada en una variable o comparada de otra forma se sigue comprobando. La app no cambia.
+- Pruebas en `src/test/opencode-contract.test.ts`.
+
+## F8-B555 — «Activar permiso y reintentar» se puede cancelar y solo concede con el permiso anterior cerrado
+
+- Antes de conceder el borrado, el motor tiene que confirmar que cerró la solicitud. Si ya no existe o no lo confirma, no se guarda el permiso, no se reinicia nada y se avisa. Antes se concedía igual.
+- «Detener» sigue a la vista durante la espera, el reinicio y el punto de restauración. «Detener», la parada global y abrir otra tarea o una nueva cancelan el reintento, aunque se vuelva a la primera.
+- Si se cancela antes de guardar el permiso, no se concede. Si ya estaba guardado, la app termina de conectar con el motor nuevo, no reintenta y deja a la persona en la tarea que esté viendo, con su borrador, adjuntos y elementos.
+- Si el permiso se guarda pero el motor no arranca, o la conexión cambia mientras tanto, la app vuelve a conectar y pide retomar la tarea a mano.
+- Una orden que el aislamiento ya había negado no tiene solicitud que cerrar: el clic sigue bastando.
+
+## F8-B554 — Las continuaciones de Overdrive no tocan lo que está sin enviar
+
+- «Reintentar» tras permitir un sitio, «Activar permiso y reintentar», «Continuar» una tarea interrumpida y «Continuar en una tarea nueva» envían solo el texto de la app. El borrador, los adjuntos y los elementos del navegador siguen en la caja hasta que la persona pulsa Enviar.
+- Si el motor rechaza una de esas continuaciones se ve el error, y una tarea interrumpida se puede volver a continuar.
+- Reconectar la misma carpeta en el mismo modo, por ejemplo al permitir otra carpeta o al permitir borrar, conserva los adjuntos y los elementos. Al cambiar de carpeta se siguen retirando.
+- «Cambiar a Control total y continuar» guarda lo que estaba sin enviar con la tarea de origen, como el cambio de acceso normal.
+- Si se cancela una continuación mientras se guarda el punto de restauración, la caja vuelve enseguida. Antes seguía en «Enviando…» hasta que terminaba, 35 s como máximo.
+- El reintento de red no se desvía a otra tarea si se cambia mientras se reabre la suya.
+- Un envío de la persona no cambia: espera su punto y llega a la tarea donde se pidió.
+
+## F8-B553 — Errores de configuración comprensibles en el celular
+
+- **Presentación:** un error de configuración llega al celular solo con su nombre (F8-B552). En vez de `ConfigJsonError`, la app explica en español o en inglés que hay que revisar la configuración en el computador. En el Mac, donde el error trae su detalle, no cambia.
+- **Resultados correctos con un error dentro:** el estado del motor, el de Tareas, las rutinas (lista, historial, bandeja y eventos) y los archivos que no se pudieron descartar o restaurar pasan su campo de error por el mismo filtro. El estado del motor sale sin las últimas líneas de su registro.
+- El resto del resultado no se toca: resumen, archivos, texto de la persona y avisos de permisos.
+- Pruebas «F8-B553» en `src/main/remote/public-error.test.ts`, `engine-proxy.test.ts` y `sse-hub.test.ts`, `src/shared/ai-errors.test.ts` y `src/renderer/src/lib/opencode.trust.test.ts`.
+
+## F8-B552 — Una sola ruta y errores sin configuración en el celular
+
+- **Ruta:** el proxy del celular solo acepta la forma exacta de cada ruta. Una barra final hacía que la política la aceptara y que los controles siguientes no la reconocieran: se podía leer un `.env` y ver conversaciones de otras carpetas. Ahora se rechaza con `unknown-route` antes de llegar al motor.
+- **Errores:** los del motor, los de la app y los que llegan en eventos o en el historial salen con una lista de campos permitidos. El motor cita entero un `opencode.json` mal escrito, con sus claves, en cualquier ruta. Tampoco salen cabeceras, metadatos ni cuerpos del proveedor.
+- Se conservan el código HTTP, el nombre, el motivo, los identificadores y los textos con los que la app sabe qué hacer. La clasificación de los errores de la IA no cambia.
+- Pruebas en `src/main/remote/engine-proxy.test.ts` y `sse-hub.test.ts` («F8-B552») y en `public-error.test.ts`.
+
+## F8-B551 — El celular recibe solo los datos públicos de los proveedores
+
+- `GET /provider` y `GET /config/providers` salen hacia el celular con una lista de campos permitidos. Antes se quitaban nombres concretos (`apiKey`, `token`, `headers`…) y pasaban los demás: `clientSecret`, opciones del modelo, contenido de las variantes y direcciones con usuario, contraseña o firma.
+- Se conservan nombres, modelos, nombres de variantes, tarifas, límites, capacidades y estado. La clasificación gratis, de pago o desconocida no cambia. Una dirección propia se sustituye por `private:` para que no parezca la oficial.
+- Un error del motor en esas dos listas sale solo con su nombre: el de una configuración mal escrita cita el archivo entero.
+- La validación del modelo al enviar sigue usando la lista completa en el equipo.
+- Pruebas en `src/main/remote/engine-proxy.test.ts` («listas de proveedores»).
+
+## F8-B550 — Candidata 2.0.0-rc.1 sin alcance al canal estable
+
+- `package.json` y `package-lock.json` pasan a `2.0.0-rc.1`. No cambian la firma, la identidad ni las reglas del actualizador instalado en 1.9.2.
+- **Canal estable:** la 1.9.2 descarta la candidata aunque se publique sin marcar como prerelease, y tampoco instala su manifiesto en Mac ni en Windows. Desde la candidata solo se pasa sola a 2.0.0; otra candidata se instala a mano.
+- **Publicación:** `publish-github.mjs` añade `--prerelease` a toda etiqueta con sufijo. `publish-vps.mjs` la rechaza, porque ese servidor solo tiene `latest`. `release.sh` sigue sin admitir candidatas.
+- **Motor:** `verificar-pin-motor.mjs` impide empaquetar o publicar Lazunox 2 con un motor que no sea el aprobado. No basta la etiqueta, que varias candidatas de prueba comparten: reconstruye desde el pin la huella de `release.json` y la coteja con `scripts/fork-motor/motor-aprobado.json`, que se escribe a mano. Un ensayo con `localCandidate` se coteja con la huella de su preparación y nunca se distribuye. La CI de Windows ejecuta el control aunque omita el paquete por falta de las imágenes de WSL.
+- **Mac, ensayo y distribución por separado:** `npm run package` usa `--distribucion` y rechaza el pin de un ensayo, también desde `release.sh mac` y `release.yml`. `npm run package:mac:local` deja de reutilizarlo: exige `--sha256` con la huella recibida con el motor y no reenvía opciones al empaquetador. Conserva `--baseline` y `--migrate-adhoc`.
+- **Motores neutros:** `verificar-motor.mjs`, `publicar-motor.sh` y la preparación local rechazan un ejecutable con rutas personales de la cuenta. Verificar y publicar exigen además la huella aprobada.
+- Dos pruebas de Overdrive quedan al día con F8-B545 y F8-B546, sin cambiar la app: `RejectionNotices.test.tsx` usa una conexión y una solicitud nuevas en cada caso, y `detener-otra-superficie.test.ts` ya no depende de lo que tarden en cargar las dos ventanas.
+- Pruebas en `src/test/version-candidata.test.ts`, `src/main/update/checker.test.ts`, `src/test/release-script.test.ts`, `scripts/verificar-pin-motor.test.mjs`, `scripts/preparar-candidata.test.mjs`, `scripts/verificar-motor.test.mjs`, `scripts/publish-github.test.mjs` y `scripts/publish-vps.test.mjs`.
+
+## F8-B549 — Continuar tras permitir una carpeta, según qué se detuvo
+
+- Detener una tarea aislada que usaba el control del equipo ya no cancela la continuación de otra tarea a la que se acaba de permitir una carpeta. `computer:killState` indica en `requestedBy` qué tarea se detuvo; sin ese dato, la parada es global.
+- La parada global, o detener esa misma tarea desde otra superficie, descarta también la continuación que todavía no existe porque se está confirmando la interrupción o comprobando la carpeta. La carpeta queda permitida y no se reenvía nada.
+- Solo cuenta una parada recibida en ese momento. Volver a leer el estado de una parada anterior no cancela nada, y al permitir otra carpeta más tarde la tarea continúa sola.
+- Pruebas en `TasksWorkspace.reconexion.test.tsx`, `src/test/detener-a-no-afecta-b.test.ts` y `send-control-instruction.test.ts`, que además exige declarar a main los envíos de Control total.
+
+## F8-B548 — Detener una tarea aislada sin afectar a otra conversación
+
+- Detener una tarea que usaba el control del equipo invalida solo sus turnos, los de la tarea que tuviera el control y los de Control total, también con un envío en camino o el servidor sin respuesta. Las demás conversaciones conservan los suyos y sus permisos siguen llegando en las otras superficies.
+- La parada global no cambia: el botón, la píldora, el atajo, el bloqueo de la sesión y la retirada del consentimiento invalidan todos los turnos, tenga o no el control una tarea aislada.
+- Pruebas en `src/test/detener-a-no-afecta-b.test.ts`, con el servicio de control y el registro reales de main y ventanas de Mac y celular.
+
+## F8-B547 — Detener a la vista mientras Overdrive se reconecta
+
+- Al permitir otra carpeta, el motor aislado se reinicia y la tarea continúa sola. «Detener» sigue visible y activo desde que se permite hasta que el motor acepta la continuación, también en el inicio que se pinta sin tarea activa. Al pulsarlo no se reenvía nada.
+- Se detiene solo esa tarea. El control del equipo se corta únicamente si esa sesión lo estaba usando. La parada global cancela la continuación también mientras se vincula la carpeta o se prepara el envío.
+- «Nueva tarea», abrir otra tarea o cambiar de carpeta retiran la continuación pendiente. También mientras se comprueba la carpeta o se prepara el envío, aunque después se vuelva a la tarea. Detener otra tarea la conserva.
+- La continuación no usa ni vacía el borrador y los adjuntos que la persona tenga sin enviar.
+- Si la misma carpeta se conecta dos veces, vale la última conexión pedida aunque la primera conteste después.
+- Si se detiene mientras se vincula la carpeta, Overdrive se conecta igualmente al motor nuevo. Una parada que coincide con un envío en camino se repite cuando el motor lo acepta, salvo que la conversación ya vaya por un turno posterior, por ejemplo uno pedido desde el celular. Para saberlo se lee la conversación una vez, con 1,5 s como máximo, y cuentan también los permisos de ese turno que ya estén acreditados. Si nada lo demuestra, manda Detener.
+- Si los modelos de respaldo cambian y el envío estrena conexión, las paradas valen también en la nueva.
+- Pruebas en `TasksWorkspace.reconexion.test.tsx`, con la vista completa, y en `tasks-detener-reconexion.e2e.ts`, con la app y un reinicio real.
+
+## F8-B546 — Detener en un dispositivo y continuar en otro
+
+- En Chat, Code y Overdrive, un envío explícito posterior a la parada puede mostrar sus solicitudes de permiso en el otro dispositivo. Cada solicitud se comprueba por separado. La cola, los recordatorios y las rutinas no acreditan un envío nuevo de la persona.
+- En Code, Detener también interrumpe los envíos que se estaban preparando. La salida automática de una terminal anterior a la parada queda pendiente de revisión.
+- Si se corta la conexión después de enviar, la app consulta el mensaje por su identificador una vez. Overdrive conserva la tarea nueva si desconoce el resultado del envío.
+- Una segunda parada invalida las solicitudes anteriores, incluida la continuación de Overdrive al vincular otra carpeta.
+- Pruebas en `src/test/detener-otra-superficie.test.ts`, `src/renderer/src/lib/acuse-mensaje.test.ts`, `store.retry-send.test.ts` y `send-rollback.test.ts`.
+
+## F8-B545 — Detener y resolver permisos en la conversación correcta
+
+- Al detener Chat, Code u Overdrive se retiran las solicitudes de la conversación y de sus ayudantes conocidos. Las respuestas tardías de otra conexión se descartan y una solicitud caducada deja de bloquear la siguiente.
+- Code recupera el vínculo con los ayudantes al volver a abrir el proyecto, incluso si solo tienen preguntas o formularios pendientes. Una solicitud sin conversación identificada queda oculta hasta resolver su origen.
+- Overdrive conserva los permisos vigentes si falla la consulta y exige confirmación del motor antes de guardar una regla o carpeta de confianza.
+- Detener un ayudante mantiene activa a su tarea y a los demás ayudantes. Al detener durante un reintento se conserva el borrador. El proceso principal descarta revisiones y sondeos anteriores a la parada aunque ya haya llegado otro mensaje.
+- En los tres modos solo se recupera un permiso de ayudante detenido si se puede asociar a un nuevo encargo posterior a la parada. En Overdrive también se retiran las tarjetas pendientes al detener desde otro modo, editar, deshacer o cerrar el chat lateral.
+- El atajo global detiene también a la tarea aislada que controlaba el equipo. Las demás tareas aisladas siguen activas. El celular requiere identificar la conversación y su carpeta antes de permitir una acción.
+- Cobertura adicional en `TasksBackgroundJobs.test.tsx`, `BackgroundJobsConnectors.test.tsx` y `store.subagent-permisos.test.ts`.
+- Pruebas en `auto-approver.commands.test.ts`, `send-retry.test.ts`, `monitor.directory.test.ts`, `approvals.test.ts`, `actions.calidad-t2.test.ts`, `store.permisos.test.ts`, `CodeWorkspace.toolbar.render.test.tsx` y `subagent-permisos.test.tsx`.
+
+## F8-B544 — Avisos obligatorios en las respuestas de formato exacto
+
+- Overdrive conserva los avisos de seguridad y explica qué quedó sin verificar cuando falla una comprobación. La guía mantiene el motivo de la solicitud de permiso y los marcadores necesarios de la app.
+- Prueba en `src/main/tasks/agent-prompts.test.ts`.
+
 ## F8-B543 — Plan por resultados en Code y Overdrive
 
 - La guía cuenta resultados independientes, incluso al editar varios archivos. Conserva la lista si se pide, se requiere aprobación o hay al menos tres resultados.

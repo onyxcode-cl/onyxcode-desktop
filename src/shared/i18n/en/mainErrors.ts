@@ -458,6 +458,7 @@ export const mainErrors = {
   'merr.task.sandboxNotReady': 'The protected Overdrive environment isn’t ready yet. Set it up from Overdrive before starting.',
   'merr.task.fullAccessUnavailable': 'Full control isn’t available on Windows.',
   'merr.task.winNoUnsandboxed': 'On Windows, tasks never run without isolation.',
+  'merr.engine.previousStopUnconfirmed': 'Windows could not confirm that the previous engine stopped.',
   'merr.engine.stoppedAtStart': 'The AI engine stopped while starting. Restart the app.',
   'merr.update.noneKnown': 'There’s no known new version.',
   'merr.compare.notDir': 'The path is not a folder: {path}',

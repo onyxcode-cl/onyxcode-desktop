@@ -9,6 +9,7 @@ import type { EngineExperiments } from '@shared/types'
 
 const state = vi.hoisted(() => ({
   settings: {} as Record<string, unknown>,
+  child: null as EventEmitter | null,
   spawnEnv: null as Record<string, string> | null,
   appServers: {} as Record<string, unknown>,
   appPermission: {} as Record<string, unknown>,
@@ -57,6 +58,7 @@ vi.mock('node:child_process', async (orig) => {
         stderr: EventEmitter
       }
       Object.assign(child, { pid: 4242, exitCode: null, signalCode: null, stdout: new EventEmitter(), stderr: new EventEmitter() })
+      state.child = child
       return child
     }
   }
@@ -85,8 +87,10 @@ vi.mock('../embedded-browser/mcp-server', () => ({ embeddedBrowserMcp: { setApi:
 vi.mock('../embedded-browser/service', () => ({ embeddedBrowser: {} }))
 vi.mock('../documents', () => ({ documentsMcp: { configFor: async () => null, revokeToken: () => false } }))
 vi.mock('../diagnostics/problem-log', () => ({ recordProblem: () => {} }))
-vi.mock('../util/net', () => ({ getFreePort: async () => 4999, waitForHealth: async () => '1.19.0' }))
-vi.mock('./pids', () => ({ killTree: () => [], killPids: () => {}, trackPid: () => {}, untrackPid: () => {} }))
+const health = vi.hoisted(() => vi.fn(async () => '1.19.0'))
+vi.mock('../util/net', () => ({ getFreePort: async () => 4999, waitForHealth: health }))
+const winStop = vi.hoisted(() => vi.fn<() => Promise<void>>(async () => {}))
+vi.mock('./pids', () => ({ stopWindowsChild: winStop, killTree: () => [], killPids: () => {}, trackPid: () => {}, untrackPid: () => {} }))
 vi.mock('./catalog-wait', () => ({ catalogFile: () => '/x', waitForCatalog: async () => 'present' }))
 vi.mock('../process/disclaim', () => ({ withDisclaim: (command: string, args: string[]) => ({ command, args, disclaimed: false }) }))
 
@@ -111,6 +115,134 @@ describe('sidecar principal: variables de las funciones experimentales', () => {
   afterEach(() => {
     if (prevBin === undefined) delete process.env.OPENCODE_BIN
     else process.env.OPENCODE_BIN = prevBin
+  })
+
+  describe.each(['darwin', 'linux', 'win32'])('preparación interrumpida en %s', (sistema) => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    beforeEach(() => {
+      Object.defineProperty(process, 'platform', { configurable: true, value: sistema })
+      state.settings = { engineExperiments: ENGINE_EXPERIMENTS_DEFAULTS, language: 'es' }
+      state.spawnEnv = null
+      state.child = null
+    })
+    afterEach(() => {
+      Object.defineProperty(process, 'platform', platform)
+    })
+    it('detener mientras se prepara cancela el lanzamiento sin crear un proceso huérfano', async () => {
+      const server = new OpencodeServer({ chatDirectory: '/tmp/lazunox-test/chat' })
+      const anterior = expect(server.start()).rejects.toThrow()
+      await server.stop()
+      await anterior
+      expect(state.child).toBeNull()
+      expect(server.getStatus().state).toBe('stopped')
+    })
+    it('una parada posterior cancela también el reinicio aún pendiente', async () => {
+      const server = new OpencodeServer({ chatDirectory: '/tmp/lazunox-test/chat' })
+      const anterior = expect(server.start()).rejects.toThrow()
+      const reinicio = expect(server.restart()).rejects.toThrow()
+      await server.stop()
+      await Promise.all([anterior, reinicio])
+      expect(state.child).toBeNull()
+      expect(server.getStatus().state).toBe('stopped')
+    })
+    it('reiniciar durante la preparación espera el intento cancelado y deja listo el siguiente', async () => {
+      const server = new OpencodeServer({ chatDirectory: '/tmp/lazunox-test/chat' })
+      const anterior = expect(server.start()).rejects.toThrow()
+      const nuevo = server.restart()
+      await Promise.all([anterior, expect(nuevo).resolves.toHaveProperty('baseUrl')])
+      expect(server.getStatus().state).toBe('ready')
+      expect(state.child).not.toBeNull()
+    })
+  })
+
+  describe('cierre del motor en Windows', () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    beforeEach(() => {
+      Object.defineProperty(process, 'platform', { configurable: true, value: 'win32' })
+      state.settings = { engineExperiments: ENGINE_EXPERIMENTS_DEFAULTS, language: 'es' }
+      state.spawnEnv = null
+      winStop.mockReset()
+    })
+    afterEach(() => {
+      Object.defineProperty(process, 'platform', platform)
+      winStop.mockReset()
+    })
+    it.each([false, true])('conserva los reintentos tras fallar la salud, salvo si se pidió parar (%s)', async (manual) => {
+      const server = new OpencodeServer({ chatDirectory: '/tmp/lazunox-test/chat' })
+      await server.start()
+      vi.useFakeTimers()
+      try {
+        let finish!: () => void
+        winStop.mockImplementationOnce(
+          () =>
+            new Promise<void>((resolve) => {
+              finish = resolve
+            })
+        )
+        health.mockRejectedValueOnce(new Error('salud sin respuesta'))
+        state.child!.emit('exit', 1, null)
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(winStop).toHaveBeenCalledOnce()
+        const request = manual ? server.stop() : null
+        finish()
+        await request
+        await vi.advanceTimersByTimeAsync(2100)
+        expect(server.getStatus().restarts).toBe(manual ? 1 : 2)
+        expect(server.getStatus().state).toBe(manual ? 'stopped' : 'ready')
+      } finally {
+        vi.useRealTimers()
+        health.mockReset()
+      }
+    })
+    it('dos cierres y un reinicio esperan la misma salida antes de crear otro motor', async () => {
+      const server = new OpencodeServer({ chatDirectory: '/tmp/lazunox-test/chat' })
+      await server.start()
+      const first = state.spawnEnv
+      let finish!: () => void
+      winStop.mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            finish = resolve
+          })
+      )
+      const closing = server.stop()
+      const restart = server.restart()
+      // El reinicio no debe entrar siquiera en start (que a su vez prepara el motor de forma asíncrona).
+      const next = vi.spyOn(server, 'start')
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      expect(next).not.toHaveBeenCalled()
+      expect(winStop).toHaveBeenCalledOnce()
+      expect(state.spawnEnv).toBe(first)
+      finish()
+      await Promise.all([closing, restart])
+      expect(next).toHaveBeenCalledOnce()
+      next.mockRestore()
+      expect(state.spawnEnv).not.toBe(first)
+      expect(server.getStatus().state).toBe('ready')
+    })
+    it('sin salida confirmada impide duplicar el motor y permite reintentar el cierre', async () => {
+      const server = new OpencodeServer({ chatDirectory: '/tmp/lazunox-test/chat' })
+      await server.start()
+      const first = state.spawnEnv
+      winStop.mockRejectedValueOnce(new Error('sin salida'))
+      await expect(server.restart()).rejects.toThrow('sin salida')
+      expect(server.getStatus().state).toBe('error')
+      await expect(server.start()).rejects.toThrow(/cierre/)
+      expect(state.spawnEnv).toBe(first)
+      await server.stop()
+      expect(winStop).toHaveBeenCalledTimes(2)
+      expect(server.getStatus().state).toBe('stopped')
+    })
+    it('detener durante la preparación impide un arranque tardío y permite volver a empezar', async () => {
+      const server = new OpencodeServer({ chatDirectory: '/tmp/lazunox-test/chat' })
+      const aborted = expect(server.start()).rejects.toThrow()
+      await server.stop()
+      await aborted
+      expect(state.spawnEnv).toBeNull()
+      expect(server.getStatus().state).toBe('stopped')
+      await server.start()
+      expect(state.spawnEnv).not.toBeNull()
+    })
   })
 
   it('por defecto solo lleva la de subagentes en segundo plano (nunca la general)', async () => {
@@ -487,6 +619,21 @@ describe('sidecar principal: contratos de lazunox.16 (permisos por capas y confi
     await server.start()
     expect(state.declared).toEqual([{ baseUrl: 'http://127.0.0.1:4999', always: ['/tmp/lazunox-test/chat'], statusThen: 'starting' }])
     expect(server.getStatus().state).toBe('ready')
+  })
+
+  it('getEngine: el binario en marcha con su versión, aunque lo elegido cambie después; sin motor listo, null', async () => {
+    state.settings = { engineExperiments: ENGINE_EXPERIMENTS_DEFAULTS, language: 'es' }
+    const server = new OpencodeServer({ chatDirectory: '/tmp/lazunox-test/chat' })
+    expect(server.getEngine()).toBeNull()
+    const starting = server.start()
+    expect(server.getEngine()).toBeNull()
+    await starting
+    const running = { path: process.env.OPENCODE_BIN, source: 'env', version: '1.19.0' }
+    expect(server.getEngine()).toEqual(running)
+    process.env.OPENCODE_BIN = '/no-existe'
+    expect(server.getEngine()).toEqual(running)
+    await server.stop()
+    expect(server.getEngine()).toBeNull()
   })
 
   it('un reinicio vuelve a declarar (la lista del motor es de memoria)', async () => {

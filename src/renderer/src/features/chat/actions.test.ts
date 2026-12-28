@@ -25,9 +25,21 @@ async function setup(serverStatus: Record<string, { type: string }> | 'error'): 
   return { useSessions, syncChatRunStatus }
 }
 
-beforeEach(() => {
+beforeEach(({ onTestFinished }) => {
   vi.resetModules()
   localStorage.clear()
+  // Al reconectar y al abrir una sesión se consulta el motor también fuera del SDK simulado.
+  const dir = encodeURIComponent(CHAT)
+  const compactacion = `http://x/experimental/session/live/compactacion?directory=${dir}`
+  const formularios = `http://x/mcp/elicitation?directory=${dir}`
+  const request = vi
+    .spyOn(globalThis, 'fetch')
+    .mockImplementation(async (url) => Response.json(url === compactacion ? { estado: 'inactiva' } : []))
+  onTestFinished(() => {
+    const urls = request.mock.calls.map(([url]) => url)
+    request.mockRestore()
+    for (const url of urls) expect([compactacion, formularios]).toContain(url)
+  })
 })
 
 describe('syncChatRunStatus', () => {

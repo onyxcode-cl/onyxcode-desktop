@@ -109,6 +109,47 @@ describe('la lista de modelos sigue al motor', () => {
     expect(useProviders.getState().error).toBeNull()
   })
 
+  it('un aviso durante la primera carga no se pierde: esa lista pudo salir antes del cambio', async () => {
+    useProviders.setState({ providers: [], loaded: false, client: null })
+    let release = (_: unknown): void => undefined
+    providersCall.mockReturnValueOnce(new Promise((ok) => (release = ok))).mockResolvedValue(answer(0))
+    const first = useProviders.getState().load(client)
+    for (const l of bus.event) l({ type: 'models-dev.refreshed' })
+    for (const l of bus.file) l()
+    expect(providersCall).toHaveBeenCalledTimes(1)
+    release(answer(0, { stale: true }))
+    await first
+    await flush()
+    expect(cost().stale).toBeUndefined()
+    expect(providersCall).toHaveBeenCalledTimes(2)
+  })
+
+  it('tampoco si esa carga falla, ni durante una recarga pedida a mano', async () => {
+    useProviders.setState({ providers: [], loaded: false, client: null })
+    let release = (_: unknown): void => undefined
+    const held = (): void => void providersCall.mockReturnValueOnce(new Promise((ok) => (release = ok)))
+    held()
+    void useProviders.getState().load(client)
+    for (const l of bus.event) l({ type: 'models-dev.refreshed' })
+    release({ error: 'aún no' })
+    await flush()
+    expect(useProviders.getState()).toMatchObject({ loaded: true, loading: false, error: null })
+    held()
+    void useProviders.getState().load(client, true)
+    providersCall.mockResolvedValue(answer(3))
+    for (const l of bus.event) l({ type: 'models-dev.refreshed' })
+    release(answer(0))
+    await flush()
+    expect(cost().input).toBe(3)
+  })
+
+  it('sin una lista a la vista ni en camino, el aviso no la pide', async () => {
+    useProviders.setState({ providers: [], loaded: false, client: null })
+    for (const l of bus.event) l({ type: 'models-dev.refreshed' })
+    await flush()
+    expect(providersCall).not.toHaveBeenCalled()
+  })
+
   it('un cambio del archivo del catálogo se consulta al momento; el celular no lo escucha', async () => {
     providersCall.mockResolvedValue(answer(3))
     for (const l of bus.file) l()

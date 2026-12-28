@@ -24,7 +24,7 @@ beforeEach(async () => {
   })
   prompt = vi.fn(async () => ({ data: {} }))
   tasks.useTasks.setState({
-    client: { session: { abort, promptAsync: prompt } } as never,
+    client: { session: { abort, promptAsync: prompt, status: vi.fn(async () => ({ data: {} })) } } as never,
     folder: '/tmp/p',
     activeTaskId: 's1',
     phase: 'ready',
@@ -121,7 +121,7 @@ describe('Overdrive: envío durante retry sin cola', () => {
     tasks.useTasks.setState({ attachments: [ATT as never], draft: 'continúa' })
     expect(state().taskModel).toEqual(MODEL)
     await actions.sendToTask('continúa', tasks.currentTasksModel())
-    expect(abort).toHaveBeenCalledWith({ sessionID: 's1', directory: '/tmp/p' })
+    expect(abort.mock.calls[0][0]).toEqual({ sessionID: 's1', directory: '/tmp/p' })
     expect(prompt).toHaveBeenCalledTimes(1)
     expect(prompt.mock.calls[0][0]).toMatchObject({ sessionID: 's1', model: MODEL })
     expect(sent()[0]).toContain('continúa')
@@ -188,6 +188,23 @@ describe('Overdrive: envío durante retry sin cola', () => {
     expect(sent()).toEqual(['uno'])
   })
 
+  it('Detener mientras se aborta el retry invalida el envío anterior y conserva el borrador', async () => {
+    const pending = Promise.withResolvers<{ data: boolean }>()
+    abort.mockReturnValueOnce(pending.promise)
+    status('retry')
+    tasks.useTasks.setState({ draft: 'continúa', attachments: [ATT as never] })
+    const sending = actions.sendToTask('continúa', MODEL)
+    expect(abort).toHaveBeenCalledTimes(1)
+    await actions.abortTask()
+    expect(abort).toHaveBeenCalledTimes(2)
+    pending.resolve({ data: true })
+    await sending
+    expect(prompt).not.toHaveBeenCalled()
+    expect(state()).toMatchObject({ sending: false, draft: 'continúa', attachments: [ATT] })
+    const { permissionCycle } = await import('./permission-cycle')
+    expect(permissionCycle(state().client!).stopped.has('s1')).toBe(true)
+  })
+
   it('cambiar de conversación durante abort envía a la de origen, nunca a la otra, y una sola vez al volver', async () => {
     let release!: () => void
     abort.mockImplementationOnce(
@@ -217,13 +234,104 @@ it('error terminal del proveedor por evento persiste después de idle', () => {
   expect(sessions.getState().errors.s1).toEqual(error)
 })
 
+describe('Overdrive: parada confirmada antes de reemplazar un turno', () => {
+  it.each(['retry', 'editar'])('%s no sustituye el turno si el motor deniega la parada o devuelve un estado inválido', async (mode) => {
+    const sdk = state().client!.session
+    sdk.revert = vi.fn(async () => ({ data: undefined })) as never
+    tasks.setTaskModel(MODEL)
+    tasks.useTasks.setState({ draft: 'nuevo', attachments: [ATT as never] })
+    const replace = () => (mode === 'retry' ? actions.sendToTask('nuevo', MODEL) : actions.editAndRetry('s1', 'm1', 'nuevo'))
+    status('retry')
+    abort.mockResolvedValueOnce({ data: false })
+    await expect(replace()).rejects.toThrow()
+    expect(sdk.status).not.toHaveBeenCalled()
+    abort.mockResolvedValueOnce({ data: true })
+    vi.mocked(sdk.status).mockResolvedValueOnce({ data: { s1: {} } } as never)
+    await expect(replace()).rejects.toThrow()
+    expect(sdk.revert).not.toHaveBeenCalled()
+    expect(prompt).not.toHaveBeenCalled()
+    expect(sessions.getState().status.s1).toBe('retry')
+    expect(state()).toMatchObject({ sending: false, draft: 'nuevo', attachments: [ATT] })
+  })
+
+  it.each(['abort', 'status'])('un %s sin respuesta libera el compositor y una respuesta tardía no dispara la edición', async (method) => {
+    const sdk = state().client!.session
+    sdk.revert = vi.fn() as never
+    tasks.setTaskModel(MODEL)
+    const pending = Promise.withResolvers<void>()
+    status('busy')
+    if (method === 'abort')
+      abort.mockImplementationOnce(async () => {
+        await pending.promise
+        return { data: true }
+      })
+    else {
+      abort.mockResolvedValueOnce({ data: true })
+      vi.mocked(sdk.status).mockImplementationOnce(async () => {
+        await pending.promise
+        return { data: {} } as never
+      })
+    }
+    vi.useFakeTimers()
+    try {
+      const sending = actions.editAndRetry('s1', 'm1', 'editar').catch((e: unknown) => e)
+      await vi.advanceTimersByTimeAsync(5200)
+      const result = await Promise.race([sending, Promise.resolve('pendiente')])
+      pending.resolve()
+      await sending
+      expect(result).toBeInstanceOf(Error)
+      expect(state().sending).toBe(false)
+      expect(sessions.getState().status.s1).toBe('busy')
+      expect(sdk.revert).not.toHaveBeenCalled()
+      expect(prompt).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each([false, true])('durante retry espera el reposo, ignora el doble clic y respeta Detener (%s)', async (stop) => {
+    status('retry')
+    tasks.useTasks.setState({ draft: 'uno', attachments: [ATT as never] })
+    const pending = Promise.withResolvers<void>()
+    const sdk = state().client!.session
+    vi.mocked(sdk.status).mockImplementationOnce(async () => {
+      await pending.promise
+      return { data: {} } as never
+    })
+    const sending = actions.sendToTask('uno', MODEL)
+    await actions.sendToTask('dos', MODEL)
+    await vi.waitFor(() => expect(sdk.status).toHaveBeenCalledTimes(1))
+    expect(prompt).not.toHaveBeenCalled()
+    if (stop) await actions.abortTask()
+    pending.resolve()
+    await sending
+    expect(state().sending).toBe(false)
+    expect(prompt).toHaveBeenCalledTimes(stop ? 0 : 1)
+    if (stop) expect(state()).toMatchObject({ draft: 'uno', attachments: [ATT] })
+    else expect(sent()[0]).toContain('uno')
+  })
+})
+
 describe('Overdrive: editar y reintentar conserva el destino', () => {
+  it.each(['m1', 'm2'])('si se pierde el acuse de revert, solo recupera el recorte seleccionado (%s)', async (messageID) => {
+    const sdk = state().client!.session
+    tasks.setTaskModel(MODEL)
+    sdk.revert = vi.fn(async () => {
+      throw new Error('sin red')
+    }) as never
+    sdk.get = vi.fn(async () => ({ data: { id: 's1', revert: { messageID } } })) as never
+    sdk.unrevert = vi.fn(async () => ({ data: { id: 's1' } })) as never
+    await expect(actions.editAndRetry('s1', 'm1', 'texto')).rejects.toThrow('sin red')
+    expect(sdk.unrevert).toHaveBeenCalledTimes(messageID === 'm1' ? 1 : 0)
+    expect(prompt).not.toHaveBeenCalled()
+    expect(state().sending).toBe(false)
+  })
   async function pauseRevert() {
     const sdk = state().client!.session
     const gate = Promise.withResolvers<void>()
     sdk.revert = vi.fn(async () => {
       await gate.promise
-      return { data: undefined }
+      return { data: { id: 's1', revert: { messageID: 'm1' } } }
     }) as never
     sdk.unrevert = vi.fn(async () => ({ data: undefined })) as never
     sdk.messages = vi.fn(async () => ({ data: [] })) as never
@@ -231,9 +339,90 @@ describe('Overdrive: editar y reintentar conserva el destino', () => {
     sdk.todo = vi.fn(async () => ({ data: [] })) as never
     tasks.setTaskModel(MODEL)
     const sending = actions.editAndRetry('s1', 'm1', 'editar tarea uno')
-    await vi.waitFor(() => expect(sdk.revert).toHaveBeenCalledWith(expect.objectContaining({ sessionID: 's1' })))
+    await vi.waitFor(() =>
+      expect(sdk.revert).toHaveBeenCalledWith(
+        expect.objectContaining({ sessionID: 's1' }),
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
+      )
+    )
     return { sdk, gate, sending }
   }
+
+  it('no vuelve a enviar si empieza la compactación mientras se recorta el historial', async () => {
+    const { iniciarCompactacion } = await import('../../../lib/compactacion')
+    const { gate, sending, sdk } = await pauseRevert()
+    const finish = iniciarCompactacion('s1')
+    try {
+      gate.resolve()
+      await expect(sending).rejects.toThrow()
+      expect(sdk.unrevert).toHaveBeenCalledOnce()
+      expect(prompt).not.toHaveBeenCalled()
+      expect(state().sending).toBe(false)
+    } finally {
+      finish()
+    }
+  })
+
+  it('editar mientras espera un permiso retira la tarjeta y no aprovecha una aprobación del turno anterior', async () => {
+    const reply = vi.fn(async () => ({ data: true }))
+    const client = state().client!
+    Object.assign(client, { permission: { reply } })
+    const old = { id: 'per_old', sessionID: 's1', permission: 'bash', metadata: {}, patterns: ['cat notas.txt'] }
+    tasks.useTasks.setState({ permissions: { [old.id]: old as never } })
+    status('busy')
+    const { gate, sending } = await pauseRevert()
+    expect(state().permissions).toEqual({})
+    expect(reply).toHaveBeenCalledWith({ requestID: old.id, directory: '/tmp/p', reply: 'reject' })
+    gate.resolve()
+    await sending
+    await actions.replyPermission(old.id, 'once')
+    expect(reply).toHaveBeenCalledTimes(1)
+    expect(sent()).toEqual(['editar tarea uno'])
+  })
+
+  it('un aborto fallido no restaura archivos ni reenvía el mensaje editado', async () => {
+    const session = state().client!.session
+    session.revert = vi.fn() as never
+    abort.mockResolvedValueOnce({ error: new Error('sin red') })
+    status('busy')
+    tasks.setTaskModel(MODEL)
+    await expect(actions.editAndRetry('s1', 'm1', 'corrección')).rejects.toThrow('sin red')
+    expect(session.revert).not.toHaveBeenCalled()
+    expect(prompt).not.toHaveBeenCalled()
+    expect(state().sending).toBe(false)
+  })
+
+  it.each(['aceptación', 'rechazo'])('editar tras Detener reanuda permisos solo al admitir el envío (%s)', async (outcome) => {
+    const { permissionCycle } = await import('./permission-cycle')
+    const cycle = permissionCycle(state().client!)
+    const cw = vi.spyOn(await import('../bridge'), 'cw')
+    const turn = { folder: '/tmp/p', fullAccess: false, sessionId: 's1' }
+    const turns = () => cw.mock.calls.filter(([channel]) => channel === 'tasks:auto:turn').map(([, req]) => req)
+    const stopped = { ...turn, stopped: true }
+    try {
+      await actions.abortTask()
+      expect(turns()).toEqual([stopped])
+      const admission = Promise.withResolvers<{ data: object } | { error: Error }>()
+      prompt.mockReturnValueOnce(admission.promise)
+      const { gate, sending } = await pauseRevert()
+      gate.resolve()
+      await vi.waitFor(() => expect(prompt).toHaveBeenCalledTimes(1))
+      expect(turns()).toEqual([stopped])
+      if (outcome === 'rechazo') {
+        admission.resolve({ error: new Error('sin red') })
+        await expect(sending).rejects.toThrow('sin red')
+        expect(turns()).toEqual([stopped])
+        expect(cycle.stopped.has('s1')).toBe(true)
+      } else {
+        admission.resolve({ data: {} })
+        await sending
+        expect(turns()).toEqual([stopped, { ...turn, stopped: false }])
+        expect(cycle.stopped.has('s1')).toBe(false)
+      }
+    } finally {
+      cw.mockRestore()
+    }
+  })
 
   it.each(['aceptación', 'rechazo'])('la %s afecta solo a la tarea editada si cambia la selección', async (outcome) => {
     if (outcome === 'rechazo') prompt.mockResolvedValueOnce({ error: new Error('sin red') })
@@ -252,7 +441,11 @@ describe('Overdrive: editar y reintentar conserva el destino', () => {
       })
     )
     expect(state()).toMatchObject({ activeTaskId: 's2', draft: 'borrador de s2', attachments: [ATT] })
-    if (outcome === 'rechazo') expect(sdk.unrevert).toHaveBeenCalledWith({ sessionID: 's1', directory: '/tmp/p' })
+    if (outcome === 'rechazo')
+      expect(sdk.unrevert).toHaveBeenCalledWith(
+        { sessionID: 's1', directory: '/tmp/p' },
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
+      )
     else expect(sdk.unrevert).not.toHaveBeenCalled()
   })
 
@@ -271,7 +464,10 @@ describe('Overdrive: editar y reintentar conserva el destino', () => {
 
     expect(prompt).not.toHaveBeenCalled()
     expect(nextPrompt).not.toHaveBeenCalled()
-    expect(sdk.unrevert).toHaveBeenCalledWith({ sessionID: 's1', directory: '/tmp/p' })
+    expect(sdk.unrevert).toHaveBeenCalledWith(
+      { sessionID: 's1', directory: '/tmp/p' },
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    )
     expect(state()).toMatchObject({ folder: '/tmp/otra', activeTaskId: 's2', draft: 'borrador de s2' })
   })
 })

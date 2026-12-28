@@ -15,13 +15,26 @@
  */
 import type { WebContents } from 'electron'
 import { ALLOWED_CDP, type AllowedCdpMethod, type CdpSession, type PageDialog } from './api'
-import { scaleInputParams } from './viewport'
+import { scaleInputParams, type ViewportEmulation } from './viewport'
 
 const PROTOCOL_VERSION = '1.3'
 const DEFAULT_TIMEOUT_MS = 10_000
+const SHOT = 'Page.captureScreenshot'
 const ALLOWED = new Set<string>(ALLOWED_CDP)
 
+/** Turno de las capturas de una pestaña: poner y quitar las dimensiones es de una en una. */
+interface Captures {
+  /** Se resuelve cuando Chromium contestó a todas las anteriores y se limpió tras ellas. */
+  tail: Promise<void>
+  pending: number
+  /** La que está en marcha venció y Chromium aún no contesta. */
+  stuck: boolean
+}
+
+const noCaptures = (): Captures => ({ tail: Promise.resolve(), pending: 0, stuck: false })
+
 interface Managed {
+  captures: Captures
   attached: boolean
   dialog: PageDialog | null
   sensitive: boolean
@@ -48,6 +61,7 @@ function ensureAttached(wc: WebContents): Managed {
   let m = sessions.get(wc)
   if (!m) {
     m = {
+      captures: noCaptures(),
       attached: false,
       dialog: null,
       sensitive: false,
@@ -66,9 +80,16 @@ function ensureAttached(wc: WebContents): Managed {
     managed.detachHandler = (_event, reason) => {
       console.warn(`[embedded-browser] CDP desconectado (${reason}); se readjunta al siguiente comando`)
       managed.attached = false
+      managed.captures = noCaptures()
+    }
+    // Una captura que se quedó en la página caída ya no contesta: no puede retener a las siguientes.
+    const gone = (): void => {
+      managed.captures = noCaptures()
+      wc.once('render-process-gone', gone)
     }
     sessions.set(wc, m)
     wc.once('destroyed', () => detachCdp(wc))
+    wc.once('render-process-gone', gone)
   }
   if (!m.attached) {
     if (!wc.debugger.isAttached()) wc.debugger.attach(PROTOCOL_VERSION)
@@ -79,9 +100,12 @@ function ensureAttached(wc: WebContents): Managed {
   return m
 }
 
-function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
+function withTimeout<T>(p: Promise<T>, ms: number, label: string, onExpired?: () => void): Promise<T> {
   return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`CDP: tiempo agotado (${label})`)), ms)
+    const timer = setTimeout(() => {
+      reject(new Error(`CDP: tiempo agotado (${label})`))
+      onExpired?.()
+    }, ms)
     p.then(
       (v) => {
         clearTimeout(timer)
@@ -100,6 +124,8 @@ export interface CdpSessionOptions {
   onInputSent?: () => void
   /** Factor CSS → vista de la emulación de viewport (F8-B46): `Input.*` espera píxeles de vista, el resto de CDP píxeles CSS. */
   inputScale?: () => number
+  /** Emulación de viewport puesta con `enableDeviceEmulation`; `restore` la repone. Ver `capture`. */
+  viewport?: { current: () => ViewportEmulation | null; restore: () => void }
 }
 
 /**
@@ -118,12 +144,80 @@ export async function isolatedWorldId(cdp: Pick<CdpSession, 'send'>): Promise<nu
 }
 
 export function cdpSessionFor(wc: WebContents, opts: CdpSessionOptions = {}): CdpSession {
+  /**
+   * Con recorte, Chromium quita la emulación de Electron: la foto salía con el ancho del panel, la página se quedaba así y los clics,
+   * escalados para 1280 px, caían en otro sitio. Se pone la misma por CDP mientras dura y después se repone la de Electron, también al vencer.
+   * Cada herramienta tiene su sesión sobre la misma pestaña: las capturas van por turno para que una no quite las dimensiones de otra.
+   */
+  const capture = (params: object, timeoutMs: number): Promise<unknown> => {
+    const captures = ensureAttached(wc).captures
+    const shoot = (): Promise<unknown> => wc.debugger.sendCommand(SHOT, params)
+    if (!captures.pending && !opts.viewport?.current()) return withTimeout(shoot(), timeoutMs, SHOT)
+    if (captures.stuck) {
+      return Promise.reject(new Error('La captura anterior de esta pestaña aún no ha terminado: inténtalo más tarde o usa otra pestaña.'))
+    }
+    let expired = false
+    let running = false
+    let emulated = false
+    let cleaned = Promise.resolve()
+    /** Tras cerrarse la conexión puede haber ya otra captura en marcha: sus dimensiones no se tocan. */
+    const othersRunning = (): boolean => {
+      const now = sessions.get(wc)?.captures
+      return !!now && now !== captures && now.pending > 0
+    }
+    const clean = (): Promise<void> =>
+      (cleaned = cleaned.then(async () => {
+        if (othersRunning()) return
+        try {
+          await withTimeout(wc.debugger.sendCommand('Emulation.clearDeviceMetricsOverride'), timeoutMs, 'limpiar tras la captura')
+        } catch {
+          // Colgada o sin conexión: se repone igual.
+        }
+        if (!othersRunning()) opts.viewport?.restore()
+      }))
+    const turn = captures.tail
+    const run = async (): Promise<unknown> => {
+      await turn
+      if (expired) return undefined
+      if (sessions.get(wc)?.captures !== captures) throw new Error('La pestaña se cerró o se reinició antes de la captura.')
+      running = true
+      const v = opts.viewport?.current()
+      if (!v) return shoot()
+      emulated = true
+      try {
+        await wc.debugger.sendCommand('Emulation.setDeviceMetricsOverride', {
+          ...v.viewSize,
+          deviceScaleFactor: 0,
+          mobile: v.screenPosition === 'mobile',
+          scale: v.scale
+        })
+        return expired ? undefined : await shoot()
+      } finally {
+        // También si contesta tarde: al contestar, Chromium vuelve a quitar la emulación.
+        await clean()
+      }
+    }
+    const done = run()
+    captures.pending++
+    const finished = (): void => {
+      captures.pending--
+      captures.stuck = false
+    }
+    captures.tail = done.then(finished, finished)
+    return withTimeout(done, timeoutMs, SHOT, () => {
+      expired = true
+      if (!running) return
+      captures.stuck = true
+      if (emulated) void clean()
+    })
+  }
   const send = async <T = unknown>(method: AllowedCdpMethod, params: object = {}, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<T> => {
     if (!ALLOWED.has(method)) throw new Error(`Método CDP no permitido: ${method}`)
     if (wc.isDestroyed()) throw new Error('La pestaña ya no existe')
     ensureAttached(wc)
     if (method.startsWith('Input.')) opts.onInputSent?.()
     const sent = method.startsWith('Input.') && opts.inputScale ? scaleInputParams(method, params, opts.inputScale()) : params
+    if (method === SHOT) return capture(params, timeoutMs) as Promise<T>
     const raw = wc.debugger.sendCommand(method, sent) as Promise<T>
     return withTimeout(raw, timeoutMs, method)
   }

@@ -329,3 +329,86 @@ describe('cerrar un proyecto no lo vuelve a guardar', () => {
     expect(st().directory).toBe(B)
   })
 })
+
+describe('raíces: selección durante aperturas que se solapan', () => {
+  it.each(['llega', 'falla'])('se retoma la conversación si otra carga válida adelantó a la primera y la primera %s', async (modo) => {
+    const original = makeSession('guardada', A)
+    installClient({ [A]: [original] })
+    localStorage.setItem('code.session.' + A, original.id)
+    const espera = Promise.withResolvers<{ data: Session[] }>()
+    const llamada = vi.spyOn(useServer.getState().client!.session, 'list').mockImplementationOnce(() => espera.promise as never)
+    const abierta = st().openProject(A)
+    expect(llamada).toHaveBeenCalledOnce()
+    await st().loadSessions(A)
+    if (modo === 'llega') espera.resolve({ data: [] })
+    else espera.reject(new Error('red'))
+    await abierta
+    expect(st().sessions[original.id]).toEqual(original)
+    expect(st().activeSessionID).toBe(original.id)
+    expect(st().globalError).toBeNull()
+  })
+  it('mantiene activa la selección visible si falla recargar la misma carpeta', async () => {
+    installClient({ [A]: [makeSession('elegida', A)] })
+    await st().openProject(A)
+    const client = useServer.getState().client!
+    const mensajes = vi.spyOn(client.session, 'messages')
+    vi.spyOn(client.session, 'list').mockRejectedValueOnce(new Error('sin conexión'))
+    await st().openProject(A)
+    expect(st().activeSessionID).toBe('elegida')
+    expect(localStorage.getItem('code.session.' + A)).toBe('elegida')
+    expect(mensajes).not.toHaveBeenCalled()
+  })
+  it('no lleva el agente del proyecto anterior a una apertura sin lista', async () => {
+    installClient({ [A]: [makeSession('elegida', A)] })
+    await st().openProject(A)
+    st().setAgent('plan')
+    localStorage.setItem('code.session.' + B, 'guardada')
+    vi.spyOn(useServer.getState().client!.session, 'list').mockRejectedValueOnce(new Error('sin conexión'))
+    await st().openProject(B)
+    expect(st().activeSessionID).toBeNull()
+    expect(st().agent).toBe('build')
+    expect(localStorage.getItem('code.session.' + B)).toBe('guardada')
+  })
+  it('preserva un alta local aun si no ha llegado su evento por el stream', async () => {
+    installClient({ [A]: [] })
+    await st().openProject(A)
+    const espera = Promise.withResolvers<{ data: Session[] }>()
+    vi.spyOn(useServer.getState().client!.session, 'list').mockImplementationOnce(() => espera.promise as never)
+    const carga = st().loadSessions(A)
+    await st().newSession()
+    const activa = st().activeSessionID
+    expect(activa).toBeTruthy()
+    espera.resolve({ data: [] })
+    await carga
+    expect(st().sessions[activa!]?.id).toBe(activa)
+  })
+})
+
+it.each([false, true])('raíces: restaura la elección tras una recuperación más lenta, salvo borrador posterior (%s)', async (borrador) => {
+  installClient()
+  localStorage.setItem('code.session.' + A, 'guardada')
+  const espera = Promise.withResolvers<{ data: Session[] }>()
+  vi.spyOn(useServer.getState().client!.session, 'list')
+    .mockRejectedValueOnce(new Error('sin conexión'))
+    .mockImplementationOnce(() => espera.promise as never)
+  const abrir = st().openProject(A)
+  const carga = st().loadSessions(A)
+  await abrir
+  if (borrador) await st().selectSession(null)
+  espera.resolve({ data: [makeSession('guardada', A)] })
+  await carga
+  expect(st().activeSessionID).toBe(borrador ? null : 'guardada')
+  expect(st().globalError).toBeNull()
+})
+
+it('raíces: al recuperarse Code no abre el id guardado si ya estaba archivado', async () => {
+  const oculta = makeSession('oculta', A)
+  oculta.time.archived = 1
+  installClient({ [A]: [oculta, makeSession('visible', A)] })
+  localStorage.setItem('code.session.' + A, oculta.id)
+  vi.spyOn(useServer.getState().client!.session, 'list').mockRejectedValueOnce(new Error('corte'))
+  await st().openProject(A)
+  expect(st().activeSessionID).toBeNull()
+  await st().loadSessions(A)
+  expect(st().activeSessionID).toBe('visible')
+})

@@ -101,6 +101,18 @@ export function engineErrorText(err: unknown): string | undefined {
   return String(err)
 }
 
+/**
+ * ¿Es un error de configuración sin explicación? Así llega al celular (el texto del motor cita el archivo y no sale del Mac), y la
+ * interfaz pone el suyo en vez de mostrar `ConfigJsonError`.
+ */
+export function isBareConfigError(err: unknown): boolean {
+  const body = err instanceof EngineError ? err.detail : err
+  if (typeof body !== 'object' || body === null) return false
+  const o = body as { data?: { message?: unknown } | null; message?: unknown; name?: unknown; _tag?: unknown }
+  const name = o.name ?? o._tag
+  return typeof name === 'string' && /^Config[A-Z]\w*$/.test(name) && typeof o.data?.message !== 'string' && typeof o.message !== 'string'
+}
+
 /** Convierte cualquier valor lanzado (red, abortos, cuerpos de error) en un `EngineError`. */
 export function toEngineError(err: unknown, status?: number): EngineError {
   if (err instanceof EngineError) return err

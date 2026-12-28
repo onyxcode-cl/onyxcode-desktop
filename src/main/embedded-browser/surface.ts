@@ -13,7 +13,7 @@
 import { isAbortedNavigation } from './nav-bypass'
 import { t } from '@shared/i18n'
 import { EventEmitter } from 'node:events'
-import { Menu, WebContentsView, clipboard, shell, type WebContents } from 'electron'
+import { Menu, WebContentsView, clipboard, screen, shell, type WebContents } from 'electron'
 import type { BrowserOwner, BrowserProduct, BrowserViewMode } from '@shared/ipc-browser'
 import { getPrefs } from './store'
 import { computeEmulation, emulationKey, mobileUserAgent, type ViewportEmulation } from './viewport'
@@ -22,6 +22,7 @@ import { sessionFor, setExternalOpenBlockedListener } from './session'
 import { detachCdp } from './cdp'
 import { forgetTabSnapshot } from './snapshot'
 import { isCancelKey } from './keys'
+import { isRestingPointer } from './pointer'
 
 export const MAX_TABS_PER_OWNER = 6
 export const MAX_TABS_TOTAL = 12
@@ -270,7 +271,8 @@ function installLifecycle(tab: TabRuntime): void {
     console.warn(`[embedded-browser] proceso de la pestaña ${tab.id} terminó: ${details.reason}`)
     surfaceEvents.emit('crashed', tab)
   })
-  tab.wc.on('input-event', () => {
+  tab.wc.on('input-event', (_e, input) => {
+    if (isRestingPointer(input.type, screen.getCursorScreenPoint())) return
     if (Date.now() < tab.suppressUserActiveUntil) return
     tab.lastHumanInputAt = Date.now()
     surfaceEvents.emit('inputEvent', tab)

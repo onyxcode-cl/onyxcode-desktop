@@ -166,6 +166,12 @@ const ENGINE_ONLY_DIRECT = [
 const DIRECT_METHOD = /['"](GET|POST|PUT|PATCH|DELETE)['"]/
 
 /**
+ * ¿El literal es, él solo, el argumento de `texto.startsWith(…)`? Entonces se compara, no se pide. Solo vale para ese literal y en ese sitio:
+ * la misma ruta en un `fetch`, en una variable o en cualquier otra comparación se sigue contando.
+ */
+const isPrefixComparison = (before, after) => /\.\s*startsWith\(\s*$/.test(before) && /^\s*[,)]/.test(after)
+
+/**
  * `fetch`/peticiones directas al sidecar: literales de cadena (o plantillas) que empiezan por `/segmento`
  * (tras un `${...baseUrl...}` opcional) en ficheros que manejan `baseUrl`. Se emparejan con las rutas del SDK
  * por forma (segmentos estáticos). Devuelve `{ routes: [{ literal, route }], unmatched: [literal] }`.
@@ -189,6 +195,7 @@ export function directCallsInSource(src, sdkRouteSet) {
     if (/\s|\$\{/.test(content) || content.includes('http')) continue
     const around = clean.slice(Math.max(0, m.index - 80), m.index)
     const after = clean.slice(m.index + m[0].length, m.index + m[0].length + 240)
+    if (isPrefixComparison(around, after)) continue
     const method = (/method:\s*['"](\w+)['"]/.exec(after)?.[1] ?? DIRECT_METHOD.exec(around.slice(-40))?.[1] ?? 'GET').toUpperCase()
     const hit = [...sdkRouteSet].find((r) => {
       const [rm, rp] = r.split(' ')

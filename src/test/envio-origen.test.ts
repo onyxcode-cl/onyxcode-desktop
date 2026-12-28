@@ -4,6 +4,7 @@
  * carpeta, agente, modelo, permisos o archivos; si su destino deja de estar, el mensaje se conserva aparte, una vez y sin salir solo.
  * Almacén y SDK reales; el transporte es simulado y se detiene en el punto de espera que pide cada caso.
  */
+import { transferableAbortController } from 'node:util'
 import { act, createElement } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createOpencodeClient, type OpencodeClient } from '@opencode-ai/sdk/v2/client'
@@ -42,6 +43,11 @@ let ui: Mounted | null = null
 beforeEach(() => {
   vi.resetModules()
   vi.unstubAllGlobals()
+  // El SDK construye Request con Node. jsdom instala su propia señal, incompatible con ese constructor.
+  // Conservamos la cancelación real del SDK al usar en estas pruebas las dos clases del mismo entorno.
+  const controller = transferableAbortController()
+  vi.stubGlobal('AbortController', controller.constructor)
+  vi.stubGlobal('AbortSignal', controller.signal.constructor)
   ;(window as unknown as { api: unknown }).api = { on: () => () => undefined, invoke: async () => undefined }
   localStorage.clear()
   sessionStorage.clear()
@@ -55,6 +61,7 @@ afterEach(() => {
   ui?.unmount()
   ui = null
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
 })
 
 function engine(): OpencodeClient {

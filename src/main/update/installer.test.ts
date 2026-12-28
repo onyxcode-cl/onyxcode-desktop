@@ -1,8 +1,19 @@
 import { createHash, generateKeyPairSync, sign, type KeyObject } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync
+} from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { InstallState } from '@shared/update-install'
 import { nodeInstallerFs, stagingRoot, UpdateInstaller, type FetchLike, type InstallerDeps, type RunFn } from './installer'
@@ -177,8 +188,8 @@ describe('UpdateInstaller: camino feliz', () => {
   it('beginInstall vuelve a verificar y pasa a «installing»; si la firma del paquete cambió, falla', async () => {
     const { inst } = make(world())
     await go(inst)
-    const r = await inst.beginInstall()
-    expect(r.version).toBe('0.4.0')
+    const r = await inst.beginInstall(async () => true)
+    expect(r?.version).toBe('0.4.0')
     expect(inst.getState().phase).toBe('installing')
 
     const bad = make(world(), {})
@@ -188,7 +199,7 @@ describe('UpdateInstaller: camino feliz', () => {
     ;(bad.inst as unknown as { d: { run: RunFn } }).d.run = async (c, a) =>
       failNext && c === '/usr/bin/codesign' ? { code: 1, stdout: '', stderr: 'x' } : realRun(c, a)
     failNext = true
-    await expect(bad.inst.beginInstall()).rejects.toMatchObject({ code: 'signing' })
+    await expect(bad.inst.beginInstall(async () => true)).rejects.toMatchObject({ code: 'signing' })
     expect(bad.inst.getState()).toMatchObject({ phase: 'error', code: 'signing' })
   })
 })
@@ -374,8 +385,7 @@ describe('UpdateInstaller: descarga', () => {
     const { inst } = make(w, {}, { idleMs: 80, fetch: fetchStalled })
     expect(await go(inst)).toMatchObject({ code: 'network' })
   })
-  // Salto en Windows: el actualizador (src/main/update) es solo de macOS y no se carga en Windows; aquí el borrado del staging compite con el flujo abierto.
-  it.skipIf(!posixOnly)('cancelar a mitad: estado «cancelled» y staging borrado', async () => {
+  it('cancelar a mitad: estado «cancelled» y staging borrado', async () => {
     const w = world()
     let release: () => void = () => undefined
     const gate = new Promise<void>((ok) => (release = ok))
@@ -390,22 +400,153 @@ describe('UpdateInstaller: descarga', () => {
         }),
         { status: 200 }
       )
-    const { inst } = make(w, {}, { idleMs: 5000 })
-    const p = inst.download({ version: '0.4.0', tag: TAG })
-    await new Promise((r) => setTimeout(r, 100))
-    expect(inst.getState().phase).toBe('downloading')
-    inst.cancel()
-    release()
-    await p
-    expect(inst.getState().phase).toBe('cancelled')
-    await new Promise((r) => setTimeout(r, 50))
+    // Cancelar al terminar la primera escritura, sin depender del tiempo del PC.
+    const fetch = makeFetch(w)
+    let zipSignal: AbortSignal | null | undefined
+    const { inst } = make(
+      w,
+      {},
+      {
+        idleMs: 5000,
+        fetch: (url, init) => {
+          if (url === `${BASE}/${ZIP_NAME}`) zipSignal = init.signal
+          return fetch(url, init)
+        },
+        onState: (state) => {
+          if (state.phase === 'downloading' && state.received === 100) {
+            inst.cancel()
+            release()
+          }
+        }
+      }
+    )
+    expect((await go(inst)).phase).toBe('cancelled')
+    await inst.settled()
     expect(existsSync(staged())).toBe(false)
-    // Se puede volver a empezar.
-    const again = world()
-    ;(inst as unknown as { d: { fetch: FetchLike } }).d.fetch = makeFetch(again)
+    expect(zipSignal?.aborted).toBe(true)
+    delete w.routes[`${BASE}/${ZIP_NAME}`]
     expect((await go(inst)).phase).toBe('ready')
   })
 })
+
+describe('UpdateInstaller: escritura y espacio real del ZIP', () => {
+  it('escribe bloques consecutivos en orden en el fichero real', async () => {
+    const path = join(tmp, ZIP_NAME)
+    const file = await nodeInstallerFs().openWrite(path)
+    try {
+      await file.write(Uint8Array.of(1, 2, 3))
+      await file.write(Uint8Array.of(4, 5))
+    } finally {
+      await file.close()
+    }
+    expect(readFileSync(path)).toEqual(Buffer.from([1, 2, 3, 4, 5]))
+  })
+
+  describe.each(['abrir', 'escribir', 'cerrar'])('al %s', (step) => {
+    it.each(['ENOSPC', 'EDQUOT', 'EIO'])('clasifica por código %s y recoge el staging sin verificar', async (code) => {
+      const fs = nodeInstallerFs()
+      const open = fs.openWrite
+      const error = Object.assign(new Error('ENOSPC'), { code })
+      let closes = 0
+      fs.freeBytes = async () => 1e9
+      fs.openWrite = async (path) => {
+        if (step === 'abrir') throw error
+        const file = await open(path)
+        return {
+          write: async (chunk) => {
+            if (step === 'escribir') throw error
+            await file.write(chunk)
+          },
+          close: async () => {
+            closes++
+            await file.close()
+            if (step === 'cerrar') throw error
+          }
+        }
+      }
+      const { inst, calls } = make(world(), {}, { fs })
+      expect(await go(inst)).toMatchObject({ phase: 'error', code: code === 'EIO' ? 'unknown' : 'space' })
+      expect(inst.getReady()).toBeNull()
+      expect(calls).toHaveLength(0)
+      expect(closes).toBe(step === 'abrir' ? 0 : 1)
+      await inst.settled()
+      expect(existsSync(staged())).toBe(false)
+    })
+  })
+
+  it('un cierre fallido al descartar no oculta el fallo de integridad', async () => {
+    const w = world()
+    w.zip = Buffer.alloc(ZIP_BYTES.length, 9)
+    const fs = nodeInstallerFs()
+    fs.freeBytes = async () => 1e9
+    fs.openWrite = async () => ({
+      write: async () => undefined,
+      close: async () => {
+        throw Object.assign(new Error('cuota'), { code: 'EDQUOT' })
+      }
+    })
+    const { inst } = make(w, {}, { fs })
+    expect(await go(inst)).toMatchObject({ phase: 'error', code: 'hash' })
+    await inst.settled()
+  })
+
+  it.each([19_999, 20_000])('compara %i bytes disponibles tras descargar con el tamaño descomprimido', async (free) => {
+    const fs = nodeInstallerFs()
+    const checks: string[] = []
+    fs.freeBytes = async (dir) => {
+      checks.push(dir)
+      return checks.length === 1 ? 50_000 : free
+    }
+    const { inst, calls } = make(world(), { uncompressed: 20_000 }, { fs })
+    const state = await go(inst)
+    expect(checks).toEqual([staged(), staged()])
+    expect(calls[1].slice(0, 2)).toEqual(['/usr/bin/zipinfo', '-t'])
+    expect(calls.some(([cmd]) => cmd === '/usr/bin/ditto')).toBe(free === 20_000)
+    expect(state).toMatchObject(free < 20_000 ? { phase: 'error', code: 'space' } : { phase: 'ready' })
+    await inst.settled()
+  })
+
+  it.each([0, 1024, null])('ditto falla y quedan %j bytes, sin interpretar rutas ni mensajes de stderr', async (free) => {
+    const fs = nodeInstallerFs()
+    const run = makeRun([])
+    let failed = false
+    fs.freeBytes = async () => {
+      if (!failed) return 1e9
+      if (free === null) throw new Error('statfs falló')
+      return free
+    }
+    const extract: RunFn = async (cmd, args) => {
+      if (cmd !== '/usr/bin/ditto') return run(cmd, args)
+      failed = true
+      return { code: 1, stdout: '', stderr: free === 0 ? '' : 'Lazunox.app/No space left on device' }
+    }
+    const { inst } = make(world(), {}, { fs, run: extract })
+    expect(await go(inst)).toMatchObject({ phase: 'error', code: free === 0 ? 'space' : 'zip' })
+    await inst.settled()
+    expect(existsSync(staged())).toBe(false)
+  })
+
+  it('cancelar durante la segunda medición impide iniciar ditto', async () => {
+    const fs = nodeInstallerFs()
+    const { inst, calls } = make(world(), {}, { fs })
+    let checks = 0
+    fs.freeBytes = async () => {
+      if (++checks === 2) inst.cancel()
+      return 1e9
+    }
+    expect((await go(inst)).phase).toBe('cancelled')
+    expect(calls.some(([cmd]) => cmd === '/usr/bin/ditto')).toBe(false)
+    await inst.settled()
+    expect(existsSync(staged())).toBe(false)
+  })
+})
+
+// Windows sin modo de desarrollador permite enlaces de directorio (junction) sin elevar.
+// Node resuelve sus destinos relativos desde el cwd. Anclarlos en el padre reproduce la ruta del ZIP.
+function linkDir(target: string, path: string): void {
+  if (posixOnly) symlinkSync(target, path, 'dir')
+  else symlinkSync(resolve(dirname(path), target), path, 'junction')
+}
 
 describe('UpdateInstaller: contenido del ZIP', () => {
   it.each(['../evil', 'Lazunox.app/../../x', '/etc/passwd', 'Otra.app/x', '__MACOSX/._x', '__MACOSX/Lazunox.app/evil', 'Lazunox.app/a\\b'])(
@@ -423,24 +564,37 @@ describe('UpdateInstaller: contenido del ZIP', () => {
   })
   it('symlink que apunta fuera de la .app', async () => {
     const { inst } = make(world(), {
-      onExtract: (d) => symlinkSync('../../../../etc', join(d, 'Lazunox.app', 'Contents', 'fuga'))
+      onExtract: (d) => {
+        mkdirSync(join(d, 'Lazunox.app.copia'))
+        linkDir('../../Lazunox.app.copia', join(d, 'Lazunox.app', 'Contents', 'fuga'))
+      }
     })
     expect(await go(inst)).toMatchObject({ code: 'zip' })
   })
   it('symlink absoluto', async () => {
-    const { inst } = make(world(), { onExtract: (d) => symlinkSync('/etc/passwd', join(d, 'Lazunox.app', 'Contents', 'abs')) })
+    const { inst } = make(world(), {
+      onExtract: (d) => {
+        // En macOS incluso un destino interior está prohibido si el enlace se grabó con ruta absoluta.
+        // Las junctions de Windows siempre usan rutas absolutas. Allí verificamos que no salgan de la app.
+        const contents = join(d, 'Lazunox.app', 'Contents')
+        const target = join(posixOnly ? contents : tmp, 'destino')
+        mkdirSync(target)
+        linkDir(target, join(contents, 'abs'))
+      }
+    })
     expect(await go(inst)).toMatchObject({ code: 'zip' })
   })
   it('symlink colgante que saldría de la .app', async () => {
-    const { inst } = make(world(), { onExtract: (d) => symlinkSync('../../../nada', join(d, 'Lazunox.app', 'Contents', 'col')) })
+    const { inst } = make(world(), { onExtract: (d) => linkDir('../../../nada', join(d, 'Lazunox.app', 'Contents', 'col')) })
     expect(await go(inst)).toMatchObject({ code: 'zip' })
   })
   it('symlink interno (como los de Electron Framework) es aceptable', async () => {
     const { inst } = make(world(), {
       onExtract: (d) => {
-        mkdirSync(join(d, 'Lazunox.app', 'Contents', 'Frameworks', 'F.framework', 'Versions', 'A'), { recursive: true })
-        symlinkSync('A', join(d, 'Lazunox.app', 'Contents', 'Frameworks', 'F.framework', 'Versions', 'Current'))
-        symlinkSync('Versions/Current/F', join(d, 'Lazunox.app', 'Contents', 'Frameworks', 'F.framework', 'F'))
+        const framework = join(d, 'Lazunox.app', 'Contents', 'Frameworks', 'F.framework')
+        mkdirSync(join(framework, 'Versions', 'A', 'Resources'), { recursive: true })
+        linkDir('A', join(framework, 'Versions', 'Current'))
+        linkDir('Versions/Current/Resources', join(framework, 'Resources'))
       }
     })
     expect((await go(inst)).phase).toBe('ready')
@@ -456,17 +610,19 @@ describe('UpdateInstaller: contenido del ZIP', () => {
   it('identificador de firma distinto', async () => {
     expect(await go(make(world(), { ident: 'com.otra.app' }).inst)).toMatchObject({ code: 'signing' })
   })
-  // El instalador de macOS (zipinfo/ditto/plutil, carpeta de preparación reutilizada entre las dos comprobaciones) no se usa en
-  // Windows, donde la carpeta de la primera queda bloqueada y la segunda da `unknown`. El contrato de Windows (U1) tiene sus pruebas.
-  it.skipIf(process.platform === 'win32')('Info.plist con otro identificador o con otra versión', async () => {
-    expect(await go(make(world(), { plistId: 'com.otra.app' }).inst)).toMatchObject({ code: 'signing' })
-    expect(await go(make(world(), { plistVersion: '0.3.0' }).inst)).toMatchObject({ code: 'downgrade' })
+  it('Info.plist con otro identificador o con otra versión', async () => {
+    const wrongId = make(world(), { plistId: 'com.otra.app' }).inst
+    expect(await go(wrongId)).toMatchObject({ code: 'signing' })
+    await wrongId.settled()
+    const wrongVersion = make(world(), { plistVersion: '0.3.0' }).inst
+    expect(await go(wrongVersion)).toMatchObject({ code: 'downgrade' })
+    await wrongVersion.settled()
   })
   it('tras un fallo de verificación la app no queda lista y se puede reintentar', async () => {
     const { inst } = make(world(), { codesign: 1 })
     expect((await go(inst)).phase).toBe('error')
     expect(inst.getReady()).toBeNull()
-    await new Promise((r) => setTimeout(r, 50))
+    await inst.settled()
     expect(readdirSync(stagingRoot(tmp))).toEqual([])
   })
 })

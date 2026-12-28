@@ -5,6 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MobileCodeBackgroundJobs, SessionsBackgroundJobs } from './BackgroundJobsConnectors'
 import { useCode } from './store'
 import { useSessions } from '../../../stores/sessions'
+import { useServer } from '../../../stores/server'
+import { answerChatApproval, receiveChatApproval, useChatApprovals } from '../../chat/approvals'
+import { TasksBackgroundJobs, TasksBackgroundJobsProvider } from '../../tasks/impl/TasksBackgroundJobs'
+import { useTasks } from '../../tasks/impl/store'
+import { replyPermission } from '../../tasks/impl/actions'
+import { makeSession, makeChatSession } from '../../../../../test/fixtures/events'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -17,10 +23,10 @@ vi.mock('../../../lib/api', () => ({
 
 const now = Date.now()
 const sess = (id: string, parentID?: string): never => ({ id, parentID, title: id, time: { created: now - 30_000, updated: now } }) as never
-const task = (child: string): never =>
+const task = (child: string, sessionID = 'root'): never =>
   ({
     id: `p_${child}`,
-    sessionID: 'root',
+    sessionID,
     messageID: 'm1',
     type: 'tool',
     callID: `c_${child}`,
@@ -73,6 +79,58 @@ describe('SessionsBackgroundJobs (Tareas y Chat)', () => {
     useSessions.setState({ messages: { root: [] } })
     act(() => root.render(createElement(SessionsBackgroundJobs, { rootId: 'root', directory: '/proj', client: null })))
     expect(host.innerHTML).toBe('')
+  })
+})
+
+describe('tarjeta de ayudantes de Overdrive', () => {
+  const previous = useTasks.getState()
+  const folder = '/host/proj'
+  const directory = '/sandbox/proj'
+  const permission = (sessionID: string) => ({ id: sessionID, sessionID, permission: 'bash', patterns: [], metadata: {}, always: [] })
+
+  afterEach(() => {
+    act(() => useTasks.setState(previous, true))
+  })
+
+  it.each(['kid', 'nested', 'rechazo'])('Parar rechaza solo el permiso de la sesión elegida (%s)', async (caso) => {
+    const selected = caso === 'nested' ? 'nested' : 'kid'
+    const abort = vi.fn(async () => ({ data: true }))
+    const reply = vi.fn(async () => ({ data: true }))
+    if (caso === 'rechazo') abort.mockRejectedValueOnce(new Error('sin conexión'))
+    const ids = ['root', 'kid', 'side', 'other']
+    if (caso === 'nested') ids.push('nested')
+    useTasks.setState({
+      activeTaskId: 'root',
+      folder,
+      conn: { folder, directory, fullAccess: false } as never,
+      client: { session: { abort }, permission: { reply } } as never,
+      permissions: Object.fromEntries(ids.map((id) => [id, permission(id)])),
+      questions: {}
+    })
+    useSessions.setState({
+      sessions: { ...useSessions.getState().sessions, other: sess('other'), nested: sess('nested', 'kid') },
+      messages: {
+        root: [{ info: { id: 'm1' } as never, parts: [task('kid'), task('side')] }],
+        kid: caso === 'nested' ? [{ info: { id: 'm2' } as never, parts: [task('nested', 'kid')] }] : []
+      }
+    })
+    await act(async () => root.render(createElement(TasksBackgroundJobsProvider, null, createElement(TasksBackgroundJobs))))
+    const button = host.querySelector<HTMLButtonElement>(`button[aria-label="Parar «Hace ${selected}»"]`)!
+    await act(async () => button.click())
+    expect(abort).toHaveBeenCalledExactlyOnceWith({ sessionID: selected, directory })
+    expect(reply).toHaveBeenCalledExactlyOnceWith({ requestID: selected, directory, reply: 'reject' })
+    expect(Object.keys(useTasks.getState().permissions)).toEqual(ids.filter((id) => id !== selected))
+    await replyPermission(selected, 'once')
+    expect(reply).toHaveBeenCalledTimes(1)
+    if (caso === 'rechazo') {
+      expect(button.disabled).toBe(false)
+      expect(button.closest('li')?.querySelector('[role="alert"]')).toBeTruthy()
+      await act(async () => button.click())
+      expect(abort).toHaveBeenCalledTimes(2)
+      expect(reply).toHaveBeenCalledTimes(1)
+    }
+    expect(host.querySelector('[role="alert"]')).toBeNull()
+    expect(host.querySelector<HTMLButtonElement>('button[aria-label="Parar «Hace side»"]')!.disabled).toBe(false)
   })
 })
 
@@ -228,4 +286,35 @@ describe('Code del celular', () => {
       Object.defineProperty(window, 'api', { value: previous, configurable: true })
     }
   })
+})
+
+it('corte del ayudante en Chat solo rechaza los permisos de esa hija', async () => {
+  const directory = '/chat'
+  const abort = vi.fn(async () => ({ data: true }))
+  const reply = vi.fn(async () => ({ data: true }))
+  const client = { session: { abort }, permission: { reply } } as never
+  useServer.setState({ client, connection: { chatDirectory: directory } as never })
+  useSessions.setState({
+    sessions: {
+      root: makeChatSession('root', directory),
+      kid: makeSession('kid', directory, { parentID: 'root' }),
+      side: makeSession('side', directory, { parentID: 'root' })
+    }
+  })
+  const pedir = (sessionID: string, id: string, auto = false) =>
+    receiveChatApproval({ id, sessionID, permission: 'websearch', patterns: ['pan'], metadata: auto ? { query: 'pan' } : {}, always: [] })
+  for (const sid of ['root', 'kid', 'side']) pedir(sid, sid)
+  const vieja = useChatApprovals.getState().pending.kid
+  await act(async () => root.render(createElement(SessionsBackgroundJobs, { rootId: 'root', directory, client })))
+  await act(async () => host.querySelector('button')!.click())
+  expect(abort).toHaveBeenCalledExactlyOnceWith({ sessionID: 'kid', directory })
+  await answerChatApproval(vieja, 'once')
+  pedir('kid', 'llega-tarde', true)
+  expect(reply).toHaveBeenCalledTimes(2)
+  for (const requestID of ['kid', 'llega-tarde']) expect(reply).toHaveBeenCalledWith({ directory, requestID, reply: 'reject' })
+  for (const requestID of ['root', 'side']) {
+    await answerChatApproval(useChatApprovals.getState().pending[requestID], 'once')
+    expect(reply).toHaveBeenCalledWith({ directory, requestID, reply: 'once' })
+  }
+  expect(useChatApprovals.getState().pending).toEqual({})
 })

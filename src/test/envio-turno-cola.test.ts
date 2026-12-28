@@ -1,8 +1,7 @@
-// @vitest-environment jsdom
 /**
  * F8-B521: un envío que se adelanta a la cola sale solo. Los demás esperan a que acabe ESE turno, aunque el reposo del turno cortado llegue
  * antes, después o repetido, y la cola nunca queda atascada. El motor simulado guarda los turnos y emite `busy` e `idle` como el real; cada
- * caso decide cuándo llega cada aviso.
+ * caso decide cuándo llega cada aviso. Usamos el entorno Node de setup.ts para que Request y AbortSignal sean compatibles en el SDK.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createOpencodeClient } from '@opencode-ai/sdk/v2/client'
@@ -57,10 +56,8 @@ const runTurn = (): void => {
 
 beforeEach(async () => {
   vi.resetModules()
-  vi.unstubAllGlobals()
-  ;(window as unknown as { api: unknown }).api = { on: () => () => undefined, invoke: async () => undefined }
   localStorage.clear()
-  sessionStorage.clear()
+  globalThis.sessionStorage?.clear()
   resetEventIds()
   sent = []
   ops = []
@@ -112,7 +109,15 @@ function newClient() {
         user(`msg_${history.length + 1}`)
         return new Response(null, { status: 204 })
       }
-      if (path.endsWith('/revert') || path.endsWith('/unrevert')) return Response.json(makeSession('s1', D))
+      if (path.endsWith('/revert')) {
+        ops.push('revert')
+        const { messageID } = await req.json()
+        return Response.json(makeSession('s1', D, { revert: { messageID } }))
+      }
+      if (path.endsWith('/unrevert')) {
+        ops.push('unrevert')
+        return Response.json(makeSession('s1', D))
+      }
       if (req.method === 'PATCH') return Response.json({ ...makeSession('s1', D), permission: (await req.json()).permission })
       return Response.json([])
     }) as typeof fetch
@@ -242,10 +247,25 @@ describe.each(Object.entries(VIA))('%s', (_name, { text, rest, go }) => {
     await vi.waitFor(() => expect(sent).toEqual([text, rest[0]]))
   })
 
-  it('abort rechazado porque el turno ya acababa: sale igual y la cola sigue', async () => {
+  it('con abort rechazado al terminar el turno, solo Enviar ahora se adelanta a la cola', async () => {
     onAbort = () => {
       state = 'idle'
       return rejected(500)
+    }
+    if (text === 'editado') {
+      // La edición exige una parada confirmada. El reposo posterior libera los pendientes, sin recortar el historial.
+      const messages = useCode.getState().messages.s1
+      expect(await go()).toBe(false)
+      expect(ops).toEqual(['abort'])
+      expect(useCode.getState().messages.s1).toBe(messages)
+      expect(useCode.getState().errors.s1).toBeTruthy()
+      expect([sent, queue()]).toEqual([[], rest])
+      idle()
+      await vi.waitFor(() => expect(sent).toEqual([rest[0]]))
+      runTurn()
+      await vi.waitFor(() => expect(sent).toEqual(rest))
+      expect(queue()).toEqual([])
+      return
     }
     expect(await go()).toBe(true)
     await drains()
@@ -257,6 +277,7 @@ describe.each(Object.entries(VIA))('%s', (_name, { text, rest, go }) => {
     await vi.waitFor(() => expect(sent).toEqual([rest[0]]))
     await settle()
     expect(ops.filter((op) => op === text)).toHaveLength(1)
+    if (text === 'editado') expect(ops).toEqual(['abort', 'revert', text, 'unrevert', rest[0]])
     expect(JSON.stringify(useCode.getState().errors.s1)).toContain('No se guardó.')
     expect(queue()).toEqual(text === 'segundo' ? ['segundo'] : rest.slice(1))
     idle() // el del turno cortado

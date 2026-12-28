@@ -55,5 +55,8 @@ export interface ByteSourceSync {
 export function readZipIndexJs(src: ByteSourceSync): ZipEntryJs[]
 export function readZipEntryJs(src: ByteSourceSync, e: ZipEntryJs, max?: number): Buffer
 export function readAsarPackageInfoJs(src: ByteSourceSync): { name: string; version: string }
-export function checkWinApp(dir: string, o: { version: string }): string[]
-export function checkWinZip(zipPath: string, o: { version: string }): string[]
+export function needsWinMotorCheck(version: string): boolean
+/** Referencia de scripts/motor-empaquetado.mjs. `false`: prueba local sin firma. Sin ella, 2.x se rechaza. */
+export type WinMotor = false | { check: (read: (rel: string) => Buffer | undefined) => string[] }
+export function checkWinApp(dir: string, o: { version: string; motor?: WinMotor }): string[]
+export function checkWinZip(zipPath: string, o: { version: string; motor?: WinMotor }): string[]

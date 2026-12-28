@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { turnOrigins } from '../opencode/turn-origin'
 import type { OpencodeClient } from '@opencode-ai/sdk/v2/client'
 import { parseClientFrame, type RequestFrame } from '@shared/remote/protocol'
 import { RemoteError, SidecarBackend, dispatch, type RemoteBackend, type SidecarBackendDeps } from './whitelist'
@@ -125,6 +126,20 @@ describe('SidecarBackend: ámbito', () => {
     await expect(b.messages('ses_999', 10)).rejects.toMatchObject({ code: 'not-found' })
     expect(c.raw.session.promptAsync).not.toHaveBeenCalled()
     expect(c.raw.session.abort).not.toHaveBeenCalled()
+  })
+
+  it('acredita lo que escribe la persona y la parada lo retira antes de llegar al motor', async () => {
+    const c = fakeClient({ sessions: { [CHAT]: [mkSession('ses_1', CHAT)] } })
+    const b = backendWith(c)
+    await b.prompt('ses_1', 'hola')
+    const { messageID } = c.calls[0].args as { messageID: string }
+    expect(turnOrigins.has('ses_1', messageID)).toBe(true)
+    c.raw.session.abort.mockImplementationOnce(async () => {
+      expect(turnOrigins.has('ses_1', messageID)).toBe(false)
+      return { data: true }
+    })
+    await b.abort('ses_1')
+    expect(c.raw.session.abort).toHaveBeenCalledOnce()
   })
 
   it('el prompt de Chat usa el agente de Chat y su modelo; el de Code, build', async () => {

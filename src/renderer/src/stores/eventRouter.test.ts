@@ -138,7 +138,7 @@ describe('routeEventToSessions', () => {
 })
 
 describe('F6-B12: openChatSession usa `loaded`', () => {
-  it('carga el historial completo aunque existan mensajes parciales por eventos sueltos', async () => {
+  it('carga el historial completo aunque existan mensajes parciales por eventos sueltos', async ({ onTestFinished }) => {
     const { useServer } = await import('./server')
     const messages = vi.fn(() =>
       Promise.resolve({
@@ -148,7 +148,22 @@ describe('F6-B12: openChatSession usa `loaded`', () => {
         ]
       })
     )
-    const client = { session: { messages } } as unknown as OpencodeClient
+    const list = async () => ({ data: [] })
+    const client = {
+      session: { messages },
+      question: { list },
+      permission: { list },
+      v2: { permission: { request: { list } } }
+    } as unknown as OpencodeClient
+    // Los formularios se consultan fuera del SDK. Verificar aquí las peticiones porque el cliente tolera fallos de red.
+    const formularios = `http://x/mcp/elicitation?directory=${encodeURIComponent(CHAT)}`
+    const request = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json([]))
+    onTestFinished(() => {
+      const llamadas = request.mock.calls.map(([url, init]) => [url, init?.method ?? 'GET'])
+      request.mockRestore()
+      expect(llamadas.length).toBeGreaterThan(0)
+      for (const llamada of llamadas) expect(llamada).toEqual([formularios, 'GET'])
+    })
     useServer.setState({ client, connection: { baseUrl: 'http://x', authorization: 'a', chatDirectory: CHAT } as never })
     // mensaje suelto (p. ej. de una rutina) antes de abrir la sesión
     s.useSessions.getState().applyEvent(msgUpdated(assistantMessage('m1', 'c1'), CHAT).event)

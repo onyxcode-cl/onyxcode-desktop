@@ -41,11 +41,11 @@ import { modeAvailable } from '@shared/platform-caps'
 import { errorMessage } from '../../lib/opencode'
 import { useProviders } from '../../stores/providers'
 import { useServer } from '../../stores/server'
+import { useDefaultModelSave } from '../settings/impl/useDefaultModelSave'
 import { useSettings } from '../../stores/settings'
 import { useUi } from '../../stores/ui'
 import { useTasks } from '../tasks/impl/store'
 import { ProviderKeyForm, unconnectedProviders, useProviderCatalog, useProviderConnect } from '../settings'
-import { SwitchNoticeBar } from '../settings/impl/SwitchNoticeBar'
 import { Badge, ErrorText } from '../settings/impl/ui'
 import {
   canAdvance,
@@ -78,6 +78,7 @@ function OnboardingHost({ total }: { total: number }): React.JSX.Element | null 
   const client = useServer((s) => s.client)
   const serverStatus = useServer((s) => s.status)
   const update = useSettings((s) => s.update)
+  const globalSave = useDefaultModelSave(update)
   const [info, setInfo] = useState<OpencodeInfo | null>(null)
   const [connected, setConnected] = useState<ProviderState[] | null>(null)
   /** Paso actual; `null` = todavía no se decidió mostrar el asistente. Una vez mostrado, no se oculta solo. */
@@ -197,15 +198,22 @@ function OnboardingHost({ total }: { total: number }): React.JSX.Element | null 
         </header>
 
         <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
+          {globalSave.failed && (
+            <div role="alert">
+              <ErrorText>
+                {t('models.default.label')} · {t('merr.dialog.saveFailed')}
+              </ErrorText>
+            </div>
+          )}
           {step === 'opencode' && <StepOpencode info={info} onInfo={setInfo} refreshInfo={refreshInfo} />}
-          {step === 'auth' && <StepAuth connected={connected} refreshProviders={refreshProviders} />}
-          {step === 'model' && <StepModel />}
+          {step === 'auth' && <StepAuth saveModel={globalSave.save} connected={connected} refreshProviders={refreshProviders} />}
+          {step === 'model' && <StepModel saveModel={globalSave.save} />}
           {step === 'modes' && <StepModes />}
           {step === 'setup' && <StepSetup onTryExample={tryExample} />}
         </div>
 
         <footer className="flex items-center justify-between gap-2 border-t border-border/60 px-6 py-3">
-          <Button variant="ghost" onClick={finish}>
+          <Button variant="ghost" disabled={globalSave.busy} onClick={finish}>
             {t('wizard.skip')}
           </Button>
           <div className="flex items-center gap-2">
@@ -216,7 +224,7 @@ function OnboardingHost({ total }: { total: number }): React.JSX.Element | null 
             )}
             <Button
               variant={step === 'auth' && !advance ? 'secondary' : 'primary'}
-              disabled={!advance}
+              disabled={!advance || globalSave.busy}
               onClick={() => (last ? finish() : setStep(nextStep(step, undefined, withEngine)))}
             >
               {last ? t('wizard.start') : t('wizard.continue')}
@@ -416,9 +424,11 @@ function StepOpencode({
 // ───────────── Paso 2: Conecta tu IA ─────────────
 
 function StepAuth({
+  saveModel,
   connected,
   refreshProviders
 }: {
+  saveModel: ReturnType<typeof useDefaultModelSave>['save']
   connected: ProviderState[] | null
   refreshProviders: () => Promise<void>
 }): React.JSX.Element {
@@ -432,7 +442,6 @@ function StepAuth({
   const providers = useProviders((s) => s.providers)
   const providersLoaded = useProviders((s) => s.loaded)
   const defaultModel = useSettings((s) => s.settings.defaultModel)
-  const updateSettings = useSettings((s) => s.update)
   const freeModel = providersLoaded ? firstFreeModel(providers) : null
   const freeChosen = defaultModel.freeOnly === true && sameModel(defaultModel, freeModel)
   /** Tarjeta que originó la última acción, para mostrar el error bajo ella. */
@@ -511,7 +520,7 @@ function StepAuth({
           <Button
             variant="primary"
             disabled={!freeModel || freeChosen}
-            onClick={() => freeModel && void updateSettings({ defaultModel: { ...freeModel, freeOnly: true } })}
+            onClick={() => freeModel && void saveModel({ ...freeModel, freeOnly: true })}
           >
             {t('wizard.auth.freeUse')}
           </Button>
@@ -560,7 +569,6 @@ function StepAuth({
               title={null}
               className="mt-3 border-0! bg-transparent! p-0! shadow-none!"
             />
-            <SwitchNoticeBar notice={connect.notice} onClose={() => connect.setNotice(null)} />
             {connect.error && origin === 'go' && (
               <div role="alert" className="mt-2">
                 <ErrorText>{connect.error}</ErrorText>
@@ -637,10 +645,9 @@ function StepAuth({
 
 // ───────────── Paso 3: modelo ─────────────
 
-function StepModel(): React.JSX.Element {
+function StepModel({ saveModel }: { saveModel: ReturnType<typeof useDefaultModelSave>['save'] }): React.JSX.Element {
   const t = useT()
   const model = useSettings((s) => s.settings.defaultModel)
-  const update = useSettings((s) => s.update)
   const client = useServer((s) => s.client)
   const load = useProviders((s) => s.load)
   useEffect(() => {
@@ -651,7 +658,7 @@ function StepModel(): React.JSX.Element {
       <Lead>{t('wizard.model.lead')}</Lead>
       <div className="flex items-center gap-3 rounded-card bg-elevated px-3.5 py-3 shadow-raised">
         <span className="text-sm text-muted">{t('wizard.model.default')}</span>
-        <ModelPicker value={model} onChange={(m) => void update({ defaultModel: m })} placement="bottom" />
+        <ModelPicker value={model} onChange={(m) => void saveModel(m)} placement="bottom" />
       </div>
     </div>
   )

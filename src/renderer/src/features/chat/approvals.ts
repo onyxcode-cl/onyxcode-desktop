@@ -10,6 +10,7 @@ import {
 } from '../../lib/approval-requests'
 import { PERMISSION_REPLACE_BODY } from '@shared/permission-rules'
 import { t } from '@shared/i18n'
+import { permissionClosed } from '../../lib/permission-closed'
 import { useServer } from '../../stores/server'
 import { flushPendingDeltas, useSessions, MAIN_SOURCE } from '../../stores/sessions'
 import { sameDir } from '../../lib/same-directory'
@@ -17,6 +18,8 @@ import { sendNotification } from '../../lib/notify'
 import { approvalOwnerOf } from '../../lib/live-column'
 import { isRemoteSurface } from '../../lib/platform'
 import { reconcilePending } from '../../lib/session-reducer'
+import { helperStopTime, laterHelperRequest } from '../code/impl/child-sessions'
+import { checkLaterTurn, heldTurn, isLaterTurn, noteStop } from '../code/impl/turn-origin'
 import { useChat } from './store'
 
 interface ApprovalState {
@@ -122,9 +125,48 @@ export function clearChatApproval(requestID: string): void {
   })
 }
 
+// Una respuesta vieja no puede abrir una tarjeta ni autorizar al ayudante de una conversación detenida.
+const stopped = new WeakMap<object, Map<string, number>>()
+const isStopped = (root: string, p: Request): boolean => {
+  const client = useServer.getState().client
+  if (heldTurn(client, p.id)) return true
+  if (isLaterTurn(p, root, client)) return false
+  const ids = client && stopped.get(client)
+  if (ids?.has(root)) return true
+  const at = ids?.get(p.sessionID)
+  return at !== undefined && !laterHelperRequest(p, useSessions.getState().messages[p.sessionID], at)
+}
+export function resumeChatApprovals(root: string): boolean {
+  const client = useServer.getState().client
+  return !!client && !!stopped.get(client)?.delete(root)
+}
+export async function stopChatApprovals(id: string, client = useServer.getState().client): Promise<void> {
+  if (!client || client !== useServer.getState().client) return
+  const ids = stopped.get(client) ?? new Map<string, number>()
+  const at = Date.now()
+  const { messages } = useSessions.getState()
+  ids.set(id, helperStopTime(messages[id], id, at))
+  noteStop(id)
+  // Reanudar la raíz no debe autorizar ecos de sus ayudantes, incluidos los que no tienen trabajo en segundo plano.
+  if (owned(id)) {
+    for (const session of Object.values(useSessions.getState().sessions)) {
+      if (session.parentID && chatApprovalRoot(session.id) === id) ids.set(session.id, helperStopTime(messages[session.id], session.id, at))
+    }
+  }
+  stopped.set(client, ids)
+  const mine = Object.values(useChatApprovals.getState().pending).filter((p) => {
+    const root = waitingRoot(p)
+    return root && (root === id || p.sessionID === id)
+  })
+  await Promise.allSettled(mine.map((p) => answerChatApproval(p, 'reject')))
+}
+
 export async function answerChatApproval(request: Request, reply: 'once' | 'reject'): Promise<void> {
   const { client, connection } = useServer.getState()
-  if (!client || !connection || !waitingRoot(request) || useChatApprovals.getState().pending[request.id] !== request) return
+  const root = waitingRoot(request)
+  if (!client || !connection || !root || useChatApprovals.getState().pending[request.id] !== request) return
+  const canceled = isStopped(root, request)
+  if (canceled && reply !== 'reject') return
   if (!approvals.begin(client, request.id)) return
   try {
     const result =
@@ -132,14 +174,30 @@ export async function answerChatApproval(request: Request, reply: 'once' | 'reje
         ? await client.v2.session.permission.reply({ sessionID: request.sessionID, requestID: request.id, reply })
         : await client.permission.reply({ directory: connection.chatDirectory, requestID: request.id, reply })
     if (client !== useServer.getState().client) return
+    if (permissionClosed(result)) return clearChatApproval(request.id)
     if (result.error || (request.api !== 'v2' && result.data !== true)) throw new Error(t('code.mode.chat.failed'))
     clearChatApproval(request.id)
-  } catch {
-    if (client === useServer.getState().client && useChatApprovals.getState().pending[request.id])
-      useSessions.getState().setError(request.sessionID, t('code.mode.chat.failed'))
+  } catch (err) {
+    if (client !== useServer.getState().client || !useChatApprovals.getState().pending[request.id]) return
+    if (permissionClosed(err)) return clearChatApproval(request.id)
+    if (canceled || isStopped(root, request)) clearChatApproval(request.id)
+    useSessions.getState().setError(root, t('code.mode.chat.failed'))
   } finally {
     approvals.release(client, request.id)
   }
+}
+
+/** De una conversación detenida aquí: se rechaza, salvo que venga de un envío posterior hecho desde otra superficie. */
+function settleStopped(p: Request, root: string, admit: (p: Request) => void): void {
+  const { client, connection } = useServer.getState()
+  const decide = (later: boolean): void => {
+    const current = useChatApprovals.getState().pending[p.id]
+    if (!current || client !== useServer.getState().client || current.sessionID !== p.sessionID) return
+    if (later && isLaterTurn(current, root, client)) admit(current)
+    else void answerChatApproval(current, 'reject')
+  }
+  const parentOf = (id: string): string | undefined => useSessions.getState().sessions[id]?.parentID
+  if (!client || !connection || !checkLaterTurn(p, root, { client, directory: connection.chatDirectory, parentOf }, decide)) decide(false)
 }
 
 function belongsToChat(p: Request): boolean {
@@ -207,7 +265,8 @@ useSessions.subscribe((s, prev) => {
     const root = waitingRoot(p)
     // Objeto nuevo: la tarjeta y el contador del Dock solo miran este almacén.
     useChatApprovals.setState(({ pending: { [id]: _, ...rest } }) => ({ pending: belongsToChat(p) ? { ...rest, [id]: p } : rest }))
-    if (root) notifyWaiting(p, root)
+    if (root && isStopped(root, p)) settleStopped(p, root, (now) => notifyWaiting(now, root))
+    else if (root) notifyWaiting(p, root)
   }
 })
 
@@ -218,6 +277,12 @@ export function receiveChatApproval(p: Request, verifiedDirectory = true): void 
   if (!belongsToChat(p)) return
   const root = chatApprovalRoot(p.sessionID)!
   useChatApprovals.setState((s) => ({ pending: { ...s.pending, [p.id]: p } }))
+  const decide = (now: Request): void => decideChatApproval(now, root, verifiedDirectory)
+  if (isStopped(root, p) && waitingRoot(p)) return settleStopped(p, root, decide)
+  decide(p)
+}
+
+function decideChatApproval(p: Request, root: string, verifiedDirectory: boolean): void {
   if (!verifiedDirectory || !answersItself(p, root)) return notifyWaiting(p, root)
   void answerChatApproval(p, 'once').then(() => {
     // La respuesta automática no llegó: queda la tarjeta y se avisa como cualquier otra.
@@ -254,7 +319,11 @@ export async function loadChatApprovals(): Promise<void> {
   // «Acceso completo» no pregunta tampoco al reabrir: el ayudante se quedaría esperando algo que la persona ya decidió.
   for (const p of server) {
     const root = chatApprovalRoot(p.sessionID)
-    if (root && useChatApprovals.getState().pending[p.id] === p && answeringMode(root) === 'bypass' && answersItself(p, root))
-      void answerChatApproval(p, 'once')
+    if (!root || useChatApprovals.getState().pending[p.id] !== p) continue
+    const resume = (now: Request): void => {
+      if (answeringMode(root) === 'bypass' && answersItself(now, root)) void answerChatApproval(now, 'once')
+    }
+    if (isStopped(root, p)) settleStopped(p, root, resume)
+    else resume(p)
   }
 }

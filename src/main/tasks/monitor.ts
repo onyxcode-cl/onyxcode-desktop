@@ -77,7 +77,8 @@ export interface MonitorDeps {
    * Lote C, Modo auto: recibe la lista CRUDA de `GET /permission` de cada servidor en cada sondeo
    * (antes de resolver raíces). Devuelve las peticiones resueltas sin intervención de la persona.
    */
-  onPermissions?: (server: AutoServer, perms: RawPerm[]) => void | Promise<ReadonlySet<string>>
+  permissionEpoch?: () => number | undefined
+  onPermissions?: (server: AutoServer, perms: RawPerm[], epoch?: number) => void | Promise<ReadonlySet<string>>
 
   /** true si hay alguna sesión en curso o pendiente en algún servidor (cambia → mantener despierto). */
   onBusyChange?: (anyBusy: boolean) => void
@@ -478,6 +479,8 @@ export class TasksMonitor {
   }
 
   private async pollServer(st: ServerState): Promise<void> {
+    // Si la persona interrumpe una tarea mientras llega la lista, esta pertenece al turno anterior.
+    const permissionEpoch = this.deps.permissionEpoch?.()
     const [status, perms, questions] = await Promise.all([
       this.req<Record<string, { type?: string }>>(st, 'GET', '/session/status'),
       this.req<
@@ -520,7 +523,8 @@ export class TasksMonitor {
       try {
         const result = this.deps.onPermissions(
           { folder: st.folder, directory: st.directory, fullAccess: st.fullAccess, baseUrl: st.baseUrl, authorization: st.authorization },
-          permList
+          permList,
+          permissionEpoch
         )
         if (result)
           auto = result.catch((err) => {

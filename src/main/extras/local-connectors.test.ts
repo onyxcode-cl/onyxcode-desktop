@@ -250,6 +250,15 @@ describe('entrada de opencode.json', () => {
 })
 
 describe('instalación', () => {
+  beforeEach(() => {
+    vi.stubEnv('OPENCODE_BIN', '/opt/fake/bin/opencode')
+    return () => {
+      vi.unstubAllEnvs()
+    }
+  })
+
+  const internalKeys = (env: Call['env']): string[] => Object.keys(env).filter((key) => /^(OPENCODE_|LAZUNOX_)/i.test(key))
+
   it('uv: sin shell, hashes obligatorios, solo ruedas, entorno mínimo, todo dentro de la carpeta', async () => {
     const calls: Call[] = []
     const client = { ...normalizeGoogleClientFile(goodClient), at: 1_000 }
@@ -261,7 +270,7 @@ describe('instalación', () => {
       expect(c.args).toContain('--no-config')
       expect(c.cwd).toBe(r.dir)
       expect(c.env.UV_PYTHON_INSTALL_DIR?.startsWith(r.dir)).toBe(true)
-      expect(Object.keys(c.env).some((k) => /^(OPENCODE_|LAZUNOX_)/.test(k))).toBe(false)
+      expect(internalKeys(c.env)).toEqual([])
     }
     const pip = calls[1].args
     expect(pip).toEqual(expect.arrayContaining(['--require-hashes', '--only-binary', ':all:', '--no-deps', '-r']))
@@ -280,6 +289,7 @@ describe('instalación', () => {
     const r = await installLocalFiles(deps(calls), microsoft, 'microsoft', null)
     expect(calls).toHaveLength(1)
     expect(calls[0].file).toBe('/opt/fake/bin/npm')
+    expect(internalKeys(calls[0].env)).toEqual([])
     expect(calls[0].args.slice(0, 2)).toEqual(['ci', '--ignore-scripts'])
     expect(calls[0].args).toEqual(expect.arrayContaining(['--registry', 'https://registry.npmjs.org/', '--userconfig']))
     expect(existsSync(join(r.dir, '.npm-cache'))).toBe(false)

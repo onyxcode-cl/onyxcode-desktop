@@ -63,8 +63,8 @@ beforeEach(() => {
 })
 afterEach(() => rmSync(base, { recursive: true, force: true }))
 
-// Puntos de restauración del modo Tareas: fuera de la v1 de Windows (fixtures POSIX: modos, symlinks, rutas).
-describe.skipIf(!macOnly)('RestorePoints', () => {
+// Lo que hace `restore.e2e.ts` con los archivos (modificar, crear, borrar, deshacer, rehacer) corre en todas las plataformas.
+describe('RestorePoints: deshacer y rehacer', () => {
   it('ida y vuelta: modificar, borrar y crear', async () => {
     put('a.txt', 'uno\ndos\n')
     put('c.txt', 'cc')
@@ -126,6 +126,22 @@ describe.skipIf(!macOnly)('RestorePoints', () => {
     expect(read('a.txt')).toBe('v2-modificado')
   })
 
+  it('apply con paths restaura solo esos archivos', async () => {
+    put('a.txt', 'a')
+    put('b.txt', 'b')
+    const rp = make()
+    const pt = await rp.create(folder, 's1', 'x')
+    put('a.txt', 'A!', 1000)
+    put('b.txt', 'B!', 1000)
+    const res = await rp.apply(folder, pt.id, ['a.txt'])
+    expect(res.restored).toBe(1)
+    expect(read('a.txt')).toBe('a')
+    expect(read('b.txt')).toBe('B!')
+  })
+})
+
+// Solo macOS: estos fixtures usan permisos, enlaces y archivos dispersos POSIX.
+describe.skipIf(!macOnly)('RestorePoints', () => {
   it('conserva el modo (permisos) del archivo', async () => {
     put('run.sh', '#!/bin/sh\n')
     chmodSync(join(folder, 'run.sh'), 0o755)
@@ -177,19 +193,6 @@ describe.skipIf(!macOnly)('RestorePoints', () => {
     const res = await rp.apply(folder, pt.id, ['../fuera.txt', '/etc/passwd'])
     expect(res.restored + res.trashed).toBe(0)
     expect(res.failed.map((f) => f.path)).toEqual(['../fuera.txt', '/etc/passwd'])
-  })
-
-  it('apply con paths restaura solo esos archivos', async () => {
-    put('a.txt', 'a')
-    put('b.txt', 'b')
-    const rp = make()
-    const pt = await rp.create(folder, 's1', 'x')
-    put('a.txt', 'A!', 1000)
-    put('b.txt', 'B!', 1000)
-    const res = await rp.apply(folder, pt.id, ['a.txt'])
-    expect(res.restored).toBe(1)
-    expect(read('a.txt')).toBe('a')
-    expect(read('b.txt')).toBe('B!')
   })
 
   it('excluye .git, node_modules y .lazunox', async () => {
@@ -443,7 +446,7 @@ const manifestOf = (
   return JSON.parse(readFileSync(join(dir, 'points', `${id}.json`), 'utf8'))
 }
 
-// Puntos de restauración del modo Tareas: fuera de la v1 de Windows (fixtures POSIX: modos, symlinks, rutas).
+// Solo macOS: estos fixtures usan permisos, enlaces y archivos dispersos POSIX.
 describe.skipIf(!macOnly)('RestorePoints: robustez', () => {
   it('H1: un archivo que no se puede copiar se registra y nunca va a la Papelera al deshacer', async () => {
     put('ok.txt', 'ok')

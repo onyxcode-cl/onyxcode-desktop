@@ -9,6 +9,7 @@ vi.mock('../bridge', async (orig) => ({ ...(await orig<typeof import('../bridge'
 import { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { mount, type Mounted } from '../../../../../test/dom-render'
+import { setI18nPlatform } from '@shared/i18n'
 import { applyLangPref } from '../../../lib/i18n'
 import { AutoModeChip } from './AutoModeChip'
 import { useTasks } from './store'
@@ -89,6 +90,33 @@ describe('Permisos de Overdrive', () => {
     mounted = mount(<AutoModeChip />)
     options()
     expect(items().map((item) => item.disabled)).toEqual([false, false, true])
+  })
+
+  it('con Control del PC en Windows, Acceso completo pide el consentimiento con textos del PC y cancelar no cambia nada', async () => {
+    Object.defineProperty(window, 'api', {
+      configurable: true,
+      value: { platform: 'win32', capsFlags: { tasksWin: true, computerWin: true } }
+    })
+    setI18nPlatform('win32')
+    try {
+      mounted = mount(
+        <>
+          <AutoModeChip />
+          <FullAccessDialog />
+        </>
+      )
+      await pick('bypass')
+      const dialog = mounted.q('[role="alertdialog"]')!
+      expect(dialog.querySelector('[data-testid="full-consent-once"]')).toBeTruthy()
+      expect(dialog.textContent).not.toContain('Mac')
+      act(() => {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+      })
+      expect(useTasks.getState()).toMatchObject({ pendingFullAccess: null, fullAccess: false, folder: null })
+      expect(cw.mock.calls.map(([channel]) => channel)).not.toContain('tasks:fullAccess:consent')
+    } finally {
+      setI18nPlatform('darwin')
+    }
   })
 
   it('en Acceso completo prevalece el estado real de la conexión sobre la preferencia automática', () => {

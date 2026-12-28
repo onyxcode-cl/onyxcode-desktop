@@ -164,6 +164,24 @@ describe('manifiestos y ciclo de vida de una columna', () => {
     await hydrate(m, true)
     expect(messages).toHaveBeenCalledTimes(4)
   })
+  it('no vuelve a sumar el delta huérfano de una columna una vez incorporado al historial', async () => {
+    const m = mkManifest({}, [mkCol(0)])
+    applyManifest(m)
+    const info = assistantMessage('m', 'ses_0')
+    const data = [{ info, parts: [textPart('p', 'm', 'ses_0', 'Hola')] }]
+    const read = Promise.withResolvers<{ data: typeof data }>()
+    useServer.setState({ client: { session: { messages: () => read.promise } } as never })
+    const loading = hydrate(m)
+    const delta = (text: string) => handleEvent(partDelta({ sessionID: 'ses_0', messageID: 'm', partID: 'p', delta: text }, WT0).event, WT0)
+    delta('Hola')
+    read.resolve({ data })
+    await loading
+    delta(' mundo')
+    const parts = () => useCompare.getState().slice.messages.ses_0[0].parts
+    expect(parts()).toMatchObject([{ text: 'Hola mundo' }])
+    handleEvent(partUpdated(textPart('p', 'm', 'ses_0', 'Hola mundo'), WT0).event, WT0)
+    expect(parts()).toMatchObject([{ text: 'Hola mundo' }])
+  })
   it('un fallo al cargar los mensajes permite reintentar', async () => {
     const messages = vi.fn().mockRejectedValueOnce(new Error('x')).mockResolvedValue({ data: [] })
     useServer.setState({ client: { session: { messages } } as never })
@@ -498,4 +516,19 @@ describe('el celular no usa la función', () => {
   it('en escritorio la API existe', () => {
     expect(compareApi()).not.toBeNull()
   })
+})
+
+it('una parte vacía pendiente no borra la respuesta de una columna al recibir message.updated', async () => {
+  const m = mkManifest({}, [mkCol(0)])
+  applyManifest(m)
+  const info = assistantMessage('m', 'ses_0')
+  const data = [{ info, parts: [textPart('p', 'm', 'ses_0', 'Hola')] }]
+  const read = Promise.withResolvers<{ data: typeof data }>()
+  useServer.setState({ client: { session: { messages: () => read.promise } } as never })
+  const loading = hydrate(m)
+  handleEvent(partUpdated(textPart('p', 'm', 'ses_0', ''), WT0).event, WT0)
+  read.resolve({ data })
+  await loading
+  handleEvent(msgUpdated(info, WT0).event, WT0)
+  expect(useCompare.getState().slice.messages.ses_0[0].parts).toMatchObject([{ id: 'p', text: 'Hola' }])
 })

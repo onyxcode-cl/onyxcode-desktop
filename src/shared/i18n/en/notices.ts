@@ -27,10 +27,12 @@ export const notices = {
   'notices.engine.bundled': 'bundled',
   'notices.engine.cli': 'your CLI',
   'notices.engine.custom': 'custom path',
+  'notices.engine.env': 'set outside the app',
   'notices.engine.older':
     'You’re using an AI engine installed separately (version {version}). {app} works best with the bundled engine (version {sdk}).',
   'notices.engine.newer':
     'You’re using an AI engine installed separately that is newer than the one tested (version {version}). It usually works fine; if something breaks, you can go back to the bundled engine (version {sdk}).',
+  'notices.engine.untested': 'Version {version} isn’t the one tested with {app}, which is {sdk}.',
   'notices.engine.use': 'Use the bundled engine',
   'notices.engine.later': 'Not now',
   'notices.engine.busy': 'Work is in progress. Switching engines restarts it and interrupts that work. Switch now?',

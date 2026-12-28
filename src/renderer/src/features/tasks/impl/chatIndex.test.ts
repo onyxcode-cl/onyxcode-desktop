@@ -10,7 +10,7 @@ const h = vi.hoisted(() => ({
 }))
 vi.mock('../bridge', async (orig) => ({ ...(await orig<typeof import('../bridge')>()), cw: h.cw }))
 vi.mock('./store', async (orig) => ({ ...(await orig<typeof import('./store')>()), connectFolder: h.connectFolder }))
-vi.mock('./actions', async (orig) => ({ ...(await orig<typeof import('./actions')>()), openTask: h.openTask }))
+vi.mock('./actions', async (orig) => ({ ...(await orig<typeof import('./actions')>()), openTask: h.openTask, showTask: h.openTask }))
 
 import {
   CHAT_INDEX_THROTTLE_MS,

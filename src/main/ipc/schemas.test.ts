@@ -19,6 +19,12 @@ describe('contrato IPC', () => {
 })
 
 describe('settings:set', () => {
+  it('admite la marca de restauración booleana y rechaza texto', () => {
+    const model = { providerID: 'go', modelID: 'flash' }
+    const parse = IPC_SCHEMAS['settings:set']
+    expect(parse({ defaultModel: model, defaultModelChosen: false })).toEqual({ defaultModel: model, defaultModelChosen: false })
+    expect(() => parse({ defaultModel: model, defaultModelChosen: 'false' })).toThrow()
+  })
   it('conserva la marca de uso gratuito en preferencias y rutinas, sin extenderla a otros campos', () => {
     const model = { providerID: 'opencode', modelID: 'modelo', freeOnly: true }
     const modelsByMode = { chat: model, code: model, tasks: model }

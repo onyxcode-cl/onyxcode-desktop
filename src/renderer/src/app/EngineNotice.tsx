@@ -1,12 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { CheckCircle2, Info, Loader2 } from 'lucide-react'
 import { DISPLAY_NAME } from '@shared/brand'
 import type { OpencodeInfo } from '@shared/types'
 import { call } from '../lib/api'
 import { useT } from '../lib/i18n'
 import { engineNotice } from '../lib/engine-notice'
+import { useBundledSwitch } from '../lib/use-bundled-switch'
 import { useServer } from '../stores/server'
-import { useSessions } from '../stores/sessions'
 
 const DISMISS_KEY = 'lazunox.engineNotice.dismissed'
 
@@ -16,14 +16,6 @@ function readDismissed(): string | null {
   } catch {
     return null
   }
-}
-
-/** Fases del cambio: aviso normal, pide confirmar (hay trabajo en marcha), cambiando, terminado o con un motivo de fallo. */
-type Phase = { name: 'idle' } | { name: 'confirm' } | { name: 'switching' } | { name: 'done' } | { name: 'error'; message: string }
-
-/** ¿Hay alguna sesión trabajando ahora? Reiniciar el motor la cortaría. */
-function hasRunningWork(): boolean {
-  return Object.values(useSessions.getState().status).some((s) => s === 'busy' || s === 'retry')
 }
 
 const BANNER =
@@ -42,8 +34,7 @@ export function EngineNotice(): React.JSX.Element | null {
   const state = useServer((s) => s.status.state)
   const [info, setInfo] = useState<OpencodeInfo | null>(null)
   const [dismissed, setDismissed] = useState<string | null>(readDismissed)
-  const [phase, setPhase] = useState<Phase>({ name: 'idle' })
-  const root = useRef<HTMLDivElement>(null)
+  const { phase, root, start, confirm, close } = useBundledSwitch<HTMLDivElement>(setInfo)
 
   useEffect(() => {
     let alive = true
@@ -55,12 +46,6 @@ export function EngineNotice(): React.JSX.Element | null {
     }
   }, [state])
 
-  // El botón que tenía el foco desaparece al cambiar de fase: el foco pasa al primer botón del aviso.
-  useEffect(() => {
-    if (phase.name === 'idle') return
-    root.current?.querySelector<HTMLButtonElement>('button')?.focus()
-  }, [phase.name])
-
   const later = useCallback(() => {
     if (!info?.version) return
     setDismissed(info.version)
@@ -71,38 +56,14 @@ export function EngineNotice(): React.JSX.Element | null {
     }
   }, [info])
 
-  const doSwitch = useCallback(async () => {
-    setPhase({ name: 'switching' })
-    try {
-      const res = await call('app:useBundledEngine')
-      if (res.status === 'pinned') return setPhase({ name: 'error', message: t('notices.engine.pinned') })
-      if (res.status === 'unavailable') return setPhase({ name: 'error', message: t('notices.engine.unavailable') })
-      await useServer.getState().restart()
-      const err = useServer.getState().error
-      if (err) return setPhase({ name: 'error', message: t('notices.engine.restartFailed', { error: err.split('\n')[0] }) })
-      const current = await call('app:opencodeInfo')
-      setInfo(current)
-      if (!current.found || current.source !== 'bundled') return setPhase({ name: 'error', message: t('notices.engine.unavailable') })
-      setPhase({ name: 'done' })
-    } catch {
-      setPhase({ name: 'error', message: t('notices.engine.failed') })
-    }
-  }, [t])
-
-  const start = useCallback(() => {
-    if (hasRunningWork()) setPhase({ name: 'confirm' })
-    else void doSwitch()
-  }, [doSwitch])
-
   const notice = engineNotice(info, dismissed)
-  const closeResult = (): void => setPhase({ name: 'idle' })
 
   if (phase.name === 'done') {
     return (
       <div ref={root} role="status" className={BANNER}>
         <CheckCircle2 size={14} aria-hidden className="shrink-0 desk:text-success" />
         <span className="min-w-0 flex-1">{t('notices.engine.done')}</span>
-        <button type="button" onClick={closeResult} className={BTN}>
+        <button type="button" onClick={close} className={BTN}>
           {t('notices.engine.dismissDone')}
         </button>
       </div>
@@ -113,7 +74,7 @@ export function EngineNotice(): React.JSX.Element | null {
       <div ref={root} role="alert" className={BANNER}>
         <Info size={14} aria-hidden className="shrink-0 desk:text-warning" />
         <span className="min-w-0 flex-1">{phase.message}</span>
-        <button type="button" onClick={closeResult} className={BTN}>
+        <button type="button" onClick={close} className={BTN}>
           {t('notices.engine.dismissDone')}
         </button>
       </div>
@@ -132,10 +93,10 @@ export function EngineNotice(): React.JSX.Element | null {
       <div ref={root} role="alert" className={BANNER}>
         <Info size={14} aria-hidden className="shrink-0 desk:text-warning" />
         <span className="min-w-0 flex-1">{t('notices.engine.busy')}</span>
-        <button type="button" onClick={closeResult} className={BTN}>
+        <button type="button" onClick={close} className={BTN}>
           {t('notices.engine.cancel')}
         </button>
-        <button type="button" onClick={() => void doSwitch()} className={BTN_PRIMARY}>
+        <button type="button" onClick={confirm} className={BTN_PRIMARY}>
           {t('notices.engine.confirm')}
         </button>
       </div>

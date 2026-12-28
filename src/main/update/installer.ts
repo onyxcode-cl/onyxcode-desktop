@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { constants as FS, createWriteStream } from 'node:fs'
+import { constants as FS } from 'node:fs'
 import { access } from 'node:fs/promises'
 import { rawFsPromises } from './raw-fs'
 import { spawn } from 'node:child_process'
@@ -68,6 +68,12 @@ export class InstallError extends Error {
   }
 }
 
+function downloadErrorCode(err: unknown): InstallErrorCode {
+  if (err instanceof InstallError) return err.code
+  if (typeof err === 'object' && err !== null && 'code' in err && (err.code === 'ENOSPC' || err.code === 'EDQUOT')) return 'space'
+  return 'unknown'
+}
+
 export interface InstallerDeps {
   fetch: FetchLike
   run: RunFn
@@ -110,6 +116,7 @@ export class UpdateInstaller {
   private abort: AbortController | null = null
   protected cancelled = false
   private running: Promise<void> | null = null
+  private discarding: Promise<void> = Promise.resolve()
   /** Plataforma de los assets (manifiesto, firma, ZIP). La subclase de Windows la cambia; el Mac queda como siempre. */
   protected readonly spec: UpdatePlatformSpec = UPDATE_PLATFORMS['darwin-arm64']
 
@@ -145,7 +152,7 @@ export class UpdateInstaller {
     const p = this.run(release)
       .catch((err: unknown) => {
         if (this.cancelled) return
-        const code = err instanceof InstallError ? err.code : 'unknown'
+        const code = downloadErrorCode(err)
         console.warn(`[update] descarga fallida (${code}): ${err instanceof Error ? err.message : String(err)}`)
         const e = describeError(err)
         recordProblem({
@@ -155,8 +162,7 @@ export class UpdateInstaller {
           stack: e.stack
         })
         this.emit({ type: 'fail', code })
-        void this.d.fs.rmrf(join(stagingRoot(this.d.userData), release.version)).catch(() => undefined)
-        void this.discardExtra(release.version).catch(() => undefined)
+        this.discard(release.version)
       })
       .finally(() => {
         this.running = null
@@ -180,13 +186,22 @@ export class UpdateInstaller {
     this.abort?.abort()
     this.emit({ type: 'cancel' })
     const v = this.state.version
-    if (v) {
-      const dir = join(stagingRoot(this.d.userData), v)
-      void (this.running ?? Promise.resolve()).finally(() => {
-        void this.discardExtra(v).catch(() => undefined)
-        return this.d.fs.rmrf(dir).catch(() => undefined)
-      })
-    }
+    if (v) this.discard(v, this.running)
+  }
+
+  /** Borra lo descargado de una versión, después de `after` y de lo que ya se estuviera borrando. */
+  private discard(version: string, after: Promise<void> | null = null): void {
+    this.discarding = Promise.all([this.discarding, after]).then(async () => {
+      await Promise.all([
+        this.d.fs.rmrf(join(stagingRoot(this.d.userData), version)).catch(() => undefined),
+        this.discardExtra(version).catch(() => undefined)
+      ])
+    })
+  }
+
+  /** Termina cuando lo cancelado o descartado ya está recogido: una descarga nueva usa las mismas carpetas. */
+  settled(): Promise<void> {
+    return this.discarding
   }
 
   /** Descarta una actualización ya lista o con error (vuelve a «idle»). */
@@ -194,28 +209,29 @@ export class UpdateInstaller {
     if (this.state.phase === 'ready') {
       const v = this.state.version
       this.ready = null
-      if (v) {
-        void this.d.fs.rmrf(join(stagingRoot(this.d.userData), v)).catch(() => undefined)
-        void this.discardExtra(v).catch(() => undefined)
-      }
+      if (v) this.discard(v)
     }
     this.emit({ type: 'reset' })
   }
 
   /**
-   * Justo antes de sustituir: vuelve a verificar la .app del staging (recorrido, firma, Info.plist) y
-   * pasa a «installing». Devuelve lo que necesita `swap.ts`.
+   * Justo antes de sustituir: vuelve a verificar la .app del staging (recorrido, firma, Info.plist), comprueba que la carpeta
+   * instalada sigue valiendo y pasa a «installing». Devuelve lo que necesita `swap.ts`, o null si mientras tanto se canceló u
+   * otra llamada se adelantó: entonces no hay nada que sustituir ni error que mostrar.
    */
-  async beginInstall(): Promise<ReadyUpdate> {
+  async beginInstall(locationValid: () => Promise<boolean>): Promise<ReadyUpdate | null> {
     const r = this.getReady()
     if (!r) throw new InstallError('install', 'no hay una actualización lista')
     try {
       await this.verifyApp(r.stagedApp, r.manifest)
+      if (!(await locationValid())) throw new InstallError('location', 'la carpeta instalada ya no se puede actualizar')
     } catch (err) {
+      if (this.getReady() !== r) return null
       this.emit({ type: 'install' })
       this.emit({ type: 'fail', code: err instanceof InstallError ? err.code : 'unknown' })
       throw err
     }
+    if (this.getReady() !== r) return null
     this.emit({ type: 'install' })
     return r
   }
@@ -256,7 +272,7 @@ export class UpdateInstaller {
     if (!check.ok) throw new InstallError(check.code, check.reason)
     if (manifest.version !== release.version) throw new InstallError('manifest', 'la versión no es la del aviso')
 
-    // 2. Espacio libre (ZIP + extracción + copia ≈ 3× el tamaño).
+    // 2. Estimación inicial. Cada plataforma vuelve a medir en el volumen de extracción con el ZIP ya descargado.
     const free = await d.fs.freeBytes(dir)
     if (free < manifest.zip.size * UNCOMPRESSED_FACTOR_LIMIT) throw new InstallError('space', 'espacio insuficiente')
 
@@ -366,7 +382,6 @@ export class UpdateInstaller {
     const size = Math.min(m.zip.size, ZIP_MAX_BYTES)
     const idle = this.idleGuard()
     const hash = createHash('sha256')
-    let out: WriteHandle | null = null
     try {
       const res = await this.fetchFollow(url, signal, idle)
       const declared = Number(res.headers.get('content-length'))
@@ -374,19 +389,19 @@ export class UpdateInstaller {
         throw new InstallError('size', 'tamaño declarado distinto del firmado')
       const reader = res.body?.getReader()
       if (!reader) throw new InstallError('network', 'respuesta vacía')
-      out = await this.d.fs.openWrite(dest)
-      let received = 0
-      let lastPct = -1
+      let out: WriteHandle | undefined
       try {
+        out = await this.d.fs.openWrite(dest)
+        let received = 0
+        let lastPct = -1
         for (;;) {
           idle.touch()
-          const { done, value } = await reader.read()
+          const { done, value } = await reader.read().catch(() => {
+            throw new InstallError('network', 'descarga interrumpida')
+          })
           if (done) break
           received += value.byteLength
-          if (received > size) {
-            await reader.cancel().catch(() => undefined)
-            throw new InstallError('size', 'la descarga supera el tamaño firmado')
-          }
+          if (received > size) throw new InstallError('size', 'la descarga supera el tamaño firmado')
           hash.update(value)
           await out.write(value)
           const pct = Math.floor((received / size) * 100)
@@ -395,19 +410,33 @@ export class UpdateInstaller {
             this.emit({ type: 'progress', received, total: size })
           }
         }
+        if (received !== size) throw new InstallError('size', 'descarga incompleta')
+        if (hash.digest('hex') !== m.zip.sha256) throw new InstallError('hash', 'SHA-256 distinto del firmado')
       } catch (err) {
-        if (err instanceof InstallError) throw err
-        throw new InstallError('network', 'descarga interrumpida')
+        // Al recoger una descarga fallida, conservar el error original.
+        void reader.cancel().catch(() => undefined)
+        await out?.close().catch(() => undefined)
+        throw err
       }
-      if (received !== size) throw new InstallError('size', 'descarga incompleta')
-      if (hash.digest('hex') !== m.zip.sha256) throw new InstallError('hash', 'SHA-256 distinto del firmado')
+      // Un fallo diferido de escritura al cerrar también invalida el ZIP.
+      await out.close()
     } finally {
       idle.stop()
-      await out?.close().catch(() => undefined)
     }
   }
 
   // ---- verificación ------------------------------------------------------------------------
+
+  protected async extractZip(cmd: string, args: string[], volume: string): Promise<void> {
+    if (this.cancelled) throw new InstallError('unknown', 'cancelado')
+    const ex = await this.d.run(cmd, args)
+    if (this.cancelled) throw new InstallError('unknown', 'cancelado')
+    if (ex.code === 0) return
+    // Tras una extracción parcial ya se han consumido bytes. Ni comparar con el total original ni interpretar stderr es fiable.
+    const free = await this.d.fs.freeBytes(volume).catch(() => null)
+    if (free !== null && free <= 0) throw new InstallError('space', 'sin espacio durante la extracción')
+    throw new InstallError('zip', 'no se pudo extraer el ZIP')
+  }
 
   protected async extractAndVerify(zipPath: string, dir: string, m: UpdateManifest): Promise<string> {
     const { run } = this.d
@@ -418,19 +447,20 @@ export class UpdateInstaller {
     if (entries.length === 0 || entries.length > MAX_ENTRIES) throw new InstallError('zip', 'listado del ZIP no válido')
     for (const e of entries)
       if (!isSafeZipEntry(e)) throw new InstallError('zip', `entrada no permitida: ${JSON.stringify(e.slice(0, 80))}`)
-    // Tope de tamaño descomprimido (ZIP bomba): el espacio comprobado alcanza para 3× el ZIP.
+    // Tope de tamaño descomprimido (ZIP bomba), independiente del espacio disponible.
     const totals = await run('/usr/bin/zipinfo', ['-t', zipPath])
     const uncompressed = /(\d+) bytes uncompressed/.exec(totals.stdout)?.[1]
     if (totals.code !== 0 || !uncompressed) throw new InstallError('zip', 'no se pudo medir el ZIP')
     if (Number(uncompressed) > m.zip.size * UNCOMPRESSED_FACTOR_LIMIT + 1024 * 1024 * 1024)
       throw new InstallError('zip', 'el ZIP se expande demasiado')
     if (this.cancelled) throw new InstallError('unknown', 'cancelado')
+    if ((await this.d.fs.freeBytes(dir)) < Number(uncompressed)) throw new InstallError('space', 'espacio insuficiente para extraer el ZIP')
+    if (this.cancelled) throw new InstallError('unknown', 'cancelado')
 
     // 3. Extracción con ditto en una carpeta propia del staging.
     const extractDir = join(dir, 'extract')
     await this.d.fs.mkdirp(extractDir, 0o700)
-    const ex = await run('/usr/bin/ditto', ['-x', '-k', zipPath, extractDir])
-    if (ex.code !== 0) throw new InstallError('zip', 'no se pudo extraer el ZIP')
+    await this.extractZip('/usr/bin/ditto', ['-x', '-k', zipPath, extractDir], dir)
     const app = join(extractDir, APP_BUNDLE_NAME)
     await this.verifyApp(app, m)
     // 8. La app descargada no debe llevar cuarentena.
@@ -500,22 +530,15 @@ export class UpdateInstaller {
 // ---- implementaciones reales ---------------------------------------------------------------
 
 export function nodeInstallerFs(): InstallerFs {
-  const { lstat, mkdir, readdir, readlink, realpath, rm, statfs } = rawFsPromises()
+  const { lstat, mkdir, open, readdir, readlink, realpath, rm, statfs } = rawFsPromises()
   return {
     mkdirp: async (p, mode) => void (await mkdir(p, { recursive: true, mode })),
     rmrf: (p) => rm(p, { recursive: true, force: true }),
     openWrite: async (p) => {
-      const ws = createWriteStream(p, { flags: 'wx', mode: 0o600 })
-      await new Promise<void>((ok, ko) => {
-        ws.once('open', () => ok())
-        ws.once('error', ko)
-      })
+      const file = await open(p, 'wx', 0o600)
       return {
-        write: (chunk) =>
-          new Promise<void>((ok, ko) => {
-            ws.write(chunk, (e) => (e ? ko(e) : ok()))
-          }),
-        close: () => new Promise<void>((ok) => ws.end(() => ok()))
+        write: (chunk) => file.writeFile(chunk),
+        close: () => file.close()
       }
     },
     lstat: async (p) => {

@@ -36,6 +36,10 @@ export interface LoadTracker {
   parts: Map<string, Set<string>>
   /** Deltas recibidos durante la carga: `${partID}\u0000${field}` → trozos en orden. */
   deltas: Map<string, string[]>
+  /** Parte completa sin mensaje y cantidad de fragmentos de texto posteriores a ella. */
+  pendingPart?: (part: Part) => { part: Part; following: number } | undefined
+  /** Partes adoptadas por message.updated. Pueden ser anteriores al último corte del stream. */
+  adopted?: Set<string>
   /** Mensajes borrados durante la carga: un snapshot anterior al borrado no debe resucitarlos (F7-B13). */
   removedMessages: Set<string>
   /** Partes borradas durante la carga (messageID → partIDs), idem (F7-B13). */
@@ -57,6 +61,8 @@ export interface SeenSet {
 export interface Buffers {
   /** Partes que llegan antes que su mensaje (message.updated). Clave = messageID. */
   orphanParts: Map<string, Part[]>
+  /** Versión recibida, sin fragmentos añadidos localmente que el historial ya puede incluir. */
+  orphanOriginal: WeakMap<Part, Part>
   /**
    * Deltas que llegan antes que su parte (F6-B2). Clave = `${partID}\u0000${field}`, valor = trozos
    * en orden. Caducan (TTL) y tienen tope de claves, igual que `orphanParts`.
@@ -80,6 +86,7 @@ const SEEN_EVICT = 500
 export function createBuffers(opts?: { seenMax?: number; now?: () => number }): Buffers {
   return {
     orphanParts: new Map(),
+    orphanOriginal: new WeakMap(),
     orphanDeltas: new Map(),
     orphanAt: { parts: new Map(), deltas: new Map() },
     loading: new Map(),
@@ -160,6 +167,15 @@ export function appendWithoutOverlap(base: string, chunks: string[]): string {
 
 /** Fusiona el snapshot de `session.messages` con lo recibido por el stream durante la carga. */
 export function mergeSnapshot(snapshot: MessageEntry[], current: MessageEntry[], t: LoadTracker): MessageEntry[] {
+  // Separar cada clave una vez por carga. Mantener el orden y los fragmentos de cada campo
+  // para que se solapen igual que al recorrer el registro completo para cada parte.
+  const byPart = new Map<string, [field: string, chunks: string[]][]>()
+  for (const [key, delta] of t.deltas) {
+    const [partID, field] = key.split('\u0000')
+    const fields = byPart.get(partID)
+    if (fields) fields.push([field, delta])
+    else byPart.set(partID, [[field, delta]])
+  }
   const currentById = new Map(current.map((m) => [m.info.id, m]))
   const out = new Map<string, MessageEntry>()
   for (const snap of snapshot) {
@@ -170,11 +186,19 @@ export function mergeSnapshot(snapshot: MessageEntry[], current: MessageEntry[],
     if (removedParts) parts = parts.filter((p) => !removedParts.has(p.id))
     const touchedParts = t.parts.get(snap.info.id)
     const fromLive = new Set<string>()
-    if (live && touchedParts) {
+    if (live && (touchedParts || t.adopted)) {
       // Partes creadas/actualizadas durante la carga: la versión del stream es más reciente
       // (y ya lleva sus deltas aplicados).
       for (const p of live.parts) {
-        if (!touchedParts.has(p.id)) continue
+        if (t.adopted?.has(p.id)) {
+          // La parte se retiró del buffer al llegar el mensaje. Ya lleva los deltas del stream,
+          // pero puede ser anterior a la lectura que siguió al corte.
+          const loaded = parts.find((item) => item.id === p.id)
+          if (loaded && preferExtension(loaded, p) === loaded) {
+            if ('text' in loaded && 'text' in p && loaded.text.startsWith(p.text)) fromLive.add(p.id)
+            continue
+          }
+        } else if (!touchedParts?.has(p.id)) continue
         parts = upsertSorted(parts, p)
         fromLive.add(p.id)
       }
@@ -182,13 +206,23 @@ export function mergeSnapshot(snapshot: MessageEntry[], current: MessageEntry[],
     // Deltas recibidos durante la carga sobre partes del snapshot.
     parts = parts.map((p) => {
       if (fromLive.has(p.id)) return p
-      let next = p
-      for (const [key, delta] of t.deltas) {
-        const [partID, field] = key.split('\u0000')
-        if (partID !== p.id) continue
+      const fields = byPart.get(p.id)
+      if (!fields) return p
+      const pending = t.pendingPart?.(p)
+      let next = preferExtension(p, pending?.part)
+      for (const [field, delta] of fields) {
         const cur = (next as unknown as Record<string, unknown>)[field]
         if (cur !== undefined && typeof cur !== 'string') continue
-        next = { ...next, [field]: appendWithoutOverlap(cur ?? '', delta) } as Part
+        // Solo la parte completa puede confirmar un tramo anterior aunque haya quedado en medio.
+        // Los fragmentos posteriores siguen en orden, incluso si repiten el mismo texto.
+        const count = pending && field === 'text' ? delta.length - pending.following : 0
+        const covered =
+          count > 0 &&
+          pending &&
+          'text' in pending.part &&
+          cur?.startsWith(pending.part.text) &&
+          pending.part.text.includes(delta.slice(0, count).join(''))
+        next = { ...next, [field]: appendWithoutOverlap(cur ?? '', covered ? delta.slice(count) : delta) } as Part
       }
       return next
     })
@@ -224,18 +258,69 @@ export function messageEventSessionID(ev: OcEvent): string | undefined {
   return typeof sid === 'string' ? sid : undefined
 }
 
-/** Aplica (y consume) los deltas huérfanos de `part`; devuelve la misma parte si no había ninguno. */
-function applyOrphanDeltas(b: Buffers, part: Part): Part {
+/** Sin versión, la parte pendiente solo gana si demuestra un avance respecto del historial. */
+function preferExtension(loaded: Part, pending?: Part): Part {
+  if (!pending || loaded.type !== pending.type) return loaded
+  if ('text' in loaded && 'text' in pending && pending.text.length > loaded.text.length && pending.text.startsWith(loaded.text))
+    return pending
+  if (loaded.type === 'tool' && pending.type === 'tool' && loaded.callID === pending.callID) {
+    if (loaded.state.status === 'pending' && pending.state.status === 'running') return pending
+    if (loaded.state.status === 'pending' || loaded.state.status === 'running') {
+      if (pending.state.status === 'completed' || pending.state.status === 'error') return pending
+    }
+  }
+  return loaded
+}
+
+/** Consume solo la parte correspondiente. Los deltas previos no prueban que el texto sea más reciente. */
+function orphanPart(b: Buffers, part: Pick<Part, 'messageID' | 'id' | 'sessionID'>, consume: boolean): Part | undefined {
+  const pending = b.orphanParts.get(part.messageID)
+  if (!pending) return
+  const index = pending.findIndex((p) => p.id === part.id && p.sessionID === part.sessionID)
+  if (index < 0) return
+  const original = b.orphanOriginal.get(pending[index]) ?? pending[index]
+  const valid = b.now() - (b.orphanAt.parts.get(part.messageID) ?? 0) <= ORPHAN_TTL_MS
+  if (!consume) return valid ? original : undefined
+  if (pending.length > 1) b.orphanParts.set(part.messageID, pending.toSpliced(index, 1))
+  else {
+    b.orphanParts.delete(part.messageID)
+    b.orphanAt.parts.delete(part.messageID)
+  }
+  return valid ? original : undefined
+}
+
+function trackPendingPart(t: LoadTracker, b: Buffers): void {
+  t.pendingPart ??= (loaded) => {
+    const part = orphanPart(b, loaded, false)
+    // Al recibir la parte se consumieron los fragmentos anteriores. Solo quedan los posteriores.
+    return part && { part, following: b.orphanDeltas.get(`${part.id}\u0000text`)?.length ?? 0 }
+  }
+}
+
+/** Solo la primera aparición de una parte necesita incorporar sus deltas huérfanos. */
+function applyOrphanDeltas(b: Buffers, part: Part, source: 'part' | 'message', existing?: Part[]): Part {
   if (b.orphanDeltas.size === 0) return part
   pruneOrphans(b.orphanDeltas, b.orphanAt.deltas, b.now())
+  const known = existing?.some((p) => p.id === part.id)
   let next = part
   for (const [key, chunks] of b.orphanDeltas) {
     const [partID, field] = key.split('\u0000')
     if (partID !== part.id) continue
     b.orphanDeltas.delete(key)
     b.orphanAt.deltas.delete(key)
+    if (known) continue // La carga ya incorporó estos fragmentos. La actualización trae la parte completa.
     const cur = (next as unknown as Record<string, unknown>)[field]
     if (cur !== undefined && typeof cur !== 'string') continue
+    if (field === 'text' && (part.type === 'text' || part.type === 'reasoning')) {
+      // Una parte completa puede incluir el bloque previo en medio, incluso sin una lectura activa.
+      if (source === 'part' && part.text.includes(chunks.join(''))) continue
+      // La parte pendiente ya consumió los fragmentos anteriores. Un sufijo repetido puede ser nuevo.
+      // Si el motor ya cerró la parte, conservamos el solapamiento ante una posible entrega tardía.
+      if (source === 'message' && part.time?.end === undefined) {
+        next = { ...next, text: part.text + chunks.join('') } as Part
+        continue
+      }
+    }
     next = { ...next, [field]: appendWithoutOverlap(cur ?? '', chunks) } as Part
   }
   return next
@@ -274,13 +359,15 @@ export function reduceDeltas<T>(
     const entry = list?.[i]
     const j = entry?.parts.findIndex((p) => p.id === partID) ?? -1
     if (j < 0) {
+      if (tracker && b.orphanParts.has(messageID)) trackPendingPart(tracker, b)
       const key = `${partID}\u0000${field}`
       const chunks = b.orphanDeltas.get(key) ?? []
       chunks.push(delta)
       addOrphan(b.orphanDeltas, b.orphanAt.deltas, key, chunks, b.now())
       continue
     }
-    const part = entry.parts[j]
+    const loaded = entry.parts[j]
+    const part = b.orphanParts.size ? preferExtension(loaded, orphanPart(b, loaded, true)) : loaded
     const current = (part as unknown as Record<string, unknown>)[field]
     if (current !== undefined && typeof current !== 'string') continue
     if (messages === base) messages = { ...base }
@@ -369,7 +456,14 @@ export function reduceEvent(slice: ConvSlice, ev: OcEvent, b: Buffers, opt: Redu
         b.orphanParts.delete(info.id)
         b.orphanAt.parts.delete(info.id)
         let parts = existing?.parts ?? []
-        for (const p of orphans) parts = upsertSorted(parts, applyOrphanDeltas(b, p)) // F7-B12: deltas llegados después de la parte huérfana
+        for (const p of orphans) {
+          if (p.sessionID !== info.sessionID) continue
+          const loaded = parts.find((item) => item.id === p.id)
+          if (!loaded) track(info.sessionID, (t) => (t.adopted ??= new Set()).add(p.id))
+          // Con historial, sus deltas ya se integraron durante la carga. Sin él se conserva F7-B12.
+          const next = loaded ? preferExtension(loaded, b.orphanOriginal.get(p) ?? p) : p
+          parts = upsertSorted(parts, applyOrphanDeltas(b, next, 'message', parts))
+        }
         const entry: MessageEntry = { info, parts }
         const idx = list.findIndex((m) => m.info.id === info.id)
         if (idx >= 0) return list.map((m, i) => (i === idx ? entry : m))
@@ -393,20 +487,21 @@ export function reduceEvent(slice: ConvSlice, ev: OcEvent, b: Buffers, opt: Redu
       track(part.sessionID, (t) => {
         const set = t.parts.get(part.messageID) ?? new Set<string>()
         set.add(part.id)
+        t.adopted?.delete(part.id)
         t.parts.set(part.messageID, set)
         t.removedParts.get(part.messageID)?.delete(part.id)
       })
       // Deltas que llegaron antes que la parte (F6-B2): sin repetir lo que la parte ya incluye.
-      const withDeltas = applyOrphanDeltas(b, part)
-      const out = updatePart(slice, part.sessionID, part.messageID, (parts) => upsertSorted(parts, withDeltas))
+      const out = updatePart(slice, part.sessionID, part.messageID, (parts) => {
+        orphanPart(b, part, true)
+        return upsertSorted(parts, applyOrphanDeltas(b, part, 'part', parts))
+      })
       if (!out) {
-        addOrphan(
-          b.orphanParts,
-          b.orphanAt.parts,
-          part.messageID,
-          upsertSorted(b.orphanParts.get(part.messageID) ?? [], withDeltas),
-          b.now()
-        )
+        track(part.sessionID, (t) => trackPendingPart(t, b))
+        const pending = applyOrphanDeltas(b, part, 'part')
+        if (pending !== part) b.orphanOriginal.set(pending, part)
+        const parts = upsertSorted(b.orphanParts.get(part.messageID) ?? [], pending)
+        addOrphan(b.orphanParts, b.orphanAt.parts, part.messageID, parts, b.now())
         return none
       }
       return { slice: out, effects: [] }
@@ -419,7 +514,9 @@ export function reduceEvent(slice: ConvSlice, ev: OcEvent, b: Buffers, opt: Redu
         set.add(partID)
         t.removedParts.set(messageID, set)
         t.parts.get(messageID)?.delete(partID)
+        t.adopted?.delete(partID)
       })
+      orphanPart(b, { sessionID, messageID, id: partID }, true)
       const out = updatePart(slice, sessionID, messageID, (parts) => parts.filter((p) => p.id !== partID))
       return out ? { slice: out, effects: [] } : none
     }

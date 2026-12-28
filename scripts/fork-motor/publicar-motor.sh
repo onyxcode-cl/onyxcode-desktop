@@ -1,14 +1,15 @@
 #!/bin/bash
 # Publica en GitHub la release del motor propio armada con armar-release.sh y deja resources/opencode-bin/pin.json apuntando a ella
 # (con tamaño y SHA-256 ya verificados contra lo publicado). Lo corre una persona: crea una release PÚBLICA en onyxcode-cl/lazunox-motor.
-# Uso: scripts/fork-motor/publicar-motor.sh <etiqueta> <carpeta-armada>
+# Uso: scripts/fork-motor/publicar-motor.sh <etiqueta> <carpeta-armada> <huella aprobada de release.json>
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 TAG="${1:?falta la etiqueta}"
 DIR="${2:?falta la carpeta armada con armar-release.sh}"
+SHA="${3:?falta la huella aprobada de release.json}"
 REPO="onyxcode-cl/lazunox-motor"
 DIR="$(cd -- "$DIR" && pwd -P)"
-node scripts/fork-motor/verificar-motor.mjs "$TAG" "$DIR"
+node scripts/fork-motor/verificar-motor.mjs "$TAG" "$DIR" "$SHA"
 
 echo "Subiendo la release ${TAG} a ${REPO}..."
 gh release create "$TAG" --repo "$REPO" --target main --title "Motor de Lazunox ${TAG#v}" \
@@ -24,12 +25,12 @@ cmp "$DIR/SHA256SUMS" "$CHK/SHA256SUMS"
 (cd "$CHK" && shasum -a 256 -c "$DIR/SHA256SUMS")
 
 echo "Apuntando pin.json a ${TAG}..."
-node --input-type=module - "$TAG" "$DIR" <<'JS'
+node --input-type=module - "$TAG" "$DIR" "$SHA" <<'JS'
 import { writeFileSync } from 'node:fs'
 import { verifyMotor } from './scripts/fork-motor/verificar-motor.mjs'
 import { PIN_PATH } from './scripts/fetch-opencode.mjs'
-const [, , tag, dir] = process.argv
-const pin = await verifyMotor({ tag, dir })
+const [, , tag, dir, sha256] = process.argv
+const pin = await verifyMotor({ tag, dir, sha256 })
 writeFileSync(PIN_PATH, JSON.stringify(pin, null, 2) + '\n')
 console.log('pin.json actualizado:', Object.keys(pin.assets).join(', '))
 JS

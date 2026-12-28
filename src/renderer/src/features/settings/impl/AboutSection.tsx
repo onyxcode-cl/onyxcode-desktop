@@ -2,12 +2,11 @@ import { useEffect, useState } from 'react'
 import { ExternalLink } from 'lucide-react'
 import { DISPLAY_NAME, INTERNAL_NAME, RELEASES_REPO } from '@shared/brand'
 import type { VersionsInfo } from '@shared/ipc-extras'
-import type { AppInfo, OpencodeInfo } from '@shared/types'
+import type { AppInfo } from '@shared/types'
 import { Button } from '../../../components/Button'
 import { useT } from '../../../lib/i18n'
 import { api } from '../../../lib/api'
 import { openExternalUrl } from '../../../lib/open-external'
-import { engineNoticeText, engineSummary } from '../../../lib/engine-notice'
 import { checkFailedText, checkResultText, lastCheckText, updateView } from '../../../lib/update-notice'
 import { platformCaps } from '../../../lib/platform'
 import { PlatformNote } from '../../../components/PlatformNote'
@@ -16,6 +15,7 @@ import { ProgressBar } from '../../../components/ProgressBar'
 import { useSettings } from '../../../stores/settings'
 import { errorMessage } from '../../../lib/opencode'
 import { useServer } from '../../../stores/server'
+import { EngineRow } from './EngineRow'
 import { getExtras } from './extras'
 import { Card, ErrorText, Row, SectionHeader, SubTitle, Toggle } from './ui'
 
@@ -26,7 +26,6 @@ export function AboutSection(): React.JSX.Element {
   const [versions, setVersions] = useState<VersionsInfo | null>(null)
   const [info, setInfo] = useState<AppInfo | null>(null)
   const [server, setServer] = useState<{ version: string; healthy: boolean } | null>(null)
-  const [engine, setEngine] = useState<OpencodeInfo | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [update, setUpdate] = useUpdateState()
   const [updateError, setUpdateError] = useState('')
@@ -39,7 +38,6 @@ export function AboutSection(): React.JSX.Element {
       .then(setVersions)
       .catch((err: unknown) => setError(errorMessage(err)))
     void api.invoke('app:info').then((r) => r.ok && setInfo(r.data))
-    void api.invoke('app:opencodeInfo').then((r) => r.ok && setEngine(r.data))
   }, [])
 
   useEffect(() => {
@@ -82,9 +80,7 @@ export function AboutSection(): React.JSX.Element {
         <Row label={DISPLAY_NAME} description={info?.isDev ? t('settings.about.devMode') : undefined}>
           <span className="font-mono text-sm desk:text-meta desk:text-muted">v{versions?.app ?? info?.version ?? '…'}</span>
         </Row>
-        <Row label={t('settings.about.engine')} description={engineNoticeText(engine) ?? undefined}>
-          <span className="font-mono text-sm desk:text-meta desk:text-muted">{engineSummary(engine) ?? '—'}</span>
-        </Row>
+        <EngineRow />
         <Row
           label={t('settings.about.server')}
           description={connection ? <span className="font-mono">{connection.baseUrl}</span> : t('settings.about.noConnection')}

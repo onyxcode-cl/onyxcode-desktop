@@ -10,6 +10,7 @@ import type { EngineRegistry } from './engine-registry'
 import type { EngineKnowledge, ScopeProvider } from './engine-scope'
 import { scrubDiffLists } from './diff-filter'
 import { isInsideReal, realpathLoose } from './path-guard'
+import { cleanErrors, cleanResultErrors } from './public-error'
 
 export interface TrimDeps {
   registry: EngineRegistry
@@ -96,7 +97,7 @@ export function trimIpcEvent(channel: string, payload: unknown, d: TrimDeps): un
     }
   }
   if (out === null) return null
-  return d.registry.scrub(out)
+  return d.registry.scrub(cleanResultErrors(channel, out))
 }
 
 // ─────────────────────────────── eventos del motor (SSE) ───────────────────────────────
@@ -172,6 +173,7 @@ export function trimOcEvent(raw: unknown, eng: string, d: TrimDeps): OcEvent | n
   if (type === 'session.deleted') d.knowledge.forgetSession(String(rec(props.info).id ?? ''))
   if (type === 'permission.asked') d.knowledge.learnRequest(props)
   if (type === 'message.part.updated') props = trimParts(props)
+  props = cleanErrors(props) as Record<string, unknown>
   // `session.diff` y `summary.diffs` llevan el contenido de los archivos tocados: sin los sensibles.
   if (directory !== 'global') props = scrubDiffLists(props, directory) as Record<string, unknown>
   else if (type === 'session.diff') return null

@@ -261,6 +261,19 @@ describe('Detener (abort) cancela los formularios de la conversación y de sus a
 })
 
 describe('reconstruir desde el servidor (GET /mcp/elicitation)', () => {
+  it('una fila parcial no elimina el formulario conocido ni muestra contenido sin validar', async () => {
+    install()
+    apply(sessionCreated(makeSession('s1', D)))
+    apply(ev('mcp.elicitation.asked', asked('eli_1', 's1')))
+    const antes = st().elicitations.eli_1
+    const client = useServer.getState().client as unknown as { session: { list: () => Promise<unknown> } }
+    client.session.list = () => Promise.resolve({ data: [makeSession('s1', D)] })
+    fetchMock.mockResolvedValueOnce(ok([asked('eli_2', 's1'), asked('eli_1', 's1', { fields: null })]))
+    await st().loadSessions(D)
+    expect(Object.keys(st().elicitations).sort()).toEqual(['eli_1', 'eli_2'])
+    expect(st().elicitations.eli_1).toBe(antes)
+  })
+
   it('loadSessions trae los formularios pendientes de ese proyecto; si el motor no tiene la ruta, no pasa nada', async () => {
     const { abort: _a } = install()
     void _a

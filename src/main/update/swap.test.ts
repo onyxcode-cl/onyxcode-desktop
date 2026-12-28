@@ -35,7 +35,7 @@ describe('bundlePathFromExe', () => {
   })
 })
 
-// Actualizador (swap.sh de macOS): fuera de la v1 de Windows; rutas y /bin/sh de macOS.
+// swap.sh, sus rutas y /bin/sh solo existen en macOS; Windows usa swap.ps1 (swap-win.test.ts).
 describe.skipIf(!macOnly)('validateSwapArgs', () => {
   it('acepta los argumentos esperados', () => {
     const c = ctx()
@@ -62,7 +62,7 @@ describe.skipIf(!macOnly)('validateSwapArgs', () => {
   })
 })
 
-// Actualizador (swap.sh de macOS): fuera de la v1 de Windows; rutas y /bin/sh de macOS.
+// swap.sh, sus rutas y /bin/sh solo existen en macOS; Windows usa swap.ps1 (swap-win.test.ts).
 describe.skipIf(!macOnly)('startSwap', () => {
   it('copia el script a run/ (0700), lo lanza con /bin/sh sin shell y cierra la app', () => {
     const c = { ...ctx(), userData: join(tmp, 'ud') }

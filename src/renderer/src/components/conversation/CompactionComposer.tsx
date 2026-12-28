@@ -5,6 +5,7 @@ import {
   reanudarCompactacion,
   useEnvioPendiente,
   useErrorCompactacion,
+  useFalloPausa,
   useFaseCompactacion,
   usePuedePausarCompactacion
 } from '../../lib/compactacion'
@@ -24,6 +25,7 @@ export function useComposerCompaction(
 } {
   const phase = useFaseCompactacion(sessionID)
   const error = useErrorCompactacion(sessionID)
+  const pauseFailed = useFalloPausa(sessionID)
   const pending = useEnvioPendiente(sessionID)
   const canPause = usePuedePausarCompactacion(phase === 'activa' ? sessionID : undefined)
   const t = useT()
@@ -73,9 +75,9 @@ export function useComposerCompaction(
             )}
           </div>
         )}
-        {error ? (
+        {error || pauseFailed ? (
           <p role="alert" className="py-1 text-sm text-danger">
-            {t('code.compaction.failedSend')}
+            {t(error ? 'code.compaction.failedSend' : paused ? 'code.compaction.failedResume' : 'code.compaction.failedPause')}
           </p>
         ) : (
           (paused || pending) && (

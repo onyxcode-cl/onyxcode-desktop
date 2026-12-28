@@ -495,6 +495,8 @@ const TOOLS: ToolDef[] = [
           return cdp.send<{ data: string }>('Page.captureScreenshot', {
             format: 'jpeg',
             quality: 70,
+            // Lo que queda fuera de la vista también se pinta: sin esto salía el fondo en lugar del elemento.
+            captureBeyondViewport: true,
             clip: { x: x + view.pageX, y: y + view.pageY, width, height, scale: 1 }
           })
         })

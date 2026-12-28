@@ -65,6 +65,40 @@ async function approve(
   return s
 }
 
+describe('Detener con una tarea aislada al mando', () => {
+  afterEach(() => vi.unstubAllEnvs())
+
+  it.each([
+    ['click', '/actual', true],
+    ['view', '/actual', false],
+    ['click', '/otra', false]
+  ] as const)('vincula el control %s con su servidor %s antes de revocar el puente', async (decision, folder, expected) => {
+    vi.stubEnv('LAZUNOX_UNIFIED_APPS', '1')
+    const s = make()
+    vi.spyOn(s, 'helperPath').mockReturnValue(null)
+    s.setBridgeSecret('prueba')
+    expect(s.checkBridgeCall({ origin: 'prueba', server: '/actual', session: SESSION })).toMatchObject({ isolated: true, ok: true })
+    const card = vi.fn()
+    s.on('requestAccess', card)
+    const request = s.requestAccess([{ bundleId: APP, name: 'App A' }], undefined, undefined, SESSION)
+    await vi.waitFor(() => expect(card).toHaveBeenCalledOnce())
+    s.resolveAccessRequest(card.mock.calls[0][0].id, [{ bundleId: APP, name: 'App A', decision }])
+    await request
+    s.isolatedController = () => ({ folder, sessionId: SESSION })
+    const abort = vi.fn(async () => ({ aborted: 0, failed: 0 }))
+    s.abortSessions = abort
+    s.on('stopped', () => {
+      s.isolatedController = undefined
+    })
+    await s.stop()
+    expect(s.isBridgeSessionClaimed(SESSION)).toBe(false)
+    expect(abort).toHaveBeenCalledWith(expected ? { folder, sessionId: SESSION, at: s.state().stoppedAt } : undefined, undefined)
+    // Quién pidió detener solo delimita los turnos que se invalidan; el control se revoca igual.
+    await s.stop(undefined, SESSION)
+    expect(abort).toHaveBeenLastCalledWith(undefined, SESSION)
+  })
+})
+
 describe('el plan aprobado con clic o control total ya concede el control real (una sola tarjeta)', () => {
   it('«Control total» con plan: la sesión queda en primer plano', async () => {
     const s = await approve(['Abrir la app'], 'full')

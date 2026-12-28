@@ -7,7 +7,7 @@ import { hasLiveDeleteCall } from './own-delete-engine'
 import { ownDeletePluginSource } from './own-delete-plugin'
 import { pathToFileURL } from 'node:url'
 import { execFileSync } from 'node:child_process'
-import { posixOnly } from '../../test/platform'
+import { enlaceDeArchivo, posixOnly } from '../../test/platform'
 import { RestorePoints } from './restore-points'
 import { DocumentsMcpServer } from '../documents/mcp-server'
 import { toSandboxPath } from '@shared/wsl-paths'
@@ -256,15 +256,21 @@ describe('frontera real de main', () => {
     }
     expect(existsSync(join(folder, 'nuevo'))).toBe(true)
   })
-  it('guardia sobre enlace final o padre enlace: no borra el destino', async () => {
-    symlinkSync(join(folder, 'nuevo'), join(folder, 'enlace'))
+  async function comprobarDestino(target: string): Promise<void> {
+    const original = join(folder, 'nuevo')
+    expect(realpathSync(join(folder, target))).toBe(realpathSync(original))
+    body.command = guarded('test -e', target, 'rm -f ' + target)
+    messages = partMessages()
+    expect(await makeHandler()(body)).toEqual({ deleted: false })
+    expect(existsSync(original)).toBe(true)
+  }
+  it('la guardia sobre un padre enlazado no borra el destino', async () => {
     symlinkSync(folder, join(folder, 'padre'), 'junction')
-    for (const target of ['enlace', 'padre/nuevo']) {
-      body.command = guarded('test -e', target, 'rm -f ' + target)
-      messages = partMessages()
-      expect(await makeHandler()(body)).toEqual({ deleted: false })
-    }
-    expect(existsSync(join(folder, 'nuevo'))).toBe(true)
+    await comprobarDestino('padre/nuevo')
+  })
+  it('la guardia sobre un enlace final no borra el destino', async ({ skip }) => {
+    enlaceDeArchivo(() => symlinkSync(join(folder, 'nuevo'), join(folder, 'enlace'), 'file'), skip)
+    await comprobarDestino('enlace')
   })
   it.each([false, true])('documentos_crear + inventario real: informe.docx previo=%s', async (previous) => {
     // Se entra por la herramienta real, sin abrir sockets ni ejecutar el motor de diseño.

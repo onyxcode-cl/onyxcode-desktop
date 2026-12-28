@@ -149,8 +149,7 @@ function makeRun(calls: { cmd: string; args: string[]; env?: Record<string, stri
       const dest = args[args.indexOf('-C') + 1]
       for (const f of (o.extract ?? ((x) => x))(w.files)) {
         mkdirSync(dirname(join(dest, f.path)), { recursive: true })
-        if (f.symlink) symlinkSync('/etc', join(dest, f.path))
-        else writeFileSync(join(dest, f.path), Buffer.from(f.content, 'latin1'))
+        writeFileSync(join(dest, f.path), Buffer.from(f.content, 'latin1'))
       }
       return { code: 0, stdout: '', stderr: '' }
     }
@@ -223,8 +222,8 @@ describe('WinUpdateInstaller: camino feliz', () => {
   it('beginInstall vuelve a verificar y pasa a «installing»', async () => {
     const { inst } = make(world())
     await go(inst)
-    const r = await inst.beginInstall()
-    expect(r.stagedApp).toBe(staged())
+    const r = await inst.beginInstall(async () => true)
+    expect(r?.stagedApp).toBe(staged())
     expect(inst.getState().phase).toBe('installing')
   })
 
@@ -232,7 +231,7 @@ describe('WinUpdateInstaller: camino feliz', () => {
     const { inst } = make(world())
     await go(inst)
     writeFileSync(join(staged(), 'resources', 'opencode', 'opencode.exe'), 'malo-y-mas-largo')
-    await expect(inst.beginInstall()).rejects.toMatchObject({ code: 'zip' })
+    await expect(inst.beginInstall(async () => true)).rejects.toMatchObject({ code: 'zip' })
     expect(inst.getState()).toMatchObject({ phase: 'error', code: 'zip' })
   })
 })
@@ -310,6 +309,31 @@ describe('WinUpdateInstaller: rechazos antes de tocar nada', () => {
   it('tar.exe falla', async () => {
     await fails(world(), 'zip', { tarCode: 1 })
   })
+  it.each([0, 1024])('tar.exe falla y quedan %i bytes en el volumen de destino', async (free) => {
+    const fs = nodeInstallerFs()
+    let checks = 0
+    fs.freeBytes = async (dir) => (dir === dirname(installDir) && ++checks === 2 ? free : 1e12)
+    const { inst, calls } = make(world(), { tarCode: 1 }, { fs })
+    expect(await go(inst)).toMatchObject({ phase: 'error', code: free === 0 ? 'space' : 'zip' })
+    expect(checks).toBe(2)
+    expect(calls).toHaveLength(1)
+    await inst.settled()
+    expect(existsSync(staged())).toBe(false)
+    expect(readdirSync(installDir)).toEqual([])
+  })
+  it('cancelar al medir el destino impide iniciar tar.exe', async () => {
+    const fs = nodeInstallerFs()
+    const { inst, calls } = make(world(), {}, { fs })
+    fs.freeBytes = async (dir) => {
+      if (dir === dirname(installDir)) inst.cancel()
+      return 1e12
+    }
+    expect((await go(inst)).phase).toBe('cancelled')
+    expect(calls).toHaveLength(0)
+    await inst.settled()
+    expect(existsSync(staged())).toBe(false)
+    expect(readdirSync(installDir)).toEqual([])
+  })
   it('espacio insuficiente en el volumen del destino', async () => {
     await fails(world(), 'space', {}, { fs: { ...nodeInstallerFs(), freeBytes: async (p) => (p === dirname(installDir) ? 1024 : 1e12) } })
   })
@@ -335,8 +359,19 @@ describe('WinUpdateInstaller: rechazos antes de tocar nada', () => {
       })
       expect(await go(inst)).toMatchObject({ phase: 'error', code: 'zip' })
     })
-    it.skipIf(!posixOnly)('aparece un enlace simbólico en lo extraído', async () => {
-      await fails(world(), 'zip', { extract: (f) => [...f, { path: 'resources/atajo', content: '', symlink: true }] })
+    it('rechaza un enlace de directorio que sustituye una carpeta válida al extraer', async () => {
+      // El contenido y el tamaño coinciden con el ZIP. Solo cambia la redirección del directorio.
+      const target = join(tmp, 'idiomas')
+      mkdirSync(target)
+      writeFileSync(join(target, 'es.pak'), 'pak')
+      await fails(world(), 'zip', {
+        extract: (files) => {
+          mkdirSync(staged(), { recursive: true })
+          symlinkSync(target, join(staged(), 'locales'), posixOnly ? 'dir' : 'junction')
+          return files.filter((f) => f.path !== 'locales/es.pak')
+        }
+      })
+      expect(existsSync(join(target, 'es.pak'))).toBe(true)
     })
     it('app.asar con otra versión: downgrade', async () => {
       const files = goodFiles('0.4.0')

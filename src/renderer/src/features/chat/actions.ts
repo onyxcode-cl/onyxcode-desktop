@@ -4,7 +4,7 @@
  */
 import { PERMISSION_REPLACE_BODY } from '@shared/permission-rules'
 import { chatApprovalMode, chatApprovalRules, shownChatApproval } from '@shared/chat-approvals'
-import { continueChat, loadChatApprovals, selectChatApproval, useChatApprovals } from './approvals'
+import { continueChat, loadChatApprovals, resumeChatApprovals, stopChatApprovals, selectChatApproval, useChatApprovals } from './approvals'
 import { NO_AI_ERROR } from '@shared/ai-errors'
 import { isShellBgNote } from '@shared/shell-bg-wake-marker'
 import { t } from '@shared/i18n'
@@ -25,6 +25,7 @@ import { setDraft } from '../../stores/drafts'
 import { officeOriginalFiles, rememberOfficeOriginal, sentOfficeAttachments, sentOfficeKey, type OfficeOriginal } from './office-overdrive'
 import { pdfRoute } from '@shared/attach-adapt'
 import {
+  elicitationsForReconciliation,
   listElicitations,
   replyElicitation,
   splitStillPending,
@@ -37,6 +38,8 @@ import { pdfToImages, pdfToText } from '../../lib/pdf-pages'
 import { useProviders } from '../../stores/providers'
 import { currentAiGate } from '../../lib/ai-gate'
 import { errorMessage } from '../../lib/opencode'
+import { HistoryTimeoutError } from '../../lib/history-reads'
+import { readPending, pendingQuestionList } from '../../lib/pending-reads'
 import { elicitationConn } from '../../lib/elicitation-conn'
 import { interruptSettledSessions, reconcilePending, reconcileRunStatus, runStatusScope, unchangedSince } from '../../lib/session-reducer'
 import { sameDir } from '../../stores/eventRouter'
@@ -44,11 +47,22 @@ import { onOpencodeEvent, onStreamReconnect, useServer } from '../../stores/serv
 import { registerVideoReminderMode } from '../../lib/video-reminder'
 import { sameModel } from '@shared/model-change'
 import { rootOf } from '../../lib/session-root'
-import { MAIN_SOURCE, useSessions, type MessageEntry } from '../../stores/sessions'
+import { acuseMensaje } from '../../lib/acuse-mensaje'
+import { deshacerReintento, revertirParaReintento } from '../../lib/revertir-para-reintento'
+import { esperarReposo } from '../../lib/esperar-reposo'
+import { startTurn, stopMarker } from '../code/impl/turn-origin'
+import { MAIN_SOURCE, sessionsKey, useSessions, type MessageEntry } from '../../stores/sessions'
 import { compactLimitBody, freeRequestParts, verifyFreeRequest } from '@shared/free-request'
-import { adoptFreeModel, chosenWithoutLimit, resolveModelForMode, setModeModel, trackModelPicks } from '../settings/preferences'
+import {
+  adoptFreeModel,
+  chosenWithoutLimit,
+  automaticMode,
+  resolveModelForMode,
+  setModeModel,
+  trackModelPicks
+} from '../settings/preferences'
 import { isArchivedSession } from '../tasks/impl/util'
-import { useChat, type ChatPendingQuestion } from './store'
+import { formReads, questionReads, useChat, type ChatPendingQuestion } from './store'
 import { clearConversationInstructions, getConversationInstructions } from './conversation-instructions'
 import { getExtras } from '../../lib/extrasApi'
 import { useProjects } from '../projects/store'
@@ -67,12 +81,42 @@ useSessions.getState().addEvictionGuard(() => {
   return id ? [id] : []
 })
 
-// F7-B14: al reconectar el stream (p. ej. tras reiniciar el sidecar) el historial cargado pudo cambiar sin que
-// llegaran los eventos: se marca como no cargado (salvo la conversación abierta, que recarga `ChatView`).
-// Vive aquí (y no en `ChatSidebar`) para actuar aunque la vista de Chat no esté montada.
+function pendingRead<T extends { id: string; sessionID: string }>(reads: typeof questionReads) {
+  const { client, connection } = useServer.getState()
+  const finish = reads.start()
+  return (cur: Record<string, T>, server: T[] | undefined) => {
+    const now = useServer.getState()
+    const changes = finish(!!server && client === now.client && connection === now.connection)
+    if (!changes || !server || !connection) return
+    // Las tarjetas tocadas durante la lectura quedan fuera de su alcance, incluso si ya se retiraron.
+    const inScope = (item: T) => !changes.has(item.id) && inChat(item.sessionID, connection.chatDirectory)
+    return reconcilePending({ cur, before: cur, server: server.filter(inScope), inScope })
+  }
+}
+
+class HistoryRefreshError extends Error {}
+
+// El historial activo también se actualiza al reconectar con Ajustes abierto.
 onStreamReconnect(() => {
+  questionReads.reset()
+  formReads.reset()
   const active = useChat.getState().activeSessionId
-  useSessions.getState().invalidateLoaded((src) => src === MAIN_SOURCE, active ? [active] : [])
+  const store = useSessions.getState()
+  store.invalidateLoaded((src) => src === MAIN_SOURCE, active ? [active] : [])
+  const { client, connection } = useServer.getState()
+  if (active && client && connection) {
+    const current = () => useServer.getState().client === client && useServer.getState().connection === connection
+    void store.loadMessages(client, active, connection.chatDirectory, { source: MAIN_SOURCE, current, reconnect: true }).then(
+      (applied) => {
+        if (applied && current() && useSessions.getState().errors[active] instanceof HistoryRefreshError) store.setError(active, null)
+      },
+      (err) => {
+        const previous = useSessions.getState().errors[active]
+        if (current() && (!previous || previous instanceof HistoryRefreshError))
+          store.setError(active, new HistoryRefreshError(errorMessage(err)))
+      }
+    )
+  }
   void loadChatApprovals()
   void loadChatQuestions() // una pregunta pudo llegar (o contestarse desde otro cliente) mientras no había stream
   void loadChatElicitations() // y un formulario de conector, igual
@@ -95,7 +139,7 @@ registerVideoReminderMode(
       const { questions, elicitations } = useChat.getState()
       if (Object.values(questions).some((q) => q.sessionID === sid) || Object.values(elicitations).some((e) => e.sessionID === sid))
         return false
-      const { effective, gate } = currentAiGate(resolveModelForMode('chat'), { strict: true })
+      const { effective, gate } = currentAiGate(resolveModelForMode('chat'), { strict: true, automatic: automaticMode('chat') })
       return !gate.blocked && !!effective
     },
     // La puerta de IA se evalúa sobre el modelo del PEDIDO (con el que sale el recordatorio), no sobre el que Chat tenga elegido ahora.
@@ -124,17 +168,11 @@ export async function loadChatQuestions(): Promise<void> {
   const { client, connection } = useServer.getState()
   if (!client || !connection) return
   const directory = connection.chatDirectory
-  const before = useChat.getState().questions
-  const res = await Promise.resolve()
-    .then(() => client.question.list({ directory }))
-    .catch(() => null)
-  if (!res?.data) return
-  const server: ChatPendingQuestion[] = res.data
-    .filter((q) => inChat(q.sessionID, directory))
-    .map((q) => ({ id: q.id, sessionID: q.sessionID, questions: q.questions }))
-  useChat
-    .getState()
-    .setQuestions(reconcilePending({ cur: useChat.getState().questions, before, server, inScope: (q) => inChat(q.sessionID, directory) }))
+  const finish = pendingRead<ChatPendingQuestion>(questionReads)
+  const res = await readPending((signal) => client.question.list({ directory }, { signal })).catch(() => null)
+  const server = pendingQuestionList(res)?.map((q) => ({ id: q.id, sessionID: q.sessionID, questions: q.questions }))
+  const next = finish(useChat.getState().questions, server)
+  if (next) useChat.getState().setQuestions(next)
 }
 
 /** Responde una pregunta del agente (una lista de respuestas por pregunta); la conversación sigue sola. */
@@ -162,15 +200,11 @@ export async function loadChatElicitations(): Promise<void> {
   const conn = elicitationConn()
   if (!conn || !connection) return
   const directory = connection.chatDirectory
-  const before = useChat.getState().elicitations
+  const finish = pendingRead<ElicitationRequest>(formReads)
   const res = await listElicitations(conn, directory).catch(() => null)
-  if (!res?.available) return
-  const server: ElicitationRequest[] = res.list.filter((e) => inChat(e.sessionID, directory))
-  useChat
-    .getState()
-    .setElicitations(
-      reconcilePending({ cur: useChat.getState().elicitations, before, server, inScope: (e) => inChat(e.sessionID, directory) })
-    )
+  const current = useChat.getState().elicitations
+  const next = finish(current, res?.available ? elicitationsForReconciliation(res, current) : undefined)
+  if (next) useChat.getState().setElicitations(next)
 }
 
 /**
@@ -203,15 +237,39 @@ export async function cancelChatElicitationsOf(sessionID: string): Promise<void>
   await Promise.allSettled(pending.map((e) => replyChatElicitation(e, 'cancel')))
 }
 
-export async function loadChatSessions(): Promise<void> {
+let listRequest = 0
+export async function loadChatSessions(more?: boolean): Promise<void> {
+  const request = ++listRequest
   const chat = useChat.getState()
+  const { client, connection } = useServer.getState()
+  const current = () => useServer.getState().client === client && useServer.getState().connection === connection
   chat.setListState({ listLoading: true, listError: null })
+  let listError: string | null = null
   try {
-    const { client, directory } = ctx()
-    await useSessions.getState().loadSessions(client, directory)
-    chat.setListState({ listLoading: false })
+    if (!client || !connection) throw new Error(t('chat.server.notReady'))
+    const sessions = useSessions.getState()
+    const directory = connection.chatDirectory
+    const applied =
+      more === undefined
+        ? await sessions.loadSessions(client, directory, undefined, current)
+        : await sessions.loadMoreSessions(client, directory, undefined, more, current)
+    if (applied && current()) {
+      // Un error o una página parcial no confirman una baja. El evento de baja sí lo hace.
+      const { activeSessionId } = useChat.getState()
+      const now = useSessions.getState()
+      if (
+        activeSessionId &&
+        (activeSessionId === chat.activeSessionId || sessions.sessions[activeSessionId]?.directory === directory) &&
+        !now.sessions[activeSessionId] &&
+        now.moreSessions[sessionsKey(directory)] === false
+      )
+        chat.setActive(null)
+      if (request !== listRequest) chat.setListState({ listError: null })
+    }
   } catch (err) {
-    chat.setListState({ listLoading: false, listError: errorMessage(err) })
+    listError = errorMessage(err)
+  } finally {
+    if (request === listRequest) chat.setListState({ listLoading: false, ...(current() ? { listError } : {}) })
   }
 }
 
@@ -224,7 +282,7 @@ export async function syncChatRunStatus(): Promise<void> {
   if (!client || !connection) return
   const directory = connection.chatDirectory
   const before = useSessions.getState().status
-  const res = await client.session.status({ directory }).catch(() => null)
+  const res = await readPending((signal) => client.session.status({ directory }, { signal })).catch(() => null)
   const data = res?.data
   if (!data || useServer.getState().connection !== connection) return
   recuperarCompactaciones(connection, directory, data)
@@ -265,9 +323,11 @@ export async function openChatSession(sessionID: string | null): Promise<void> {
   // `loaded` y no `messages[id]`: pueden existir mensajes parciales por eventos sueltos (F6-B12).
   if (!store.loaded[sessionID]) {
     try {
-      await store.loadMessages(client, sessionID, directory)
+      const current = () => useServer.getState().client === client && useServer.getState().connection?.chatDirectory === directory
+      if (!(await store.loadMessages(client, sessionID, directory, { source: MAIN_SOURCE, current }))) return
+      if (current() && useSessions.getState().errors[sessionID] instanceof HistoryRefreshError) store.setError(sessionID, null)
     } catch (err) {
-      store.setError(sessionID, errorMessage(err))
+      store.setError(sessionID, err instanceof HistoryTimeoutError ? new HistoryRefreshError(errorMessage(err)) : errorMessage(err))
     }
   }
   void loadChatApprovals()
@@ -357,7 +417,7 @@ function captureChatSend(sessionID: string | null) {
   const { pendingId, viewId } = useProjects.getState()
   // Modelo efectivo en el momento de enviar, también cuando se reintenta un mensaje.
   const wanted = resolveModelForMode('chat')
-  const { effective, gate } = currentAiGate(wanted, { strict: true })
+  const { effective, gate } = currentAiGate(wanted, { strict: true, automatic: automaticMode('chat') })
   if (gate.reason === 'model-unavailable')
     throw new Error(wanted.freeOnly ? t('errors.freePrice') : t('chat.modelUnavailable.send', { model: wanted.modelID }))
   if (gate.blocked || !effective) throw NO_AI_ERROR
@@ -428,6 +488,8 @@ async function sendChatPrompt(
   files: ResendFile[]
 ): Promise<boolean> {
   const { client, directory, model, variant } = target
+  const cut = stopMarker(sessionID)
+  const vigente = () => sameChatConnection(target) && cut === stopMarker(sessionID)
   const effort = videoEffort(text, variant, catalogModel(model))
   const sessions = useSessions.getState()
   if (!sameChatConnection(target)) throw new Error(t('chat.server.notReady'))
@@ -439,6 +501,9 @@ async function sendChatPrompt(
   }
   if (useChatApprovals.getState().saving === sessionID) throw new Error(t('code.mode.chat.failed'))
   const system = await chatSystemPrompt(sessionID, text, files)
+  if (!vigente()) return false
+  const origin = await startTurn(sessionID)
+  if (cut !== stopMarker(sessionID)) return false
   if (!sameChatConnection(target)) throw new Error(t('chat.server.notReady'))
   const effectiveApproval = chatApprovalMode(useSessions.getState().sessions[sessionID]?.permission)
   if (
@@ -465,9 +530,11 @@ async function sendChatPrompt(
   }
   let error: unknown
   latenciaEnvio('chat', sessionID, model, effort, { client, directory })
+  const resume = resumeChatApprovals(sessionID)
   try {
     const envio = client.session.promptAsync({
       sessionID,
+      ...origin,
       directory,
       agent: CHAT_AGENT,
       model: { providerID: model.providerID, modelID: model.modelID },
@@ -481,15 +548,20 @@ async function sendChatPrompt(
         !!effort && !variant && !isRemoteSurface()
       )
     })
-    const res = await latenciaAdmision(sessionID, envio)
+    const res = await latenciaAdmision(
+      sessionID,
+      acuseMensaje(envio, { client, directory, sessionID, messageID: origin.messageID, vigente })
+    )
     error = (res as { error?: unknown }).error
   } catch (err) {
+    if (resume && sameChatConnection(target)) void stopChatApprovals(sessionID)
     forgetOriginals()
     // H4: sin respuesta del motor (red caída, excepción) la sesión no puede quedarse «ocupada» para siempre.
     sessions.setStatus(sessionID, 'idle')
     throw err
   }
   if (error) {
+    if (resume && sameChatConnection(target)) void stopChatApprovals(sessionID)
     forgetOriginals()
     sessions.setStatus(sessionID, 'idle')
     sessions.setError(sessionID, error)
@@ -570,19 +642,25 @@ export function lastUserMessageId(entries: readonly MessageEntry[]): string | nu
   return null
 }
 
-/** Si la conversación está ocupada la detiene y espera (hasta `ms`) a que el motor la dé por inactiva. */
-async function stopIfBusy(sessionID: string, { client, directory }: ReturnType<typeof ctx>, ms = 5000): Promise<void> {
+/** Si la conversación está ocupada la detiene y espera a que el motor la dé por inactiva. */
+async function stopIfBusy(sessionID: string, target: ReturnType<typeof ctx>): Promise<void> {
   if ((useSessions.getState().status[sessionID] ?? 'idle') === 'idle') return
-  await client.session.abort({ sessionID, directory }).catch(() => null)
-  const until = Date.now() + ms
-  while (Date.now() < until) {
-    const res = await client.session.status({ directory }).catch(() => null)
-    const type = res?.data?.[sessionID]?.type
-    if (!type || type === 'idle') break
-    await new Promise((r) => setTimeout(r, 200))
-  }
+  const { client, directory } = target
+  // El acuse de la parada puede perderse. Solo el estado de esta misma conexión confirma el reposo.
+  const approvals = stopChatApprovals(sessionID)
+  const idle = await esperarReposo({
+    client,
+    directory,
+    sessionID,
+    vigente: () => sameChatConnection(target),
+    detener: (signal) => Promise.all([approvals, client.session.abort({ sessionID, directory }, { signal }).catch(() => null)])
+  })
+  if (!idle || !sameChatConnection(target)) throw new Error(t('chat.server.notReady'))
   useSessions.getState().setStatus(sessionID, 'idle')
 }
+
+// El recorte y su posible restauración afectan al historial entero de una conversación.
+const resendsInFlight = new Set<string>()
 
 /**
  * «Reintentar» / «Editar y reintentar»: deshace la conversación desde el mensaje de usuario `messageID`
@@ -591,6 +669,16 @@ async function stopIfBusy(sessionID: string, { client, directory }: ReturnType<t
  * `revert` y recarga para no dejar la conversación recortada. Devuelve `false` si no se envió.
  */
 export async function resendFromMessage(sessionID: string, messageID: string, newText?: string): Promise<boolean> {
+  if (resendsInFlight.has(sessionID)) return false
+  resendsInFlight.add(sessionID)
+  try {
+    return await performResend(sessionID, messageID, newText)
+  } finally {
+    resendsInFlight.delete(sessionID)
+  }
+}
+
+async function performResend(sessionID: string, messageID: string, newText?: string): Promise<boolean> {
   if (faseCompactacion(sessionID)) return false
   const previous = useSessions.getState().messages[sessionID] ?? []
   const entry = previous.find((e) => e.info.id === messageID)
@@ -600,22 +688,47 @@ export async function resendFromMessage(sessionID: string, messageID: string, ne
   if (!sendText && files.length === 0) return false
   const target = captureChatSend(sessionID)
   const { client, directory } = target
-  await stopIfBusy(sessionID, target)
+  // La parada propia se registra al invocar stopIfBusy. Otra parada posterior cancela el reenvío.
+  const stopping = stopIfBusy(sessionID, target)
+  const cut = stopMarker(sessionID)
+  await stopping
   if (!sameChatConnection(target)) throw new Error(t('chat.server.notReady'))
-  const rev = await client.session.revert({ sessionID, directory, messageID })
-  if (rev.error) throw new Error(errorMessage(rev.error))
-  if (rev.data) useSessions.getState().upsertSession(rev.data)
+  if (cut !== stopMarker(sessionID) || faseCompactacion(sessionID)) return false
+  const store = useSessions.getState()
+  const reverted = await revertirParaReintento({
+    client,
+    sessionID,
+    directory,
+    messageID,
+    anterior: store.sessions[sessionID]?.revert,
+    restaurada: (session) => {
+      if (sameChatConnection(target)) useSessions.getState().upsertSession(session)
+    }
+  })
+  // Si el servidor cambió durante el recorte, compensar solo en el cliente
+  // original. Su historial no es el del cliente que ahora se ve en pantalla.
+  if (!sameChatConnection(target)) {
+    await deshacerReintento(client, sessionID, directory).catch(() => null)
+    throw new Error(t('chat.server.notReady'))
+  }
+  store.upsertSession(reverted)
   // Lo posterior se descarta ya en pantalla (el motor lo borra al aceptar el nuevo prompt).
   useSessions.setState((s) => ({
     messages: { ...s.messages, [sessionID]: (s.messages[sessionID] ?? []).filter((e) => e.info.id < messageID) }
   }))
   const undo = async (): Promise<void> => {
-    const un = await client.session.unrevert({ sessionID, directory }).catch(() => null)
+    const un = await deshacerReintento(client, sessionID, directory).catch(() => null)
+    if (!sameChatConnection(target)) return
     if (un?.data) useSessions.getState().upsertSession(un.data)
     await useSessions
       .getState()
-      .loadMessages(client, sessionID, directory)
+      .loadMessages(client, sessionID, directory, {
+        source: MAIN_SOURCE,
+        follow: true,
+        current: () => sameChatConnection(target)
+      })
       .catch(() => {
+        if (!sameChatConnection(target)) return
         useSessions.setState((s) => {
           if (!s.sessions[sessionID]) return s
           const entries = new Map(previous.map((entry) => [entry.info.id, entry]))
@@ -627,7 +740,7 @@ export async function resendFromMessage(sessionID: string, messageID: string, ne
   }
   let ok = false
   try {
-    ok = await sendChatTo(target, sendText, files)
+    if (cut === stopMarker(sessionID) && !faseCompactacion(sessionID)) ok = await sendChatTo(target, sendText, files)
   } catch (err) {
     await undo()
     throw err
@@ -655,7 +768,7 @@ export async function compactChat(sessionID: string): Promise<void> {
   const finalizar = iniciarCompactacion(sessionID)
   try {
     const wanted = resolveModelForMode('chat')
-    const model = currentAiGate(wanted, { strict: true }).effective
+    const model = currentAiGate(wanted, { strict: true, automatic: automaticMode('chat') }).effective
     if (wanted.freeOnly) {
       if (!model) throw new Error(t('errors.freePrice'))
       await verifyFreeRequest(client, directory, wanted)
@@ -679,7 +792,7 @@ export async function compactChat(sessionID: string): Promise<void> {
 
 export async function abortChat(sessionID: string): Promise<void> {
   const { client, directory } = ctx()
-  await client.session.abort({ sessionID, directory })
+  await Promise.all([stopChatApprovals(sessionID), client.session.abort({ sessionID, directory })])
   // Un formulario de conector abierto no debe poder contestarse tras «Detenido».
   await cancelChatElicitationsOf(sessionID)
 }

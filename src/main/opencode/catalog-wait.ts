@@ -1,11 +1,13 @@
 /**
  * Catálogo de modelos del motor (`models.json` en `$XDG_CACHE_HOME/opencode`, bajado de internet al arrancar).
  *
- * El motor baja el catálogo por su cuenta nada más arrancar, pero si le piden la lista de proveedores ANTES de que termine (y no
- * hay caché de una vez anterior) se queda con su lista de respaldo incluida en el binario hasta que se reinicia: sin los modelos
- * gratuitos más nuevos (p. ej. `deepseek-v4.1-flash-free`). Pasa en el primer arranque con la caché vacía y en cualquier perfil
- * cuya caché falte. Descartar las instancias (`/global/dispose`, `/instance/dispose`) no lo arregla. Por eso la app no da el
- * motor por listo (no pide nada) hasta que aparece el archivo, con un tope para el caso sin red.
+ * Hasta lazunox.41, si le piden la lista de proveedores ANTES de que termine la descarga (y no hay caché de una vez anterior), el motor
+ * se queda con la de respaldo incluida en el binario hasta que se reinicia: sin los modelos gratuitos más nuevos, y con sus tarifas
+ * dadas por buenas. Descartar las instancias (`/global/dispose`, `/instance/dispose`) no lo arregla, y avisa de `models-dev.refreshed`
+ * aunque su lista no cambie. Con él la app no da el motor por listo (no pide nada) hasta que aparece el archivo, con un tope sin red.
+ *
+ * El siguiente adopta el catálogo cuando llega y no confirma ninguna tarifa gratuita sin uno descargado: no hace falta esperarlo
+ * (`adoptsLateCatalog` en `server.ts`) y la ventana se pone al día sola (`catalog-watch.ts`).
  */
 import { existsSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'

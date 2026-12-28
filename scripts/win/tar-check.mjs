@@ -3,6 +3,7 @@
 // 1) arma el ZIP con buildWinZip (el mismo de publish-update.mjs) y lo revisa con checkWinZip (lo que comprueba el cliente);
 // 2) lo extrae con System32\tar.exe igual que installer-win.ts (-x -f <zip> -C <staging> --strip-components 1);
 // 3) coteja la carpeta extraida con el original (rutas y tamanos; SHA-256 de los tres imprescindibles) y pasa checkWinApp.
+// No firma ni publica: no comprueba si el motor es el aprobado (eso lo exigen publish-update y sign-update).
 // Solo escribe bajo --work (por defecto C:\onyx\tmp\tarcheck) y lo borra al terminar.
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
@@ -52,7 +53,7 @@ try {
   buildWinZip(src, zip)
   check('ZIP armado', existsSync(zip), `${(statSync(zip).size / 1048576).toFixed(1)} MB en ${Date.now() - t} ms`)
   try {
-    for (const l of checkWinZip(zip, { version })) check('checkWinZip', true, l)
+    for (const l of checkWinZip(zip, { version, motor: false })) check('checkWinZip', true, l)
   } catch (e) {
     check('checkWinZip', false, String(e.message))
   }
@@ -85,7 +86,7 @@ try {
     check(`SHA-256 igual: ${rel}`, same)
   }
   try {
-    for (const l of checkWinApp(staged, { version })) check('checkWinApp', true, l)
+    for (const l of checkWinApp(staged, { version, motor: false })) check('checkWinApp', true, l)
   } catch (e) {
     check('checkWinApp', false, String(e.message))
   }

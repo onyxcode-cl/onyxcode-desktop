@@ -2,6 +2,12 @@ import type { Messages } from '../index'
 import type { common as es } from '../es/common'
 
 export const common = {
+  'common.error.retryUnconfirmed':
+    'The connection changed and the conversation could not be confirmed as restored. Review it before sending another message.',
+  'common.error.historyTimeout': 'The conversation history took too long to load. Try again.',
+  'common.error.historyUnavailable': 'Could not load the entire conversation. Try again.',
+  'common.error.sessionsTimeout': 'The conversation list took too long to load. Try again.',
+  'common.error.sessionsInvalid': 'The engine returned an invalid conversation list.',
   'common.workingChange.title': 'Still working',
   'common.workingChange.message': 'To change the AI or mode, first stop the work or wait for it to finish.',
   'common.workingChange.stop': 'Stop and change',

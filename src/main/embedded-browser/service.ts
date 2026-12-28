@@ -50,7 +50,7 @@ import {
   setPopoutClosedListener,
   showPopoutInactive
 } from './popout'
-import { initApprovals, pendingFor, requestApproval, respondApproval } from './approvals'
+import { cancelApprovals, initApprovals, pendingFor, requestApproval, respondApproval, type ApprovalOutcome } from './approvals'
 import { initDownloads } from './downloads'
 import * as store from './store'
 import {
@@ -78,6 +78,8 @@ interface OwnerRuntime {
   control: 'idle' | 'agent' | 'paused'
   agentSessionId: string | null
   agentLabel: string | null
+  /** Cuántas veces lo detuvo la persona: una llamada empezada antes de la última no actúa, tampoco después de reanudar. */
+  stops: number
   picking: boolean
   /** Sesión de «Seleccionar elemento» en curso (oyentes, diagnóstico); `picking` es su reflejo para la UI. */
   pick: PickSession | null
@@ -133,6 +135,7 @@ function ownerRuntime(owner: BrowserOwner): OwnerRuntime {
       control: 'idle',
       agentSessionId: null,
       agentLabel: null,
+      stops: 0,
       picking: false,
       pick: null,
       hostWindow: null,
@@ -313,7 +316,7 @@ async function siteApprovalGate(rt: OwnerRuntime, tab: TabRuntime, url: string, 
   const taskKey = `${rt.agentSessionId ?? ''}:${parsed.site}`
   if (rt.taskApprovedSites.has(taskKey)) return true
   if (rt.userVisitedHosts.has(parsed.host)) return true
-  const decision: BrowserDecision = await requestApproval({
+  const decision: ApprovalOutcome = await requestApproval({
     owner: tab.owner,
     sessionId: rt.agentSessionId ?? '',
     kind: 'site',
@@ -669,6 +672,16 @@ function assertAgentEnabled(product: BrowserProduct): void {
   }
 }
 
+function startCall(actor: AgentActor): AgentActor {
+  return { ...actor, stops: ownerRuntime(actor.owner).stops }
+}
+
+function assertNotStopped(actor: AgentActor): void {
+  if (actor.stops !== undefined && actor.stops !== ownerRuntime(actor.owner).stops) {
+    throw new BrowserBusyError('stopped', 'El usuario detuvo el navegador: esta acción se canceló.')
+  }
+}
+
 const AGENT_IDLE_MS = 20_000
 const agentIdleTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
@@ -692,6 +705,7 @@ function touchAgent(rt: OwnerRuntime): void {
 function beginAgentAction(actor: AgentActor, tabId: string, kind: 'read' | 'input'): AgentLease {
   assertAgentEnabled(actor.product)
   const rt = ownerRuntime(actor.owner)
+  assertNotStopped(actor)
   if (rt.control === 'paused') throw new BrowserBusyError('paused', 'El usuario pausó el navegador.')
   if (rt.agentSessionId && rt.agentSessionId !== actor.sessionId && Date.now() - rt.lastAgentActivityAt < 60_000) {
     throw new BrowserBusyError('otherTask', 'Otra tarea está usando el navegador ahora mismo; espera un momento.')
@@ -724,6 +738,7 @@ async function navigateAsAgent(actor: AgentActor, tabId: string, url: string, ti
   assertAgentEnabled(actor.product)
   const tab = requireOwnerMatch(actor, tabId)
   const rt = ownerRuntime(actor.owner)
+  assertNotStopped(actor)
   if (rt.control === 'paused') throw new BrowserBusyError('paused', 'El usuario pausó el navegador.')
   ensureHostForAgent(actor.owner)
   rt.control = 'agent'
@@ -732,6 +747,7 @@ async function navigateAsAgent(actor: AgentActor, tabId: string, url: string, ti
   const parsed = parseNav(url)
   if (!parsed) throw new Error(`URL inválida o esquema no permitido: ${url.slice(0, 200)}`)
   const allowed = await siteApprovalGate(rt, tab, url, parsed)
+  assertNotStopped(actor)
   if (!allowed) throw new Error(`El usuario no permitió abrir «${parsed.site}».`)
   await navigateBypassing(tab, url)
   await waitForLoad(tab, timeoutMs)
@@ -741,6 +757,7 @@ async function navigateAsAgent(actor: AgentActor, tabId: string, url: string, ti
 async function openTabAsAgent(actor: AgentActor, url: string, timeoutMs: number): Promise<string> {
   assertAgentEnabled(actor.product)
   const rt = ownerRuntime(actor.owner)
+  assertNotStopped(actor)
   if (rt.control === 'paused') throw new BrowserBusyError('paused', 'El usuario pausó el navegador.')
   let tab: TabRuntime
   try {
@@ -776,6 +793,7 @@ async function historyAsAgent(
   assertAgentEnabled(actor.product)
   const tab = requireOwnerMatch(actor, tabId)
   const rt = ownerRuntime(actor.owner)
+  assertNotStopped(actor)
   if (rt.control === 'paused') throw new BrowserBusyError('paused', 'El usuario pausó el navegador.')
   ensureHostForAgent(actor.owner)
   rt.control = 'agent'
@@ -864,6 +882,7 @@ async function verifyNavigation(actor: AgentActor, tab: TabRuntime): Promise<str
 }
 
 async function confirmSensitive(actor: AgentActor, tabId: string, summary: string): Promise<boolean> {
+  assertNotStopped(actor)
   const tab = requireOwnerMatch(actor, tabId)
   const url = tab.wc.isDestroyed() ? '' : tab.wc.getURL()
   const host = hostOf(url) ?? ''
@@ -876,6 +895,7 @@ async function confirmSensitive(actor: AgentActor, tabId: string, summary: strin
     site: host ? siteOf(host) : '',
     summary
   })
+  assertNotStopped(actor)
   return decision === 'allow'
 }
 
@@ -884,7 +904,8 @@ async function cdp(tabId: string): Promise<CdpSession> {
   if (!tab || tab.destroyed) throw new Error('La pestaña ya no existe')
   return cdpSessionFor(tab.wc, {
     onInputSent: () => markAgentInputWindow(tab.id),
-    inputScale: () => inputScaleOf(tab.emulation)
+    inputScale: () => inputScaleOf(tab.emulation),
+    viewport: { current: () => tab.emulation, restore: () => applyViewport(tab, tab.viewMode, null, true) }
   })
 }
 
@@ -998,6 +1019,7 @@ async function mainConnection(): Promise<OpencodeConnection> {
 export const embeddedBrowser: EmbeddedBrowserApi = {
   init,
   mainConnection,
+  startCall,
   listTabs: (owner) => tabsForOwner(owner).map(toBrowserTab),
   agentTabId: (owner) => ownerRuntime(owner).agentTabId,
   selectAgentTab,
@@ -1109,7 +1131,11 @@ export function agentControl(owner: BrowserOwner, action: 'pause' | 'resume' | '
   const rt = ownerRuntime(owner)
   if (action === 'pause' || action === 'stop') rt.control = 'paused'
   else rt.control = rt.agentSessionId ? 'agent' : 'idle'
-  if (action === 'stop') rt.agentSessionId = null
+  if (action === 'stop') {
+    rt.agentSessionId = null
+    rt.stops++
+    cancelApprovals(owner)
+  }
   broadcastState(owner)
   return stateFor(owner)
 }

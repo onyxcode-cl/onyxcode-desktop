@@ -19,6 +19,8 @@ export interface AgentActor {
   owner: BrowserOwner
   sandboxed: boolean
   label?: string
+  /** Detenciones del navegador que había al empezar la llamada (`startCall`). Si ahora hay más, la llamada ya no puede actuar. */
+  stops?: number
 }
 
 /** Concesión de una acción del agente sobre una pestaña. Liberar siempre en un `finally`. */
@@ -98,6 +100,8 @@ export interface PageDialog {
 export interface EmbeddedBrowserApi {
   init(deps: { getMainWindow(): BrowserWindow | null; getMainConnection(): Promise<OpencodeConnection> }): void
   mainConnection(): Promise<OpencodeConnection>
+  /** Al empezar cada llamada a una herramienta: la ata a este momento, para que «Detener» la corte aunque luego se reanude. */
+  startCall(actor: AgentActor): AgentActor
   listTabs(owner: BrowserOwner): BrowserTab[]
   agentTabId(owner: BrowserOwner): string | null
   selectAgentTab(actor: AgentActor, tabId: string): void

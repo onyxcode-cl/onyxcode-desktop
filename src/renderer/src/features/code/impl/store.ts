@@ -11,6 +11,9 @@ import { matchesTodoTurn } from '../../../lib/conversation/parts'
 import { lastUserID, unusedPick, withLimit } from '@shared/model-pick'
 import { modelChangeAnchor, type ModelChangeNotice } from '../../../lib/model-change-notes'
 import { deferWorkingChange } from '../../../lib/working-change'
+import { acuseMensaje } from '../../../lib/acuse-mensaje'
+import { deshacerReintento, revertirParaReintento } from '../../../lib/revertir-para-reintento'
+import { esperarReposo } from '../../../lib/esperar-reposo'
 import { latenciaAdmision, latenciaEnvio } from '../../../lib/latencia'
 import {
   compactacionConfirmada,
@@ -19,6 +22,7 @@ import {
   prepararEnvioCompactado,
   recuperarCompactaciones
 } from '../../../lib/compactacion'
+import { permissionClosed } from '../../../lib/permission-closed'
 import { useServer } from '../../../stores/server'
 import type { Command, FilePart, Session, SessionStatus, SubtaskPart, SubtaskPartInput, TextPart } from '@opencode-ai/sdk/v2/client'
 import { useProjectProfile } from '../../project-profile/store'
@@ -61,6 +65,7 @@ import { buildCodeSystemPrompt } from '@shared/code-prompt'
 import { videoEffort, withVideoPrompt } from '@shared/video-intent'
 import { t } from '@shared/i18n'
 import {
+  elicitationsForReconciliation,
   listElicitations,
   parseElicitationRejected,
   parseElicitationReplied,
@@ -96,6 +101,7 @@ import { useSettings } from '../../../stores/settings'
 import {
   chosenWithoutLimit,
   conversationModel,
+  automaticMode,
   resolveModelForMode,
   setModeModel,
   trackModelPicks,
@@ -108,16 +114,18 @@ import { debounce } from '../../../lib/debounce'
 import { lruMax } from '../../../lib/lru'
 import { createFrameQueue } from '../../../lib/frame-queue'
 import { isNewQueueKey, newQueueKey, saveHeld, takeHeld } from './held-queue'
+import { retryHistory, sameRetryCut } from './retry-history'
+import { HistoryTimeoutError, readHistoryMessages, historyReads } from '../../../lib/history-reads'
+import { readSessionRoots } from '../../../lib/session-roots'
+import { readPending, pendingQuestionList, pendingReads } from '../../../lib/pending-reads'
 import { elicitationConn } from '../../../lib/elicitation-conn'
 import { findPlanQuestion, parsePlanDecided, parsePlanReady, planAnswers, type PlanReady } from '@shared/plan-mode'
 import {
   byId,
   createBuffers,
-  createLoadTracker,
   evictMessages,
   forgetOrphansOf,
   markSeen,
-  mergeSnapshot,
   pickEvictions,
   pinClosure,
   messageEventSessionID,
@@ -129,8 +137,7 @@ import {
   reduceEvent,
   unchangedSince,
   type ConvError,
-  type TextDelta,
-  type LoadTracker
+  type TextDelta
 } from '../../../lib/session-reducer'
 import { nextSessionsLimit, SESSIONS_PAGE, sessionsMayHaveMore } from '../../../lib/session-paging'
 import { isRemoteSurface, platformCaps } from '../../../lib/platform'
@@ -138,7 +145,16 @@ import { registerVideoReminderMode } from '../../../lib/video-reminder'
 import { phoneSafeAttachments } from './mobile-logic'
 import { codeAttachmentPart, codeMentionPart } from './attachments'
 import { rootOf as rootSessionID } from '../../../lib/session-root'
-import { backgroundBusyRoots, effectiveRun, isChildRequest, liveBackgroundChildIds, type RunStatus } from './child-sessions'
+import {
+  backgroundBusyRoots,
+  effectiveRun,
+  isChildRequest,
+  helperStopTime,
+  laterHelperRequest,
+  liveBackgroundChildIds,
+  type RunStatus
+} from './child-sessions'
+import { checkLaterTurn, heldTurn, isLaterTurn, noteStop, startTurn } from './turn-origin'
 import { acceptFilesIn, acceptSessionIn, parseReviewed, trimReviewed, withBaseline, type ReviewRecord } from './review-logic'
 import { noteRetryStatus } from '../../../lib/retry-info'
 import { getClient, requireClient, sdkData, errorMessage, subscribeEvents, subscribeReconnect, type OcEvent } from './client'
@@ -371,7 +387,7 @@ export interface CodeState {
   /** Muestra la pantalla de recientes ENCIMA del proyecto con foco, para agregar uno más. */
   showProjectPicker: () => void
   hideProjectPicker: () => void
-  loadSessions: (dir?: string) => Promise<void>
+  loadSessions: (dir?: string) => Promise<boolean>
   /** «Cargar más» (o todas con `all`) en la lista de sesiones de `dir` (por defecto, el proyecto con foco). */
   loadMoreSessions: (all?: boolean, dir?: string) => Promise<void>
   /** Puede haber más sesiones en el servidor que las cargadas, por carpeta (antes era un solo booleano). */
@@ -379,19 +395,23 @@ export interface CodeState {
   newSession: () => Promise<string | null>
   /** Crea la sesión en `dir` en vez de `directory` (usado para worktrees nuevos). */
   newSessionAt: (dir: string, title?: string) => Promise<string | null>
-  selectSession: (sessionID: string | null, opts?: { keepAgent?: boolean }) => Promise<void>
+  selectSession: (sessionID: string | null, opts?: { keepAgent?: boolean; persist?: boolean }) => Promise<void>
   deleteSession: (sessionID: string) => Promise<void>
   /** Envía un prompt. `files` = rutas relativas al proyecto mencionadas con @. */
   /** Devuelve `true` si el motor aceptó el mensaje (el compositor restaura el borrador si no). */
   // `from`: conversación desde la que se pide (`null`: una nueva). Sin él, la visible en ese instante. Lo que define el envío se fija al
   // llamar; cambiar de conversación o de proyecto después no lo desvía.
-  send: (text: string, files?: string[], attachments?: Attachment[], from?: string | null) => Promise<boolean>
+  send: (text: string, files?: string[], attachments?: Attachment[], from?: string | null, automatic?: boolean) => Promise<boolean>
+  /** La salida de la terminal solo se comparte sola si sigue vigente la ejecución original. */
+  terminalShareGuard: (sessionID: string) => () => boolean
   /** Envío normal del compositor: busy encola, retry interrumpe la espera y respeta FIFO. */
   submit: (text: string, files?: string[], attachments?: Attachment[], from?: string | null) => Promise<boolean>
   /** Ejecuta un comando del servidor (`/nombre args`). */
   /** `false` si el comando no se ejecutó o el motor lo rechazó. */
   runCommand: (name: string, args: string, config?: Pick<Command, 'agent' | 'model'>, from?: string | null) => Promise<boolean>
   abort: (sessionID?: string | null) => Promise<void>
+  /** Los paneles ya verificaron la carpeta. Si el aborto falla, deben avisar en la fila. */
+  abortHelper: (client: ReturnType<typeof getClient>, id: string, directory: string, root: string | null) => Promise<void>
   revertLast: () => Promise<void>
   /** Revierte la sesión hasta (e incluyendo) el mensaje de usuario indicado. */
   revertTo: (messageID: string) => Promise<void>
@@ -448,7 +468,7 @@ export interface CodeState {
 
   // -- Cola de mensajes --
   /** Devuelve `false` si no había nada que encolar (sin texto ni adjuntos). */
-  enqueue: (sessionID: string, text: string, files?: string[], attachments?: Attachment[]) => boolean
+  enqueue: (sessionID: string, text: string, files?: string[], attachments?: Attachment[], share?: () => boolean) => boolean
   dequeue: (sessionID: string, id: string) => void
   /** Guarda aparte un mensaje que no se envió, sin tocar el borrador ni reenviarlo. `sessionID` `null`: no llegó a tener conversación. */
   holdUnsent: (sessionID: string | null, directory: string | null, message: Omit<QueuedMessage, 'id' | 'held'> & { id?: string }) => void
@@ -648,8 +668,20 @@ function withoutKey<V>(rec: Record<string, V>, key: string): Record<string, V> {
 
 const limitPlace = (s: CodeState, id: string | null) => ({ id, messages: id ? s.messages[id] : undefined })
 
+/**
+ * Modelo que la persona eligió, solo o con su esfuerzo, en el borrador sin conversación. Se compara por referencia: si `model` cambia por
+ * otra vía deja de contar. El que fija el compositor al enviar (`setModel(eff, false)`) es automático y no se anota.
+ */
+let draftPick: ModelRef | null = null
+const isDraftPick = (s: CodeState): boolean => !s.activeSessionID && !!s.model && s.model === draftPick
+
 /** La sesión y el paso actual mandan también en comandos y ayudas de Code. */
-export function codeSendModel(state: CodeState, sid = state.activeSessionID, agent = state.agent, model = state.model) {
+export function codeSendModel(
+  state: CodeState,
+  sid = state.activeSessionID,
+  agent = state.agent,
+  model: ModelRef | null = sid === state.activeSessionID ? state.model : null
+) {
   const selection = sid ? state.sessionModels[sid] : undefined
   // En la conversación abierta manda el modelo que muestra el selector (`null` = el del modo).
   const own = sid === state.activeSessionID ? model : (selection?.model ?? model)
@@ -660,7 +692,11 @@ export function codeSendModel(state: CodeState, sid = state.activeSessionID, age
     override: selection?.requested ? undefined : (state.roleModels[sid ?? ''] ?? state.roleModels['']),
     conversation
   })
-  const aiGate = currentAiGate(choice.model, { conversation: choice.source === 'conversation' ? undefined : conversation })
+  const aiGate = currentAiGate(choice.model, {
+    strict: true,
+    automatic: !own && automaticMode('code'),
+    conversation: choice.source === 'conversation' ? undefined : conversation
+  })
   const effective = aiGate.effective
   const keepVariant = sameModel(effective, conversation) && sameModel(effective, choice.model)
   const error = choice.model.freeOnly
@@ -691,6 +727,10 @@ export const useCode = create<CodeState>((set, get) => {
   }
 
   const known = (sessionID: string): boolean => sessionID in get().sessionProject
+  // Una carga puede empezar antes del recorte y terminar después del acuse. Sus filas
+  // antiguas no deben reponer lo que se acaba de descartar ni ocultar eventos recientes.
+  const exclusions = new Map<string, { from?: string }>()
+  const retryHistories = new Map<string, { tail: ReturnType<typeof retryHistory>; current: () => boolean; overlapped: boolean }>()
 
   /**
    * Deltas de texto pendientes (F7-B43): se encolan en `applyEvent` y se aplican en lote una vez por frame con un
@@ -723,17 +763,45 @@ export const useCode = create<CodeState>((set, get) => {
     return true
   }
 
+  // Las bajas solo afectan a las lecturas en curso. También incluyen sesiones que aún no aparecen
+  // en el almacén, como una hija cuya consulta sigue en vuelo. Al cerrar no se invalida otro proyecto.
+  type SessionRead = { dir: string; updated: Set<string>; removed: Set<string>; phase: 'roots' | 'superseded' | 'cards' }
+  const sessionReads = new Set<SessionRead>()
+  let selectionVersion = 0
+  let restoreWhenListed: { directory: string; id: string; version: number } | undefined
+  let listError: { dir: string; message: string } | undefined
+  // Una edición, creación o bifurcación local puede adelantarse a su evento.
+  // La aplicación de otra lista no pasa por aquí: manda la lista válida más reciente.
+  const withSession = (sessions: CodeState['sessions'], id: string, session: Session) => {
+    for (const read of sessionReads) if (read.phase === 'roots') read.updated.add(id)
+    return { ...sessions, [id]: session }
+  }
+  const removedDuringRead = (id: string): void => {
+    for (const read of sessionReads) if (read.phase !== 'superseded') read.removed.add(id)
+  }
+  const questionReads = pendingReads()
+  const formReads = pendingReads()
+  // Un evento puede venir de un worktree o llevar una barra final. La lectura pertenece al proyecto de la sesión.
+  const cardScope = (dir: string): string => findOpenDir(get(), dir) ?? dir
+  const cardChanged = (reads: typeof questionReads, id: string, sessionID: string, directory?: string): void => {
+    const dir = get().sessionProject[sessionID] ?? directory
+    if (dir) reads.changed(id, cardScope(dir))
+  }
+
   /** `mcp.elicitation.asked|replied|rejected` → estado. Un evento mal formado se ignora (no se muestra nada que no cumpla el contrato). */
   const applyElicitationEvent = (type: string, props: unknown, eventDir: string): void => {
     if (type === 'mcp.elicitation.asked') {
       const req = parseElicitationRequest(props)
       if (!req || !adopt(req.sessionID, eventDir)) return
+      cardChanged(formReads, req.id, req.sessionID, eventDir)
       markUnread(rootSessionID(get().sessions, req.sessionID))
       notifyCode(req.sessionID, t('code.store.notifyElicitation'), t('code.store.notifyElicitationSub'))
       set((s) => ({ elicitations: { ...s.elicitations, [req.id]: req } }))
     } else if (type === 'mcp.elicitation.replied') {
       const r = parseElicitationReplied(props)
-      if (!r || !(r.id in get().elicitations)) return
+      if (!r) return
+      cardChanged(formReads, r.id, r.sessionID, eventDir)
+      if (!(r.id in get().elicitations)) return
       set((s) => {
         const elicitations = { ...s.elicitations }
         delete elicitations[r.id]
@@ -742,6 +810,7 @@ export const useCode = create<CodeState>((set, get) => {
     } else if (type === 'mcp.elicitation.rejected') {
       const r = parseElicitationRejected(props)
       if (!r) return
+      cardChanged(formReads, r.id, r.sessionID, eventDir)
       const hadCard = r.id in get().elicitations
       // Un rechazo inmediato (secreto, esquema, ambiguo) llega SIN `asked`: se acepta si la sesión es de un proyecto abierto.
       const mine = hadCard || adopt(r.sessionID, eventDir)
@@ -806,89 +875,106 @@ export const useCode = create<CodeState>((set, get) => {
           }
         : {})
     }))
+  const noteDraftPick = (picked: boolean): void => {
+    draftPick = picked && !get().activeSessionID ? get().model : null
+  }
 
-  /** Cargas de `loadMessages` en vuelo por sesión (F7-B11): una segunda llamada reutiliza la promesa. */
-  const inflightLoads = new Map<string, Promise<void>>()
+  const histories = historyReads<() => boolean>()
   /** Abiertas sin que se haya podido leer su historial: la carga sigue en curso o falló. */
   const unread = new Set<string>()
   /** Modelo de un paso elegido en una conversación: qué modelo y tras qué mensaje, para saber si ya se usó (`unusedPick`). */
   const rolePicks = new Map<string, { selection: ModelSelection; since: string }>()
 
-  const loadMessages = (sessionID: string, restoreModel = false): Promise<void> => {
+  const loadMessages = async (sessionID: string, restoreModel = false, reconnect = false): Promise<void> => {
     const client = getClient()
     const dir = sessionDirectory(get(), sessionID)
-    if (!client || !dir) return Promise.resolve()
-    // F7-B11: antes cada llamada abría su propio tracker (pisaba al anterior) y el `finally` de la que
-    // terminaba antes apagaba `loadingMessages` de la otra.
-    const running = inflightLoads.get(sessionID)
-    if (running) {
-      lastAccess.set(sessionID, ++accessTick)
-      return running
-    }
+    if (!client || !dir) return
+    const current = () => getClient() === client && sessionDirectory(get(), sessionID) === dir
+    lastAccess.set(sessionID, ++accessTick)
+    deltaQueue.flush()
     const selectionAtLoad = get().sessionModels[sessionID]
-    unread.add(sessionID)
-    const p: Promise<void> = (async () => {
-      lastAccess.set(sessionID, ++accessTick) // cargar es acceder
-      deltaQueue.flush() // los deltas anteriores a la carga no deben registrarse en el tracker
-      set((s) => ({ loadingMessages: { ...s.loadingMessages, [sessionID]: true } }))
-      // Registra lo que llega por el stream durante la carga y lo fusiona con el snapshot (F6-B6).
-      const tracker: LoadTracker = createLoadTracker()
-      buffers.loading.set(sessionID, tracker)
-      // Si se borró la sesión mientras se esperaba, `purgeSession` retiró el tracker: no resucitarla (F7-B17).
-      const dropped = (): boolean => buffers.loading.get(sessionID) !== tracker
-      try {
-        const data = sdkData(await client.session.messages({ sessionID, directory: dir }))
-        if (dropped()) return
-        deltaQueue.flush() // los deltas de la carga ya están en `messages` y en el tracker
-        const entries = data.map((m) => ({ info: m.info, parts: [...m.parts].sort(byId) })).sort((a, b) => byId(a.info, b.info))
-        set((s) => {
-          const merged = mergeSnapshot(entries, s.messages[sessionID] ?? [], tracker)
-          // El último usuario también puede ser sintético: es como el motor persiste un cambio de modelo.
-          // Al reabrir manda el historial; una elección/evento recibido DURANTE la carga gana al snapshot anterior.
-          // Tampoco pisa lo que la persona eligió y todavía no ha usado: ese mensaje es de antes de elegirlo.
-          const own = s.sessionModels[sessionID]
-          const since = own?.unusedSince
-          const unused = own && since !== undefined ? unusedPick(merged, own, since) : null
-          const restored = !own || (restoreModel && own === selectionAtLoad) ? (unused ?? restoredSelection(merged)) : null
-          // Reabrir debe mostrar y usar el último modelo del motor, también con ajustes de Planear/Hacer. Salvo que la persona haya elegido el
-          // de un paso y aún no lo haya usado: sigue siendo lo siguiente que sale.
-          const step = rolePicks.get(sessionID)
-          const stepUnused = !!step && unusedPick(merged, step.selection, step.since) === step.selection
-          const selection =
-            restored && restored !== own ? { ...restored, requested: !stepUnused, ...(unused ? { unusedSince: since } : {}) } : undefined
-          // Sesión que SE SABE ociosa: lo «en curso» que traiga la base del motor es un fantasma (reinicio del motor).
-          return {
-            ...(selection
-              ? {
-                  sessionModels: { ...s.sessionModels, [sessionID]: selection },
-                  ...(s.activeSessionID === sessionID ? { model: selection.model, variant: selection.variant } : {})
-                }
-              : {}),
-            messages: { ...s.messages, [sessionID]: s.runState[sessionID] === 'idle' ? (interruptRunningParts(merged) ?? merged) : merged }
+    await histories.run(
+      sessionID,
+      {
+        client,
+        directory: dir,
+        buffers,
+        current,
+        reconnect,
+        entries: () => get().messages[sessionID] ?? [],
+        restore: restoreModel ? () => get().sessionModels[sessionID] === selectionAtLoad : undefined
+      },
+      (loading) => set((s) => ({ loadingMessages: { ...s.loadingMessages, [sessionID]: loading } })),
+      async (read) => {
+        const { signal, merge, current: valid, applied } = read
+        const retry = retryHistories.get(sessionID)
+        const omit = { from: retry?.current() ? retry.tail.from : undefined }
+        if (retry && omit.from) retry.overlapped = true
+        exclusions.set(sessionID, omit)
+        unread.add(sessionID)
+        try {
+          const data = sdkData(await readHistoryMessages(client, sessionID, dir, signal))
+          if (!valid()) return
+          deltaQueue.flush()
+          if (!valid()) return
+          const from = omit.from
+          const rows = from ? data.filter((m) => m.info.id < from) : data
+          const entries = rows.map((m) => ({ info: m.info, parts: [...m.parts].sort(byId) })).sort((a, b) => byId(a.info, b.info))
+          set((s) => {
+            const visible = s.messages[sessionID] ?? []
+            const updated = merge(entries, visible)
+            // La foto tomada antes de confirmar el envío puede traer incluso mensajes viejos
+            // no cargados en esta ventana. Del tramo nuevo solo son vigentes los eventos locales.
+            const merged = from ? [...updated.filter((m) => m.info.id < from), ...visible.filter((m) => m.info.id >= from)] : updated
+            // El último usuario también puede ser sintético: es como el motor persiste un cambio de modelo.
+            // Al reabrir manda el historial; una elección/evento recibido DURANTE la carga gana al snapshot anterior.
+            // Tampoco pisa lo que la persona eligió y todavía no ha usado: ese mensaje es de antes de elegirlo.
+            const own = s.sessionModels[sessionID]
+            const since = own?.unusedSince
+            const unused = own && since !== undefined ? unusedPick(merged, own, since) : null
+            const restored = !own || read.restore?.() ? (unused ?? restoredSelection(merged)) : null
+            // Reabrir debe mostrar y usar el último modelo del motor, también con ajustes de Planear/Hacer. Salvo que la persona haya elegido el
+            // de un paso y aún no lo haya usado: sigue siendo lo siguiente que sale.
+            const step = rolePicks.get(sessionID)
+            const stepUnused = !!step && unusedPick(merged, step.selection, step.since) === step.selection
+            const selection =
+              restored && restored !== own ? { ...restored, requested: !stepUnused, ...(unused ? { unusedSince: since } : {}) } : undefined
+            // Sesión que SE SABE ociosa: lo «en curso» que traiga la base del motor es un fantasma (reinicio del motor).
+            return {
+              ...(selection
+                ? {
+                    sessionModels: { ...s.sessionModels, [sessionID]: selection },
+                    ...(s.activeSessionID === sessionID ? { model: selection.model, variant: selection.variant } : {})
+                  }
+                : {}),
+              messages: {
+                ...s.messages,
+                [sessionID]: s.runState[sessionID] === 'idle' ? (interruptRunningParts(merged) ?? merged) : merged
+              }
+            }
+          })
+          if (!valid()) return
+          applied()
+          if (get().errors[sessionID] instanceof HistoryTimeoutError) setError(sessionID, null)
+          if (!valid()) return
+          unread.delete(sessionID)
+          retryPendingPermissions(dir, sessionID)
+          scheduleEvict()
+          const previousTodos = get().todos[sessionID]
+          const todo = await readPending((limit) =>
+            client.session.todo({ sessionID, directory: dir }, { signal: AbortSignal.any([signal, limit]) })
+          ).catch(() => null)
+          if (todo?.data && valid() && get().todos[sessionID] === previousTodos) {
+            const todos = todo.data
+            set((s) => ({ todos: { ...s.todos, [sessionID]: todos } }))
           }
-        })
-        unread.delete(sessionID)
-        retryPendingPermissions(dir, sessionID)
-        scheduleEvict()
-        const previousTodos = get().todos[sessionID]
-        const todo = await client.session.todo({ sessionID, directory: dir }).catch(() => null)
-        if (todo?.data && !dropped() && get().todos[sessionID] === previousTodos) {
-          const todos = todo.data
-          set((s) => ({ todos: { ...s.todos, [sessionID]: todos } }))
-        }
-      } catch (err) {
-        if (!dropped()) setError(sessionID, errorMessage(err))
-      } finally {
-        if (!dropped()) {
-          buffers.loading.delete(sessionID)
-          set((s) => ({ loadingMessages: { ...s.loadingMessages, [sessionID]: false } }))
+        } catch (err) {
+          if (valid()) setError(sessionID, err instanceof HistoryTimeoutError ? err : errorMessage(err))
+        } finally {
+          if (exclusions.get(sessionID) === omit) exclusions.delete(sessionID)
         }
       }
-    })().finally(() => {
-      if (inflightLoads.get(sessionID) === p) inflightLoads.delete(sessionID)
-    })
-    inflightLoads.set(sessionID, p)
-    return p
+    )
   }
 
   /**
@@ -1025,12 +1111,17 @@ export const useCode = create<CodeState>((set, get) => {
     for (const id of ids) {
       lastAccess.delete(id)
       buffers.loading.delete(id)
-      inflightLoads.delete(id)
+      histories.cancel(id)
+      retryHistories.delete(id)
+      exclusions.delete(id)
+      unread.delete(id)
       idleSeen.delete(id)
       turns.delete(id)
+      sends.delete(id)
       interrupted.delete(id)
       unreplaced.delete(id)
     }
+    for (const [id, p] of reviewing) if (ids.has(p.sessionID)) reviewing.delete(id)
     forgetOrphansOf(buffers, ids)
   }
   const purgeSessionSideState = (id: string): void => purgeManySideState(new Set([id]))
@@ -1044,7 +1135,28 @@ export const useCode = create<CodeState>((set, get) => {
   const resolvedPermissions = new Set<string>()
   const replyingPermissions = new Set<string>()
   /** V29: peticiones en revisión por IA (sin tarjeta mientras tanto) y las que ya quedaron para la persona (no se revisan otra vez). */
-  const reviewing = new Set<string>()
+  const reviewing = new Map<string, PendingPermission>()
+  const owners = new WeakMap<PendingPermission, ReturnType<typeof getClient>>()
+  const stopped = new Map<string, number>()
+  // Detener invalida la preparación anterior aunque un envío posterior ya haya retirado la marca de permisos.
+  // Interrumpir para reemplazar el turno (retry, editar o Enviar ahora) conserva el envío de reemplazo.
+  const sends = new Map<string, symbol>()
+  const sendVersion = (sid: string): symbol => {
+    const version = sends.get(sid) ?? Symbol()
+    sends.set(sid, version)
+    return version
+  }
+  const terminalShares = new WeakMap<QueuedMessage, () => boolean>()
+  const isStopped = (p: PendingPermission): boolean => {
+    const sid = p.sessionID
+    const state = get()
+    const root = rootSessionID(state.sessions, sid)
+    if (heldTurn(getClient(), p.id)) return true
+    if (isLaterTurn(p, root, getClient())) return false
+    if (stopped.has(root)) return true
+    const at = stopped.get(sid)
+    return at !== undefined && !laterHelperRequest(p, state.messages[sid], at)
+  }
   const toPerson = new Set<string>()
   const notifiedPermissions = new Set<string>()
   const reviewTracker = new ReviewTracker()
@@ -1063,12 +1175,17 @@ export const useCode = create<CodeState>((set, get) => {
   }
   const trackPermission = (p: PendingPermission, dir: string, fromList = false): PendingPermission => {
     const project = get().sessionProject[p.sessionID]
+    owners.set(p, getClient())
     const before = permissionProjects.get(p.id)
     const valid =
       project && matchesSessionDir(p.sessionID, dir, fromList) && (before === undefined || (!!before && sameDir(before, project)))
     if (permissionProjects.size >= 1000 && before === undefined) permissionProjects.delete(permissionProjects.keys().next().value!)
     permissionProjects.set(p.id, valid ? project : null)
-    if (!valid) reviewing.delete(p.id)
+    const current = reviewing.get(p.id)
+    if (current && (!valid || current.sessionID !== p.sessionID)) {
+      reviewing.delete(p.id)
+      remember(toPerson, p.id)
+    }
     return p
   }
   const inPermissionProject = (p: PendingPermission): boolean => {
@@ -1087,6 +1204,41 @@ export const useCode = create<CodeState>((set, get) => {
       delete reviewNotes[id]
       return { permissions, reviewNotes }
     })
+  }
+  // Marcar antes del primer await. Los permisos ocultos por el revisor y las hijas de primer plano también pertenecen al turno.
+  const rejectStopped = (p: PendingPermission) => {
+    reviewing.delete(p.id)
+    if ((owners.has(p) && owners.get(p) !== getClient()) || !inPermissionProject(p)) return resolvePermission(p.id)
+    return get().replyPermission(p, 'reject', true)
+  }
+  const abortTurn = (
+    client: ReturnType<typeof requireClient>,
+    sid: string,
+    dir: string,
+    opts: { automatic?: boolean; helperRoot?: string; signal?: AbortSignal } = {}
+  ) => {
+    const s = get()
+    const { automatic, helperRoot } = opts
+    if (helperRoot && (helperRoot === sid || rootSessionID(s.sessions, sid) !== helperRoot)) throw new Error(t('code.store.noSession'))
+    const project = linkedDir(sid) ?? (helperRoot && linkedDir(helperRoot))
+    if (getClient() !== client || project !== dir) throw new Error(t('code.client.notConnected'))
+    const at = Date.now()
+    const belongs = (id: string): boolean =>
+      id === sid || (!helperRoot && s.sessionProject[id] === dir && rootSessionID(s.sessions, id) === sid)
+    stopped.set(sid, helperRoot ? helperStopTime(s.messages[sid], sid, at) : at)
+    noteStop(sid)
+    // Al reanudar se borra la marca de la raíz. Cada hija ya conocida conserva su corte hasta acreditar un encargo posterior.
+    if (!helperRoot) {
+      for (const child of Object.values(s.sessions)) {
+        if (child.parentID && belongs(child.id)) stopped.set(child.id, helperStopTime(s.messages[child.id], child.id, at))
+      }
+    }
+    const mine = [...Object.values(s.permissions), ...reviewing.values()].filter((p) => belongs(p.sessionID))
+    const closing = mine.map(rejectStopped)
+    const params = { sessionID: sid, directory: dir, ...(automatic ? AUTOMATIC_ABORT : {}) }
+    const abort = opts.signal ? client.session.abort(params, { signal: opts.signal }) : client.session.abort(params)
+    // Sin permisos se conserva la promesa del motor. La cola en retry observa su orden respecto a idle.
+    return closing.length ? abort.finally(() => Promise.allSettled(closing)) : abort
   }
   /** La misma petición puede reaparecer al reconectar o al acabar la revisión con datos tardíos. Avisar una sola vez. */
   const showPermissionCard = (p: PendingPermission, note?: string): void => {
@@ -1110,39 +1262,119 @@ export const useCode = create<CodeState>((set, get) => {
     }
   }
 
-  /** Permisos y preguntas pendientes + estado de ejecución de `dir` (por defecto, el proyecto con foco). */
-  const loadPending = async (dir?: string): Promise<void> => {
-    const client = getClient()
-    dir = dir ?? get().directory ?? undefined
-    if (!client || !dir) return
-    const beforePerms = get().permissions
-    const beforeQs = get().questions
-    const beforeEls = get().elicitations
-    const beforeRun = get().runState
+  // session.list devuelve raíces. Recuperar solo la cadena de una solicitud pendiente, sin adoptar otra raíz ni carpeta.
+  const recoverPendingChild = async (
+    client: ReturnType<typeof requireClient>,
+    dir: string,
+    sid: string,
+    requests: Map<string, Promise<Session | undefined>>,
+    read: SessionRead
+  ) => {
+    const children = new Map<string, Session>()
+    while (!get().sessions[sid]) {
+      if (!sessionReads.has(read) || read.removed.has(sid) || children.has(sid) || children.size >= 6 || !client.session.get) return
+      let request = requests.get(sid)
+      if (!request) {
+        request = readPending((signal) => client.session.get({ sessionID: sid, directory: dir }, { signal }))
+          .then((r) => r?.data)
+          .catch(() => undefined)
+        requests.set(sid, request)
+      }
+      const child = await request
+      if (client !== getClient() || child?.id !== sid || !child.parentID || !sameDir(child.directory, dir)) return
+      children.set(sid, child)
+      sid = child.parentID
+    }
+    const s = get()
+    if (!sessionReads.has(read) || read.removed.has(sid) || [...children.keys()].some((id) => read.removed.has(id))) return
+    if (!children.size || !isOpenDir(s, dir) || s.sessionProject[sid] !== dir) return
+    const sessions = { ...s.sessions }
+    const sessionProject = { ...s.sessionProject }
+    for (const [id, child] of children) {
+      if (sessionProject[id] && sessionProject[id] !== dir) return
+      const existing = sessions[id]
+      if (existing) {
+        // Otra rama pudo registrar a la madre mientras esperábamos. Conservar la versión ya visible si coincide la cadena.
+        if (sessionProject[id] !== dir || existing.parentID !== child.parentID || !sameDir(existing.directory, dir)) return
+        continue
+      }
+      sessions[id] = child
+      sessionProject[id] = dir
+    }
+    set({ sessions, sessionProject })
+  }
+
+  const fetchPending = async (client: ReturnType<typeof requireClient>, dir: string, read: SessionRead) => {
     const conn = elicitationConn()
-    const [perms, questions, status, forms] = await Promise.all([
-      client.permission.list({ directory: dir }).catch(() => null),
-      client.question.list({ directory: dir }).catch(() => null),
-      client.session.status({ directory: dir }).catch(() => null),
+    const [perms, questionResponse, status, forms] = await Promise.all([
+      readPending((signal) => client.permission.list({ directory: dir }, { signal })).catch(() => null),
+      readPending((signal) => client.question.list({ directory: dir }, { signal })).catch(() => null),
+      readPending((signal) => client.session.status({ directory: dir }, { signal })).catch(() => null),
       // Ruta propia del motor (el SDK no la trae): si no existe o falla, simplemente no hay formularios que reconstruir.
       conn ? listElicitations(conn, dir).catch(() => null) : Promise.resolve(null)
     ])
-    if (forms?.available) {
-      const list = forms.list.filter((e) => known(e.sessionID))
+    if (!sessionReads.has(read) || getClient() !== client) return
+    const questions = pendingQuestionList(questionResponse)
+    const pending = [
+      ...(perms?.data ?? []).filter((p) => !resolvedPermissions.has(p.id)),
+      ...(questions ?? []),
+      ...(forms?.available ? forms.list : [])
+    ]
+    const missing = new Set(pending.map((p) => p.sessionID).filter((id) => !get().sessions[id]))
+    if (missing.size) {
+      const requests = new Map<string, Promise<Session | undefined>>()
+      await Promise.all([...missing].map((id) => recoverPendingChild(client, dir, id, requests, read)))
+      if (!sessionReads.has(read) || getClient() !== client) return
+    }
+    return { perms, questions, status, forms }
+  }
+
+  // Un cambio por evento o respuesta local prevalece sobre la lista. Otra lectura no es un evento.
+  const mergeCards = <T extends PendingQuestion | PendingElicitation>(
+    dir: string,
+    cur: Record<string, T>,
+    server: T[],
+    changes: ReadonlySet<string>,
+    read: SessionRead
+  ): Record<string, T> => {
+    const projects = get().sessionProject
+    const inScope = (card: T) =>
+      !read.removed.has(card.sessionID) && !changes.has(card.id) && !!projects[card.sessionID] && sameDir(projects[card.sessionID], dir)
+    return reconcilePending({ cur, before: cur, server: server.filter(inScope), inScope })
+  }
+
+  const loadPending = async (dir: string, read: SessionRead): Promise<void> => {
+    const client = getClient()
+    if (!client) return
+    const beforePerms = get().permissions
+    const beforeRun = get().runState
+    const connection = useServer.getState().connection
+    const scope = cardScope(dir)
+    const finishQuestions = questionReads.start(scope)
+    const finishForms = formReads.start(scope)
+    let result: Awaited<ReturnType<typeof fetchPending>>
+    let changedQuestions: ReadonlySet<string> | undefined
+    let changedForms: ReadonlySet<string> | undefined
+    try {
+      result = await fetchPending(client, dir, read)
+    } finally {
+      // Una consulta fallida o de otro motor solo retira su propio registro, incluso si falló la recuperación de una hija.
+      const current = sessionReads.has(read) && getClient() === client && connection === useServer.getState().connection
+      changedQuestions = finishQuestions(current && !!result?.questions)
+      changedForms = finishForms(current && !!result?.forms?.available)
+    }
+    if (!result || !sessionReads.has(read) || getClient() !== client) return
+    const { perms, questions, status, forms } = result
+    if (forms?.available && changedForms) {
       set((s) => ({
-        elicitations: reconcilePending({
-          cur: s.elicitations,
-          before: beforeEls,
-          server: list,
-          inScope: (e) => s.sessionProject[e.sessionID] === dir
-        })
+        elicitations: mergeCards(dir, s.elicitations, elicitationsForReconciliation(forms, s.elicitations), changedForms, read)
       }))
     }
     // F7-B16: se RECONSTRUYEN desde el servidor (filtrando por proyecto) en vez de solo acumular: uno respondido
     // desde otro cliente o mientras la app no escuchaba quedaba pegado. Si la petición falló no se toca nada.
     if (perms?.data) {
       const list: PendingPermission[] = perms.data
-        .filter((p) => known(p.sessionID) && !resolvedPermissions.has(p.id))
+        .filter((p) => !read.removed.has(p.sessionID) && known(p.sessionID) && !resolvedPermissions.has(p.id))
         .map((p) => trackPermission({ ...p, metadata: p.metadata ?? {}, api: 'v1' }, dir, true))
         .filter((p) => !reviewing.has(p.id))
       set((s) => ({
@@ -1150,23 +1382,19 @@ export const useCode = create<CodeState>((set, get) => {
           cur: s.permissions,
           before: beforePerms,
           server: list,
-          inScope: (p) => s.sessionProject[p.sessionID] === dir
+          inScope: (p) => !read.removed.has(p.sessionID) && s.sessionProject[p.sessionID] === dir
         })
       }))
     }
     retryPendingPermissions(dir)
-    if (questions?.data) {
-      const list: PendingQuestion[] = questions.data
-        .filter((q) => known(q.sessionID))
-        .map((q) => ({ id: q.id, sessionID: q.sessionID, questions: q.questions, ...questionTool(q) }))
-      set((s) => ({
-        questions: reconcilePending({
-          cur: s.questions,
-          before: beforeQs,
-          server: list,
-          inScope: (q) => s.sessionProject[q.sessionID] === dir
-        })
+    if (questions && changedQuestions) {
+      const list: PendingQuestion[] = questions.map((q) => ({
+        id: q.id,
+        sessionID: q.sessionID,
+        questions: q.questions,
+        ...questionTool(q)
       }))
+      set((s) => ({ questions: mergeCards(dir, s.questions, list, changedQuestions, read) }))
     }
     if (status?.data) {
       const map = status.data
@@ -1184,7 +1412,7 @@ export const useCode = create<CodeState>((set, get) => {
               // Pedido tras un corte y sin empezar todavía: lo aclara `checkTurn`, aquí abajo.
               .filter((sid) => !turns.get(sid)?.waiting),
             ...Object.keys(s.runState).filter((sid) => !(sid in s.sessionProject))
-          ],
+          ].filter((sid) => !read.removed.has(sid)),
           beforeRun,
           s.runState
         )
@@ -1195,7 +1423,8 @@ export const useCode = create<CodeState>((set, get) => {
       })
       // Si el reposo se perdió con el canal de eventos, la cola lo seguiría esperando.
       for (const [sid, turn] of turns)
-        if (turn.dir === dir && turn.client === client && (map[sid]?.type ?? 'idle') === 'idle') void checkTurn(sid, turn)
+        if (!read.removed.has(sid) && turn.dir === dir && turn.client === client && (map[sid]?.type ?? 'idle') === 'idle')
+          void checkTurn(sid, turn)
     }
   }
 
@@ -1228,10 +1457,14 @@ export const useCode = create<CodeState>((set, get) => {
     dir: string
     sid: string
     registered: boolean
+    version: symbol
+    automatic?: boolean
     agent: CodeAgent
     model: ModelRef | null
     variant: string | null
     choice: ReturnType<typeof codeSendModel>
+    /** Sale solo de la cola: no acredita un envío de la persona ante las demás superficies. */
+    queued?: boolean
     /** Último mensaje de la persona antes de deshacer (editar y reintentar): lo deshecho no cuenta como respuesta al nuevo. */
     before?: string
   }
@@ -1245,21 +1478,42 @@ export const useCode = create<CodeState>((set, get) => {
     const from =
       created ?? (sid === s.activeSessionID ? s : { agent: sessionAgent(s, sid), model: own?.model ?? null, variant: own?.variant ?? null })
     const choice = codeSendModel(s, sid, from.agent, from.model)
-    return { client, dir, sid, registered: known(sid), agent: from.agent, model: from.model, variant: from.variant, choice }
+    return {
+      client,
+      dir,
+      sid,
+      version: sendVersion(sid),
+      registered: known(sid),
+      agent: from.agent,
+      model: from.model,
+      variant: from.variant,
+      choice
+    }
   }
   /** ¿Sigue existiendo el destino? Falso si se borró la conversación, se cerró su proyecto o cambió la conexión con el motor. */
   const stillThere = (x: SendTarget): boolean => {
-    if (getClient() !== x.client) return false
+    if (getClient() !== x.client || sends.get(x.sid) !== x.version) return false
     // Una recién creada puede no constar todavía (`registered` falso); una que constaba y ya no, se soltó.
     return known(x.sid) ? get().sessionProject[x.sid] === x.dir : !x.registered && !released.has(x.sid)
   }
   /** El envío ya no es aplicable: no va a ningún otro sitio. Quien lo pidió conserva el mensaje. */
   const gone = (x: SendTarget, markedBusy = false): false => {
+    if (sends.get(x.sid) !== x.version) {
+      if (markedBusy && !turns.has(x.sid) && getClient() === x.client && known(x.sid))
+        set((s) => ({ runState: { ...s.runState, [x.sid]: 'idle' } }))
+      return false
+    }
     if (known(x.sid)) {
       setError(x.sid, t('code.client.notConnected'))
       if (markedBusy) set((s) => ({ runState: { ...s.runState, [x.sid]: 'idle' } }))
     }
     return false
+  }
+  /** Sin modelo con el que enviar: se avisa antes de cortar el turno en curso o deshacer mensajes. */
+  const noModel = (x: SendTarget): boolean => {
+    if (x.choice.effective) return false
+    setError(x.sid, x.choice.error)
+    return true
   }
   /** Sin su historial no se sabe con qué modelo ni con qué límite sigue: se lee antes. Falso si no se pudo (`loadMessages` deja el motivo). */
   const modelKnown = async (sid: string): Promise<boolean> => {
@@ -1271,7 +1525,10 @@ export const useCode = create<CodeState>((set, get) => {
   /** Destino de `from` o, si no hay conversación, de una nueva con lo elegido en el momento de pedirlo. */
   const sendTargetOf = async (from: string | null): Promise<SendTarget | null> => {
     if (from) {
-      if (getClient() && !(await modelKnown(from))) return null
+      const client = getClient()
+      const version = sendVersion(from)
+      if (client && !(await modelKnown(from))) return null
+      if (client !== getClient() || sends.get(from) !== version) return null
       // Un destino soltado no se sustituye por la carpeta a la vista: no se hace nada y quien lo pidió conserva el mensaje.
       const target = linkedDir(from) ? captureSend(from) : null
       if (!target && linkedDir(from)) requireClient() // lanza con el motivo
@@ -1302,6 +1559,21 @@ export const useCode = create<CodeState>((set, get) => {
    */
   const autoApprovePermission = (p: PendingPermission): boolean => {
     if (resolvedPermissions.has(p.id) || replyingPermissions.has(p.id) || reviewing.has(p.id)) return true
+    if (isStopped(p)) {
+      if (!inPermissionProject(p)) return true
+      const client = getClient()
+      const directory = sessionDirectory(get(), p.sessionID)
+      const parentOf = (id: string): string | undefined => get().sessions[id]?.parentID
+      const root = rootSessionID(get().sessions, p.sessionID)
+      // De un envío posterior hecho desde otra superficie: sigue el camino de cualquier otra.
+      const settle = (later: boolean): void => {
+        if (client !== getClient() || directory !== sessionDirectory(get(), p.sessionID)) return
+        if (!later) void rejectStopped(p)
+        else if (!autoApprovePermission(p)) showPermissionCard(p)
+      }
+      if (!client || !directory || !checkLaterTurn(p, root, { client, directory, parentOf }, settle)) settle(false)
+      return true
+    }
     if (toPerson.has(p.id) || !inPermissionProject(p)) return false
     const background = p.permission === 'bgshell_start'
     // Motor viejo: la salida del proyecto del MISMO comando llega como `external_directory` con el comando en metadata.
@@ -1387,7 +1659,9 @@ export const useCode = create<CodeState>((set, get) => {
       remember(toPerson, p.id)
       return false
     }
-    remember(reviewing, p.id)
+    if (reviewing.size >= 1000) return false
+    const client = getClient()
+    reviewing.set(p.id, p)
     set((s) => {
       if (!(p.id in s.permissions)) return {}
       const permissions = { ...s.permissions }
@@ -1396,11 +1670,28 @@ export const useCode = create<CodeState>((set, get) => {
     })
     const key = get().sessions[p.sessionID] ? rootSessionID(get().sessions, p.sessionID) : p.sessionID
     const target = { id: p.id, sessionID: p.sessionID, api: p.api, directory: project ?? get().directory ?? undefined }
-    void decideAuto(verdict, () => requestReview(conn, target), reviewTracker, key).then((decision) => {
-      if (resolvedPermissions.has(p.id) || !reviewing.has(p.id)) return
+    const current = () =>
+      reviewing.get(p.id) === p &&
+      !resolvedPermissions.has(p.id) &&
+      !isStopped(p) &&
+      client === getClient() &&
+      known(p.sessionID) &&
+      rootSessionID(get().sessions, p.sessionID) === key &&
+      inPermissionProject(p)
+    const review = async () => {
+      const result = await requestReview(conn, target)
+      // Tampoco cambia la racha de bloqueos del turno nuevo.
+      return current() ? result : { decision: 'unavailable' as const, reason: '' }
+    }
+    void decideAuto(verdict, review, reviewTracker, key).then((decision) => {
+      if (reviewing.get(p.id) !== p) return
+      if (!current()) {
+        reviewing.delete(p.id)
+        return
+      }
       // I4: la revisión tarda hasta 25 s; si la conversación dejó de estar en «Automático», la decide la persona.
       if (decision.action === 'card') return endReviewWithCard(p, decision.note)
-      if (!inPermissionProject(p) || approvalKindOf(approvalRoot(get(), p.sessionID)?.permission) !== 'auto') return endReviewWithCard(p)
+      if (approvalKindOf(approvalRoot(get(), p.sessionID)?.permission) !== 'auto') return endReviewWithCard(p)
       reviewing.delete(p.id)
       if (decision.action === 'once') void get().replyPermission(p, 'once', false, { auto: true })
       else void get().replyPermission(p, 'reject', true, { auto: true, message: decision.message })
@@ -1456,7 +1747,7 @@ export const useCode = create<CodeState>((set, get) => {
         )
         if (!stillThere(target)) return gone(target)
         noteRulesReplaced(sid)
-        set((st) => ({ sessions: { ...st.sessions, [updated.id]: updated } }))
+        set((st) => ({ sessions: withSession(st.sessions, updated.id, updated) }))
       } catch (err) {
         if (!stillThere(target)) return gone(target)
         // Falla cerrado en TODOS los modos (D4): sin las reglas del modo y las `ask` de proyecto en la sesión no se envía.
@@ -1497,6 +1788,8 @@ export const useCode = create<CodeState>((set, get) => {
     // momento ya vale en este mensaje. Nunca desde el celular (ver el comentario de `system` más abajo).
     const memory = !remote && hasTasksBridge() ? await readCodeLearnedMemory(dir) : useCodeLearnedMemory.getState()
     if (!stillThere(target)) return (dropTurn(), gone(target, true))
+    const origin: { messageID?: string } = target.automatic || target.queued ? {} : await startTurn(sid)
+    if (!stillThere(target)) return (dropTurn(), gone(target, true))
     if (sendModel.freeOnly) {
       try {
         await verifyFreeRequest(client, dir, sendModel)
@@ -1515,11 +1808,13 @@ export const useCode = create<CodeState>((set, get) => {
     ].map((p) => (remote && p.type === 'text' ? { type: 'text' as const, text: p.text } : p))
     const chosenVariant = keepVariant ? sendVariant : null
     const effort = videoEffort(trimmed, chosenVariant, catalogModel(sendModel))
+    const resume = !target.automatic && stopped.delete(sid)
     try {
       useRejectionNotices.getState().clearConversation({ mode: 'code', directory: dir, sessionID: sid })
       latenciaEnvio('code', sid, sendModel, effort, { client, directory: dir })
       const envio = client.session.promptAsync({
         sessionID: sid,
+        ...origin,
         directory: dir,
         agent,
         model: { providerID: sendModel.providerID, modelID: sendModel.modelID },
@@ -1549,7 +1844,18 @@ export const useCode = create<CodeState>((set, get) => {
           !!effort && !chosenVariant && !remote
         )
       })
-      sdkData(await latenciaAdmision(sid, envio))
+      sdkData(
+        await latenciaAdmision(
+          sid,
+          acuseMensaje(envio, {
+            client,
+            directory: dir,
+            sessionID: sid,
+            messageID: origin.messageID,
+            vigente: () => stillThere(target) && turns.get(sid) === turn && !stopped.has(sid)
+          })
+        )
+      )
       turn.accepted = true
       if (turn.waiting && turn.doubt) void checkTurn(sid, turn)
       if (trimmed) {
@@ -1558,6 +1864,12 @@ export const useCode = create<CodeState>((set, get) => {
       }
       return true
     } catch (err) {
+      // Un rechazo del transporte anterior no debe publicar errores ni reposo sobre una sesión reabierta.
+      if (!stillThere(target)) {
+        if (turns.get(sid) === turn) turns.delete(sid)
+        return false
+      }
+      if (resume && turns.get(sid) === turn) stopped.set(sid, Date.now())
       dropTurn()
       // La conversación pudo cerrarse mientras el motor contestaba: no se le recrea estado.
       if (target.registered && !known(sid)) return false
@@ -1609,7 +1921,8 @@ export const useCode = create<CodeState>((set, get) => {
    * otro; `joined` dice que el anterior se aceptó mientras este esperaba, así que ya no queda nada viejo que cortar. `send` devuelve si
    * salió, y llama a `cut` si corta un turno; la cola sigue tras el turno nuevo, o ya mismo si ese turno no llegó a existir o ya acabó.
    */
-  const jumpQueue = async (sid: string, send: (joined: boolean, cut: () => void) => Promise<boolean>): Promise<boolean> => {
+  const jumpQueue = async (target: SendTarget, send: (joined: boolean, cut: () => void) => Promise<boolean>): Promise<boolean> => {
+    const { sid } = target
     const previous = jumps.get(sid)
     restartingQueue.add(sid)
     const job = (async () => send(previous ? await previous.catch(() => false) : false, () => void unreplaced.add(sid)))()
@@ -1625,19 +1938,37 @@ export const useCode = create<CodeState>((set, get) => {
         unreplaced.delete(sid)
         // El turno nuevo pudo empezar y acabar antes de que se confirmara el envío.
         if (known(sid) && get().runState[sid] === 'idle') void maybeAutoSend(sid)
-      } else if (unreplaced.has(sid)) void resumeAfterReject(sid)
+      } else if (unreplaced.has(sid)) void resumeAfterReject(target)
     }
   }
 
   /** Se cortó un turno y el envío que lo relevaba no salió: la cola sigue, si el motor de verdad quedó en reposo. */
-  const resumeAfterReject = async (sid: string): Promise<void> => {
-    const client = getClient()
-    const dir = linkedDir(sid)
-    if (!client || !dir) return
+  const resumeAfterReject = async (target: SendTarget): Promise<void> => {
+    const { client, sid, dir } = target
+    const current = (): boolean =>
+      unreplaced.has(sid) &&
+      stillThere(target) &&
+      known(sid) &&
+      !restartingQueue.has(sid) &&
+      !faseCompactacion(sid) &&
+      get().runState[sid] === 'idle'
+    if (!current() || !get().queue[sid]?.length) {
+      if (!restartingQueue.has(sid)) unreplaced.delete(sid)
+      return
+    }
     const status = await client.session.status({ directory: dir }).catch(() => null)
-    if (getClient() !== client || !known(sid) || restartingQueue.has(sid) || get().runState[sid] !== 'idle') return
+    if (!current()) return
     unreplaced.delete(sid)
-    const run = status?.data?.[sid]?.type
+    if (
+      !status?.data ||
+      typeof status.data !== 'object' ||
+      Array.isArray(status.data) ||
+      status.error != null ||
+      status.response?.ok === false
+    )
+      return
+    if (!Object.values(status.data).every((s) => s?.type === 'idle' || s?.type === 'busy' || s?.type === 'retry')) return
+    const run = status.data[sid]?.type
     // El corte no llegó a parar el turno: su reposo hará seguir la cola.
     if (run && run !== 'idle') return set((s) => ({ runState: { ...s.runState, [sid]: run } }))
     const reason = get().errors[sid]
@@ -1646,14 +1977,23 @@ export const useCode = create<CodeState>((set, get) => {
     if (reason && known(sid) && !get().errors[sid]) setError(sid, reason)
   }
 
+  /** Una salida anterior a Detener o a una reconexión queda a disposición de la persona. */
+  const currentQueue = (sid: string): QueuedMessage[] => {
+    const list = get().queue[sid] ?? []
+    const stale = (item: QueuedMessage) => !item.held && terminalShares.get(item)?.() === false
+    if (!list.some(stale)) return list
+    const queue = list.map((item) => (stale(item) ? { ...item, held: true as const, dir: linkedDir(sid) ?? undefined } : item))
+    set((s) => ({ queue: { ...s.queue, [sid]: queue } }))
+    return queue
+  }
+
   /** Envía un solo pendiente; el resto conserva su orden hasta que termine ese turno. */
   const maybeAutoSend = (sessionID: string, from?: SendTarget): Promise<void> => {
-    const s = get()
-    const q = s.queue[sessionID]
+    const q = currentQueue(sessionID)
     if (faseCompactacion(sessionID) || (!from && restartingQueue.has(sessionID))) return Promise.resolve()
     // Lo que quedó sin enviar espera a la persona: no sale solo ni frena a los demás.
-    const at = q?.findIndex((m) => !m.held) ?? -1
-    if (!q || at < 0) return Promise.resolve()
+    const at = q.findIndex((m) => !m.held)
+    if (at < 0) return Promise.resolve()
     // Si la cola se vacía en segundo plano, no adopta el agente ni el modelo de la conversación visible.
     const target = from ?? captureSend(sessionID)
     if (!target) return Promise.resolve()
@@ -1661,11 +2001,11 @@ export const useCode = create<CodeState>((set, get) => {
     set((st) => ({ queue: { ...st.queue, [sessionID]: q.filter((m) => m !== next) } }))
     const restore = (): void => {
       // Su proyecto se cerró mientras salía: espera aparte, como el resto de esa cola.
-      if (!known(sessionID)) return get().holdUnsent(sessionID, target.dir, next)
+      if (!stillThere(target) || terminalShares.get(next)?.() === false) return get().holdUnsent(sessionID, target.dir, next)
       const list = get().queue[sessionID] ?? []
       set((st) => ({ queue: { ...st.queue, [sessionID]: [...list.slice(0, at), next, ...list.slice(at)] } }))
     }
-    return doSend(target, next.text, next.files, next.attachments).then(
+    return doSend({ ...target, automatic: terminalShares.has(next), queued: true }, next.text, next.files, next.attachments).then(
       (ok) => {
         if (!ok) restore()
       },
@@ -1678,14 +2018,18 @@ export const useCode = create<CodeState>((set, get) => {
 
   /** Retry es una espera, no trabajo: interrumpirla permite usar ya el modelo del selector. */
   const resumeRetryQueue = async (sessionID: string): Promise<void> => {
-    const s = get()
-    if (faseCompactacion(sessionID) || restartingQueue.has(sessionID) || !s.queue[sessionID]?.some((m) => !m.held)) return
+    if (
+      faseCompactacion(sessionID) ||
+      restartingQueue.has(sessionID) ||
+      !currentQueue(sessionID).some((m) => !m.held && !terminalShares.has(m))
+    )
+      return
     const target = captureSend(sessionID)
     if (!target) return
     restartingQueue.add(sessionID)
     try {
       interrupted.add(sessionID)
-      sdkData(await target.client.session.abort({ sessionID, directory: target.dir, ...AUTOMATIC_ABORT }))
+      sdkData(await abortTurn(target.client, sessionID, target.dir, { automatic: true }))
       if (stillThere(target)) await maybeAutoSend(sessionID, target)
     } catch (err) {
       // No sacar nada de la cola si no se pudo interrumpir la espera.
@@ -1816,28 +2160,49 @@ export const useCode = create<CodeState>((set, get) => {
         })
       }
       void window.api.invoke('settings:addRecentFolder', { path: directory }).catch(() => undefined)
-      await get().loadSessions(directory)
+      restoreWhenListed = undefined
+      const opening = ++selectionVersion
+      const loaded = await get().loadSessions(directory)
       // Una elección posterior de carpeta o sesión tiene prioridad sobre esta carga.
       const current = get()
-      if (!current.directory || !sameDir(current.directory, directory) || current.activeSessionID !== null) return
+      if (opening !== selectionVersion || !current.directory || !sameDir(current.directory, directory) || current.activeSessionID !== null)
+        return
       // Chat nuevo pedido por la persona: se queda sin sesión activa (el compositor listo; la sesión se crea al enviar el primer mensaje).
       if (opts?.fresh) {
         await get().selectSession(null)
+        return
+      }
+      // Una lectura fallida no prueba que se haya borrado la última selección.
+      if (loaded === false) {
+        if (previousSession && current.sessions[previousSession] && sameDir(current.sessionProject[previousSession], directory)) {
+          set({ activeSessionID: previousSession })
+        } else {
+          if (previousSession !== null) await get().selectSession(null, { persist: false })
+          const id = lsGet(LS_SESSION + directory)
+          if (id) restoreWhenListed = { directory, id, version: selectionVersion }
+        }
         return
       }
       await resumeProjectSession(directory, previousSession)
     },
 
     closeProject: () => {
+      histories.clear()
+      sessionReads.clear()
+      questionReads.reset()
+      formReads.reset()
       // Solo lo usa el celular. En escritorio nadie la llama: ver `closeOneProject`.
       writeOpenProjects([], null)
-      set({ directory: null, restoredFocus: null, openDirectories: [], activeSessionID: null })
+      set({ directory: null, restoredFocus: null, openDirectories: [], activeSessionID: null, loadingMessages: {} })
     },
 
     closeOneProject: (directory) => {
       const s = get()
       if (!isOpenDir(s, directory)) return
       deltaQueue.flush()
+      for (const read of sessionReads) if (sameDir(read.dir, directory)) sessionReads.delete(read)
+      questionReads.reset(cardScope(directory))
+      formReads.reset(cardScope(directory))
       const ids = projectSessionIDs(s, directory)
       const openDirectories = openDirs(s).filter((d) => !sameDir(d, directory))
       focusAt.delete(directory)
@@ -1932,20 +2297,80 @@ export const useCode = create<CodeState>((set, get) => {
     loadSessions: async (dirArg) => {
       const client = getClient()
       const dir = dirArg ?? get().directory
-      if (!client || !dir) return
+      if (!client || !dir) return false
       for (const [id, list] of Object.entries(takeHeld(dir)))
         set((s) => ({ queue: { ...s.queue, [id]: [...list, ...(s.queue[id] ?? [])] } }))
-      set((s) => ({ loadingSessionsByDir: { ...s.loadingSessionsByDir, [dir]: true } }))
+      const read: SessionRead = { dir, removed: new Set(), updated: new Set(), phase: 'roots' }
+      sessionReads.add(read)
       try {
+        set((s) => ({ loadingSessionsByDir: { ...s.loadingSessionsByDir, [dir]: true } }))
+        if (!sessionReads.has(read)) return false
         const limit = codeSessionLimits.get(dir) ?? SESSIONS_PAGE
-        const list = sdkData(await client.session.list({ directory: dir, roots: true, limit }))
+        const list = await readSessionRoots(client, dir, limit)
+        if (!sessionReads.has(read) || getClient() !== client) return false
+        // Si las raíces se sustituyeron durante la espera, no sobrescribirlas. La consulta
+        // de tarjetas aún no se hizo y puede recuperar una lista que haya fallado.
+        if (read.phase === 'superseded') {
+          read.phase = 'cards'
+          await loadPending(dir, read)
+          return sessionReads.has(read) && getClient() === client
+        }
+        read.phase = 'cards'
+        for (const prior of sessionReads) {
+          if (prior === read) break
+          if (prior.phase === 'roots' && sameDir(prior.dir, dir)) {
+            prior.phase = 'superseded'
+            prior.removed.clear()
+            prior.updated.clear()
+          }
+        }
         set((s) => ({ moreSessionsByDir: { ...s.moreSessionsByDir, [dir]: sessionsMayHaveMore(list.length, limit) } }))
-        set((s) => mergeProjectSessions(s, dir, list))
-        await loadPending(dir)
+        set((s) => {
+          if (!read.removed.size && !read.updated.size) return mergeProjectSessions(s, dir, list)
+          // Conservar la versión que llegó durante la espera, incluso al reabrir una sesión borrada.
+          const changed = new Set([...read.removed, ...read.updated])
+          const roots = list.filter((session) => !changed.has(session.id))
+          for (const id of changed) {
+            const session = s.sessions[id]
+            if (session && !session.parentID && s.sessionProject[id] === dir) roots.push(session)
+          }
+          return mergeProjectSessions(s, dir, roots)
+        })
+        if (listError && sameDir(listError.dir, dir)) {
+          if (get().globalError === listError.message) set({ globalError: null })
+          listError = undefined
+        }
+        // En una apertura en frío pudo fallar la lectura inicial y llegar luego una recarga.
+        // Una selección explícita, incluso «Nuevo», tiene prioridad sobre la guardada.
+        const restore = restoreWhenListed
+        const current = get()
+        if (
+          restore &&
+          sameDir(restore.directory, dir) &&
+          current.directory &&
+          sameDir(current.directory, dir) &&
+          selectionVersion === restore.version &&
+          !current.activeSessionID &&
+          current.sessionProject[restore.id] === dir
+        ) {
+          restoreWhenListed = undefined
+          void get().selectSession(sessionToResume(current, dir, restore.id))
+        }
+        if (sessionReads.has(read)) await loadPending(dir, read)
+        return sessionReads.has(read) && getClient() === client
       } catch (err) {
-        set({ globalError: errorMessage(err) })
+        if (read.phase !== 'superseded' && sessionReads.has(read) && getClient() === client) {
+          const message = errorMessage(err)
+          if (read.phase === 'roots') listError = { dir, message }
+          set({ globalError: message })
+        }
+        // Una lectura posterior que ya aplicó su lista, o un error solo de tarjetas,
+        // dejan raíces válidas para restaurar la última selección del proyecto.
+        return read.phase !== 'roots' && sessionReads.has(read) && getClient() === client
       } finally {
-        set((s) => ({ loadingSessionsByDir: { ...s.loadingSessionsByDir, [dir]: false } }))
+        sessionReads.delete(read)
+        if (![...sessionReads].some((other) => other.dir === dir && other.phase !== 'superseded'))
+          set((s) => ({ loadingSessionsByDir: { ...s.loadingSessionsByDir, [dir]: false } }))
       }
     },
 
@@ -1990,7 +2415,7 @@ export const useCode = create<CodeState>((set, get) => {
           ...(draftModel ? { sessionModels: { ...s.sessionModels, [sess.id]: draftModel } } : {}),
           // El modelo del paso elegido en el borrador es de esta conversación, no de las siguientes.
           ...(!before && s.roleModels[''] ? { roleModels: { ...withoutKey(s.roleModels, ''), [sess.id]: s.roleModels[''] } } : {}),
-          sessions: { ...s.sessions, [sess.id]: sess },
+          sessions: withSession(s.sessions, sess.id, sess),
           sessionProject: { ...s.sessionProject, [sess.id]: dir },
           messages: { ...s.messages, [sess.id]: s.messages[sess.id] ?? [] }
         }))
@@ -2008,6 +2433,8 @@ export const useCode = create<CodeState>((set, get) => {
     },
 
     selectSession: async (sessionID, opts) => {
+      selectionVersion++
+      restoreWhenListed = undefined
       const mode = sessionID ? sessionMode(get(), sessionID) : get().lastPermissionMode
       const sessionPermissionModes = sessionID ? { ...get().sessionPermissionModes, [sessionID]: mode } : get().sessionPermissionModes
       lsSetJSON(LS_SESSION_MODES, sessionPermissionModes)
@@ -2025,6 +2452,8 @@ export const useCode = create<CodeState>((set, get) => {
         }
       }
       const selection = sessionID ? sessionModels[sessionID] : undefined
+      // El borrador termina aquí: su elección no vuelve en otro ni al cerrar esta conversación.
+      draftPick = null
       set({
         activeSessionID: sessionID,
         permissionMode: mode,
@@ -2035,7 +2464,7 @@ export const useCode = create<CodeState>((set, get) => {
         agent: opts?.keepAgent ? before.agent : sessionID ? sessionAgent(before, sessionID) : 'build'
       })
       const dir = get().directory
-      if (dir) lsSet(LS_SESSION + dir, sessionID)
+      if (dir && opts?.persist !== false) lsSet(LS_SESSION + dir, sessionID)
       if (!sessionID) return
       // Reabrir fija la sesión (activa + acceso) ANTES de cargar: no se desaloja a mitad de la recarga.
       get().touchSession(sessionID)
@@ -2053,6 +2482,7 @@ export const useCode = create<CodeState>((set, get) => {
         return
       }
       deltaQueue.flush()
+      removedDuringRead(sessionID)
       released.set(sessionID, 'borrada')
       set((s) => purgePatch(s, sessionID))
       purgeSessionSideState(sessionID)
@@ -2075,12 +2505,20 @@ export const useCode = create<CodeState>((set, get) => {
       return get().send(text, files, attachments, sid)
     },
 
-    send: async (text, files = [], attachments = [], from = get().activeSessionID) => {
+    terminalShareGuard: (sid) => {
+      const client = getClient()
+      const version = sendVersion(sid)
+      const dir = linkedDir(sid)
+      return () => client === getClient() && dir === linkedDir(sid) && version === sends.get(sid) && !stopped.has(sid)
+    },
+
+    send: async (text, files = [], attachments = [], from = get().activeSessionID, automatic = false) => {
       const trimmed = text.trim()
       if (!trimmed && attachments.length === 0) return false
+      if (automatic && (!from || stopped.has(from) || faseCompactacion(from))) return false
       if (from && faseCompactacion(from)) return sendAfterCompaction(from, trimmed, files, attachments)
       const target = await sendTargetOf(from)
-      return !!target && doSend(target, trimmed, files, attachments)
+      return !!target && doSend({ ...target, automatic }, trimmed, files, attachments)
     },
 
     runCommand: async (name, args, config, from = get().activeSessionID) => {
@@ -2120,7 +2558,7 @@ export const useCode = create<CodeState>((set, get) => {
           )
           if (!stillThere(target)) return gone(target)
           noteRulesReplaced(sid)
-          set((st) => ({ sessions: { ...st.sessions, [updated.id]: updated } }))
+          set((st) => ({ sessions: withSession(st.sessions, updated.id, updated) }))
         } catch (err) {
           if (!stillThere(target)) return gone(target)
           setError(sid, errorMessage(err))
@@ -2128,13 +2566,17 @@ export const useCode = create<CodeState>((set, get) => {
         }
       }
       set((s) => ({ runState: { ...s.runState, [sid]: 'busy' } }))
+      let resume = false
       try {
         if (model.freeOnly) await verifyFreeRequest(client, dir, model)
+        const origin = await startTurn(sid)
         if (!stillThere(target)) return gone(target, true)
         useRejectionNotices.getState().clearConversation({ mode: 'code', directory: dir, sessionID: sid })
+        resume = stopped.delete(sid)
         sdkData(
           await client.session.command({
             sessionID: sid,
+            ...origin,
             directory: dir,
             command: name,
             arguments: args,
@@ -2146,6 +2588,7 @@ export const useCode = create<CodeState>((set, get) => {
         )
         return true
       } catch (err) {
+        if (resume) stopped.set(sid, Date.now())
         if (target.registered && !known(sid)) return false
         setError(sid, errorMessage(err))
         set((s) => ({ runState: { ...s.runState, [sid]: 'idle' } }))
@@ -2153,9 +2596,15 @@ export const useCode = create<CodeState>((set, get) => {
       }
     },
 
+    abortHelper: async (client, id, directory, root) => {
+      if (!client || !root) throw new Error(t('code.store.noSession'))
+      sdkData(await abortTurn(client, id, directory, { helperRoot: root }))
+    },
+
     abort: async (sessionID) => {
       try {
         const { client, dir, sid } = activeDir(sessionID ?? undefined)
+        const connection = useServer.getState().connection
         // Detener la conversación también detiene a sus ayudantes en segundo plano (el motor lo hace con la raíz; aquí se pide
         // explícitamente para no depender de ello y para cubrir hijas que sigan vivas tras abortar).
         const s = get()
@@ -2165,35 +2614,38 @@ export const useCode = create<CodeState>((set, get) => {
           status: s.runState,
           messages: s.messages,
           errors: s.errors,
-          pending: [...Object.values(s.permissions), ...Object.values(s.questions), ...Object.values(s.elicitations)].map(
-            (x) => x.sessionID
-          )
+          pending: [
+            ...Object.values(s.permissions),
+            ...reviewing.values(),
+            ...Object.values(s.questions),
+            ...Object.values(s.elicitations)
+          ].map((x) => x.sessionID)
         })
         const turn = turns.get(sid)
+        sends.delete(sid)
+        // Detener invalida también la reanudación pendiente de la cola tras un relevo fallido.
+        unreplaced.delete(sid)
         interrupted.add(sid)
-        sdkData(await client.session.abort({ sessionID: sid, directory: dir }))
+        sdkData(await abortTurn(client, sid, dir))
         // Un turno cortado antes de confirmar su `busy` no tendrá respuesta que lo acredite: el motor acaba de cerrarlo.
         if (turn?.waiting && turn.accepted && turns.get(sid) === turn) turnEnded(sid)
         await Promise.allSettled(kids.map((id) => client.session.abort({ sessionID: id, directory: s.sessionProject[id] ?? dir })))
-        // Detener con una tarjeta de permiso abierta: el motor sigue esperando esa respuesta y, si la persona la aprobaba después, la acción
-        // se ejecutaba tras «Detenido». Se rechazan las pendientes de la conversación detenida y de sus ayudantes (la tarjeta se va).
-        const stopped = new Set([sid, ...kids])
-        await Promise.allSettled(
-          Object.values(get().permissions)
-            .filter((p) => stopped.has(p.sessionID))
-            .map((p) => get().replyPermission(p, 'reject', true))
-        )
+        const affected = new Set([sid, ...kids])
         // Lo mismo con los formularios de conectores: el motor ya los cancela al abortar la llamada, pero aquí se piden explícitamente
         // (`cancel`) para no depender de él ni dejar una tarjeta a la que se podría contestar tras «Detenido».
+        // Un reinicio durante Detener no debe cancelar formularios del nuevo motor.
+        if (getClient() !== client || useServer.getState().connection !== connection) return
         const mine = Object.values(get().elicitations)
           // Ayudantes en segundo plano vivos Y cualquier hija de la conversación (también las de primer plano).
-          .filter((e) => stopped.has(e.sessionID) || rootSessionID(get().sessions, e.sessionID) === sid)
+          .filter((e) => affected.has(e.sessionID) || rootSessionID(get().sessions, e.sessionID) === sid)
         // Solo se cancelan los que el motor aún tiene pendientes: los que cerró al abortar ya no existen y contestarlos daría 404.
         const conn = elicitationConn()
         const { pending, closed } = conn
           ? await splitStillPending(conn, mine, (e) => sessionDirectory(get(), e.sessionID) ?? undefined)
           : { pending: mine, closed: [] }
+        if (getClient() !== client || useServer.getState().connection !== connection) return
         if (closed.length) {
+          for (const e of closed) cardChanged(formReads, e.id, e.sessionID, dir)
           set((s) => {
             const elicitations = { ...s.elicitations }
             for (const e of closed) delete elicitations[e.id]
@@ -2215,7 +2667,7 @@ export const useCode = create<CodeState>((set, get) => {
         const target = users[users.length - 1]
         if (!target) throw new Error(t('code.store.nothingToRevert'))
         const updated = sdkData(await client.session.revert({ sessionID: sid, directory: dir, messageID: target.info.id }))
-        set((s) => ({ sessions: { ...s.sessions, [updated.id]: updated }, fsVersion: s.fsVersion + 1 }))
+        set((s) => ({ sessions: withSession(s.sessions, updated.id, updated), fsVersion: s.fsVersion + 1 }))
       } catch (err) {
         set({ globalError: errorMessage(err) })
       }
@@ -2225,7 +2677,7 @@ export const useCode = create<CodeState>((set, get) => {
       try {
         const { client, dir, sid } = activeDir()
         const updated = sdkData(await client.session.revert({ sessionID: sid, directory: dir, messageID }))
-        set((s) => ({ sessions: { ...s.sessions, [updated.id]: updated }, fsVersion: s.fsVersion + 1 }))
+        set((s) => ({ sessions: withSession(s.sessions, updated.id, updated), fsVersion: s.fsVersion + 1 }))
       } catch (err) {
         set({ globalError: errorMessage(err) })
       }
@@ -2234,8 +2686,10 @@ export const useCode = create<CodeState>((set, get) => {
     editAndRetry: async (messageID, text, sessionID) => {
       try {
         const { client, dir, sid } = activeDir(sessionID)
+        // No encadenar dos reversiones del mismo historial si se vuelve a pulsar mientras se prepara el reintento.
+        if (restartingQueue.has(sid)) return false
         const target = captureSend(sid)
-        if (!target || faseCompactacion(sid)) return false
+        if (!target || faseCompactacion(sid) || noModel(target)) return false
         const entry = (get().messages[sid] ?? []).find((m) => m.info.id === messageID && m.info.role === 'user')
         if (!entry) return false
         const trimmed = text.trim()
@@ -2252,45 +2706,128 @@ export const useCode = create<CodeState>((set, get) => {
             return { type: 'subtask', prompt, description, agent, command, ...(own ? { model } : {}) }
           })
         if (!trimmed && attachments.length === 0 && elementTexts.length === 0 && subtasks.length === 0) return false
-        return await jumpQueue(sid, async (_joined, cut) => {
+        return await jumpQueue(target, async (_joined, cut) => {
           if (get().runState[sid] && get().runState[sid] !== 'idle') {
-            cut()
             interrupted.add(sid)
-            await client.session.abort({ sessionID: sid, directory: dir }).catch(() => null)
-            const until = Date.now() + 5000
-            while (Date.now() < until) {
-              const st = await client.session.status({ directory: dir }).catch(() => null)
-              const ty = st?.data?.[sid]?.type
-              if (!ty || ty === 'idle') break
-              await new Promise((r) => setTimeout(r, 200))
+            // El evento de reposo puede adelantarse al acuse o llegar aunque este se pierda.
+            // La cola solo se libera tras confirmar de nuevo el reposo de esta sesión.
+            cut()
+            const idle = await esperarReposo({
+              client,
+              directory: dir,
+              sessionID: sid,
+              vigente: () => stillThere(target) && !faseCompactacion(sid),
+              detener: async (signal) => {
+                const stop = await abortTurn(client, sid, dir, { signal })
+                if (sdkData(stop) !== true || stop.response?.ok === false) throw new Error(t('code.bg.engine.stopFailed'))
+              }
+            })
+            if (!stillThere(target)) return gone(target)
+            if (faseCompactacion(sid)) return false
+            if (!idle) {
+              setError(sid, t('code.bg.engine.stopFailed'))
+              return false
             }
             set((st) => ({ runState: { ...st.runState, [sid]: 'idle' } }))
           }
           if (!stillThere(target)) return gone(target)
+          if (faseCompactacion(sid)) return false
           const before = lastRequest(sid)
-          const reverted = sdkData(await client.session.revert({ sessionID: sid, directory: dir, messageID }))
-          set((st) => ({
-            sessions: { ...st.sessions, [reverted.id]: reverted },
-            // Lo posterior se descarta ya en pantalla (el motor lo borra al aceptar el nuevo prompt).
-            messages: { ...st.messages, [sid]: (st.messages[sid] ?? []).filter((m) => m.info.id < messageID) },
-            fsVersion: st.fsVersion + 1
-          }))
-          // Los bloques de elemento (texto sintético) también vuelven, o el modelo perdería el contexto de la página.
-          const ok = await doSend({ ...target, before }, trimmed, [], attachments, elementTexts, subtasks)
-          if (ok) {
-            // El motor consolidó el revert al aceptar el prompt: se quita la marca para no ocultar el mensaje nuevo.
-            set((st) => {
-              const cur = st.sessions[sid]
-              return cur?.revert ? { sessions: { ...st.sessions, [sid]: { ...cur, revert: undefined } } } : {}
-            })
-          } else {
-            // No se pudo enviar: se deshace el `revert` y se recarga para no dejar la sesión recortada.
-            // Con la conexión de ahora: si el motor se reinició a mitad, el `revert` sigue guardado y hay que quitarlo igual.
-            const un = await (getClient() ?? client).session.unrevert({ sessionID: sid, directory: dir }).catch(() => null)
-            if (un?.data) set((st) => ({ sessions: { ...st.sessions, [un.data!.id]: un.data! } }))
-            if (known(sid)) await loadMessages(sid)
+          const reverted = await revertirParaReintento({
+            client,
+            sessionID: sid,
+            directory: dir,
+            messageID,
+            anterior: get().sessions[sid]?.revert,
+            incierto: () => void unreplaced.delete(sid),
+            restaurada: (session) => {
+              if (stillThere(target) && known(sid))
+                set((st) => ({ sessions: withSession(st.sessions, sid, session), fsVersion: st.fsVersion + 1 }))
+            }
+          })
+          deltaQueue.flush()
+          if (!stillThere(target) || faseCompactacion(sid)) {
+            // Se canceló mientras el motor recortaba. Deshacer en el origen sin recortar la vista ni soltar la cola.
+            unreplaced.delete(sid)
+            sdkData(await deshacerReintento(client, sid, dir))
+            return false
           }
-          return ok
+          const tail = retryHistory(sid, get().messages[sid] ?? [], messageID)
+          const current = () => stillThere(target) && known(sid)
+          const pending = { tail, current, overlapped: false }
+          retryHistories.set(sid, pending)
+          try {
+            const omit = exclusions.get(sid)
+            if (omit && (!omit.from || messageID < omit.from)) omit.from = messageID
+            set((st) => ({
+              sessions: withSession(st.sessions, reverted.id, reverted),
+              messages: { ...st.messages, [sid]: (st.messages[sid] ?? []).filter((m) => m.info.id < messageID) },
+              fsVersion: st.fsVersion + 1
+            }))
+            const ok = await doSend({ ...target, before }, trimmed, [], attachments, elementTexts, subtasks)
+            if (ok) {
+              if (current() && get().sessions[sid]?.revert?.messageID === messageID)
+                set((st) => ({ sessions: withSession(st.sessions, sid, { ...st.sessions[sid], revert: undefined }) }))
+              // Una lectura iniciada durante el envío omitió el tramo nuevo. Si se perdió su evento,
+              // una sola consulta después del acuse recupera el mensaje ya persistido.
+              if (pending.overlapped && current() && retryHistories.get(sid) === pending) {
+                retryHistories.delete(sid)
+                void loadMessages(sid, false, true)
+              }
+              return true
+            }
+
+            // Un cierre local no borra el recorte del servidor. Una baja real sí invalida este reintento.
+            const closed = () => released.get(sid) === 'cerrada' && !known(sid)
+            const reopened = () =>
+              released.get(sid) === 'cerrada' &&
+              getClient() === client &&
+              get().sessionProject[sid] === dir &&
+              sameRetryCut(get().sessions[sid], reverted, messageID)
+            const wasPurged = retryHistories.get(sid) !== pending
+            if (wasPurged && !closed()) {
+              unreplaced.delete(sid)
+              if (!reopened()) return false
+              const state = await readPending((signal) => client.session.get({ sessionID: sid, directory: dir }, { signal })).catch(
+                () => null
+              )
+              if (!reopened() || state?.error != null || state?.response?.ok === false || !sameRetryCut(state?.data, reverted, messageID))
+                return false
+            }
+            const mark = current() && get().sessions[sid]?.revert
+            if (mark && (mark.messageID !== messageID || mark.partID)) {
+              unreplaced.delete(sid)
+              return false
+            }
+            // El motor no ofrece un identificador de persistencia compartido. No repetir la
+            // escritura en otra conexión si el cliente original perdió el acuse.
+            const un = await deshacerReintento(client, sid, dir).catch(() => null)
+            const restored = un?.error == null && un?.response?.ok !== false && un?.data?.id === sid ? un.data : undefined
+            const latest = get().sessions[sid]?.revert
+            if (!current() || retryHistories.get(sid) !== pending || (latest && (latest.messageID !== messageID || latest.partID))) {
+              unreplaced.delete(sid)
+              if (retryHistories.get(sid) !== pending && restored && !restored.revert && reopened()) {
+                set((st) => ({ sessions: withSession(st.sessions, sid, { ...st.sessions[sid], revert: undefined }) }))
+              } else if ((!restored || restored.revert) && known(sid) && getClient() !== client && !get().globalError) {
+                set({ globalError: t('common.error.retryUnconfirmed') })
+              }
+              return false
+            }
+            if (!restored || restored.revert) unreplaced.delete(sid)
+            deltaQueue.flush()
+            retryHistories.delete(sid)
+            if (restored && current()) {
+              // Reponer el tramo solo con acuse válido antes de releer. La lectura puede fallar o expirar.
+              set((st) => ({
+                sessions: withSession(st.sessions, sid, restored),
+                ...(!restored.revert && { messages: { ...st.messages, [sid]: tail.restore(st.messages[sid] ?? []) } })
+              }))
+            }
+            if (current()) await loadMessages(sid, false, true)
+            return false
+          } finally {
+            if (retryHistories.get(sid) === pending) retryHistories.delete(sid)
+          }
         })
       } catch (err) {
         set({ globalError: errorMessage(err) })
@@ -2320,7 +2857,7 @@ export const useCode = create<CodeState>((set, get) => {
         }
         const updated = sdkData(await client.session.unrevert({ sessionID: sid, directory: dir }))
         set((s) => ({
-          sessions: { ...s.sessions, [updated.id]: updated },
+          sessions: withSession(s.sessions, updated.id, updated),
           rewoundFiles: withoutKey(s.rewoundFiles, sid),
           fsVersion: s.fsVersion + 1
         }))
@@ -2393,7 +2930,7 @@ export const useCode = create<CodeState>((set, get) => {
       const client = getClient()
       if (client && dir) {
         const fresh = await client.session.get({ sessionID, directory: dir }).catch(() => null)
-        if (fresh?.data) set((s) => ({ sessions: { ...s.sessions, [fresh.data!.id]: fresh.data! } }))
+        if (fresh?.data) set((s) => ({ sessions: withSession(s.sessions, fresh.data!.id, fresh.data!) }))
       }
       void get().loadTurns(sessionID)
       return res
@@ -2423,7 +2960,7 @@ export const useCode = create<CodeState>((set, get) => {
         }))
         const client = getClient()
         const fresh = client ? await client.session.get({ sessionID: sid, directory: dir }).catch(() => null) : null
-        if (fresh?.data) set((s) => ({ sessions: { ...s.sessions, [fresh.data!.id]: fresh.data! } }))
+        if (fresh?.data) set((s) => ({ sessions: withSession(s.sessions, fresh.data!.id, fresh.data!) }))
         void get().loadTurns(sid)
         return 'undone'
       } catch (err) {
@@ -2447,9 +2984,13 @@ export const useCode = create<CodeState>((set, get) => {
 
     replyPermission: async (p, requested, quiet = false, extra = {}) => {
       if (resolvedPermissions.has(p.id) || replyingPermissions.has(p.id)) return
+      const canceled = isStopped(p)
+      const client = getClient()
+      if (owners.has(p) && owners.get(p) !== client) return
+      if (canceled && requested !== 'reject') return
       replyingPermissions.add(p.id)
       try {
-        const client = requireClient()
+        if (!client) throw new Error(t('code.client.notConnected'))
         const dir = sessionDirectory(get(), p.sessionID) ?? undefined
         // «Siempre» desde un subagente NO se concede: el motor lo guardaría para todo el proyecto y ampliaría lo que la persona
         // permitió a la conversación. Una hija solo recibe «una vez» o «rechazar» (la tarjeta tampoco ofrece «siempre»).
@@ -2492,12 +3033,14 @@ export const useCode = create<CodeState>((set, get) => {
         const message = reply === 'reject' && extra.message?.trim() ? extra.message.trim() : undefined
         const rules = reply === 'always' && extra.rules?.length ? extra.rules : undefined
         const body = { ...(message ? { message } : {}), ...(rules ? { $body_rules: rules } : {}) }
-        if (p.api === 'v2') {
-          sdkData(await client.v2.session.permission.reply({ sessionID: p.sessionID, requestID: p.id, reply, ...body } as never))
-        } else {
-          const accepted = sdkData(await client.permission.reply({ requestID: p.id, reply, directory: dir, ...body } as never))
-          if (accepted === false) throw new Error(t('ovl.req.respondFailed', { error: t('common.error.unknown') }))
-        }
+        const result =
+          p.api === 'v2'
+            ? await client.v2.session.permission.reply({ sessionID: p.sessionID, requestID: p.id, reply, ...body } as never)
+            : await client.permission.reply({ requestID: p.id, reply, directory: dir, ...body } as never)
+        if (client !== getClient()) return
+        if (permissionClosed(result)) return resolvePermission(p.id)
+        const accepted = sdkData<boolean | void>(result)
+        if (p.api !== 'v2' && accepted === false) throw new Error(t('ovl.req.respondFailed', { error: t('common.error.unknown') }))
         // Una aprobación de la persona corta la racha de bloqueos seguidos del revisor automático.
         if (!extra.auto && reply !== 'reject') reviewTracker.personApproved(root)
         if (key && exterior) {
@@ -2535,7 +3078,13 @@ export const useCode = create<CodeState>((set, get) => {
           })
         }
       } catch (err) {
-        if (!resolvedPermissions.has(p.id)) {
+        if (client === getClient() && !resolvedPermissions.has(p.id)) {
+          if (permissionClosed(err)) return resolvePermission(p.id)
+          if (canceled || isStopped(p)) {
+            resolvePermission(p.id)
+            set({ globalError: errorMessage(err) })
+            return
+          }
           // Después de un fallo, dejar la decisión a la persona incluso si se repite el evento.
           remember(toPerson, p.id)
           set((s) => ({ permissions: { ...s.permissions, [p.id]: p }, globalError: errorMessage(err) }))
@@ -2548,8 +3097,11 @@ export const useCode = create<CodeState>((set, get) => {
     replyQuestion: async (q, answers) => {
       try {
         const client = requireClient()
+        const connection = useServer.getState().connection
         const dir = sessionDirectory(get(), q.sessionID) ?? undefined
         sdkData(await client.question.reply({ requestID: q.id, answers, directory: dir }))
+        if (getClient() !== client || useServer.getState().connection !== connection) return
+        cardChanged(questionReads, q.id, q.sessionID, dir)
         set((s) => {
           const questions = { ...s.questions }
           delete questions[q.id]
@@ -2577,9 +3129,12 @@ export const useCode = create<CodeState>((set, get) => {
     rejectQuestion: async (q) => {
       try {
         const client = requireClient()
+        const connection = useServer.getState().connection
         const dir = sessionDirectory(get(), q.sessionID) ?? undefined
         const root = get().sessions[q.sessionID] ? rootSessionID(get().sessions, q.sessionID) : (get().activeSessionID ?? q.sessionID)
         sdkData(await client.question.reject({ requestID: q.id, directory: dir }))
+        if (getClient() !== client || useServer.getState().connection !== connection) return
+        cardChanged(questionReads, q.id, q.sessionID, dir)
         set((s) => {
           const questions = { ...s.questions }
           delete questions[q.id]
@@ -2600,12 +3155,15 @@ export const useCode = create<CodeState>((set, get) => {
     },
 
     replyElicitation: async (e, action, content) => {
+      const { client, connection } = useServer.getState()
       const conn = elicitationConn()
       if (!conn) return { ok: false, error: t('code.client.notConnected') }
       const dir = sessionDirectory(get(), e.sessionID) ?? undefined
       const res = await replyElicitation(conn, e.id, action, content, dir)
       // Contestado, o ya no existe (caducó o se cerró en otro lado): la tarjeta se va. Con 400 u otro error queda abierta.
+      if (getClient() !== client || useServer.getState().connection !== connection) return res
       if (res.ok || 'gone' in res) {
+        cardChanged(formReads, e.id, e.sessionID, dir)
         set((s) => {
           if (!(e.id in s.elicitations)) return {}
           const elicitations = { ...s.elicitations }
@@ -2639,7 +3197,9 @@ export const useCode = create<CodeState>((set, get) => {
       const open = get().activeSessionID
       if (!remember && open && modelPending(open) && unread.has(open)) return
       if (remember && deferCodeChange(() => get().setModel(model), false, true)) return
+      const picked = remember || (isDraftPick(get()) && sameModel(get().model, model))
       setLocalModel(model, sameModel(get().model, model) ? get().variant : null, remember)
+      noteDraftPick(picked)
       if (remember) setModeModel('code', model)
     },
     setRoleModel: (role, model) => {
@@ -2660,14 +3220,22 @@ export const useCode = create<CodeState>((set, get) => {
       if (deferCodeChange(() => get().setVariant(variant), variant === get().variant)) return
       // El selector muestra el modelo efectivo incluso antes de la primera conversación.
       const wanted = conversationModel(get().model, resolveModelForMode('code'))
-      setLocalModel(variant ? (currentAiGate(wanted).effective ?? wanted) : get().model, variant)
+      const picked = !!variant || isDraftPick(get())
+      setLocalModel(
+        variant
+          ? (currentAiGate(wanted, { strict: true, automatic: !get().model && automaticMode('code') }).effective ?? wanted)
+          : get().model,
+        variant
+      )
+      noteDraftPick(picked)
     },
 
     // -- Cola de mensajes --
-    enqueue: (sessionID, text, files = [], attachments = []) => {
+    enqueue: (sessionID, text, files = [], attachments = [], share) => {
       const trimmed = text.trim()
       if (!trimmed && attachments.length === 0) return false
       const item: QueuedMessage = { id: `q${Date.now()}${Math.random().toString(36).slice(2, 6)}`, text: trimmed, files, attachments }
+      if (share) terminalShares.set(item, share)
       set((s) => ({ queue: { ...s.queue, [sessionID]: [...(s.queue[sessionID] ?? []), item] } }))
       if (get().runState[sessionID] === 'retry') void resumeRetryQueue(sessionID)
       return true
@@ -2691,15 +3259,15 @@ export const useCode = create<CodeState>((set, get) => {
       if (!trimmed && attachments.length === 0) return false
       if (from && faseCompactacion(from)) return sendAfterCompaction(from, trimmed, files, attachments)
       const target = await sendTargetOf(from)
-      if (!target) return false
+      if (!target || noModel(target)) return false
       const { client, dir, sid } = target
-      return jumpQueue(sid, async (joined, cut) => {
+      return jumpQueue(target, async (joined, cut) => {
         const run = get().runState[sid]
         if (!joined && stillThere(target) && (run === 'busy' || run === 'retry')) {
           cut()
           interrupted.add(sid)
           try {
-            sdkData(await client.session.abort({ sessionID: sid, directory: dir }))
+            sdkData(await abortTurn(client, sid, dir))
           } catch {
             // si ya había terminado, seguimos igual
           }
@@ -2765,7 +3333,7 @@ export const useCode = create<CodeState>((set, get) => {
       try {
         const updated = sdkData(await client.session.update({ sessionID: sid, directory: dir, permission, ...PERMISSION_REPLACE_BODY }))
         noteRulesReplaced(sid)
-        set((s) => ({ sessions: { ...s.sessions, [updated.id]: updated } }))
+        set((s) => ({ sessions: withSession(s.sessions, updated.id, updated) }))
       } catch (err) {
         set({ globalError: errorMessage(err) })
       }
@@ -2779,7 +3347,7 @@ export const useCode = create<CodeState>((set, get) => {
         const client = requireClient()
         const dir = sessionDirectory(get(), sessionID) ?? undefined
         const updated = sdkData(await client.session.update({ sessionID, directory: dir, title: trimmed }))
-        set((s) => ({ sessions: { ...s.sessions, [updated.id]: updated } }))
+        set((s) => ({ sessions: withSession(s.sessions, updated.id, updated) }))
       } catch (err) {
         set({ globalError: errorMessage(err) })
       }
@@ -2833,7 +3401,7 @@ export const useCode = create<CodeState>((set, get) => {
         const dir = sessionDirectory(get(), sessionID) ?? undefined
         const updated = sdkData(await client.session.update({ sessionID, directory: dir, time: { archived: Date.now() } }))
         set((s) => ({
-          sessions: { ...s.sessions, [updated.id]: updated },
+          sessions: withSession(s.sessions, updated.id, updated),
           activeSessionID: s.activeSessionID === sessionID ? null : s.activeSessionID
         }))
       } catch (err) {
@@ -2847,7 +3415,7 @@ export const useCode = create<CodeState>((set, get) => {
         // `archived: 0` es un timestamp falsy: `selectProjectSessions`/la vista de archivadas lo tratan
         // como "no archivada" (mismo criterio `!x.time.archived` que ya usa el resto del código).
         const updated = sdkData(await client.session.update({ sessionID, directory: dir, time: { archived: 0 } }))
-        set((s) => ({ sessions: { ...s.sessions, [updated.id]: updated } }))
+        set((s) => ({ sessions: withSession(s.sessions, updated.id, updated) }))
       } catch (err) {
         set({ globalError: errorMessage(err) })
       }
@@ -2866,7 +3434,7 @@ export const useCode = create<CodeState>((set, get) => {
         const targetDir = dir ?? get().directory
         if (targetDir) {
           set((s) => ({
-            sessions: { ...s.sessions, [forked.id]: forked },
+            sessions: withSession(s.sessions, forked.id, forked),
             sessionProject: { ...s.sessionProject, [forked.id]: targetDir }
           }))
           await get().selectSession(forked.id)
@@ -3043,8 +3611,18 @@ export const useCode = create<CodeState>((set, get) => {
     touchFs: () => set((s) => ({ fsVersion: s.fsVersion + 1 })),
 
     resync: async () => {
+      // El flujo global puede reabrirse con el mismo cliente. Invalidar antes de esperar las nuevas listas.
+      // Conservar las cargas que aún esperan las raíces del mismo cliente. Si la nueva
+      // lista falla, todavía pueden obtener tarjetas después de reabrir el flujo.
+      for (const read of sessionReads) if (read.phase === 'cards') sessionReads.delete(read)
+      questionReads.reset()
+      formReads.reset()
       const s = get()
       if (!s.directory) return
+      if (s.activeSessionID) {
+        deltaQueue.flush()
+        histories.checkpoint(s.activeSessionID)
+      }
       // Solo se recargan las carpetas de confianza YA verificadas en esta ejecución (las que esperan una re-pregunta no se cargan).
       const { isFolderVerified } = await import('./trust')
       await Promise.all(
@@ -3053,11 +3631,16 @@ export const useCode = create<CodeState>((set, get) => {
           .map((d) => get().loadSessions(d))
       )
       const sid = get().activeSessionID
-      if (sid) await loadMessages(sid)
+      if (sid) await loadMessages(sid, false, true)
     },
 
     applyEvent: (event, eventDir) => {
       if (event.id && !markSeen(buffers.seen, event.id)) return
+      if (retryHistories.size) {
+        const sid = messageEventSessionID(event)
+        const pending = sid && retryHistories.get(sid)
+        if (sid && pending && pending.current() && pending.tail.consume(event)) return
+      }
       if (event.type === 'message.part.delta') {
         if (known(event.properties.sessionID)) deltaQueue.push(event)
         return
@@ -3113,13 +3696,14 @@ export const useCode = create<CodeState>((set, get) => {
           const proj = projectForSession(get(), info)
           if (!proj) return
           set((s) => ({
-            sessions: { ...s.sessions, [info.id]: info },
+            sessions: withSession(s.sessions, info.id, info),
             sessionProject: { ...s.sessionProject, [info.id]: proj }
           }))
           break
         }
         case 'session.deleted': {
           const id = event.properties.info.id
+          removedDuringRead(id)
           if (!known(id)) return
           released.set(id, 'borrada')
           set((s) => purgePatch(s, id))
@@ -3261,6 +3845,7 @@ export const useCode = create<CodeState>((set, get) => {
         case 'question.asked': {
           const q = event.properties
           if (!adopt(q.sessionID, eventDir)) return
+          cardChanged(questionReads, q.id, q.sessionID, eventDir)
           markUnread(rootSessionID(get().sessions, q.sessionID))
           notifyCode(q.sessionID, t('code.store.notifyQuestion'), t('code.store.notifyQuestionSub'))
           set((s) => ({
@@ -3271,6 +3856,7 @@ export const useCode = create<CodeState>((set, get) => {
         case 'question.replied':
         case 'question.rejected': {
           const { requestID } = event.properties
+          cardChanged(questionReads, requestID, event.properties.sessionID, eventDir)
           if (!(requestID in get().questions)) return
           const gone = get().questions[requestID]
           set((s) => {
@@ -3463,8 +4049,8 @@ useProviders.subscribe((s) => {
     .join(',')
   const changed = providerIdsSig !== null && sig !== providerIdsSig
   providerIdsSig = sig
-  // Una conversación con elección propia la conserva: conectar una cuenta no le cambia el modelo, el esfuerzo ni el límite.
-  if (changed && useCode.getState().model)
+  // Una conversación o un borrador con elección propia la conservan: conectar una cuenta no les cambia el modelo, el esfuerzo ni el límite.
+  if (changed && useCode.getState().model && !isDraftPick(useCode.getState()))
     useCode.setState(({ activeSessionID: id, sessionModels }) => {
       const own = id ? sessionModels[id] : undefined
       return { model: own?.model ?? null, variant: own?.variant ?? null }

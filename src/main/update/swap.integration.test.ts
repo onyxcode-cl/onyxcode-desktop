@@ -107,7 +107,7 @@ const deadPid = (): number => {
   return pid
 }
 
-// Actualizador (swap.sh y apps .app): fuera de la v1 de Windows.
+// swap.sh y las .app solo existen en macOS; Windows usa swap.ps1 (swap-win.test.ts y update-install-win.e2e.ts).
 describe.skipIf(!macOnly)('swap.sh: modo de prueba para apps reales', () => {
   it('lanza con --user-data-dir y solo la NUEVA lleva LAZUNOX_TEST_FAIL_BOOT=1 (rollback forzado)', async () => {
     const s = setup()
@@ -134,7 +134,7 @@ describe.skipIf(!macOnly)('swap.sh: modo de prueba para apps reales', () => {
   })
 })
 
-// Actualizador (swap.sh y apps .app): fuera de la v1 de Windows.
+// swap.sh y las .app solo existen en macOS; Windows usa swap.ps1 (swap-win.test.ts y update-install-win.e2e.ts).
 describe.skipIf(!macOnly)('swap.sh', () => {
   it('reemplazo correcto: copia de seguridad, nueva en su sitio, boot-ok y result ok', () => {
     const s = setup()

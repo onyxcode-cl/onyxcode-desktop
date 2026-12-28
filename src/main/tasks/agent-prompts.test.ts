@@ -18,13 +18,22 @@ describe('prompts de agente', () => {
   it('respeta el formato solicitado sin omitir permisos, verificación ni avisos de entrega parcial', () => {
     const guia = read('tasks')
     expect(guia).toContain('salvo que la persona pida únicamente el resultado')
-    expect(guia).toContain('comprueba los datos y devuelve únicamente el formato pedido')
-    expect(guia).toContain('el orden, los separadores, los espacios y los saltos de línea')
-    expect(guia).toContain('Conserva los permisos y las verificaciones')
-    expect(guia).toContain('Si falta un dato o la entrega es parcial, explica el límite')
+    const entrega = guia.split('## Formato de entrega\n')[1]?.split('\n## ')[0]
+    expect(entrega).toContain('comprueba los datos y devuelve únicamente el formato pedido')
+    expect(entrega).toContain('el orden, los separadores, los espacios y los saltos de línea')
+    expect(entrega).toContain('Conserva los permisos y las verificaciones')
+    expect(entrega).toContain('Si falta un dato o la entrega es parcial, explica el límite')
     expect(guia).toContain('valida las fuentes internamente')
     expect(guia).toContain('Resumen final por defecto')
     expect(guia).not.toMatch(/SIEMPRE con un resumen final|Resumen final \(obligatorio\)/i)
+  })
+  it('mantiene los avisos obligatorios y los pasos de autorización aun con salida exacta', () => {
+    const entrega = read('tasks').split('## Formato de entrega\n')[1]?.split('\n## ')[0]
+    expect(entrega).toContain('Si una comprobación falla o no se puede realizar')
+    expect(entrega).toContain('indica qué quedó sin verificar')
+    expect(entrega).toContain('Los avisos de seguridad tienen prioridad sobre el formato')
+    expect(entrega).toContain('explica el motivo antes de pedir permiso')
+    expect(entrega).toContain('usa los marcadores de la app solo cuando corresponda')
   })
   it('cuenta los resultados independientes y conserva el plan al reanudar', () => {
     const guia = read('tasks')

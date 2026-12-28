@@ -5,6 +5,7 @@
 import { execFileSync } from 'node:child_process'
 import {
   existsSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -18,9 +19,11 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { enlaceDeArchivo } from '../../test/platform'
 import { trashToDir } from '../tasks/trash'
 import { discardChanges, discardHunk, diff, status, undoDiscard, type DiscardDeps } from './service'
 import { splitDiffHunks } from '@shared/diff-hunks'
+import { t } from '@shared/i18n'
 
 let base: string
 let repo: string
@@ -132,24 +135,51 @@ describe('discardChanges', () => {
     expect(r('ignored.log')).toBe('log\n')
   })
 
-  it('un enlace simbólico sin seguimiento: se mueve el enlace, nunca el destino', async () => {
+  it('un enlace simbólico sin seguimiento: se mueve el enlace, nunca el destino', async ({ skip }) => {
     const target = join(base, 'secreto.txt')
     writeFileSync(target, 'no tocar\n')
-    symlinkSync(target, join(repo, 'enlace'))
+    enlaceDeArchivo(() => symlinkSync(target, join(repo, 'enlace'), 'file'), skip)
     const res = await discardChanges(repo, ['enlace'], deps)
     expect(res.trashed).toEqual(['enlace'])
     expect(readFileSync(target, 'utf8')).toBe('no tocar\n')
     expect(existsSync(join(repo, 'enlace'))).toBe(false)
-    expect(lstatSync(join(trashDir, trashed()[0])).isSymbolicLink()).toBe(true)
+    expect(trashed()).toHaveLength(1)
+    const moved = join(trashDir, trashed()[0])
+    expect(lstatSync(moved).isSymbolicLink()).toBe(true)
+    expect(realpathSync.native(moved)).toBe(realpathSync.native(target))
+  })
+
+  it('un enlace duro sin seguimiento se mueve a la Papelera y conserva el archivo compartido fuera del repo', async () => {
+    const outside = join(base, 'compartido.txt')
+    writeFileSync(outside, 'conservar\n')
+    linkSync(outside, join(repo, 'alias.txt'))
+    const original = lstatSync(outside, { bigint: true })
+    const res = await discardChanges(repo, ['alias.txt'], deps)
+    expect(res.failed).toEqual([])
+    expect(res.trashed).toEqual(['alias.txt'])
+    expect(existsSync(join(repo, 'alias.txt'))).toBe(false)
+    expect(trashed()).toHaveLength(1)
+    const moved = join(trashDir, trashed()[0])
+    for (const path of [outside, moved]) {
+      const file = lstatSync(path, { bigint: true })
+      expect(file.isFile()).toBe(true)
+      expect(file.ino).toBe(original.ino)
+      expect(file.nlink).toBe(2n)
+      expect(readFileSync(path, 'utf8')).toBe('conservar\n')
+    }
   })
 
   it('rechaza rutas que atraviesan una carpeta enlazada fuera del repo', async () => {
     const outDir = join(base, 'otra')
     mkdirSync(outDir)
     writeFileSync(join(outDir, 'x.txt'), 'x\n')
-    symlinkSync(outDir, join(repo, 'link'))
-    await expect(discardChanges(repo, ['link/x.txt'], deps)).rejects.toThrow()
+    const link = join(repo, 'link')
+    symlinkSync(outDir, link, process.platform === 'win32' ? 'junction' : 'dir')
+    expect(realpathSync.native(link)).toBe(realpathSync.native(outDir))
+    await expect(discardChanges(repo, ['link/x.txt'], deps)).rejects.toThrow(t('common.git.outsideRepo', { path: 'link/x.txt' }))
     expect(readFileSync(join(outDir, 'x.txt'), 'utf8')).toBe('x\n')
+    expect(lstatSync(link).isSymbolicLink()).toBe(true)
+    expect(trashed()).toEqual([])
   })
 
   it('rechaza más archivos que el máximo y listas vacías', async () => {

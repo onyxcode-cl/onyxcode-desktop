@@ -44,6 +44,48 @@ describe('rutas que la app usa', () => {
     expect(directCallsInSource(request('otra', 'POST'), sdk.routes).unmatched).toEqual(['POST /experimental/session/{}/otra'])
   })
 
+  describe('comparar un prefijo no es pedir una ruta', () => {
+    const direct = (code: string) => directCallsInSource(`const { baseUrl } = conn\n${code}`, sdk.routes)
+    const nothing = { routes: [], unmatched: [] }
+
+    it.each([
+      ["if (path.startsWith('/session/')) limpiar(data)"],
+      ["if (path?.startsWith('/session/', 0)) limpiar(data)"],
+      ["const own = path\n  .startsWith(\n    '/session/'\n  )"],
+      ['if (url.startsWith(`${baseUrl}/session/`)) limpiar(data)'],
+      ["if (path.startsWith('/session/status')) limpiar(data)"]
+    ])('no cuenta: %s', (code) => {
+      expect(direct(code)).toEqual(nothing)
+    })
+
+    it.each([
+      ["fetch(baseUrl + '/session/')", 'GET /session/'],
+      ["fetch(`${baseUrl}/session/`, { method: 'POST' })", 'POST ${baseUrl}/session/'],
+      ["if (path.startsWith('/session/')) await fetch(baseUrl + '/session/')", 'GET /session/'],
+      ["const prefix = '/session/'\nif (path.startsWith(prefix)) await fetch(baseUrl + prefix)", 'GET /session/'],
+      ["path.startsWith('/session/' + fetch(baseUrl + '/session/inventada/x'))", 'GET /session/'],
+      ["startsWith('/session/')", 'GET /session/'],
+      ["api.startsWithRetry('/session/')", 'GET /session/'],
+      ["if (path === '/session/') limpiar(data)", 'GET /session/'],
+      ["if (path.endsWith('/session/')) limpiar(data)", 'GET /session/']
+    ])('sigue denunciando: %s', (code, missing) => {
+      expect(direct(code).unmatched).toContain(missing)
+    })
+
+    it('una petición real junto a la comparación sigue contando como ruta usada', () => {
+      const found = direct("if (path.startsWith('/session/')) await fetch(baseUrl + '/session/status')")
+      expect(found.unmatched).toEqual([])
+      expect(found.routes.map((r: { route: string }) => r.route)).toEqual(['GET /session/status'])
+    })
+
+    it('en el proxy del celular la comparación no estorba y una petición inexistente sí se ve', () => {
+      const proxy = readFileSync('src/main/remote/engine-proxy.ts', 'utf8')
+      expect(proxy).toContain("path.startsWith('/session/')")
+      expect(directCallsInSource(proxy, sdk.routes).unmatched).toEqual([])
+      expect(directCallsInSource(`${proxy}\nfetch(baseUrl + '/session/')`, sdk.routes).unmatched).toEqual(['GET /session/'])
+    })
+  })
+
   it('el extractor resuelve alias, cadenas multilínea y descarta lo que no es el cliente', () => {
     const src = `
       const a = await client.session.get({ sessionID })

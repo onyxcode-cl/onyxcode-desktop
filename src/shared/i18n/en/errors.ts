@@ -44,6 +44,8 @@ export const errors = {
   'errors.system.busy': 'Another program is using the file, or too many are open at once. Close them or wait a moment and try again.',
   'errors.system.exists': 'A file or folder with that name already exists. Pick another name or remove the extra one and try again.',
   'errors.system.unreadable': 'The reply arrived incomplete or in a format that couldn’t be read. Try again.',
+  'errors.config.title': 'There is a problem with the settings',
+  'errors.config.message': 'The settings for Lazunox or this folder could not be used. Check them on your computer and try again.',
   'errors.unknown.title': 'Something went wrong',
   'errors.unknown.message': 'An unexpected error happened. Try again; if it keeps happening, open “View details” and share it with support.'
 } as const satisfies Messages<typeof es>

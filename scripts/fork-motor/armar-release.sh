@@ -56,4 +56,5 @@ writeFileSync(join(out, 'release.json'), JSON.stringify(rel, null, 2) + '\n')
 console.log(JSON.stringify(rel, null, 2))
 JS
 echo
-echo "Listo en $OUT. Siguiente: scripts/fork-motor/publicar-motor.sh $TAG $OUT   (publica en GitHub; lo corre una persona)"
+echo "Listo en $OUT. Siguiente: scripts/fork-motor/publicar-motor.sh $TAG $OUT <huella aprobada>   (publica en GitHub; lo corre una persona)"
+echo "Huella de release.json, para que la revise y la apruebe otra persona: $(shasum -a 256 "$OUT/release.json" | cut -d' ' -f1)"

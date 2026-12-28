@@ -32,16 +32,19 @@ export function initApprovals(d: ApprovalsDeps): void {
   deps = d
 }
 
+/** `stopped`: la persona detuvo el navegador. No es una decisión sobre el sitio ni la acción: no permite, y tampoco se recuerda como «No». */
+export type ApprovalOutcome = BrowserDecision | 'stopped'
+
 interface Pending {
   req: BrowserApprovalRequest
-  resolve(decision: BrowserDecision): void
+  resolve(decision: ApprovalOutcome): void
   timer: ReturnType<typeof setTimeout>
   controller: AbortController
 }
 
 const pending = new Map<string, Pending>()
 
-function finish(id: string, decision: BrowserDecision): void {
+function finish(id: string, decision: ApprovalOutcome): void {
   const p = pending.get(id)
   if (!p) return
   clearTimeout(p.timer)
@@ -52,7 +55,7 @@ function finish(id: string, decision: BrowserDecision): void {
 }
 
 /** Peticiones de sitio YA pendientes, por clave: si el agente repite la acción mientras el usuario aún no responde, comparte la tarjeta. */
-const inflight = new Map<string, Promise<BrowserDecision>>()
+const inflight = new Map<string, Promise<ApprovalOutcome>>()
 
 /** Solo los permisos de sitio/origen local son idempotentes; «sensible» y «descarga» son acciones distintas cada vez. */
 function inflightKey(input: Omit<BrowserApprovalRequest, 'id' | 'createdAt'>): string | null {
@@ -67,7 +70,7 @@ export function pendingLabels(): string[] {
 }
 
 /** Pide una aprobación; se resuelve con la decisión del usuario (tarjeta o diálogo nativo). */
-export function requestApproval(input: Omit<BrowserApprovalRequest, 'id' | 'createdAt'>): Promise<BrowserDecision> {
+export function requestApproval(input: Omit<BrowserApprovalRequest, 'id' | 'createdAt'>): Promise<ApprovalOutcome> {
   if (!deps) {
     console.error('[embedded-browser] approvals sin inicializar: se deniega por seguridad')
     return Promise.resolve('deny')
@@ -83,10 +86,10 @@ export function requestApproval(input: Omit<BrowserApprovalRequest, 'id' | 'crea
   return promise
 }
 
-function createApproval(input: Omit<BrowserApprovalRequest, 'id' | 'createdAt'>): Promise<BrowserDecision> {
+function createApproval(input: Omit<BrowserApprovalRequest, 'id' | 'createdAt'>): Promise<ApprovalOutcome> {
   const id = randomBytes(8).toString('hex')
   const req: BrowserApprovalRequest = { ...input, id, createdAt: Date.now() }
-  return new Promise<BrowserDecision>((resolve) => {
+  return new Promise<ApprovalOutcome>((resolve) => {
     const timer = setTimeout(() => finish(id, 'deny'), TIMEOUT_MS)
     const controller = new AbortController()
     pending.set(id, { req, resolve, timer, controller })
@@ -102,6 +105,11 @@ function createApproval(input: Omit<BrowserApprovalRequest, 'id' | 'createdAt'>)
 /** Llamado desde `browser:respond` (IPC): resuelve la petición si sigue pendiente. */
 export function respondApproval(id: string, decision: BrowserDecision): void {
   finish(id, decision)
+}
+
+/** La persona detuvo el navegador de este owner: sus peticiones se retiran (tarjeta y aviso) y quien esperaba deja de esperar. */
+export function cancelApprovals(owner: BrowserOwner): void {
+  for (const { id } of pendingFor(owner)) finish(id, 'stopped')
 }
 
 /** Todas las peticiones pendientes de un owner (para repintar la tarjeta al reabrir el panel). */
@@ -142,6 +150,7 @@ async function showNativeFallback(req: BrowserApprovalRequest, signal: AbortSign
         body: message
       })
       notification.on('click', () => revealPending(req))
+      signal.addEventListener('abort', () => notification.close(), { once: true })
       notification.show()
     }
   } catch (err) {

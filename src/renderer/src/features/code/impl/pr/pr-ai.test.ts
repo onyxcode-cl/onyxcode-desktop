@@ -23,7 +23,10 @@ vi.mock('../store', () => ({
   useCode: { getState: () => ({}) },
   codeSendModel: () => ({ effective: gate.effective, error: gate.gate.reason === 'model-unavailable' ? 'Revisa el selector' : 'Sin IA' })
 }))
-vi.mock('../../../settings/preferences', () => ({ resolveModelForMode: () => ({ providerID: 'x', modelID: 'y' }) }))
+vi.mock('../../../settings/preferences', () => ({
+  automaticMode: () => false,
+  resolveModelForMode: () => ({ providerID: 'x', modelID: 'y' })
+}))
 
 import { askModel, finishedAnswer } from './pr-ai'
 

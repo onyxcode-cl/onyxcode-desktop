@@ -51,7 +51,7 @@ Lazunox.app/Contents/Resources/opencode/Lazunox Motor.app/
   que una prueba vieja o un paquete a medias no deje sin motor. `server.ts`, `tasks/backends/spawn.ts` y `onboarding.ts`
   ya consumen esa función: no cambian. **`withDisclaim` no cambia.** `pty/service.ts` lanza la shell del usuario, no el
   motor: no aplica (los avisos que dispare la terminal seguirán nombrando la shell).
-- Limitaciones: con `OPENCODE_BIN`, `settings.opencodeBin` o CLI del usuario (orden de `pickOpencode`) el motor sigue siendo
+- Limitaciones: con `OPENCODE_BIN`, `settings.opencodeBin` o, si falta el incluido, el CLI del usuario (orden de `pickOpencode`) el motor sigue siendo
   un binario suelto y el aviso seguirá diciendo «opencode». Tareas con Seatbelt: el disclaim ejecuta `sandbox-exec`, que
   luego hace `exec` del motor en el mismo PID; la identidad final debería ser la del bundle, **sin verificar** (ver §3).
 

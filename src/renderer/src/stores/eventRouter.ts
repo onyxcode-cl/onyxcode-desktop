@@ -6,7 +6,7 @@ import { sameDir } from '../lib/same-directory'
 import type { OcEvent } from '../lib/opencode'
 import { fromV2 } from '../lib/approval-requests'
 import { clearChatApproval, receiveChatApproval } from '../features/chat/approvals'
-import { applyChatElicitationEvent, applyChatQuestionEvent } from '../features/chat/store'
+import { applyChatElicitationEvent, applyChatQuestionEvent, useChat } from '../features/chat/store'
 import { useServer } from './server'
 import { MAIN_SOURCE, useSessions } from './sessions'
 
@@ -69,5 +69,7 @@ export function routeEventToSessions(ev: OcEvent, dir: string): void {
   if (ev.type === 'permission.v2.asked') receiveChatApproval(fromV2(ev.properties), sameDir(dir, chatDirectory))
   if (ev.type === 'permission.replied' || ev.type === 'permission.v2.replied') clearChatApproval(ev.properties.requestID)
   if (ev.type === 'question.asked') applyChatQuestionEvent(ev, () => true) // ya pasó el filtro de Chat de arriba
+  // La baja confirmada prevalece aunque la última consulta de la lista haya fallado.
+  if (ev.type === 'session.deleted' && useChat.getState().activeSessionId === ev.properties.info.id) useChat.getState().setActive(null)
   useSessions.getState().applyEvent(ev)
 }

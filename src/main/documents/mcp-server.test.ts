@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSy
 import { request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { enlaceDeArchivo } from '../../test/platform'
 import { DocumentsMcpServer, localImageRefs, MAX_PER_BINDING_PER_HOUR, MAX_PREVIEWS_PER_HOUR, type AuditEntry } from './mcp-server'
 import type { ChatDocInput } from './engine'
 import PptxGenJS from 'pptxgenjs'
@@ -459,15 +460,24 @@ describe('renderizar', () => {
     expect(previews[0]!.bytes.equals(zip)).toBe(true)
   })
 
-  it('un archivo ajeno que no es un zip, enlaza hacia fuera o sube con «..» no llega al motor', async () => {
+  it('un archivo ajeno sin firma ZIP o fuera de la carpeta no llega al motor', async () => {
     writeFileSync(join(folder, 'falso.docx'), 'no soy un zip')
     writeFileSync(join(folder2, 'secreto.docx'), Buffer.from([0x50, 0x4b, 0x03, 0x04]))
-    symlinkSync(join(folder2, 'secreto.docx'), join(folder, 'enlace.docx'))
     const { token, port } = await s2.clientFor({ folder })
-    for (const ruta of ['falso.docx', 'enlace.docx', '../x.docx', join(folder2, 'secreto.docx')]) {
+    for (const ruta of ['falso.docx', '../x.docx', join(folder2, 'secreto.docx')]) {
       const r = await call(port, token, { ruta }, 'renderizar')
       expect(r.body.result.isError).toBe(true)
     }
+    expect(previews).toEqual([])
+  })
+
+  it('un enlace a un archivo de fuera no llega al motor', async ({ skip }) => {
+    const target = join(folder2, 'secreto.docx')
+    writeFileSync(target, Buffer.from([0x50, 0x4b, 0x03, 0x04]))
+    enlaceDeArchivo(() => symlinkSync(target, join(folder, 'enlace.docx'), 'file'), skip)
+    const { token, port } = await s2.clientFor({ folder })
+    const r = await call(port, token, { ruta: 'enlace.docx' }, 'renderizar')
+    expect(r.body.result.isError).toBe(true)
     expect(previews).toEqual([])
   })
 

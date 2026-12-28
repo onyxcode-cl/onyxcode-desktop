@@ -67,6 +67,11 @@ export interface IpcInvokeContract {
   /** Badge del Dock (`app.dock.setBadge`); `count === 0` lo limpia. */
   'app:setAttention': { req: { count: number }; res: void }
 
+  /** Origen de los turnos entre superficies (F8-B546): id para un envío explícito, parada, y si un mensaje es un envío posterior a ella. */
+  'turns:start': { req: { sessionID: string; fullAccess?: boolean }; res: string }
+  'turns:stop': { req: { sessionID: string }; res: void }
+  'turns:check': { req: { sessionID: string; messageID: string }; res: boolean }
+
   /** Binario de OpenCode detectado (ejecuta `--version` en main). */
   'app:opencodeInfo': { req: void; res: OpencodeInfo }
   /** Acciones fijas del asistente: copiar el comando de instalación o abrir una página de OpenCode (lista blanca). */
@@ -225,6 +230,9 @@ export const IPC_INVOKE_CHANNELS = [
   'app:relaunch',
   'app:notify',
   'app:setAttention',
+  'turns:start',
+  'turns:stop',
+  'turns:check',
   'app:opencodeInfo',
   'app:opencodeAction',
   'app:pickOpencodeBin',

@@ -87,6 +87,103 @@ describe('eventos mcp.elicitation.* en el Chat', () => {
 })
 
 describe('acciones del Chat', () => {
+  it.each(['reinicio', 'recarga'] as const)('ignora formularios de una respuesta tardía tras %s', async (cambio) => {
+    const { useChat, actions } = await setup()
+    const { useServer } = await import('../../stores/server')
+    let terminar!: (response: Response) => void
+    fetchMock.mockReturnValueOnce(new Promise<Response>((resolve) => (terminar = resolve)))
+    const anterior = actions.loadChatElicitations()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    if (cambio === 'reinicio') {
+      const server = useServer.getState()
+      useServer.setState({ connection: { ...server.connection! }, client: { ...server.client! } as OpencodeClient })
+      useChat.getState().addElicitation(req('eli_2', 's1'))
+    } else {
+      fetchMock.mockResolvedValueOnce(json([asked('eli_2', 's1')]))
+      await actions.loadChatElicitations()
+    }
+    terminar(json([asked('eli_1', 's1')]))
+    await anterior
+    expect(Object.keys(useChat.getState().elicitations)).toEqual(['eli_2'])
+  })
+
+  it('distingue el retiro por otra lista del retiro por respuesta del usuario', async () => {
+    const { useChat, actions } = await setup()
+    useChat.getState().addElicitation(req('eli_1', 's1'))
+    useChat.getState().addElicitation(req('eli_2', 's1'))
+    fetchMock.mockResolvedValueOnce(json([]))
+    const primera = actions.loadChatElicitations()
+    let terminar!: (response: Response) => void
+    fetchMock.mockReturnValueOnce(new Promise<Response>((resolve) => (terminar = resolve)))
+    const segunda = actions.loadChatElicitations()
+    useChat.getState().removeElicitation('eli_2')
+    await primera
+    expect(useChat.getState().elicitations).toEqual({})
+    terminar(json([asked('eli_1', 's1'), asked('eli_2', 's1')]))
+    await segunda
+    expect(Object.keys(useChat.getState().elicitations)).toEqual(['eli_1'])
+  })
+
+  it('una respuesta 404 no invalida una lista válida de la misma conexión', async () => {
+    const { useChat, actions } = await setup()
+    let terminar!: (response: Response) => void
+    fetchMock.mockReturnValueOnce(new Promise<Response>((resolve) => (terminar = resolve)))
+    const primera = actions.loadChatElicitations()
+    fetchMock.mockResolvedValueOnce(json({}, 404))
+    await actions.loadChatElicitations()
+    terminar(json([asked('eli_1', 's1')]))
+    await primera
+    expect(Object.keys(useChat.getState().elicitations)).toEqual(['eli_1'])
+  })
+
+  it('un evento de respuesta cuenta aunque una primera carga ya retirara la tarjeta', async () => {
+    const { useChat, actions, route } = await setup()
+    useChat.getState().addElicitation(req('eli_1', 's1'))
+    fetchMock.mockResolvedValueOnce(json([]))
+    const primera = actions.loadChatElicitations()
+    let terminar!: (response: Response) => void
+    fetchMock.mockReturnValueOnce(new Promise<Response>((resolve) => (terminar = resolve)))
+    const segunda = actions.loadChatElicitations()
+    await primera
+    expect(useChat.getState().elicitations).toEqual({})
+    route({ type: 'mcp.elicitation.replied', properties: { id: 'eli_1', sessionID: 's1', action: 'accept' } } as never, CHAT)
+    terminar(json([asked('eli_1', 's1')]))
+    await segunda
+    expect(useChat.getState().elicitations).toEqual({})
+  })
+
+  it('si un formulario no se puede leer, solo conserva su tarjeta previa y el resto de pendientes válidos', async () => {
+    const { useChat, actions } = await setup()
+    useChat.getState().addElicitation(req('eli_1', 's1'))
+    useChat.getState().addElicitation(req('eli_cerrada', 's1'))
+    const ilegible = asked('eli_1', 's1', { expiresAt: undefined })
+    fetchMock.mockResolvedValueOnce(json([asked('eli_2', 's1'), ilegible]))
+    await actions.loadChatElicitations()
+    expect(Object.keys(useChat.getState().elicitations).sort()).toEqual(['eli_1', 'eli_2'])
+    expect(useChat.getState().elicitations.eli_1.expiresAt).toBeGreaterThan(0)
+  })
+
+  it('una fila incompatible con id propio no mantiene otra tarjeta que ya se cerró', async () => {
+    const { useChat, actions } = await setup()
+    useChat.getState().addElicitation(req('eli_cerrada', 's1'))
+    fetchMock.mockResolvedValueOnce(json([asked('eli_distinta', 's1', { fields: null })]))
+    await actions.loadChatElicitations()
+    expect(useChat.getState().elicitations).toEqual({})
+  })
+
+  it('una transferencia interrumpida no equivale a una lista vacía de formularios', async () => {
+    const { useChat, actions } = await setup()
+    useChat.getState().addElicitation(req('eli_1', 's1'))
+    const response = json([])
+    vi.spyOn(response, 'json').mockRejectedValueOnce(new Error('cuerpo interrumpido'))
+    fetchMock.mockResolvedValueOnce(response)
+    await actions.loadChatElicitations()
+    expect(Object.keys(useChat.getState().elicitations)).toEqual(['eli_1'])
+    fetchMock.mockResolvedValueOnce(json([]))
+    await actions.loadChatElicitations()
+    expect(useChat.getState().elicitations).toEqual({})
+  })
+
   it('loadChatElicitations reconstruye desde el servidor (solo sesiones de Chat); sin la ruta (404) no toca nada', async () => {
     const { useChat, actions } = await setup()
     useChat.getState().addElicitation(req('viejo', 's1'))

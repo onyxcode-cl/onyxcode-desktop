@@ -6,6 +6,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, truncateSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { enlaceDeArchivo } from '../../test/platform'
 import { setLang } from '@shared/i18n'
 import { htmlProblem, visibleText } from '../../../e2e/fake-telegram/server.mjs'
 import type { EnginePart } from './engine-link'
@@ -488,8 +489,10 @@ describe('archivos que crea la IA: «Recibir archivo»', { retry: 2 }, () => {
       const away = put(outside, 'ajeno.md')
       const huge = put(proj, 'enorme.pdf', 'x')
       truncateSync(huge, 51 * 1024 * 1024)
-      const link = join(proj, 'atajo.md')
-      symlinkSync(away, link)
+      const via = join(proj, 'externa')
+      symlinkSync(outside, via, 'junction')
+      const link = join(via, 'ajeno.md')
+      expect(realpathSync(link)).toBe(realpathSync(away))
       await choose(r, 'Proyecto')
       startTurn(r, 's_code', 'Genera los archivos')
       const written = [good1, good2, env, pem, sh, git, away, huge, link].map((f) =>
@@ -514,7 +517,47 @@ describe('archivos que crea la IA: «Recibir archivo»', { retry: 2 }, () => {
     { retry: 2 }
   )
 
-  it('se vuelve a validar al pulsar: si el archivo se cambió por un enlace a otra carpeta o por un secreto, no se manda', async () => {
+  it('no ofrece como documento un enlace de archivo a un destino externo', async ({ skip }) => {
+    const { r, proj, outside } = await projectRig()
+    const away = join(outside, 'ajeno.md')
+    const link = join(proj, 'atajo.md')
+    const good = join(proj, 'publico.md')
+    writeFileSync(away, 'ajeno')
+    writeFileSync(good, 'público')
+    enlaceDeArchivo(() => symlinkSync(away, link, 'file'), skip)
+    await choose(r, 'Proyecto')
+    startTurn(r, 's_code', 'Genera los archivos')
+    finishTurn(r, 's_code', [
+      ...[good, link].map((filePath) => toolPart('write', { filePath, content: 'x' }, 'completed')),
+      textPart('Hecho.')
+    ])
+    await until(() => buttons(lastMsg(r)).length > 0, 4000, 'botones de archivos')
+    expect(buttons(lastMsg(r)).map((b) => b.text)).toEqual(['Recibir archivo: publico.md'])
+  })
+
+  it('al pulsar, vuelve a validar la carpeta de un documento anunciado', async () => {
+    const { r, proj, outside } = await projectRig()
+    const sub = join(proj, 'publicado')
+    mkdirSync(sub)
+    const f = join(sub, 'reporte.md')
+    writeFileSync(f, 'inocente')
+    writeFileSync(join(outside, 'reporte.md'), 'privado')
+    await choose(r, 'Proyecto')
+    startTurn(r, 's_code', 'Crea el reporte')
+    finishTurn(r, 's_code', [toolPart('write', { filePath: f, content: 'x' }), textPart('Hecho.')])
+    await until(() => buttons(lastMsg(r)).length === 1)
+    const m = lastMsg(r)!
+    const data = buttons(m)[0]!.callback_data!
+    rmSync(sub, { recursive: true })
+    symlinkSync(outside, sub, 'junction')
+    expect(realpathSync(f)).toBe(realpathSync(join(outside, 'reporte.md')))
+    r.tg.press({ chatId: OWNER, messageId: m.message_id, data })
+    await until(() => r.tg.to(OWNER).some((x) => x.text.includes('fuera de las carpetas')))
+    expect(r.tg.documents).toHaveLength(0)
+    expect(readAudit(r.store.auditFile).some((a) => a.kind === 'file-refused')).toBe(true)
+  })
+
+  it('al pulsar no envía un archivo sustituido por un enlace a otra carpeta', async ({ skip }) => {
     const { r, proj, outside } = await projectRig()
     const f = join(proj, 'reporte.md')
     writeFileSync(f, 'inocente')
@@ -527,7 +570,7 @@ describe('archivos que crea la IA: «Recibir archivo»', { retry: 2 }, () => {
     const m = lastMsg(r)!
     const data = buttons(m)[0]!.callback_data!
     rmSync(f)
-    symlinkSync(secret, f)
+    enlaceDeArchivo(() => symlinkSync(secret, f, 'file'), skip)
     r.tg.press({ chatId: OWNER, messageId: m.message_id, data })
     await until(() => r.tg.to(OWNER).some((x) => x.text.includes('fuera de las carpetas')))
     expect(r.tg.documents).toHaveLength(0)

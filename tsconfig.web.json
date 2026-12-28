@@ -19,6 +19,11 @@
     "src/shared/**/*",
     "resources/catalogo/*.json",
     "src/main/migrations/legacy-names.ts",
+    "src/main/opencode/turn-origin.ts",
+    "src/main/remote/command-denylist.ts",
+    "src/main/remote/confirm-detail.ts",
+    "src/main/remote/path-guard.ts",
+    "src/main/remote/policy.ts",
     "src/test/**/*"
   ],
   "exclude": ["src/test/pwa-*.test.ts", "src/test/update-scripts-win.test.ts", "src/test/fake-idb.ts", "src/renderer/remote/full.test.ts"],

@@ -1,10 +1,11 @@
 /**
  * Conexiones de la banda de trabajos en segundo plano con los almacenes de cada modo.
- * El aborto de ayudantes es el de siempre (`client.session.abort` sobre la sesión hija); los comandos y celdas del motor propio
+ * Cada modo cierra los permisos del ayudante al detenerlo. Los comandos y celdas del motor propio
  * llegan por `jobs:list` / `jobs:stop` (main habla con el motor, ver `useEngineJobs`).
  */
 import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from 'react'
 import type { EngineJobResumeResult } from '@shared/engine-jobs'
+import { stopChatApprovals } from '../../chat/approvals'
 import { useSessions } from '../../../stores/sessions'
 import { isRemoteSurface } from '../../../lib/platform'
 import type { OpencodeClient } from '../../../lib/opencode'
@@ -51,7 +52,7 @@ function useCodeJobsData(includeForeground = true) {
     return dir
   }
   const abort = async (id: string): Promise<void> => {
-    sdkData(await client!.session.abort({ sessionID: id, directory: dirFor(id) }))
+    await useCode.getState().abortHelper(client, id, dirFor(id), rootId)
   }
   const onLoadConversation = useCallback(
     async (id: string) => {
@@ -123,6 +124,7 @@ export function useSessionsJobsData({
   client,
   pendingSessionIds,
   engineSource = 'main',
+  abortTaskHelper,
   includeForeground = false,
   taskFolder,
   fullAccess,
@@ -133,6 +135,7 @@ export function useSessionsJobsData({
   client: OpencodeClient | null
   pendingSessionIds?: readonly string[]
   engineSource?: 'main' | 'tasks'
+  abortTaskHelper?: (client: OpencodeClient, id: string, directory: string, root: string) => Promise<void>
   includeForeground?: boolean
   taskFolder?: string
   fullAccess?: boolean
@@ -145,7 +148,13 @@ export function useSessionsJobsData({
   const view = useLiveView({ rootId, sessions, status, messages, errors, pendingSessionIds, includeForeground })
   const abort = async (id: string): Promise<void> => {
     if (!client) throw new Error('no-client')
-    sdkData(await client.session.abort({ sessionID: id, directory }))
+    if (engineSource === 'main') {
+      const closing = stopChatApprovals(id, client)
+      sdkData(await client.session.abort({ sessionID: id, directory }).finally(() => closing))
+      return
+    }
+    if (!abortTaskHelper || !rootId || rootId === id || !directory) throw new Error('no-focus')
+    await abortTaskHelper(client, id, directory, rootId)
   }
   const onLoadConversation = useCallback(
     async (id: string) => {

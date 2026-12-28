@@ -1,4 +1,10 @@
 export const common = {
+  'common.error.retryUnconfirmed':
+    'La conexión cambió y no se pudo confirmar que se restaurara la conversación. Revísala antes de enviar otro mensaje.',
+  'common.error.historyTimeout': 'El historial tardó demasiado en cargar. Vuelve a intentarlo.',
+  'common.error.historyUnavailable': 'No se pudo cargar la conversación completa. Vuelve a intentarlo.',
+  'common.error.sessionsTimeout': 'La lista de conversaciones tardó demasiado. Vuelve a intentarlo.',
+  'common.error.sessionsInvalid': 'El motor no devolvió una lista de conversaciones válida.',
   'common.workingChange.title': 'Todavía está trabajando',
   'common.workingChange.message': 'Para cambiar la IA o el modo, primero hay que detener el trabajo o esperar a que termine.',
   'common.workingChange.stop': 'Detener y cambiar',

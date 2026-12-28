@@ -5,7 +5,7 @@
 // (`ditto` en macOS, `tar.exe` de System32 en Windows).
 //
 // Uso: node scripts/fetch-opencode.mjs [--if-missing]
-//   --if-missing  no hace nada si ya hay un binario que responde con `pin.version`.
+//   --if-missing  reutiliza el binario si se verifican tanto su contenido como su versión.
 //
 // Garantías: el ZIP se verifica (tamaño y SHA-256) ANTES de descomprimir; si no coincide se borra
 // lo descargado y NO se extrae nada. Sin red falla con un error explícito (nunca deja un binario
@@ -15,7 +15,7 @@ import { createHash } from 'node:crypto'
 import {
   createReadStream,
   createWriteStream,
-  existsSync,
+  copyFileSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -215,44 +215,51 @@ export async function fetchOpencode({
     log(`[fetch-opencode] candidata local verificada en ${key}: ${local.binarySha256}`)
     return { status: 'present', path: target, version: pin.version }
   }
-  if (ifMissing && existsSync(target)) {
-    try {
-      const version = await versionOf(target)
-      // Además de la versión se exige que el binario sea el MISMO archivo fijado (huella del pin guardada al extraerlo):
-      // un motor distinto con el mismo número de versión (p. ej. el oficial frente al nuestro) no se da por bueno.
-      const sameFile = existsSync(marker) && readFileSync(marker, 'utf8').trim() === asset.sha256
-      if (version === pin.version && !sameFile) {
-        log(`[fetch-opencode] el binario existente es ${version} pero no es el archivo fijado en el pin: se vuelve a descargar`)
-      } else if (version === pin.version) {
-        log(`[fetch-opencode] ya presente: Lazunox Motor ${version} (${target})`)
-        return { status: 'present', path: target, version }
-      }
-      log(`[fetch-opencode] hay un binario ${version ?? 'ilegible'} pero el pin es ${pin.version}: se vuelve a descargar`)
-    } catch {
-      log('[fetch-opencode] el binario existente no responde: se vuelve a descargar')
-    }
-  }
-
+  // El pin de distribución fija el ZIP. El marcador por sí solo no autentica el ejecutable.
+  // Conservamos un solo ZIP fuera del directorio empaquetado y verificamos una copia privada.
+  const cache = join(dirname(binDir), '.motor-cache.zip')
   mkdirSync(dirname(binDir), { recursive: true })
   const work = mkdtempSync(join(dirname(binDir), '.fetch-'))
   try {
     const zip = join(work, 'opencode.zip')
-    log(`[fetch-opencode] descargando Lazunox Motor ${pin.version}…`)
-    try {
-      await downloadFile(asset.url, zip)
-    } catch (err) {
-      throw new Error(`No se pudo descargar ${asset.url} (¿sin red?): ${err instanceof Error ? err.message : err}`)
+    let cached = false
+    if (ifMissing && lstatSync(cache, { throwIfNoEntry: false })?.isFile()) {
+      try {
+        if (lstatSync(marker, { throwIfNoEntry: false })?.isFile() && readFileSync(marker, 'utf8').trim() === asset.sha256) {
+          copyFileSync(cache, zip)
+          await verifyDownload(zip, asset)
+          cached = true
+        }
+      } catch {
+        rmSync(zip, { force: true })
+        log('[fetch-opencode] se descartó la caché local del motor')
+      }
     }
-    await verifyDownload(zip, asset) // ANTES de descomprimir
+    if (!cached) {
+      log(`[fetch-opencode] descargando Lazunox Motor ${pin.version}…`)
+      try {
+        await downloadFile(asset.url, zip)
+      } catch (err) {
+        throw new Error(`No se pudo descargar ${asset.url} (¿sin red?): ${err instanceof Error ? err.message : err}`)
+      }
+      await verifyDownload(zip, asset)
+    }
     const extracted = join(work, 'out')
     mkdirSync(extracted)
     const [cmd, args] = unzipCommand(platform, zip, extracted)
     await run(cmd, args)
     const bin = join(extracted, name)
-    if (!existsSync(bin)) throw new Error(`El ZIP no contiene el binario \`${name}\`.`)
+    if (!lstatSync(bin, { throwIfNoEntry: false })?.isFile()) throw new Error(`El ZIP no contiene el binario \`${name}\`.`)
     if (platform !== 'win32') chmodSync(bin, 0o755)
     const version = await versionOf(bin)
     if (version !== pin.version) throw new Error(`El binario dice ser ${version ?? 'desconocido'}, el pin es ${pin.version}.`)
+    if (cached && lstatSync(binDir).isDirectory() && lstatSync(target, { throwIfNoEntry: false })?.isFile()) {
+      if ((platform === 'win32' || (statSync(target).mode & 0o7777) === 0o755) && (await sha256File(target)) === (await sha256File(bin))) {
+        log(`[fetch-opencode] ya presente: Lazunox Motor ${version} (${target})`)
+        return { status: 'present', path: target, version }
+      }
+    }
+    if (!cached) renameSync(zip, cache)
     rmSync(binDir, { recursive: true, force: true })
     mkdirSync(binDir, { recursive: true })
     renameSync(bin, target)
@@ -260,7 +267,7 @@ export async function fetchOpencode({
     log(`[fetch-opencode] OK: Lazunox Motor ${version} → ${target}`)
     return { status: 'fetched', path: target, version }
   } finally {
-    rmSync(work, { recursive: true, force: true }) // borra el zip y cualquier resto
+    rmSync(work, { recursive: true, force: true })
   }
 }
 

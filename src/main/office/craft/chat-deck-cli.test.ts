@@ -1,10 +1,11 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { chmodSync, existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { chatDeckCommands } from './chat-deck'
 import { runChatDeckCli, MAX_SPEC_BYTES } from './chat-deck-cli'
 import type { PptxSpec } from '@shared/chat-doc-spec'
+import { enlaceDeArchivo } from '../../../test/platform'
 
 const SPEC: PptxSpec = {
   palette: { bg: '#0E2A2F', text: '#F4F1EA', accent: '#F2B544' },
@@ -124,19 +125,24 @@ describe('build_chat_deck (CLI de las Tareas con el motor del Chat)', () => {
     expect(called).toBe(false)
   })
 
-  it('nunca sobrescribe: ni un archivo existente ni un enlace simbólico', async () => {
+  it('nunca sobrescribe un archivo existente', async () => {
     writeFileSync(out, 'DEL USUARIO')
-    let called = false
-    const run = async (): Promise<void> => {
-      called = true
-    }
+    const run = vi.fn(async () => undefined)
     expect(await runChatDeckCli([spec(SPEC), out], deps(run))).toBe(1)
     expect(readFileSync(out, 'utf8')).toBe('DEL USUARIO')
+    expect(run).not.toHaveBeenCalled()
+    expect(errs.join('\n')).toContain('no se sobrescribe')
+  })
+
+  it('nunca sobrescribe un enlace simbólico aunque no exista su destino', async ({ skip }) => {
     const link = join(dir, 'enlace.pptx')
-    symlinkSync(join(dir, 'otro.pptx'), link)
+    const target = join(dir, 'otro.pptx')
+    enlaceDeArchivo(() => symlinkSync(target, link, 'file'), skip)
+    const run = vi.fn(async () => undefined)
     expect(await runChatDeckCli([spec(SPEC), link], deps(run))).toBe(1)
-    expect(existsSync(join(dir, 'otro.pptx'))).toBe(false)
-    expect(called).toBe(false)
+    expect(lstatSync(link).isSymbolicLink()).toBe(true)
+    expect(existsSync(target)).toBe(false)
+    expect(run).not.toHaveBeenCalled()
     expect(errs.join('\n')).toContain('no se sobrescribe')
   })
 

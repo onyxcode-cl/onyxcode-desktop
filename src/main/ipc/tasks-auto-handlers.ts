@@ -31,11 +31,13 @@ export function registerTasksAutoHandlers(ctx: TasksIpcContext): TasksSubmodule 
     log: (...args) => console.log(...args)
   })
 
+  if (computer?.isStopped()) approver.setComputerStopped(true)
   handle('tasks:auto:state', () => approver.state())
   handle('tasks:auto:set', (req) => approver.set(req))
   handle('tasks:auto:revoke', ({ id }) => approver.revoke(id))
   handle('tasks:auto:clearLog', () => approver.clearLog())
   handle('tasks:auto:consider', async ({ folder, fullAccess, requestId }) => approver.considerOne(folder, fullAccess, requestId))
+  handle('tasks:auto:turn', (req) => approver.setTurn(req))
   handle('tasks:auto:personApproved', ({ sessionId }) => approver.personApproved(sessionId))
 
   return {}

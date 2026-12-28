@@ -845,6 +845,8 @@ export const code = {
   'code.compaction.draft': 'Borrador de la conversación',
   'code.compaction.pausedHint': 'Puedes escribir ahora. Al enviar, primero terminará la compactación.',
   'code.compaction.pending': 'Tu mensaje se enviará al terminar.',
+  'code.compaction.failedPause': 'No se pudo confirmar la pausa. Puedes volver a intentarlo.',
+  'code.compaction.failedResume': 'No se pudo confirmar la reanudación. Puedes volver a intentarlo.',
   'code.compaction.failedSend': 'No se envió el mensaje. Puedes volver a intentarlo.',
   'code.compaction.done': 'Se resumió la conversación',
   'code.compaction.doneCount': { one: 'Se resumió 1 mensaje', other: 'Se resumieron {count} mensajes' },

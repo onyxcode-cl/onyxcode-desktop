@@ -6,6 +6,7 @@ import { TasksBackgroundJobs, TasksBackgroundJobsProvider, useTasksBackgroundJob
 
 const mocks = vi.hoisted(() => ({
   useData: vi.fn(),
+  abortTaskHelper: vi.fn(),
   state: {
     activeTaskId: 'task',
     folder: '/approved/project',
@@ -19,6 +20,7 @@ const mocks = vi.hoisted(() => ({
 }))
 vi.mock('./store', () => ({ useTasks: (selector: (s: typeof mocks.state) => unknown) => selector(mocks.state) }))
 vi.mock('./conn-paths', () => ({ sdkDir: (folder: string) => folder }))
+vi.mock('./actions', () => ({ abortTaskHelper: mocks.abortTaskHelper }))
 vi.mock('../../code/impl/BackgroundJobsConnectors', () => ({ useSessionsJobsData: mocks.useData }))
 vi.mock('../../code/impl/BackgroundJobs', () => ({
   BackgroundJobs: ({
@@ -90,6 +92,7 @@ describe('tarjeta de trabajos de Overdrive', () => {
         rootId: 'task',
         taskFolder: '/approved/project',
         engineSource: 'tasks',
+        abortTaskHelper: mocks.abortTaskHelper,
         fullAccess: false,
         includeForeground: true
       })

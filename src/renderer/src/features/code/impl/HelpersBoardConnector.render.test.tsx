@@ -9,6 +9,9 @@ import { useServer } from '../../../stores/server'
 import { useCode } from './store'
 import { markVerified, unmarkVerified } from './verified-folders'
 import { CodeHelpersBoard } from './HelpersBoardConnector'
+import { CodeBackgroundJobs, CodeBackgroundJobsProvider } from './BackgroundJobsConnectors'
+import { rulesetFor } from './permission-rules'
+import { makeSession } from '../../../../../test/fixtures/events'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -175,4 +178,68 @@ it('V31: descarta la recuperación si se cambia de carpeta durante la consulta',
     await Promise.resolve()
   })
   expect(useCode.getState().sessions.late).toBeUndefined()
+})
+
+it.each(['Ayudantes', 'Resumen'])('corte del ayudante desde %s conserva a su madre y hermana', async (panel) => {
+  markVerified(F)
+  seed(F, [F])
+  const id = 'hija-' + panel
+  const reply = vi.fn(async () => ({ data: true }))
+  const terminar = Promise.withResolvers<Response>()
+  const revisar = vi.fn(() => terminar.promise)
+  vi.stubGlobal('fetch', revisar)
+  useServer.setState({
+    client: { session: { abort, messages, children }, permission: { reply } } as never,
+    connection: { baseUrl: 'http://motor.invalid' } as never
+  })
+  const madre = makeSession('root', F, { permission: rulesetFor('auto') })
+  useCode.setState({
+    sessions: { root: madre, [id]: makeSession(id, F, { parentID: 'root' }), hermana: makeSession('hermana', F, { parentID: 'root' }) },
+    sessionProject: { root: F, [id]: F, hermana: F },
+    runState: { root: 'busy', [id]: 'busy', hermana: 'busy' },
+    messages: { root: [{ info: { id: 'm1' } as never, parts: [task(id), task('hermana')] }] }
+  })
+  const pedir = (sessionID: string, tag: string, command: string) =>
+    useCode.getState().applyEvent(
+      {
+        type: 'permission.asked',
+        properties: {
+          id: tag + panel,
+          sessionID,
+          permission: 'bash',
+          patterns: [command],
+          metadata: { command, lazunoxProtegido: tag !== 'oculta' && tag !== 'tarde' },
+          always: []
+        }
+      } as never,
+      F
+    )
+  pedir('root', 'madre', 'git push')
+  pedir('hermana', 'hermana', 'git push')
+  pedir(id, 'visible', 'git push')
+  pedir(id, 'oculta', 'git push origin dist')
+  expect(revisar).toHaveBeenCalledTimes(1)
+  expect(useCode.getState().permissions['oculta' + panel]).toBeUndefined()
+  if (panel === 'Ayudantes') mount()
+  else await act(async () => root.render(createElement(CodeBackgroundJobsProvider, { children: createElement(CodeBackgroundJobs) })))
+  if (panel === 'Resumen') abort.mockRejectedValueOnce(new Error('no se pudo detener'))
+  await click(new RegExp('(Detener|Parar) «Hace ' + id + '»'))
+  expect(abort).toHaveBeenCalledExactlyOnceWith({ sessionID: id, directory: F })
+  if (panel === 'Resumen') expect(host.querySelector('[role="alert"]')).not.toBeNull()
+  await act(async () => {
+    terminar.resolve(new Response(JSON.stringify({ decision: 'allow', reason: 'ok' })))
+    await new Promise((r) => setTimeout(r, 0))
+    pedir(id, 'tarde', 'ls')
+  })
+  expect(reply).toHaveBeenCalledTimes(3)
+  for (const tag of ['visible', 'oculta', 'tarde'])
+    expect(reply).toHaveBeenCalledWith({ requestID: tag + panel, directory: F, reply: 'reject' })
+  for (const tag of ['madre', 'hermana']) {
+    const requestID = tag + panel
+    const tarjeta = useCode.getState().permissions[requestID]
+    expect(tarjeta).toBeDefined()
+    await act(async () => useCode.getState().replyPermission(tarjeta, 'once'))
+    expect(reply).toHaveBeenCalledWith({ requestID, directory: F, reply: 'once' })
+  }
+  expect(useCode.getState().permissions).toEqual({})
 })

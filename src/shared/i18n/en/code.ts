@@ -840,6 +840,8 @@ export const code = {
   'code.compaction.draft': 'Conversation draft',
   'code.compaction.pausedHint': 'You can type now. When you send, compaction will finish first.',
   'code.compaction.pending': 'Your message will be sent when compaction finishes.',
+  'code.compaction.failedPause': 'Couldn’t confirm the pause. You can try again.',
+  'code.compaction.failedResume': 'Couldn’t confirm the resume request. You can try again.',
   'code.compaction.failedSend': 'Your message wasn’t sent. You can try again.',
   'code.compaction.done': 'The conversation was summarized',
   'code.compaction.doneCount': { one: '1 message was summarized', other: '{count} messages were summarized' },

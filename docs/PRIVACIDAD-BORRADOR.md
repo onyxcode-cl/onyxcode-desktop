@@ -35,7 +35,7 @@ Lazunox se conecta a lo siguiente (lista revisada contra el código de la 1.8.6)
    conectan (por ejemplo Google, con tus propias credenciales). Su tratamiento lo rige cada servicio.
 8. **Telegram**, solo si activas el aviso por tu propio bot (apagado por defecto): los mensajes pasan por la API de
    Telegram con el token de tu bot. [por definir: revisar el aviso que se muestra al activarlo.]
-9. **Prueba de clave** («Probar clave»): envía la clave solo al servidor de su propio proveedor.
+9. **Prueba de clave** («Probar clave»): envía la clave solo al servidor oficial de su proveedor. Si el proveedor usa una dirección propia, no envía nada.
 
 No hay telemetría, ni analítica, ni publicidad, ni envío automático de errores: la app no incluye código de ese tipo.
 

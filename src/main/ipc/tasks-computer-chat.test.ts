@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AccessRequest, TasksInvokeChannel, TasksRequest } from '@shared/ipc-tasks'
 import type { TasksHandler } from './tasks-handle'
 import { ControlChatWindow } from '../computer/chat-window'
+import { turnOrigins } from '../opencode/turn-origin'
 import { wireComputer, type ComputerParts, type ComputerWiringDeps } from './tasks-computer-wiring'
 
 const notices = vi.hoisted(() => [] as EventEmitter[])
@@ -33,14 +34,27 @@ vi.mock('../computer/service', () => ({ ComputerService: class {} }))
 vi.mock('../computer/overlay', () => ({ ComputerOverlay: class {} }))
 vi.mock('../computer/assist-window', () => ({ AssistWindow: class {} }))
 vi.mock('../computer/recorder', () => ({ SkillRecorder: class {} }))
-vi.mock('../tasks/auto-approver', () => ({ getAutoApprover: () => null }))
+const { setComputerStopped, setTurn, abort, status } = vi.hoisted(() => ({
+  setComputerStopped: vi.fn(),
+  setTurn: vi.fn(),
+  abort: vi.fn(async () => ({ data: true })),
+  status: vi.fn(async () => ({ data: { completa: { type: 'busy' }, inactiva: { type: 'idle' } } }))
+}))
+vi.mock('../tasks/auto-approver', () => ({ getAutoApprover: () => ({ setComputerStopped, setTurn }) }))
+vi.mock('@opencode-ai/sdk/v2/client', () => ({ createOpencodeClient: () => ({ session: { abort, status } }) }))
 vi.mock('../extras/prefs', () => ({ extrasPrefs: { get: () => ({ notificationsEnabled: true }) } }))
 
 function setup() {
-  const tasks = new EventEmitter()
+  const tasks = Object.assign(new EventEmitter(), {
+    bridgeServerRef: vi.fn(() => ({ baseUrl: 'http://aislado.invalid', authorization: '', directory: '/win/c/actual' })),
+    fullAccessConnections: () => [{ baseUrl: 'http://total.invalid', folder: '/total', authorization: '' }],
+    stop: vi.fn()
+  })
   const scoped = new Set<string>()
   const computer = Object.assign(new EventEmitter(), {
     init: vi.fn(),
+    isolatedController: undefined as ComputerParts['computer']['isolatedController'],
+    abortSessions: null as ComputerParts['computer']['abortSessions'],
     dispose: vi.fn(),
     isStopped: vi.fn(() => false),
     cancelPendingAccess: vi.fn(),
@@ -147,11 +161,99 @@ describe('wireComputer y el chat de la tarea', () => {
   let ctx: ReturnType<typeof setup>
   beforeEach(() => {
     notices.length = 0
+    status.mockClear()
+    abort.mockClear()
+    setTurn.mockClear()
     ctx = setup()
   })
   afterEach(() => {
     ctx?.dispose()
     vi.restoreAllMocks()
+  })
+
+  it('el atajo global comunica la parada y la reanudación sin depender del renderer', () => {
+    setComputerStopped.mockClear()
+    ctx.computer.emit('stopped', { at: 43 })
+    expect(setComputerStopped).toHaveBeenCalledWith(true)
+    ctx.computer.emit('killState', { stopped: false })
+    expect(setComputerStopped).toHaveBeenLastCalledWith(false)
+  })
+
+  it('el atajo corta al autor de la acción aislada y a Control total, sin difundir los ids ni detener otras tareas', async () => {
+    const { start, scoped, click, computer, tasks, win, send } = ctx
+    start('primera', ['primera', 'segunda'], true)
+    scoped.add('primera')
+    scoped.add('segunda')
+    click('primera')
+    click('segunda')
+    computer.emit('action', { tool: 'screenshot', auto: true, at: 42 }, 12, 'primera')
+    computer.emit('action', { tool: 'click', phase: 'end', at: 42 }, 12, 'primera')
+    const owner = computer.isolatedController?.()
+    expect(owner).toEqual({ sessionId: 'segunda', folder: '/actual' })
+    computer.emit('stopped', { at: 43 })
+    expect(computer.isolatedController?.()).toBeUndefined()
+    computer.emit('killState', { stopped: true, stoppedAt: 43 })
+    const report = await computer.abortSessions!({ ...owner!, at: 43 })
+    expect(report).toEqual({ aborted: 2, failed: 0 })
+    expect(status.mock.calls).toEqual([[{ directory: '/total' }]])
+    expect(abort).toHaveBeenCalledTimes(2)
+    expect(abort).toHaveBeenCalledWith({ sessionID: 'segunda', directory: '/win/c/actual' })
+    expect(abort).toHaveBeenCalledWith({ sessionID: 'completa', directory: '/total' })
+    expect(setTurn.mock.calls).toEqual([[{ folder: '/actual', fullAccess: false, sessionId: 'segunda', stopped: true }]])
+    expect(tasks.stop).not.toHaveBeenCalled()
+    expect(win.webContents.send).toHaveBeenCalledWith('computer:isolatedStopped', { at: 43, sessionIds: ['segunda'] })
+    expect(send.mock.calls.some(([ch]) => ch === 'computer:isolatedStopped')).toBe(false)
+    expect(send).toHaveBeenCalledWith('computer:stopped', { at: 43 })
+    expect(send).toHaveBeenCalledWith('computer:killState', { stopped: true, stoppedAt: 43 })
+  })
+
+  it('una concesión sin acción identificada y un turno ya terminado no eligen a nadie', () => {
+    const { start, scoped, click, computer, invoke } = ctx
+    start('primera', ['primera'], true)
+    scoped.add('primera')
+    expect(computer.isolatedController?.()).toBeUndefined()
+    click()
+    expect(computer.isolatedController?.()).toBeUndefined()
+    click('primera')
+    expect(computer.isolatedController?.()?.sessionId).toBe('primera')
+    invoke('computer:session', { active: false })
+    expect(computer.isolatedController?.()).toBeUndefined()
+  })
+
+  it('un fallo al abortar la sesión aislada no derriba su servidor compartido', async () => {
+    abort.mockRejectedValueOnce(new Error('sin conexión'))
+    const report = await ctx.computer.abortSessions!({ at: 42, folder: '/actual', sessionId: 'segunda' })
+    expect(report).toEqual({ aborted: 1, failed: 1 })
+    expect(ctx.tasks.stop).not.toHaveBeenCalled()
+  })
+
+  it('Detener una tarea aislada retira sus turnos y los del control antes de esperar a nadie, y respeta los demás', async () => {
+    turnOrigins.stopAll()
+    const [mine, owner, other] = ['primera', 'segunda', 'ajena'].map((id) => turnOrigins.start(id))
+    const flying = turnOrigins.start('en-camino', true)
+    const reached = turnOrigins.start('completa')
+    const stop = ctx.computer.abortSessions!({ at: 42, folder: '/actual', sessionId: 'segunda' }, 'primera')
+    expect([turnOrigins.has('primera', mine), turnOrigins.has('segunda', owner), turnOrigins.has('en-camino', flying)]).toEqual([
+      false,
+      false,
+      false
+    ])
+    await stop
+    expect([turnOrigins.has('completa', reached), turnOrigins.has('ajena', other)]).toEqual([false, true])
+  })
+
+  it('el atajo invalida todos los envíos aunque una tarea aislada tuviera el control', async () => {
+    const id = turnOrigins.start('ajena')
+    await ctx.computer.abortSessions!({ at: 42, folder: '/actual', sessionId: 'segunda' })
+    expect(turnOrigins.has('ajena', id)).toBe(false)
+  })
+
+  it('la parada global invalida los envíos antes de completar la interrupción', async () => {
+    const id = turnOrigins.start('ses_1')
+    expect(turnOrigins.has('ses_1', id)).toBe(true)
+    const abort = ctx.computer.abortSessions!()
+    expect(turnOrigins.has('ses_1', id)).toBe(false)
+    await abort
   })
 
   it('vincula la nota al turno que actúa y recupera la barra y el chat antes de pedir una respuesta', () => {

@@ -1,6 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  truncateSync,
+  writeFileSync
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -21,6 +32,7 @@ import {
   type CraftWebAsset
 } from './craft-install'
 import type { RunFile } from '../download'
+import { enlaceDeArchivo } from '../../../test/platform'
 
 const BYTES = Buffer.from('zip-falso-para-prueba')
 const sha = createHash('sha256').update(BYTES).digest('hex')
@@ -379,16 +391,36 @@ describe('versiones web de Craft', () => {
     expect(urls).toEqual([PIN.web!.gridcraft.url])
     expect(craftWebDir(deps(), 'gridcraft')).toBe(webDirOf('gridcraft'))
   })
-  it('un zip web con enlace simbólico → se rechaza, no deja restos ni web instalada', async () => {
-    webLayout = (dest) => {
-      defaultWebLayout(dest)
-      for (const w of Object.values(PIN.web!)) symlinkSync('/nonexistent-craft-test', join(dest, w.dir, 'enlace'))
-    }
-    await expect(installCraft(deps())).rejects.toMatchObject({ code: 'copy' })
-    expect(existsSync(join(dir, 'craft-0.5.0', 'web'))).toBe(false)
-    expect(readdirSync(dir).filter((n) => n.startsWith('.craft-tmp-'))).toEqual([])
-    expect(craftWebDir(deps(), 'gridcraft')).toBeNull()
-  })
+  for (const tipo of ['carpeta', 'archivo'] as const) {
+    it(`un zip web con enlace de ${tipo} se rechaza sin alterar los CLI ni el destino`, async ({ skip }) => {
+      // Preparar el enlace fuera del instalador. Un EPERM del entorno no es un rechazo del zip.
+      const ajena = join(dir, 'ajena')
+      const web = PIN.web!.gridcraft
+      const sitio = join(dir, web.dir)
+      mkdirSync(ajena)
+      mkdirSync(sitio)
+      writeFileSync(join(ajena, 'control'), 'intacto')
+      writeFileSync(join(sitio, 'index.html'), 'index')
+      const enlace = join(sitio, 'enlace')
+      if (tipo === 'carpeta') symlinkSync(ajena, enlace, 'junction')
+      else enlaceDeArchivo(() => symlinkSync(join(ajena, 'inexistente'), enlace, 'file'), skip)
+
+      const cli = deps({ pin: { ...PIN, web: undefined } })
+      const bins = await installCraft(cli)
+      const conWeb = deps({ pin: { ...PIN, web: { gridcraft: web } } })
+      webLayout = (dest) => renameSync(sitio, join(dest, web.dir))
+      await expect(installCraft(conWeb)).rejects.toMatchObject({ code: 'copy', message: expect.stringContaining('enlaces simbólicos') })
+      expect(readdirSync(dir).sort()).toEqual(['ajena', 'craft-0.5.0'])
+      expect(existsSync(join(dir, 'craft-0.5.0', 'web'))).toBe(false)
+      expect(existsSync(join(dir, 'craft-0.5.0', 'installed-web-gridcraft.json'))).toBe(false)
+      expect(craftWebDir(conWeb, 'gridcraft')).toBeNull()
+      expect(craftStatus(conWeb)).toMatchObject({ state: 'missing', sizeBytes: web.size })
+      expect(craftStatus(cli).state).toBe('installed')
+      for (const tool of TOOLS) expect(readFileSync(bins[tool], 'utf8')).toBe('bin')
+      expect(readdirSync(ajena)).toEqual(['control'])
+      expect(readFileSync(join(ajena, 'control'), 'utf8')).toBe('intacto')
+    })
+  }
   it('un zip web sin index.html → se rechaza y no deja restos', async () => {
     webLayout = (dest) => {
       for (const w of Object.values(PIN.web!)) mkdirSync(join(dest, w.dir), { recursive: true })

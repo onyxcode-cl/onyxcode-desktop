@@ -4,8 +4,8 @@
  * Sin React ni IPC: se prueba con `ai-errors.test.ts`.
  */
 
+import { isBareConfigError } from './engine/errors'
 import { t as tr } from './i18n'
-import { en } from './i18n/en'
 import { es } from './i18n/es'
 import { maskSecretPatterns } from './redact-patterns'
 
@@ -196,7 +196,9 @@ const FREE_PRICE_ERRORS = [
   { key: 'errors.freeGuard.stale', re: /no pudo actualizar las tarifas|could not update (?:the )?prices/i },
   { key: 'errors.freeGuard.unverified', re: /ProviderCostNotFreeError|no pudo verificar que el modelo siga siendo gratuito/i },
   { key: 'errors.freeGuard.unverified', re: /could not verify that the model is still free/i },
-  { key: 'errors.freePrice', re: new RegExp([es, en].map((d) => d['errors.freePrice'].split('.')[0]).join('|')) }
+  { key: 'errors.freePrice', re: new RegExp(es['errors.freePrice'].split('.')[0]) },
+  // Frase inglesa literal, vigilada por `ai-errors.test.ts`: importar `i18n/en` aquí mete todo el inglés en el arranque del celular.
+  { key: 'errors.freePrice', re: /We could not confirm that this model is still free/ }
 ] as const
 
 /** Explicación del bloqueo de «solo gratis» en el idioma activo, o `null` si el texto es de otro fallo. */
@@ -227,6 +229,9 @@ export function friendlyError(err: unknown, opts: FriendlyErrorOptions = {}): Fr
   }
   if (n.name === 'NoAiError') {
     return { kind: 'no-ai', title: noAiTitle(), message: noAiBody(), detail: null, action: 'connect' }
+  }
+  if (isBareConfigError(err)) {
+    return { kind: 'unknown', title: tr('errors.config.title'), message: tr('errors.config.message'), detail, action: 'retry' }
   }
   if (n.name === 'ContextOverflowError') {
     return {

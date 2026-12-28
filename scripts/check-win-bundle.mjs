@@ -7,7 +7,7 @@
 //   - `cu-helper.exe` y `computer.win.md` solo entran por `win.extraResources` y solo con la función activa
 //     (`TASKS_WIN_BUILD` a `true`; ya no hace falta `LAZUNOX_COMPUTER_WIN_PACK`) y, activa, el helper compilado debe existir; nunca por `files`, `mac` ni el bloque común;
 //   - los fuentes de Rust y `target/` no entran NUNCA (la exclusión de `files` sobre `resources/computer-use/win/**` sigue ahí
-//     y ninguna entrada de extraResources apunta a esa carpeta salvo `win/bin` con el filtro exacto `cu-helper.exe`).
+//     y win/bin solo permite los filtros exactos del helper y el supervisor del motor, por separado).
 // Y (W11) el Python propio de Windows: `win.extraResources` lleva EXACTAMENTE un bloque `resources/python-bin/win-x64 → python-bin/win-x64`
 // (sin __pycache__/.pyc; nunca en `mac`/comunes) y deben existir `python.exe` y el sello `.lazunox-python` que deja `npm run fetch:python`.
 // Y (beta opcional de Tareas en Windows, decisión del dueño 2026-10-07) el paquete de WSL:
@@ -19,7 +19,7 @@
 //   npm run build && node scripts/check-win-bundle.mjs          (todas las comprobaciones)
 //   node scripts/check-win-bundle.mjs --config-only             (configuración e imágenes; no necesita `out/`)
 import { gunzipSync } from 'node:zlib'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -30,6 +30,8 @@ const file = join(root, 'out', 'main', 'index.js')
 
 const WIN_SRC = 'resources/computer-use/win'
 const HELPER_ENTRY = { from: `${WIN_SRC}/bin`, filter: ['cu-helper.exe'] }
+const HOST_NAME = 'lzx-engine-host.exe'
+export const HOST_EXE = `${WIN_SRC}/bin/${HOST_NAME}`
 const AGENT_ENTRY = { from: 'resources/opencode/agents-win', filter: ['computer.win.md'] }
 export const PYTHON_WIN_DIR = 'resources/python-bin/win-x64'
 export const PYTHON_WIN_SEAL = `${PYTHON_WIN_DIR}/python/.lazunox-python`
@@ -58,6 +60,21 @@ export function checkHelperPresent(active, exists) {
   return [`falta ${HELPER_EXE} con la función activa (compílalo con: node scripts/build-native.mjs --win-helper)`]
 }
 
+/** El supervisor es obligatorio en Windows, incluso sin Control del PC. */
+export function checkEngineHost(project, resources) {
+  const staged = join(project, HOST_EXE)
+  const valid = (path) => {
+    const st = lstatSync(path, { throwIfNoEntry: false })
+    return st?.isFile() && st.size > 0
+  }
+  if (!valid(staged)) throw Error(`Falta ${HOST_EXE} (compílalo con: node scripts/build-native.mjs --win-helper)`)
+  if (resources) {
+    const packaged = join(resources, 'opencode', HOST_NAME)
+    if (!valid(packaged)) throw Error(`Falta resources/opencode/${HOST_NAME} en el paquete`)
+    if (!readFileSync(staged).equals(readFileSync(packaged))) throw Error(`El paquete contiene otro ${HOST_NAME}`)
+  }
+}
+
 /**
  * Comprueba la config de electron-builder. Devuelve la lista de problemas (vacía si todo bien). Pura.
  * @param {any} config   lo que exporta electron-builder.js
@@ -80,6 +97,7 @@ export function checkComputerWinPackaging(config, expectActive) {
   for (const u of unpack) if (/computer-use/.test(u)) problems.push(`asarUnpack toca computer-use: «${u}»`)
 
   const where = { comun: config.extraResources ?? [], mac: config.mac?.extraResources ?? [], win: config.win?.extraResources ?? [] }
+  let hosts = 0
   for (const [plat, list] of Object.entries(where)) {
     for (const e of list) {
       const from = typeof e === 'string' ? e : norm(e.from)
@@ -88,6 +106,10 @@ export function checkComputerWinPackaging(config, expectActive) {
       const isHelper = touchesWin && from === HELPER_ENTRY.from
       const isAgent = from === AGENT_ENTRY.from && JSON.stringify(filter) === JSON.stringify(AGENT_ENTRY.filter)
       const label = `${plat}.extraResources «${from}»`
+      if (plat === 'win' && e.from === HELPER_ENTRY.from && e.to === 'opencode' && JSON.stringify(filter) === JSON.stringify([HOST_NAME])) {
+        hosts++
+        continue
+      }
       if (touchesWin && !isHelper) problems.push(`${label}: solo se permite ${HELPER_ENTRY.from} (nunca fuentes de Rust ni target/)`)
       if (isHelper) {
         if (JSON.stringify(filter) !== JSON.stringify(HELPER_ENTRY.filter))
@@ -102,6 +124,7 @@ export function checkComputerWinPackaging(config, expectActive) {
       }
     }
   }
+  if (hosts !== 1) problems.push(`win.extraResources debe llevar una sola copia de ${HOST_NAME} en opencode (hay ${hosts})`)
   if (expectActive) {
     const win = where.win.map((e) => `${norm(e.from)}|${JSON.stringify(e.filter)}`)
     if (!win.includes(`${HELPER_ENTRY.from}|${JSON.stringify(HELPER_ENTRY.filter)}`))
@@ -319,6 +342,7 @@ async function main() {
     console.error(`Control del PC en Windows: helper ausente:\n- ${helperBad.join('\n- ')}`)
     process.exit(1)
   }
+  checkEngineHost(root)
   const pyBad = checkPythonWinPackaging(config, (p) => existsSync(join(root, p)))
   if (pyBad.length) {
     console.error(`Python incluido en Windows incorrecto (${pyBad.length}):\n- ${pyBad.join('\n- ')}`)
@@ -367,7 +391,11 @@ function checkOut() {
 
 async function checkAsar(asarPath) {
   const asar = createRequire(import.meta.url)('@electron/asar')
-  const leaks = wslLeaksInAsar(asar.listPackage(resolve(asarPath)))
+  checkEngineHost(root, dirname(resolve(asarPath)))
+  const entries = asar.listPackage(resolve(asarPath))
+  if (entries.some((name) => norm(name).split('/').pop().toLowerCase() === HOST_NAME))
+    throw Error(`${HOST_NAME} debe quedar fuera del asar`)
+  const leaks = wslLeaksInAsar(entries)
   if (leaks.length) {
     console.error(`${asarPath} contiene recursos de WSL (${leaks.length}):\n- ${leaks.slice(0, 20).join('\n- ')}`)
     process.exit(1)

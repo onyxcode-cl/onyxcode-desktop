@@ -9,7 +9,7 @@ import { startApp, type E2EApp } from '../lib/launch'
 import { codeProjectOpen, consumeErrors, makeGitRepo, openCodeProject } from '../lib/fase6'
 import { MODE_LABELS } from '../../src/shared/labels'
 import type { ModelRef, ModelFallback } from '../../src/shared/types'
-import { expectAttr, expectVisible } from '../lib/wait'
+import { expectAttr, expectModelRef, expectVisible } from '../lib/wait'
 
 const DEF = { providerID: 'opencode-go', modelID: 'fake-go-model' }
 const DEFAULT_LABEL = 'Predeterminado: Fake Go Model · Go'
@@ -100,9 +100,9 @@ describe('cada modo recuerda su modelo sin tocar el predeterminado', () => {
     const userData = newUserData()
     const { page } = await launch(userData)
     await expectVisible(picker(page))
-    await expectAttr(picker(page), 'title', 'opencode-go/fake-go-model')
+    await expectModelRef(picker(page), 'opencode-go/fake-go-model')
     await choose(page, 'Fake Reasoner')
-    await expectAttr(picker(page), 'title', 'fake/fake-reasoner')
+    await expectModelRef(picker(page), 'fake/fake-reasoner')
     await expect.poll(() => diskMode(userData, 'chat')).toEqual(REASONER)
 
     for (const mode of ['code', 'routines', 'chat'] as const) {
@@ -115,7 +115,7 @@ describe('cada modo recuerda su modelo sin tocar el predeterminado', () => {
     await closeSettings(page)
     await setMode(page, 'chat')
 
-    await expectAttr(picker(page), 'title', 'fake/fake-reasoner')
+    await expectModelRef(picker(page), 'fake/fake-reasoner')
     expect(diskDefault(userData)).toEqual(DEF)
     expect(diskMode(userData, 'chat')).toEqual(REASONER)
     expect(diskMode(userData, 'code')).toBeUndefined()
@@ -123,7 +123,7 @@ describe('cada modo recuerda su modelo sin tocar el predeterminado', () => {
     const repo = makeGitRepo()
     dirs.push(repo)
     await openCodeProject(apps[0]!, repo)
-    await expectAttr(picker(page), 'title', 'opencode-go/fake-go-model')
+    await expectModelRef(picker(page), 'opencode-go/fake-go-model')
   })
 
   it('(b) Code: elegir uno, reiniciar con el mismo userData; Code y Chat recuerdan el suyo, independientes', async () => {
@@ -134,25 +134,25 @@ describe('cada modo recuerda su modelo sin tocar el predeterminado', () => {
     await openCodeProject(app, repo)
     await expectVisible(picker(app.page))
     await choose(app.page, 'Fake Reasoner')
-    await expectAttr(picker(app.page), 'title', 'fake/fake-reasoner')
+    await expectModelRef(picker(app.page), 'fake/fake-reasoner')
     await expect.poll(() => diskMode(userData, 'code')).toEqual(REASONER)
     expect(diskDefault(userData)).toEqual(DEF)
     // Chat sigue con el predeterminado y elige uno distinto.
     await setMode(app.page, 'chat')
-    await expectAttr(picker(app.page), 'title', 'opencode-go/fake-go-model')
+    await expectModelRef(picker(app.page), 'opencode-go/fake-go-model')
     await choose(app.page, 'Fake Model')
-    await expectAttr(picker(app.page), 'title', 'fake/fake-model')
+    await expectModelRef(picker(app.page), 'fake/fake-model')
     await expect.poll(() => diskMode(userData, 'chat')).toEqual(FAKE)
 
     app = await restart(app, userData)
-    await expectAttr(picker(app.page), 'title', 'fake/fake-model') // Chat
+    await expectModelRef(picker(app.page), 'fake/fake-model') // Chat
     // La carpeta ya se aprobó. Al reiniciar, Code la restaura tras verificar su huella sin pedir confianza otra vez.
     await app.page.locator('nav[aria-label="Modo"]').getByRole('button', { name: 'Code' }).click()
     await expect.poll(() => codeProjectOpen(app, repo), { timeout: 15_000 }).toBe(true)
-    await expectAttr(picker(app.page), 'title', 'fake/fake-reasoner') // Code
+    await expectModelRef(picker(app.page), 'fake/fake-reasoner') // Code
     await shot(app.page, 'b-code-tras-reiniciar')
     await setMode(app.page, 'chat')
-    await expectAttr(picker(app.page), 'title', 'fake/fake-model')
+    await expectModelRef(picker(app.page), 'fake/fake-model')
     expect(diskDefault(userData)).toEqual(DEF)
   })
 
@@ -174,7 +174,7 @@ describe('cada modo recuerda su modelo sin tocar el predeterminado', () => {
     await expect.poll(() => diskMode(userData, 'chat')).toEqual(FAKE)
     await closeSettings(page)
     await setMode(page, 'chat')
-    await expectAttr(picker(page), 'title', 'fake/fake-model')
+    await expectModelRef(picker(page), 'fake/fake-model')
 
     // Elegir el predeterminado borra el override y Chat vuelve al modelo global.
     await openModels(page)
@@ -184,7 +184,7 @@ describe('cada modo recuerda su modelo sin tocar el predeterminado', () => {
     await shot(page, 'c2-usar-predeterminado')
     await closeSettings(page)
     await setMode(page, 'chat')
-    await expectAttr(picker(page), 'title', 'opencode-go/fake-go-model')
+    await expectModelRef(picker(page), 'opencode-go/fake-go-model')
 
     // Cambiar el predeterminado global mueve a los modos sin elección propia, no a los que la tienen.
     await openModels(page)
@@ -193,7 +193,7 @@ describe('cada modo recuerda su modelo sin tocar el predeterminado', () => {
     await expect.poll(() => diskDefault(userData)).toEqual(REASONER)
     await closeSettings(page)
     await setMode(page, 'chat')
-    await expectAttr(picker(page), 'title', 'fake/fake-reasoner')
+    await expectModelRef(picker(page), 'fake/fake-reasoner')
   })
 
   it('F8-B369 muestra el respaldo gratuito automático para la elección de Chat, sin pago, y apagarlo se guarda y reinicia el motor', async () => {
@@ -275,7 +275,7 @@ describe('cada modo recuerda su modelo sin tocar el predeterminado', () => {
     await expectVisible(picker(page))
     const chosen = { ...FAKE, freeOnly: true as const }
     await setChatChoice(page, chosen)
-    await expectAttr(picker(page), 'title', 'fake/fake-model')
+    await expectModelRef(picker(page), 'fake/fake-model')
     const box = page.getByPlaceholder('Escribe un mensaje…')
     await box.fill('Conservar este mensaje')
     let prompts = 0
@@ -315,7 +315,7 @@ describe('cada modo recuerda su modelo sin tocar el predeterminado', () => {
     // Se siembra la elección propia de Chat con un modelo que el servidor no ofrece.
     await setChatChoice(page, GONE)
     await expect.poll(() => diskMode(userData, 'chat')).toEqual(GONE)
-    await expectAttr(picker(page), 'title', 'opencode-go/gpt-5.6-luna')
+    await expectModelRef(picker(page), 'opencode-go/gpt-5.6-luna')
     await expect.poll(async () => (await picker(page).innerText()).includes('no disponible')).toBe(true)
     await expectVisible(page.getByTestId('model-unavailable-notice'))
     await shot(page, 'd-no-disponible')

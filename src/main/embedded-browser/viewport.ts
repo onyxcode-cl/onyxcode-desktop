@@ -2,8 +2,8 @@
  * Viewport emulado del navegador integrado (F8-B46): las páginas se ven SIEMPRE en su versión de escritorio salvo
  * que el usuario pida «Móvil». Un panel estrecho (p. ej. 600 px) activaría los breakpoints responsive de la página
  * (`@media (max-width: …)`), así que en escritorio se emula un viewport de `DESKTOP_VIEWPORT_WIDTH` px de ancho y se
- * escala para que quepa en el panel (`webContents.enableDeviceEmulation` con `viewSize` + `scale`; no usa CDP
- * `Emulation.*`, que sigue fuera de `ALLOWED_CDP`).
+ * escala para que quepa en el panel (`webContents.enableDeviceEmulation` con `viewSize` + `scale`). CDP `Emulation.*` sigue fuera de
+ * `ALLOWED_CDP`: solo `cdp.ts` lo usa por dentro, mientras dura una captura, porque Chromium quita la emulación de Electron.
  *
  * Coordenadas: con `scale ≠ 1`, `DOM.*` (cuadrantes, `getNodeForLocation`) habla en píxeles CSS, pero
  * `Input.dispatchMouseEvent` espera píxeles de la vista (= CSS × scale). `cdp.ts` multiplica x/y por `scale`.

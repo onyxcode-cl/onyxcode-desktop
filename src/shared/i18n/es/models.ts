@@ -123,6 +123,9 @@ export const models = {
   'models.keyTest.oauth.message': '{provider} está conectado con tu cuenta, no con una clave: no hay nada que probar.',
   'models.keyTest.unsupported.title': 'No se puede probar',
   'models.keyTest.unsupported.message': 'No se puede probar sin gastar. Envía un mensaje en Chat con {provider} para comprobarlo.',
+  'models.keyTest.destination.title': 'Comprobación no disponible',
+  'models.keyTest.destination.message':
+    'La clave no se envió: {provider} usa una dirección propia o no se pudo confirmar que use la oficial. Para comprobarla, envía un mensaje en Chat.',
   'models.keyTest.httpSuffix': ' (HTTP {status})',
   'models.planExec.title': 'Planear y ejecutar en Code',
   'models.planExec.description':

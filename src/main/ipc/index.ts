@@ -12,6 +12,7 @@ import { registerEngineCodeExtrasHandlers } from './engine-code-extras'
 import { registerEngineJobsHandlers } from './engine-jobs'
 import { registerHelperAgentsHandlers } from './helper-agents'
 import { registerNotifyHandlers } from './notify'
+import { registerTurnOriginHandlers } from './turn-origin-handlers'
 import { registerOnboardingHandlers } from './onboarding'
 import { registerOpencodeHandlers } from './opencode'
 import { registerProviderHandlers } from './providers'
@@ -29,7 +30,7 @@ export interface IpcContext extends MainWindowDeps {
  */
 export function registerAllHandlers(ipcMain: IpcMain, ctx: IpcContext): void {
   registerAppHandlers(ipcMain, ctx)
-  registerOnboardingHandlers(ipcMain)
+  registerOnboardingHandlers(ipcMain, ctx.server)
   registerOpencodeHandlers(ipcMain, ctx.server)
   registerDiagnosticsHandlers(ipcMain, ctx.server)
   registerEngineJobsHandlers(ipcMain, ctx.server)
@@ -43,4 +44,5 @@ export function registerAllHandlers(ipcMain: IpcMain, ctx: IpcContext): void {
   registerProviderHandlers(ipcMain, ctx.server)
   registerSettingsHandlers(ipcMain)
   registerNotifyHandlers(ipcMain, ctx)
+  registerTurnOriginHandlers(ipcMain)
 }

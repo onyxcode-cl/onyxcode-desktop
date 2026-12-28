@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { realpathSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { STALE_TMP_MS, cleanStaleCraft, type CleanFs } from './craft-clean'
@@ -83,10 +83,13 @@ describe('cleanStaleCraft', () => {
 
   it('un enlace simbólico con nombre de versión vieja no se sigue ni se borra', () => {
     const cur = mk('craft-0.5.0')
-    symlinkSync(outside, join(bin, 'craft-0.3.0'))
-    symlinkSync(outside, join(bin, '.craft-tmp-enlace'))
+    symlinkSync(outside, join(bin, 'craft-0.3.0'), 'junction')
+    symlinkSync(outside, join(bin, '.craft-tmp-enlace'), 'junction')
+    const links = ['craft-0.3.0', '.craft-tmp-enlace'].map((name) => join(bin, name))
+    for (const link of links) expect(realpathSync(link)).toBe(realpathSync(outside))
     const removed = cleanStaleCraft({ binDir: bin, currentDir: cur, now: NOW })
     expect(removed).toEqual([])
+    for (const link of links) expect(realpathSync(link)).toBe(realpathSync(outside))
     expect(existsSync(join(outside, 'precioso.txt'))).toBe(true)
   })
 

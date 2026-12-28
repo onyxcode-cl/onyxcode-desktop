@@ -308,4 +308,24 @@ describe('«solo gratis»: el envío bloqueado se explica y se puede reintentar'
     expect(friendlyError(new Error(translate('en', 'errors.freePrice'))).kind).toBe('free-price')
     expect(friendlyError({ name: 'ProviderCostNotFreeError', data: {} }).kind).toBe('free-price')
   })
+
+  it('F8-B553: un error de configuración sin texto se explica, también dentro de un mensaje o como error de la sesión', () => {
+    const before = getLang()
+    try {
+      for (const lang of ['es', 'en'] as const) {
+        setLang(lang)
+        expect(friendlyError({ name: 'ConfigJsonError' })).toEqual({
+          kind: 'unknown',
+          title: translate(lang, 'errors.config.title'),
+          message: translate(lang, 'errors.config.message'),
+          detail: 'ConfigJsonError',
+          action: 'retry'
+        })
+      }
+    } finally {
+      setLang(before)
+    }
+    // Con detalle (en el Mac) no cambia.
+    expect(friendlyError({ name: 'ConfigJsonError', data: { message: 'línea 3' } }).message).toBe('línea 3')
+  })
 })

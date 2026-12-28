@@ -41,6 +41,9 @@ export const errors = {
     'Otro programa está usando el archivo o hay demasiados abiertos a la vez. Ciérralos o espera un momento y vuelve a intentarlo.',
   'errors.system.exists': 'Ya existe un archivo o carpeta con ese nombre. Elige otro nombre o quita el que sobra y vuelve a intentarlo.',
   'errors.system.unreadable': 'La respuesta llegó incompleta o con un formato que no se pudo leer. Vuelve a intentarlo.',
+  'errors.config.title': 'Hay un problema en la configuración',
+  'errors.config.message':
+    'No se pudo usar la configuración de Lazunox o de esta carpeta. Revísala en tu computador y vuelve a intentarlo.',
   'errors.unknown.title': 'Algo salió mal',
   'errors.unknown.message':
     'Ocurrió un error inesperado. Vuelve a intentarlo; si sigue pasando, abre «Ver detalle» y compártelo con soporte.'

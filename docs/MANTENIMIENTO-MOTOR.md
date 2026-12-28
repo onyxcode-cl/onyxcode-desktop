@@ -23,9 +23,11 @@ Este documento es la rutina. Marco general: `docs/PLAN-MOTOR-PROPIO.md` (paso 5)
 1. Compilar en el servidor, tres plataformas, dos veces cada una: `build-targets-vps.sh` (`/opt/lzx-fork/targets.sh darwin-arm64 win32-x64 linux-x64`, dentro de un contenedor `oven/bun:1.3.14`).
 2. `scripts/fork-motor/armar-release.sh vX.Y.Z-lazunox.N <carpeta>`: exige que las dos compilaciones sean idénticas, firma ad-hoc el de macOS y calcula huellas.
 3. `node scripts/engine-probe/run.mjs <carpeta>/d/opencode` (todas las comprobaciones deben pasar) y `node scripts/check-opencode.mjs --bin <carpeta>/d/opencode`.
-4. Antes de subir, ejecutar `node scripts/fork-motor/verificar-motor.mjs vX.Y.Z-lazunox.N <carpeta>`. Trabaja sin red y comprueba la etiqueta, el pin de producción, el manifiesto, los cuatro archivos y `SHA256SUMS`. Tras la aprobación, **una persona** ejecuta `scripts/fork-motor/publicar-motor.sh vX.Y.Z-lazunox.N <carpeta>`. El script repite las comprobaciones, crea la release pública, descarga los archivos y coteja sus huellas con el `SHA256SUMS` local antes de actualizar `resources/opencode-bin/pin.json`.
-5. Actualizar `src/main/tasks/backends/wsl-real-pin.test.ts` (huella y tamaño de Linux), el staging de WSL (`npm run stage:wsl-bundle`; en el PC Windows copiar el `.tar.gz` a `C:\onyx\staging` y `C:\onyx\wt\resources\wsl-images` y borrar `C:\onyx\wt\resources\opencode-bin\bin`), subir la versión de la app y su `CHANGELOG.md`.
-6. Flujo normal de publicación de la app: `scripts/release.sh prepare|mac|win|draft|publish X.Y.Z` (`docs/RELEASE.md`), probando ANTES de publicar.
+4. Aprobar el manifiesto. La etiqueta no identifica un motor: varias candidatas de prueba llevaron `lazunox.42`. Lo identifica la huella SHA-256 de `release.json`, que cubre la etiqueta y los tres archivos. Quien revisa la entrega recibe esa huella por una vía distinta de la carpeta, la coteja y la escribe junto con la etiqueta en `scripts/fork-motor/motor-aprobado.json`. Ningún script escribe ese archivo.
+5. Antes de subir, ejecutar `node scripts/fork-motor/verificar-motor.mjs vX.Y.Z-lazunox.N <carpeta> <huella aprobada>`. Trabaja sin red y comprueba el manifiesto, la etiqueta, el pin de producción, los cuatro archivos, `SHA256SUMS` y que los tres ejecutables no lleven rutas personales de la cuenta que lo ejecuta. Hay que correrlo en el equipo y la cuenta que compilaron el motor: en otros no puede reconocerlas. Después, **una persona** ejecuta `scripts/fork-motor/publicar-motor.sh vX.Y.Z-lazunox.N <carpeta> <huella aprobada>`. El script repite las comprobaciones, crea la release pública, descarga los archivos y coteja sus huellas con el `SHA256SUMS` local antes de actualizar `resources/opencode-bin/pin.json`.
+6. Actualizar `src/main/tasks/backends/wsl-real-pin.test.ts` (huella y tamaño de Linux), el staging de WSL (`npm run stage:wsl-bundle`; en el PC Windows copiar el `.tar.gz` a `C:\onyx\staging` y `C:\onyx\wt\resources\wsl-images` y borrar `C:\onyx\wt\resources\opencode-bin\bin`), subir la versión de la app y su `CHANGELOG.md`.
+7. Comprobar `node scripts/verificar-pin-motor.mjs --distribucion`. En Lazunox 2 reconstruye la huella desde `pin.json` y exige que sea la aprobada.
+8. Flujo normal de publicación de la app: `scripts/release.sh prepare|mac|win|draft|publish X.Y.Z` (`docs/RELEASE.md`), probando ANTES de publicar.
 
 ### Ensayar la integración antes de publicar
 
@@ -35,16 +37,23 @@ Desde la raíz de la copia en **macOS arm64** ejecuta los dos comandos en orden.
 
 ```sh
 node scripts/fork-motor/preparar-candidata.mjs --project . --from /ruta/motor --sha256 HUELLA_DEL_MANIFIESTO
-npm run package:mac:local
+npm run package:mac:local -- --sha256 HUELLA_DEL_MANIFIESTO
 ```
 
-En **Windows x64**, empieza con la copia desechable limpia, el pin público intacto y el ayudante de Windows ya compilado. Incluye la imagen base de WSL fijada en la app. El motor Linux se toma del mismo directorio que el de Windows.
+El segundo comando exige la misma huella que recibiste con el motor. No la copies del pin: así se detecta una copia preparada con otra entrega. Genera únicamente `dist-local/mac-arm64/Lazunox.app` y la firma con la identidad de desarrollo de ese Mac. `npm run package` es la ruta de distribución y rechaza el pin de un ensayo.
+
+En **Windows x64**, empieza con la copia desechable limpia y el pin público intacto. Incluye la imagen base de WSL fijada en la app. El motor Linux se toma del mismo directorio que el de Windows.
+
+Desde la raíz de esa copia, instala las dependencias y descarga Electron: `npm ci` no lo trae y `npm run build` no lo necesita, así que nada lo pide hasta empaquetar. Compila también el ayudante de Control del PC, que `npm run build` no compila. Los tres primeros pasos usan red la primera vez y el ayudante necesita Rust.
 
 ```powershell
-npm run package:win:local -- --from C:\motor --sha256 HUELLA_DEL_MANIFIESTO --rootfs C:\staging\lazunox-rootfs-2026.11.12-x64.tar.gz
+npm.cmd ci
+node node_modules/electron/install.js
+node scripts/build-native.mjs --win-helper
+npm.cmd run package:win:local -- --from C:\motor --sha256 HUELLA_DEL_MANIFIESTO --rootfs C:\staging\lazunox-rootfs-2026.11.12-x64.tar.gz
 ```
 
-El comando comprueba la identidad de la copia con `verify:release` antes de preparar la candidata. Luego verifica el motor, genera únicamente `dist-local\win-unpacked` y comprueba el ejecutable de Windows, el pin y las dos imágenes de WSL dentro de la carpeta. Para ensayar, usa esa carpeta solo si el comando termina correctamente. El instalador de distribución requiere el flujo normal y el pin de una publicación verificada.
+Si falta `cu-helper.exe` o `node_modules\electron\dist\electron.exe`, está vacío o no es un archivo normal, el último comando se detiene antes de cambiar la copia: corrígelo y repite solo ese comando, en la misma copia. Si hay otra cosa en su lugar, retírala antes. Para Electron, retira la carpeta `node_modules\electron\dist` entera, porque `install.js` no hace nada si cree que ya está instalado. Después comprueba la identidad de la copia con `verify:release` antes de preparar la candidata. Luego verifica el motor, genera únicamente `dist-local\win-unpacked` y comprueba el ejecutable de Windows, el pin y las dos imágenes de WSL dentro de la carpeta. Para ensayar, usa esa carpeta solo si el comando termina correctamente. El instalador de distribución requiere el flujo normal y el pin de una publicación verificada.
 
 Sustituye las rutas y la huella. Si falla la preparación, detente y crea otra copia. El script verifica el manifiesto, los archivos que necesita para la plataforma y la versión del ejecutable sin descargar el motor. El empaquetado puede requerir otras dependencias. El pin de la copia lleva `localCandidate` y `verify:release` lo rechaza. Descarta la copia después de probar y vuelve al árbol de desarrollo para el flujo normal.
 

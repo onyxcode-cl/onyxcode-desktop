@@ -13,7 +13,9 @@ import { SidebarTreeRegion, useSidebarTree } from '../../../components/SidebarTr
 import { useSessions } from '../../../stores/sessions'
 import { selectSessionsForDirectory } from '../../../lib/session-reducer'
 import { confirmDialog } from '../../../components/ConfirmDialog'
-import { chooseFolder, forgetFolder, newTask } from './actions'
+import { chooseFolder, forgetFolder, newTask, showNewTask } from './actions'
+import { newBoxOwner } from './boxes'
+import { leaveBox } from './late-attachments'
 import { loadChatIndex, syncChatSession, useChatIndex } from './chatIndex'
 import { sdkDirOf } from './path-map'
 import { connectFolder, rememberFullAccess, setProjectPanelOpen, useTasks } from './store'
@@ -113,7 +115,10 @@ function Header({
     // recordado de antes; ese cambio se hace a propósito, en la Ficha del proyecto.
     useUnified.setState({ wantAuto: false })
     rememberFullAccess(folderPath, false)
-    void connectFolder(folderPath, false).then(() => newTask())
+    leaveBox(newBoxOwner({ folder: folderPath, fullAccess: false }))
+    void connectFolder(folderPath, false).then((arrived) => {
+      if (arrived !== false) showNewTask()
+    })
   }
   return (
     <div

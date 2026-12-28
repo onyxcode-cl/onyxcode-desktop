@@ -8,6 +8,7 @@ interface MockState {
   permissions: Record<string, PermissionRequest>
   phase: string
   activeTaskId?: string
+  folderResume?: { taskId: string } | null
 }
 const m = vi.hoisted(() => ({
   state: {} as MockState,
@@ -17,23 +18,30 @@ const m = vi.hoisted(() => ({
   grant: vi.fn(),
   open: vi.fn(),
   send: vi.fn(),
-  abort: vi.fn()
+  abort: vi.fn(),
+  stopped: new Map<string, symbol>()
 }))
 vi.mock('./store', () => ({
-  useTasks: { getState: () => m.state },
+  useTasks: { getState: () => m.state, setState: (next: Partial<MockState>) => Object.assign(m.state, next) },
   rootTaskId: () => 'root',
   currentTasksModel: () => ({ providerID: 'fake', modelID: 'fake' })
 }))
 vi.mock('./conn-paths', () => ({ sdkDir: () => '/win/c/fixture' }))
 vi.mock('./actions', () => ({
   confirmInterruptRunning: m.confirm,
-  replyPermission: m.reply,
+  resolveTaskPermission: m.reply,
   setDeleteGrantAllowed: m.grant,
   openTask: m.open,
   sendToTask: m.send
 }))
+vi.mock('./permission-cycle', () => ({
+  permissionCycle: () => ({ stopped: m.stopped }),
+  isStoppedRequest: () => false
+}))
 import { enableDeleteAndRetry } from './delete-grant-retry'
 const scope = () => ({ folder: m.state.folder, conn: m.state.conn as TasksConnection })
+/** Como `openTask`: pasar a otra tarea descarta la continuación. */
+const goTo = (id: string): void => void Object.assign(m.state, { activeTaskId: id, folderResume: null })
 const enableCurrent = (request: PermissionRequest | ToolPart) => enableDeleteAndRetry(request, scope())
 const req = { id: 'p', sessionID: 'child' } as PermissionRequest
 beforeEach(() => {
@@ -50,6 +58,7 @@ beforeEach(() => {
   m.confirm.mockResolvedValue(true)
   m.reply.mockImplementation(async () => {
     m.log.push('reject')
+    return true
   })
   m.abort.mockImplementation(async () => {
     m.log.push('abort')
@@ -103,9 +112,13 @@ describe('activar permiso real y reintentar', () => {
       [{ sessionID: 'child', directory: '/win/c/fixture' }],
       [{ sessionID: 'root', directory: '/win/c/fixture' }]
     ])
-    expect(m.grant).toHaveBeenCalledWith(true, clickedScope)
+    expect(m.grant).toHaveBeenCalledWith(true, clickedScope, expect.any(Function))
     expect(m.open).toHaveBeenCalledWith('root')
-    expect(m.send).toHaveBeenCalledWith(expect.stringContaining('reintenta'), { providerID: 'fake', modelID: 'fake' })
+    expect(m.send).toHaveBeenCalledWith(
+      expect.stringContaining('reintenta'),
+      { providerID: 'fake', modelID: 'fake' },
+      { automatic: expect.any(Function) }
+    )
   })
   it('herramienta ya denegada: aborta y reinicia igual, sin responder a un permiso inexistente', async () => {
     m.state.permissions = {}
@@ -114,7 +127,7 @@ describe('activar permiso real y reintentar', () => {
     await enableDeleteAndRetry(attempt, clickedScope)
     expect(m.log).toEqual(['abort', 'abort', 'grant/restart', 'open', 'retry'])
     expect(m.reply).not.toHaveBeenCalled()
-    expect(m.grant).toHaveBeenCalledExactlyOnceWith(true, clickedScope)
+    expect(m.grant).toHaveBeenCalledExactlyOnceWith(true, clickedScope, expect.any(Function))
   })
   it('herramienta denegada de una tarea que ya no está activa: no concede', async () => {
     m.state.activeTaskId = 'otra'
@@ -123,7 +136,7 @@ describe('activar permiso real y reintentar', () => {
   })
   it('cambiar de tarea durante el abort de una herramienta fallida no concede el permiso', async () => {
     m.abort.mockImplementation(async () => {
-      m.state.activeTaskId = 'otra'
+      goTo('otra')
       return {}
     })
     await expect(enableCurrent({ id: 'tool', type: 'tool', sessionID: 'child' } as ToolPart)).rejects.toThrow('cambió')
@@ -164,6 +177,15 @@ describe('activar permiso real y reintentar', () => {
     await expect(enableCurrent(req)).rejects.toThrow('cambió')
     expect(m.log).toEqual([])
   })
+  it.each([false, 'gone'])('sin cierre confirmado del permiso (%s) no aborta, concede ni reabre', async (how) => {
+    m.reply.mockImplementation(async () => {
+      if (how) m.state.permissions = {}
+      return false
+    })
+    await expect(enableCurrent(req)).rejects.toThrow(how ? 'ya no está pendiente' : 'cambió')
+    expect(m.log).toEqual([])
+    expect(m.state.folderResume).toBeNull()
+  })
   it('un doble clic simultáneo hace una sola concesión', async () => {
     await Promise.all([enableCurrent(req), enableCurrent(req)])
     expect(m.grant).toHaveBeenCalledTimes(1)
@@ -172,10 +194,9 @@ describe('activar permiso real y reintentar', () => {
     m.abort.mockResolvedValueOnce({ error: 'fallo' })
     await expect(enableCurrent(req)).rejects.toThrow('cambió')
     expect(m.grant).not.toHaveBeenCalled()
-    m.open.mockImplementation(async () => {
-      m.state.activeTaskId = 'otra'
-    })
-    await expect(enableCurrent(req)).rejects.toThrow('cambió')
+    m.open.mockImplementation(async () => goTo('otra'))
+    await enableCurrent(req)
+    expect(m.grant).toHaveBeenCalledTimes(1)
     expect(m.send).not.toHaveBeenCalled()
   })
 })

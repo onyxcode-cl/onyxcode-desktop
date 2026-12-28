@@ -2,15 +2,18 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, wr
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { GENERATED_PROVIDER_TARGETS } from '@shared/provider-targets.generated'
 import { appAuthFile } from '../opencode/data-dir'
 import {
   PROBES,
   KeyProbeBusyError,
   KeyProber,
   classifyHttp,
-  genericProbe,
+  confirmedDestination,
+  providerMetaFrom,
   resolveE2eKeyProbeBase,
   type KeyProbeDeps,
+  type ProviderMeta,
   type ProbeResponse
 } from './key-probe'
 
@@ -23,6 +26,24 @@ afterEach(() => rmSync(userData, { recursive: true, force: true }))
 function seedAuth(auth: Record<string, unknown>): void {
   mkdirSync(join(appAuthFile(userData), '..'), { recursive: true })
   writeFileSync(appAuthFile(userData), JSON.stringify(auth))
+}
+
+const COMPATIBLE = '@ai-sdk/openai-compatible'
+/** Lo que declara el motor real para cada proveedor sin configuración propia (paquete y dirección del catálogo). */
+const CATALOG: Record<string, [npm: string, url: string]> = {
+  anthropic: ['@ai-sdk/anthropic', ''],
+  openai: ['@ai-sdk/openai', ''],
+  google: ['@ai-sdk/google', ''],
+  openrouter: ['@openrouter/ai-sdk-provider', 'https://openrouter.ai/api/v1'],
+  groq: ['@ai-sdk/groq', ''],
+  mistral: ['@ai-sdk/mistral', ''],
+  deepseek: [COMPATIBLE, 'https://api.deepseek.com'],
+  xai: ['@ai-sdk/xai', ''],
+  chutes: [COMPATIBLE, 'https://llm.chutes.ai/v1']
+}
+const official = (id: string, over: Partial<ProviderMeta> = {}): ProviderMeta | null => {
+  const c = CATALOG[id]
+  return c ? { source: 'api', baseURL: undefined, models: [{ npm: c[0], url: c[1] }], ...over } : null
 }
 
 type FetchArgs = Parameters<KeyProbeDeps['fetch']>
@@ -38,6 +59,7 @@ function make(fetchImpl: (...a: FetchArgs) => Promise<ProbeResponse>, extra: Par
     isOnline: () => true,
     now: () => (t += 7),
     minIntervalMs: 0,
+    providerMeta: async (id) => official(id),
     ...extra
   })
   return { prober, calls }
@@ -177,47 +199,47 @@ describe('KeyProber', () => {
     expect(calls).toHaveLength(0)
   })
 
-  it('genérico: openai-compatible con api https → GET {api}/models con Bearer', async () => {
-    seedAuth({ acme: { type: 'api', key: 'acme-key-123456' } })
-    const { prober, calls } = make(respond(200), {
-      providerMeta: async () => ({ url: 'https://api.acme.example/v1/', npm: '@ai-sdk/openai-compatible' })
-    })
-    expect((await prober.test('acme')).status).toBe('ok')
-    expect(calls[0][0]).toBe('https://api.acme.example/v1/models')
-    expect(calls[0][1].headers.authorization).toBe('Bearer acme-key-123456')
-  })
-
-  it('genérico: rechaza http, otros paquetes y URLs con credenciales', () => {
-    expect(genericProbe({ url: 'http://x.example/v1', npm: '@ai-sdk/openai-compatible' })).toBeNull()
-    expect(genericProbe({ url: 'https://x.example/v1', npm: '@ai-sdk/anthropic' })).toBeNull()
-    expect(genericProbe({ url: 'https://u:p@x.example/v1', npm: '@ai-sdk/openai-compatible' })).toBeNull()
-    expect(genericProbe({ url: 'no es url', npm: '@ai-sdk/openai-compatible' })).toBeNull()
-    expect(genericProbe(null)).toBeNull()
+  it('genérico: openai-compatible con destino oficial → GET {oficial}/models con Bearer', async () => {
+    seedAuth({ chutes: { type: 'api', key: 'chutes-key-123456' } })
+    const { prober, calls } = make(respond(200))
+    expect((await prober.test('chutes')).status).toBe('ok')
+    expect(calls[0][0]).toBe('https://llm.chutes.ai/v1/models')
+    expect(calls[0][1].headers.authorization).toBe('Bearer chutes-key-123456')
   })
 
   it('un intento por proveedor a la vez y 5 s mínimos entre pruebas', async () => {
     seedAuth({ openai: { type: 'api', key: 'sk-x1234567' }, groq: { type: 'api', key: 'gsk_x1234567' } })
     let release: (r: ProbeResponse) => void = () => undefined
+    let sent = 0
+    // Antes de enviar se consulta el destino al motor.
+    const answer = async (n: number): Promise<void> => {
+      await vi.waitFor(() => expect(sent).toBe(n))
+      release({ status: 200 })
+    }
     let now = 1000
     const prober = new KeyProber({
       userData,
-      fetch: () => new Promise((res) => (release = res)),
+      fetch: () => {
+        sent++
+        return new Promise((res) => (release = res))
+      },
       isOnline: () => true,
-      now: () => now
+      now: () => now,
+      providerMeta: async (id) => official(id)
     })
     const first = prober.test('openai')
     await expect(prober.test('openai')).rejects.toBeInstanceOf(KeyProbeBusyError)
-    release({ status: 200 })
+    await answer(1)
     await first
     now += 4000
     await expect(prober.test('openai')).rejects.toBeInstanceOf(KeyProbeBusyError)
     now += 1500
     const again = prober.test('openai')
-    release({ status: 200 })
+    await answer(2)
     expect((await again).status).toBe('ok')
     // Otro proveedor no se ve afectado.
     const other = prober.test('groq')
-    release({ status: 200 })
+    await answer(3)
     expect((await other).status).toBe('ok')
   })
 
@@ -253,6 +275,119 @@ describe('KeyProber', () => {
     } finally {
       for (const s of spies) s.mockRestore()
     }
+  })
+})
+
+describe('F8-B558: la clave solo va al destino oficial confirmado', () => {
+  const PRIVATE = 'https://interno.invalid/v1'
+  const one = (npm: string, url: unknown): ProviderMeta['models'] => [{ npm, url }]
+
+  it('los oficiales validados siguen funcionando, con dirección vacía o declarada', async () => {
+    for (const [id, [npm]] of Object.entries(CATALOG)) {
+      const target = GENERATED_PROVIDER_TARGETS[id]!
+      const base = target.origin + target.pathPrefix
+      seedAuth({ [id]: { type: 'api', key: 'FICTICIA-123' } })
+      for (const meta of [
+        official(id),
+        official(id, { source: 'config' }),
+        official(id, { baseURL: base }),
+        official(id, { baseURL: '', models: one(npm, `${base}/`) })
+      ]) {
+        const { prober, calls } = make(respond(200), { providerMeta: async () => meta })
+        expect((await prober.test(id)).status, id).toBe('ok')
+        // La petición sale hacia el mismo destino que se confirmó.
+        expect(calls[0][0].startsWith(`${base}/`), id).toBe(true)
+      }
+    }
+    // Groq declara a la vez la dirección vacía de su paquete y la oficial completa.
+    const groq = [...one('@ai-sdk/groq', ''), ...one('@ai-sdk/openai', 'https://api.groq.com/openai/v1')]
+    expect(confirmedDestination('groq', official('groq', { models: groq }))).toBe('https://api.groq.com/openai/v1')
+  })
+
+  it('con destino propio, ambiguo o sin confirmar no se envía nada', async () => {
+    for (const [id, [npm, url]] of Object.entries(CATALOG)) {
+      const cases: Record<string, ProviderMeta | null> = {
+        'dirección propia (motor anterior)': official(id, { baseURL: PRIVATE }),
+        'dirección propia (motor nuevo)': official(id, { baseURL: 'personalizado' }),
+        'dirección propia en los modelos': official(id, { models: one(npm, PRIVATE) }),
+        'marca en los modelos': official(id, { models: one(npm, 'personalizado') }),
+        'oficial arriba y propia en un modelo': official(id, { models: [...one(npm, url), ...one(npm, PRIVATE)] }),
+        'dirección con otra forma': official(id, { baseURL: 7 }),
+        'paquete propio': official(id, { models: one('file:///ficticio.js', url) }),
+        'paquete propio (marca)': official(id, { models: one('personalizado', url) }),
+        'dirección vacía con otro paquete': official(id, { models: one(COMPATIBLE, '') }),
+        'configuración sin aplicar': official(id, { source: 'custom' }),
+        'sin origen': official(id, { source: undefined }),
+        'sin modelos': official(id, { models: [] }),
+        'motor sin respuesta': null
+      }
+      seedAuth({ [id]: { type: 'api', key: 'FICTICIA-123' } })
+      for (const [name, meta] of Object.entries(cases)) {
+        const { prober, calls } = make(respond(200), { providerMeta: async () => meta })
+        const r = await prober.test(id)
+        // Sin sonda propia, un paquete que no es compatible con OpenAI no se puede probar en ningún caso.
+        const noProbe = id === 'chutes' && (name.startsWith('paquete propio') || name === 'sin modelos')
+        expect(r.status, `${id}: ${name}`).toBe(noProbe ? 'unsupported' : 'destination')
+        expect(calls, `${id}: ${name}`).toHaveLength(0)
+        expect(JSON.stringify(r)).not.toMatch(/interno|personalizado|https?:/)
+      }
+      const { prober, calls } = make(respond(200), { providerMeta: () => Promise.reject(new Error(PRIVATE)) })
+      expect(JSON.stringify(await prober.test(id))).not.toContain('interno')
+      expect(calls).toHaveLength(0)
+    }
+  })
+
+  it('direcciones parecidas a la oficial no cuentan', () => {
+    for (const url of [
+      'http://api.groq.com/openai/v1',
+      'https://api.groq.com/openai/v1/otra',
+      'https://api.groq.com/openai',
+      'https://api.groq.com:8443/openai/v1',
+      'https://u:p@api.groq.com/openai/v1',
+      'https://api.groq.com.interno.invalid/openai/v1',
+      'https://api.groq.com/openai/v1?x=1',
+      '${GROQ_URL}'
+    ])
+      expect(confirmedDestination('groq', official('groq', { baseURL: url })), url).toBeNull()
+  })
+
+  it('un proveedor propio, o uno del catálogo sin destino validado, no se prueba', async () => {
+    seedAuth({ propio: { type: 'api', key: 'FICTICIA-123' }, constructor: { type: 'api', key: 'FICTICIA-123' } })
+    const { prober, calls } = make(respond(200), {
+      providerMeta: async () => ({ source: 'config', baseURL: undefined, models: one(COMPATIBLE, PRIVATE) })
+    })
+    expect((await prober.test('propio')).status).toBe('destination')
+    expect((await prober.test('constructor')).status).toBe('destination')
+    expect(calls).toHaveLength(0)
+  })
+
+  it('cada sonda propia apunta dentro del destino validado de su proveedor', () => {
+    for (const [id, probe] of Object.entries(PROBES)) {
+      const target = GENERATED_PROVIDER_TARGETS[id]!
+      expect(probe.url.startsWith(`${target.origin}${target.pathPrefix}/`), id).toBe(true)
+    }
+  })
+
+  it('de la respuesta del motor solo se toma lo que decide el destino', () => {
+    const body = {
+      all: [
+        {
+          id: 'groq',
+          source: 'config',
+          options: { baseURL: PRIVATE, apiKey: 'FICTICIA' },
+          models: { a: { api: { id: 'a', url: '', npm: '@ai-sdk/groq' }, headers: { x: 'FICTICIA' } }, b: null }
+        }
+      ]
+    }
+    expect(providerMetaFrom(body, 'groq')).toEqual({
+      source: 'config',
+      baseURL: PRIVATE,
+      models: [
+        { url: '', npm: '@ai-sdk/groq' },
+        { url: undefined, npm: undefined }
+      ]
+    })
+    for (const bad of [null, 'x', {}, { all: {} }, { all: [null] }, body]) expect(providerMetaFrom(bad, 'otro')).toBeNull()
   })
 })
 

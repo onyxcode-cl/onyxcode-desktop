@@ -6,7 +6,16 @@ import type { ModelRef } from '@shared/types'
 import { isRemoteSurface } from '../../lib/platform'
 import { setModeModel as saveModeModel } from './impl/extras'
 
-export { adoptFreeModel, conversationModel, initExtrasPrefs, resolveModelForMode, useExtrasPrefs, useModeModel } from './impl/extras'
+export {
+  automaticMode,
+  useAutomaticMode,
+  adoptFreeModel,
+  conversationModel,
+  initExtrasPrefs,
+  resolveModelForMode,
+  useExtrasPrefs,
+  useModeModel
+} from './impl/extras'
 
 /** Conversación de un modo y su historial. */
 interface PickPlace {

@@ -17,6 +17,9 @@ import { IS_TEST_BUILD } from '../update/test-build'
 import { settingsStore } from '../store'
 import { broadcast, handle } from './handle'
 
+/** Lo que se espera a que el sistema conteste si la carpeta de la app se puede actualizar. */
+const LOCATION_TIMEOUT_MS = 10_000
+
 function testEnv(env: NodeJS.ProcessEnv): Record<string, string> {
   const out: Record<string, string> = {}
   for (const [k, v] of Object.entries(env)) if (v !== undefined && /^LAZUNOX_(SWAP_|TEST_)/.test(k)) out[k] = v
@@ -59,6 +62,8 @@ export function registerUpdateHandlers(ipcMain: IpcMain): UpdateChecker {
 
   let locationOk = false
   let lastPhase = IDLE_INSTALL.phase
+  /** Cambia al cancelar y con cada fase: una petición de descarga que esperaba desde antes ya no empieza nada. */
+  let turn = 0
 
   const installerDeps: InstallerDeps = {
     fetch: (url, init) => fetch(url, init),
@@ -76,6 +81,7 @@ export function registerUpdateHandlers(ipcMain: IpcMain): UpdateChecker {
       broadcast('app:updateProgress', s)
       if (s.phase !== lastPhase) {
         lastPhase = s.phase
+        turn++
         checker.refresh()
       }
     }
@@ -136,12 +142,30 @@ export function registerUpdateHandlers(ipcMain: IpcMain): UpdateChecker {
     const appWritable = app.isPackaged ? await canWrite(appPath) : parentWritable
     return validateInstallLocation({ appPath, inApplicationsFolder: inApplications, parentWritable, appWritable }).ok
   }
-  const refreshLocation = async (): Promise<void> => {
-    const ok = await evaluateLocation().catch(() => false)
-    if (ok !== locationOk) {
-      locationOk = ok
-      checker.refresh()
-    }
+  /** Sin respuesta a tiempo, la carpeta no vale: ante la duda no se ofrece, descarga ni reemplaza nada. Lo que conteste después se ignora. */
+  const evaluateLocationInTime = (): Promise<boolean> =>
+    new Promise((done) => {
+      const timer = setTimeout(() => done(false), LOCATION_TIMEOUT_MS)
+      void evaluateLocation()
+        .catch(() => false)
+        .then((ok) => {
+          clearTimeout(timer)
+          done(ok)
+        })
+    })
+  let latestLocation: Promise<boolean>
+  /** Manda la última comprobación empezada: una anterior que termina después no cambia nada y responde lo que diga la última. */
+  const refreshLocation = (): Promise<boolean> => {
+    const mine: Promise<boolean> = evaluateLocationInTime().then((ok) => {
+      if (mine !== latestLocation) return latestLocation
+      if (ok !== locationOk) {
+        locationOk = ok
+        checker.refresh()
+      }
+      return ok
+    })
+    latestLocation = mine
+    return mine
   }
 
   // Resultado de un reemplazo anterior (lo deja swap.sh): si falló o volvió atrás, se muestra como error.
@@ -154,20 +178,28 @@ export function registerUpdateHandlers(ipcMain: IpcMain): UpdateChecker {
   }
 
   handle(ipcMain, 'app:updateState', () => checker.getState())
-  handle(ipcMain, 'app:checkUpdates', () => checker.check(true))
+  // «Buscar ahora» también vuelve a comprobar la carpeta: si se arregló, se puede reintentar sin reiniciar la app. No descarga nada.
+  handle(ipcMain, 'app:checkUpdates', async () => {
+    await Promise.all([checker.check(true), refreshLocation()])
+    return checker.getState()
+  })
   handle(ipcMain, 'app:dismissUpdate', ({ version }) => checker.dismiss(version))
   handle(ipcMain, 'app:bootConfirm', () => bootMarkers()?.confirmed())
 
   handle(ipcMain, 'app:updateDownload', async () => {
-    await refreshLocation()
+    const mine = turn
+    await installer.settled()
+    const valid = await refreshLocation()
+    if (mine !== turn) return checker.getState()
     const tag = checker.latestTag()
     const latest = checker.getState().latest
-    if (!installConfig.enabled || !locationOk) throw new Error(t('merr.update.notSelf'))
+    if (!installConfig.enabled || !valid) throw new Error(t('merr.update.notSelf'))
     if (!tag || !latest) throw new Error(t('merr.update.noneKnown'))
     void installer.download({ version: latest.version, tag })
     return checker.getState()
   })
   handle(ipcMain, 'app:updateCancel', () => {
+    turn++
     const phase = installer.getState().phase
     if (phase === 'downloading' || phase === 'verifying') installer.cancel()
     else installer.reset()
@@ -182,7 +214,9 @@ export function registerUpdateHandlers(ipcMain: IpcMain): UpdateChecker {
       return checker.getState()
     }
     try {
-      const ready = await installer.beginInstall()
+      const ready = await installer.beginInstall(refreshLocation)
+      // Se canceló mientras se comprobaba, u otra pulsación ya lo está haciendo.
+      if (!ready) return checker.getState()
       // Solo un build de prueba pasa variables al script (modo de prueba de swap.sh/swap.ps1; docs/DISTRIBUCION.md §11).
       const extraEnv = IS_TEST_BUILD ? testEnv(process.env) : undefined
       const ctx = { userData, currentApp, currentVersion: app.getVersion(), pid: process.pid }

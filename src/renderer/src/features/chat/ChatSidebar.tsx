@@ -80,7 +80,7 @@ export function ChatSidebar(): React.JSX.Element {
   )
   const onLoadMore = useCallback(
     (all: boolean) => {
-      if (client && connection) void useSessions.getState().loadMoreSessions(client, connection.chatDirectory, undefined, all)
+      if (client && connection) void loadChatSessions(all)
     },
     [client, connection]
   )

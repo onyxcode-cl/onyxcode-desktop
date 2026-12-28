@@ -17,6 +17,7 @@ import { metadataJson, parseMcpPermission, showAlways } from './conversation-log
 import { sdkDir } from './conn-paths'
 import { useTaskSubagentOfRequest } from './subagent-of-request'
 import { useTasks } from './store'
+import { knownTaskRoot } from './permission-cycle'
 import { baseName, rememberablePatterns, stripGlob } from './util'
 
 type Reply = 'once' | 'always' | 'reject'
@@ -245,32 +246,31 @@ export function useReply(request: PermissionRequest): {
   const [error, setError] = useState<string | null>(null)
   // Doble envío: guardia SÍNCRONA (useState se actualiza en el siguiente render, llega tarde).
   const busyRef = useRef(false)
-  const answer = (reply: Reply): void => {
+  const answer = (reply: Reply, message?: string): void => {
     if (busyRef.current) return
+    if (isRemoteSurface()) {
+      // La sesión o conexión pudo cambiar desde que se dibujó la tarjeta o la barra rápida.
+      const { client, conn, permissions, folder } = useTasks.getState()
+      if (!client || !conn || conn.folder !== folder || permissions[request.id] !== request) return
+      if (reply !== 'reject' && !knownTaskRoot(request.sessionID, conn)) {
+        setError(t('tasks.list.loading'))
+        return
+      }
+    }
     busyRef.current = true
     setBusy(true)
     setError(null)
     // «Siempre» además guarda la regla en main para que valga al reabrir la carpeta.
-    const call = reply === 'always' ? replyPermissionAlways(request) : replyPermission(request.id, reply)
-    // Éxito: la tarjeta se desmonta al resolverse el permiso, no hace falta rearmar. Error: rehabilita (y desarma).
-    call.catch((err: unknown) => {
-      setError(errorMessage(err))
-      busyRef.current = false
-      setBusy(false)
-    })
+    const call = reply === 'always' ? replyPermissionAlways(request) : replyPermission(request.id, reply, message)
+    // Un cierre o una respuesta sin efecto también pueden resolver la promesa sin desmontar la tarjeta.
+    void call
+      .catch((err: unknown) => setError(errorMessage(err)))
+      .finally(() => {
+        busyRef.current = false
+        setBusy(false)
+      })
   }
-  /** Rechaza y le dice al agente qué cambiar (`message` llega al agente como indicación del usuario). */
-  const reject = (message: string): void => {
-    if (busyRef.current) return
-    busyRef.current = true
-    setBusy(true)
-    setError(null)
-    replyPermission(request.id, 'reject', message.trim() || undefined).catch((err: unknown) => {
-      setError(errorMessage(err))
-      busyRef.current = false
-      setBusy(false)
-    })
-  }
+  const reject = (message: string): void => answer('reject', message.trim() || undefined)
   return { busy, error, answer, reject }
 }
 

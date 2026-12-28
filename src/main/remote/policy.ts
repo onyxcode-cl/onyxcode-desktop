@@ -277,6 +277,7 @@ const ownedBy =
   }
 const routineScoped = (cls: PolicyClass): IpcFn => ownedBy(cls, 'id', (c) => c.routineFolder)
 const taskScoped = (cls: PolicyClass): IpcFn => ownedBy(cls, 'sessionId', (c) => c.taskFolder)
+const sessionScoped = (cls: PolicyClass): IpcFn => ownedBy(cls, 'sessionID', (c) => c.sessionDir)
 
 const MAX_DISCARD_FILES = 20
 
@@ -291,6 +292,10 @@ export const CELULAR_POLICY: Record<string, IpcSpec> = {
   'app:relaunch': 'X', // reinicia la app del Mac: nunca desde el celular
   'app:notify': 'X',
   'app:setAttention': 'X',
+  // Origen de los turnos: sobre una conversación que el celular ya puede usar. No envía, detiene ni aprueba nada.
+  'turns:start': sessionScoped('M'),
+  'turns:stop': sessionScoped('M'),
+  'turns:check': sessionScoped('R'),
   'app:opencodeInfo': 'X', // revela la ruta del binario
   'app:opencodeAction': 'X',
   'app:pickOpencodeBin': 'X',
@@ -568,6 +573,7 @@ export const CELULAR_POLICY: Record<string, IpcSpec> = {
   'tasks:auto:revoke': 'M',
   'tasks:auto:clearLog': 'D', // borra el registro de auditoría
   'tasks:auto:consider': 'D',
+  'tasks:auto:turn': 'X', // la ventana principal notifica la interrupción local y el siguiente envío
   'tasks:auto:personApproved': 'X', // solo la ventana principal: corta la racha de bloqueos del revisor
 
   // ── extras ──
@@ -819,6 +825,7 @@ export const CELULAR_EVENTS: Record<string, EventPolicy> = {
   'computer:chatStatus': 'deny',
   'computer:action': 'deny', // capturas de pantalla
   'computer:stopped': 'allow',
+  'computer:isolatedStopped': 'deny',
   'computer:killState': 'allow',
   'computer:overlay': 'deny',
   'computer:accessRequest': 'sanitize',
@@ -1377,11 +1384,17 @@ const ROUTES: RouteEntry[] = Object.entries(CELULAR_HTTP_POLICY)
 
 const SEG_RE = /^[A-Za-z0-9_.:-]{1,200}$/
 
+/**
+ * ¿Es la forma única de escribir una ruta? Sin barra final o doble, `.`/`..`, codificación `%`, consulta ni otros caracteres. Lo que decide
+ * la política, lo que se compara al filtrar y lo que recibe el motor es así la misma cadena.
+ */
+export const isCanonicalPath = (path: unknown): path is string =>
+  isStr(path) && /^(?:\/[A-Za-z0-9_.:-]{1,200})+$/.test(path) && !/\/\.{1,2}(?:\/|$)/.test(path)
+
 /** Busca la entrada de una ruta concreta; `undefined` = ruta desconocida. */
 function matchRoute(method: string, path: string): { entry: RouteEntry; params: Record<string, string> } | undefined {
-  if (!path.startsWith('/') || /[\0?#\\]|%2e|%2f|%5c|\/\//i.test(path)) return undefined
-  const segs = path.split('/').filter(Boolean)
-  if (segs.some((s) => s === '.' || s === '..')) return undefined
+  if (!isCanonicalPath(path)) return undefined
+  const segs = path.slice(1).split('/')
   for (const entry of ROUTES) {
     if (entry.method !== method) continue
     const fixed = entry.wildcard ? entry.segs.length - 1 : entry.segs.length

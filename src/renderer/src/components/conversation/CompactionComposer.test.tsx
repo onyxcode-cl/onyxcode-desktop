@@ -66,6 +66,69 @@ async function pause(): Promise<void> {
   await act(async () => pending.resolve(response('pausada')))
 }
 
+it.each(['activa', 'inactiva', 'pausada', 'sin conexión'])(
+  'Reanudar sin enviar no atribuye un fallo de envío al estado %s',
+  async (estado) => {
+    page = mount(<ChatComposer autoFocusKey={id} busy onSend={send} showAttach />)
+    typeInto(input(), 'Sigue aquí')
+    await start()
+    await pause()
+    request.mockRejectedValueOnce(new Error('sin acuse'))
+    if (estado === 'sin conexión') request.mockRejectedValueOnce(new Error('sin estado'))
+    else request.mockResolvedValueOnce(response(estado))
+    await act(async () => {
+      click(page.q('[data-compaction] button'))
+    })
+    expect(send).not.toHaveBeenCalled()
+    expect(input().value).toBe('Sigue aquí')
+    expect(input().disabled).toBe(estado === 'activa')
+    if (estado === 'pausada' || estado === 'sin conexión') {
+      expect(page.q('[role="alert"]')?.textContent).toContain('No se pudo confirmar la reanudación')
+      request.mockResolvedValueOnce(response('activa'))
+      await act(async () => {
+        click(page.q('[data-compaction] button'))
+      })
+      expect(input().disabled).toBe(true)
+    }
+    expect(page.q('[role="alert"]')).toBeNull()
+    expect(send).not.toHaveBeenCalled()
+  }
+)
+
+it.each(['Chat', 'Code', 'Overdrive'])(
+  '%s permite recuperar una pausa sin acuse aunque siga conectado el flujo de eventos',
+  async (mode) => {
+    page = mount(
+      mode === 'Chat' ? (
+        <ChatComposer autoFocusKey={id} busy onSend={send} showAttach />
+      ) : mode === 'Code' ? (
+        <Composer busy />
+      ) : (
+        <TasksComposer onSend={sendTask} busy />
+      )
+    )
+    typeInto(input(), 'Borrador intacto')
+    await start()
+    request.mockRejectedValueOnce(new Error('pausa sin acuse')).mockRejectedValueOnce(new Error('sin estado'))
+    await act(async () => {
+      click(page.q('[data-compaction] button'))
+    })
+    expect(input().disabled).toBe(true)
+    expect(page.q('[role="alert"]')?.textContent).toContain('No se pudo confirmar la pausa')
+    expect(page.q('[data-compaction] button')).toBeTruthy()
+    request.mockResolvedValueOnce(response('error')).mockResolvedValueOnce(response('pausada'))
+    await act(async () => {
+      click(page.q('[data-compaction] button'))
+    })
+    expect(page.q('[data-compaction="pausada"]')).toBeTruthy()
+    expect(page.q('[role="alert"]')).toBeNull()
+    expect(input().disabled).toBe(false)
+    expect(input().value).toBe('Borrador intacto')
+    expect(send).not.toHaveBeenCalled()
+    expect(sendTask).not.toHaveBeenCalled()
+  }
+)
+
 it.each(['Chat', 'Code', 'Overdrive'])('%s recupera el foco y el borrador solo tras confirmar la pausa (F8-B537)', async (mode) => {
   vi.spyOn(document, 'hasFocus').mockReturnValue(true)
   page = mount(
@@ -158,6 +221,63 @@ it('Code conserva la cola y el borrador en pausa ante comandos y durante una rea
   expect(page.q('[data-compaction]')).toBeNull()
   expect(input().value).toBe('seguir')
   expect(page.host.textContent).toContain('pendiente')
+})
+
+it.each(['session.compacted', 'session.idle', 'session.status', 'session.error', 'desconexión', 'durante estado'])(
+  'mantiene el aviso tras un envío fallido al cerrar por %s y deja reintentar sin repetir',
+  async (evento) => {
+    const onSend = async () => {
+      if (!(await prepararEnvioCompactado(id))) return false
+      return send()
+    }
+    page = mount(<ChatComposer autoFocusKey={id} busy onSend={onSend} />)
+    await start()
+    await pause()
+    typeInto(input(), 'Sigo pendiente')
+    const estado = Promise.withResolvers<Response>()
+    request.mockRejectedValueOnce(new Error('sin acuse')).mockReturnValueOnce(estado.promise)
+    await act(async () => pressKey(input(), 'Enter'))
+    expect(request).toHaveBeenCalledTimes(4)
+    const cerrar = () =>
+      eventoCompactacion(conn, '', {
+        type: evento === 'durante estado' ? 'session.compacted' : evento,
+        properties: { sessionID: id, status: { type: 'idle' } }
+      })
+    if (evento === 'durante estado') act(cerrar)
+    await act(async () => estado.resolve(response('activa')))
+    if (evento !== 'durante estado') {
+      expect(input().disabled).toBe(true)
+      act(() => {
+        if (evento === 'desconexión') desconectarCompactaciones(conn)
+        else cerrar()
+      })
+    }
+    // El propietario del compositor quita busy cuando recibe el reposo.
+    page.rerender(<ChatComposer autoFocusKey={id} busy={false} onSend={onSend} />)
+    expect(input().value).toBe('Sigo pendiente')
+    expect(input().disabled).toBe(false)
+    expect(send).not.toHaveBeenCalled()
+    expect(page.q('[role="alert"]')?.textContent).toContain('No se envió el mensaje')
+    await act(async () => pressKey(input(), 'Enter'))
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(page.q('[role="alert"]')).toBeNull()
+  }
+)
+
+it('descarta la alerta de un envío pendiente si se elimina la conversación', async () => {
+  page = mount(<ChatComposer autoFocusKey={id} busy onSend={() => prepararEnvioCompactado(id)} />)
+  await start()
+  await pause()
+  typeInto(input(), 'No volver a enviar')
+  const pending = Promise.withResolvers<Response>()
+  request.mockReturnValueOnce(pending.promise)
+  await act(async () => pressKey(input(), 'Enter'))
+  expect(input().disabled).toBe(true)
+  act(() => eventoCompactacion(conn, '', { type: 'session.deleted', properties: { sessionID: id } }))
+  await act(async () => pending.resolve(response('finalizada')))
+  expect(page.q('[data-compaction]')).toBeNull()
+  expect(page.q('[role="alert"]')).toBeNull()
+  expect(input().value).toBe('No volver a enviar')
 })
 
 it('no pierde el borrador cuando el motor rechaza la reanudación para enviar', async () => {

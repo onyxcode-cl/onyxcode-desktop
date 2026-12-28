@@ -1,20 +1,9 @@
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
 import { OPENCODE_SDK_VERSION } from '@shared/opencode-links'
-import {
-  cachedCliVersion,
-  clearCliVersionCache,
-  getOpencodeInfo,
-  isCompatible,
-  parseVersion,
-  pickOpencode,
-  probeEnv,
-  validateOpencodeBin,
-  warmCliVersion,
-  type PickInput
-} from './binary'
+import { getOpencodeInfo, isCompatible, parseVersion, pickOpencode, probeEnv, validateOpencodeBin, type PickInput } from './binary'
 import { bundledOpencodePath, findOpencodeBinary, resolveOpencode, resolveOpencodeAsync } from './server'
 import { isWin, posixOnly } from '../../test/platform'
 
@@ -168,29 +157,24 @@ describe('findOpencodeBinary: OPENCODE_BIN antes que settings.opencodeBin', () =
 })
 
 describe('pickOpencode: orden de resolución', () => {
-  const base: PickInput = { cli: null, bundled: null, isExecutable: () => true, cliVersion: () => undefined }
-  const cliOk = { cli: '/u/opencode', cliVersion: () => '1.19.99' }
-  const cliOld = { cli: '/u/opencode', cliVersion: () => '1.10.0' }
+  const base: PickInput = { findCli: () => null, bundled: null, isExecutable: () => true }
+  const cli = { findCli: () => '/u/opencode' }
 
   it('OPENCODE_BIN gana a todo; ajustes gana al resto', () => {
-    expect(pickOpencode({ ...base, env: '/e', configured: '/c', ...cliOk, bundled: '/b' })).toEqual({ path: '/e', source: 'env' })
-    expect(pickOpencode({ ...base, configured: '/c', ...cliOk, bundled: '/b' })).toEqual({ path: '/c', source: 'settings' })
+    expect(pickOpencode({ ...base, env: '/e', configured: '/c', ...cli, bundled: '/b' })).toEqual({ path: '/e', source: 'env' })
+    expect(pickOpencode({ ...base, configured: '/c', ...cli, bundled: '/b' })).toEqual({ path: '/c', source: 'settings' })
   })
   it('env/ajustes no ejecutables se saltan', () => {
     const isExecutable = (p: string) => p !== '/e' && p !== '/c'
     expect(pickOpencode({ ...base, env: '/e', configured: '/c', bundled: '/b', isExecutable })).toEqual({ path: '/b', source: 'bundled' })
   })
-  it('CLI compatible gana al embebido', () => {
-    expect(pickOpencode({ ...base, ...cliOk, bundled: '/b' })).toEqual({ path: '/u/opencode', source: 'cli' })
+  it('el embebido gana al CLI del PATH; una ruta elegida que ya no sirve tampoco lo cede al CLI', () => {
+    expect(pickOpencode({ ...base, ...cli, bundled: '/b' })).toEqual({ path: '/b', source: 'bundled' })
+    const isExecutable = (p: string): boolean => p !== '/c'
+    expect(pickOpencode({ ...base, ...cli, configured: '/c', bundled: '/b', isExecutable })).toEqual({ path: '/b', source: 'bundled' })
   })
-  it('CLI incompatible o de versión desconocida: gana el embebido', () => {
-    expect(pickOpencode({ ...base, ...cliOld, bundled: '/b' })).toEqual({ path: '/b', source: 'bundled' })
-    expect(pickOpencode({ ...base, cli: '/u/opencode', bundled: '/b' })).toEqual({ path: '/b', source: 'bundled' })
-  })
-  it('CLI incompatible sin embebido (desarrollo): último recurso, sin medir versión', () => {
-    const cliVersion = vi.fn(() => '1.10.0')
-    expect(pickOpencode({ ...base, cli: '/u/opencode', cliVersion })).toEqual({ path: '/u/opencode', source: 'cli' })
-    expect(cliVersion).not.toHaveBeenCalled()
+  it('sin embebido (desarrollo): el CLI', () => {
+    expect(pickOpencode({ ...base, ...cli })).toEqual({ path: '/u/opencode', source: 'cli' })
   })
   it('solo embebido, o nada', () => {
     expect(pickOpencode({ ...base, bundled: '/b' })).toEqual({ path: '/b', source: 'bundled' })
@@ -282,7 +266,6 @@ describe.skipIf(isWin)('resolución completa con CLI y embebido reales (scripts 
       if (v === undefined) delete process.env[k]
       else process.env[k] = v
     }
-    clearCliVersionCache()
   })
   const fake = (name: string, version: string) => {
     const d = join(dir, name)
@@ -293,14 +276,12 @@ describe.skipIf(isWin)('resolución completa con CLI y embebido reales (scripts 
     return { d, f }
   }
 
-  it('embebido presente: CLI compatible → cli; incompatible → embebido; sin CLI → embebido', async () => {
+  it('embebido presente: gana siempre al CLI del PATH, sea compatible o no', async () => {
     delete process.env.OPENCODE_BIN
     const bundled = fake('bundled-a', '1.19.33')
     process.env.LAZUNOX_TEST_BUNDLED_DIR = bundled.d
-    const good = fake('cli-good', '1.19.40')
-    process.env.PATH = good.d
-    expect(await resolveOpencodeAsync('')).toEqual(expect.objectContaining({ source: 'cli' }))
-    expect((await resolveOpencodeAsync(''))?.path).toBe(good.f)
+    process.env.PATH = fake('cli-good', '1.19.40').d
+    expect(await resolveOpencodeAsync('')).toEqual({ path: bundled.f, source: 'bundled' })
     const old = fake('cli-old', '0.5.0')
     process.env.PATH = old.d
     expect(await resolveOpencodeAsync('')).toEqual({ path: bundled.f, source: 'bundled' })
@@ -308,13 +289,12 @@ describe.skipIf(isWin)('resolución completa con CLI y embebido reales (scripts 
     expect(await resolveOpencodeAsync('')).toEqual({ path: bundled.f, source: 'bundled' })
   })
 
-  it('la preferencia explícita del incluido prevalece sobre un CLI compatible incluso cacheado', async () => {
+  it('la preferencia explícita del incluido no cede al CLI, pero sí a OPENCODE_BIN', async () => {
     delete process.env.OPENCODE_BIN
     const bundled = fake('bundled-explicit', '1.19.0')
     const cli = fake('cli-explicit', '1.19.0')
     process.env.LAZUNOX_TEST_BUNDLED_DIR = bundled.d
     process.env.PATH = cli.d
-    expect((await resolveOpencodeAsync(''))?.source).toBe('cli')
     expect(await resolveOpencodeAsync(null)).toEqual({ path: bundled.f, source: 'bundled' })
     expect(resolveOpencode(null)?.path).toBe(bundled.f)
     process.env.OPENCODE_BIN = cli.f
@@ -341,31 +321,6 @@ describe.skipIf(isWin)('resolución completa con CLI y embebido reales (scripts 
     })
     expect(await getOpencodeInfo(() => b.f)).toMatchObject({ source: 'cli' })
     expect(await getOpencodeInfo(() => null)).toMatchObject({ found: false, source: null })
-  })
-})
-
-describe('caché de la versión del CLI por (ruta, mtime)', () => {
-  afterEach(() => clearCliVersionCache())
-  it('no vuelve a ejecutar mientras la ruta y el mtime no cambian, y remide si cambia el mtime', async () => {
-    const f = script('cached', 'echo 1.19.1')
-    const run = vi.fn(async () => '1.19.1')
-    expect(cachedCliVersion(f)).toBeUndefined()
-    expect(await warmCliVersion(f, run)).toBe('1.19.1')
-    expect(await warmCliVersion(f, run)).toBe('1.19.1')
-    expect(run).toHaveBeenCalledTimes(1)
-    expect(cachedCliVersion(f)).toBe('1.19.1')
-    utimesSync(f, new Date(), new Date(Date.now() + 5_000))
-    expect(cachedCliVersion(f)).toBeUndefined()
-    expect(await warmCliVersion(f, async () => '1.19.0')).toBe('1.19.0')
-  })
-  it('un fallo de --version se cachea como null (no reintenta en cada llamada)', async () => {
-    const f = script('cached-bad', 'exit 1')
-    const run = vi.fn(async () => {
-      throw new Error('boom')
-    })
-    expect(await warmCliVersion(f, run)).toBeNull()
-    expect(await warmCliVersion(f, run)).toBeNull()
-    expect(run).toHaveBeenCalledTimes(1)
   })
 })
 

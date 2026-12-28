@@ -1798,6 +1798,116 @@ describe('V29: Automático en tres salidas con el revisor por IA', () => {
     expect(answersFor(reply, id)).toEqual([])
   })
 
+  it.each(['Detener', 'fallo', 'reintentar', 'enviar ahora', 'cola'])(
+    'corte de permisos al %s, también con revisión oculta',
+    async (via) => {
+      const { reply } = setup()
+      useCode.setState({ activeSessionID: 's1', runState: { s1: via === 'cola' ? 'retry' : 'busy' } })
+      const abortado = Promise.withResolvers<{ data: boolean }>()
+      const abort = vi.fn(() => abortado.promise)
+      Object.assign(useServer.getState().client!.session, { abort, revert: async () => ({ data: st().sessions.s1 }) })
+      useServer.setState({ connection: { baseUrl: 'http://motor.invalid' } as never })
+      const original = globalThis.fetch
+      restoreFetch = () => {
+        globalThis.fetch = original
+      }
+      const decision = Promise.withResolvers<Response>()
+      const revisar = vi.fn(() => decision.promise)
+      globalThis.fetch = vi.fn((url: string) =>
+        /\/review/.test(String(url)) ? revisar() : Promise.resolve(new Response('{}', { status: 404 }))
+      ) as never
+      const id = run('git push origin dist', {}, 'v2')
+      expect(revisar).toHaveBeenCalledTimes(1)
+      expect(st().permissions[id]).toBeUndefined()
+      const ask = (id: string, sessionID: string) =>
+        st().applyEvent(
+          {
+            type: 'permission.asked',
+            properties: { id, sessionID, permission: 'edit', patterns: ['a'], metadata: { lazunoxProtegido: true }, always: [] }
+          } as never,
+          D
+        )
+      apply(sessionCreated(makeSession('child', D, { parentID: 's1' })))
+      apply(sessionCreated(makeSession('s2', D)))
+      ask('visible', 'child')
+      ask('independiente', 's2')
+      const tarjeta = st().permissions.visible
+      const corte =
+        via === 'enviar ahora'
+          ? st().sendNow('nuevo')
+          : via === 'reintentar'
+            ? st().editAndRetry('m1', 'nuevo', 's1')
+            : via === 'cola'
+              ? st().submit('nuevo')
+              : st().abort('s1')
+      await vi.waitFor(() => expect(abort).toHaveBeenCalled())
+      useCode.setState({ activeSessionID: 's2' })
+      decision.resolve(new Response(JSON.stringify({ decision: 'allow', reason: 'ok' })))
+      await new Promise((r) => setTimeout(r, 0))
+      const tarde = run('ls')
+      await st().replyPermission(tarjeta, 'always')
+      if (via === 'fallo') abortado.reject(new Error('no se pudo detener'))
+      else abortado.resolve({ data: true })
+      await corte
+      await vi.waitFor(() => expect(answersFor(reply, id)).toHaveLength(1))
+      expect(answersFor(reply, id)).toEqual([{ sessionID: 's1', requestID: id, reply: 'reject' }])
+      for (const requestID of ['visible', tarde])
+        expect(answersFor(reply, requestID)).toEqual([{ directory: D, requestID, reply: 'reject' }])
+      expect(Object.keys(st().permissions)).toEqual(['independiente'])
+      if (via === 'fallo') expect(st().globalError).toContain('no se pudo detener')
+      await st().replyPermission(st().permissions.independiente, 'once')
+      expect(answersFor(reply, 'independiente')[0].reply).toBe('once')
+    }
+  )
+
+  it('corte de permisos descarta una revisión de otro cliente', async () => {
+    const { reply } = setup()
+    fakeReviewer(() => 'allow')
+    const id = run('git push origin dist')
+    const nuevo = vi.fn(async () => ({ data: true }))
+    useServer.setState({ client: { permission: { reply: nuevo } } as never })
+    await new Promise((r) => setTimeout(r, 0))
+    expect(answersFor(reply, id)).toEqual([])
+    expect(nuevo).not.toHaveBeenCalled()
+    expect(st().permissions[id]).toBeUndefined()
+  })
+
+  it('corte de permisos retira solo la tarjeta que el motor ya cerró', async () => {
+    const { reply } = setup()
+    const id = run('git push')
+    reply.mockResolvedValueOnce({ response: { status: 404 }, error: { name: 'PermissionNotFoundError' } })
+    await st().replyPermission(st().permissions[id], 'once')
+    expect(st().permissions[id]).toBeUndefined()
+    expect(st().globalError).toBeFalsy()
+  })
+
+  it('corte de permisos al reconectar con una hija válida y otra ajena a las raíces listadas', async () => {
+    const { reply } = setup()
+    const client = useServer.getState().client!
+    const root = st().sessions.s1
+    const get = vi.fn(async ({ sessionID }: { sessionID: string }) => ({
+      data: makeSession(sessionID, sessionID === 'otro' ? '/otro' : D, { parentID: 's1' })
+    }))
+    Object.assign(client.session, { abort: async () => ({ data: true }), list: async () => ({ data: [root] }), get })
+    const data = ['hija', 'otro'].map((sessionID) => ({
+      id: sessionID,
+      sessionID,
+      permission: 'edit',
+      patterns: ['a'],
+      metadata: { lazunoxProtegido: true },
+      always: []
+    }))
+    Object.assign(client.permission, { list: async () => ({ data }) })
+    await st().loadSessions(D)
+    expect(Object.keys(st().permissions)).toEqual(['hija'])
+    expect(st().sessions.hija?.parentID).toBe('s1')
+    expect(st().sessions.otro).toBeUndefined()
+    await st().abort('s1')
+    expect(reply).toHaveBeenCalledExactlyOnceWith({ requestID: 'hija', reply: 'reject', directory: D })
+    await st().loadSessions(D)
+    expect(st().permissions).toEqual({})
+  })
+
   it('I4: si la conversación deja de estar en Automático durante la revisión, un allow tardío sale como tarjeta', async () => {
     const { reply } = setup()
     let answer!: (d: 'allow') => void

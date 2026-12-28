@@ -25,6 +25,8 @@ vi.mock('../../../lib/notify', () => ({ sendNotification: vi.fn(), setAttentionC
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { translate } from '@shared/i18n'
+import { makeSession, userMessage } from '../../../../../test/fixtures/events'
 import { call } from '../../../lib/api'
 import { useLang } from '../../../lib/i18n'
 import { CodeWorkspace } from './CodeWorkspace'
@@ -57,6 +59,8 @@ beforeEach(() => {
     errors: {},
     permissions: {},
     questions: {},
+    elicitations: {},
+    elicitationNotices: {},
     todos: {}
   })
 })
@@ -186,5 +190,88 @@ describe.each(['darwin', 'win32'])('trabajos en Resumen (%s)', (platform) => {
     const button = host.querySelector('button[aria-label="Resumen"]') as HTMLButtonElement
     await act(async () => button.click())
     expect(host.querySelector('[data-testid="code-summary-jobs"]')?.textContent).toContain('Por reanudar')
+  })
+})
+
+describe('solicitudes en la conversación abierta de Código', () => {
+  const dir = '/work/toolbar'
+  const sessions = { a: makeSession('a', dir), b: makeSession('b', dir) }
+  const transcript = (id: string) => [{ info: userMessage('m_' + id, id), parts: [] }]
+  const permission = (sessionID: string) => ({
+    id: 'perm_' + sessionID,
+    sessionID,
+    api: 'v1' as const,
+    permission: 'bash',
+    patterns: ['echo permiso_' + sessionID],
+    metadata: { command: 'echo permiso_' + sessionID },
+    always: []
+  })
+  beforeEach(() => {
+    Object.defineProperty(window, 'api', { value: { platform: 'darwin' }, configurable: true })
+    useCode.setState({
+      activeSessionID: 'a',
+      sessions,
+      sessionProject: { a: dir, b: dir, hija: dir },
+      messages: { a: transcript('a'), b: transcript('b') }
+    })
+  })
+
+  it('mantiene en espera el permiso sin sesión conocida y lo muestra solo al identificar a su raíz', async () => {
+    const permissions = { perm_hija: permission('hija'), perm_a: permission('a'), perm_b: permission('b') }
+    useCode.setState({ permissions })
+    await mount()
+    expect(host.textContent).toContain('permiso_a')
+    expect(host.textContent).not.toContain('permiso_b')
+    expect(host.textContent).not.toContain('permiso_hija')
+    await act(async () => useCode.setState({ activeSessionID: 'b' }))
+    expect(host.textContent).toContain('permiso_b')
+    expect(host.textContent).not.toContain('permiso_hija')
+    expect(useCode.getState().permissions).toEqual(permissions)
+    const hija = makeSession('hija', '/trees/b', { parentID: 'b' })
+    await act(async () => useCode.setState({ sessions: { ...sessions, hija } }))
+    expect(host.textContent).toContain('permiso_hija')
+    await act(async () => useCode.setState({ activeSessionID: 'a' }))
+    expect(host.textContent).not.toContain('permiso_hija')
+  })
+
+  it('no asigna al foco una petición de otro proyecto ni acepta una raíz pendiente o circular', async () => {
+    const hija = makeSession('hija', dir, { parentID: 'a' })
+    useCode.setState({
+      sessions: { hija },
+      openDirectories: [dir, '/work/otro'],
+      sessionProject: { a: dir, hija: dir, otra: '/work/otro' },
+      permissions: { perm_hija: permission('hija'), perm_otra: permission('otra') }
+    })
+    await mount()
+    expect(host.textContent).not.toContain('permiso_hija')
+    expect(host.textContent).not.toContain('permiso_otra')
+    const a = makeSession('a', dir, { parentID: 'a' })
+    await act(async () => useCode.setState({ sessions: { a, hija } }))
+    expect(host.textContent).not.toContain('permiso_hija')
+    await act(async () => useCode.setState({ sessions: { ...sessions, hija } }))
+    expect(host.textContent).toContain('permiso_hija')
+    expect(host.textContent).not.toContain('permiso_otra')
+  })
+
+  it('espera al eslabón intermedio antes de mostrar solicitudes y avisos de una nieta', async () => {
+    const sessionID = 'hija'
+    const hija = makeSession(sessionID, dir, { parentID: 'madre' })
+    useCode.setState({
+      sessions: { ...sessions, hija },
+      permissions: { perm_hija: permission(sessionID) },
+      questions: { q: { id: 'q', sessionID, questions: [{ question: 'Pregunta pendiente', header: '', options: [] }] } },
+      elicitations: {
+        e: { id: 'e', sessionID, server: 'test', message: 'Formulario pendiente', fields: [], expiresAt: Date.now() + 60000 }
+      },
+      elicitationNotices: { n: { id: 'n', sessionID, reason: 'timeout' } }
+    })
+    await mount()
+    const labels = ['permiso_hija', 'Pregunta pendiente', 'Formulario pendiente', translate('es', 'code.elicitation.notice.timeout')]
+    for (const label of labels) expect(host.textContent).not.toContain(label)
+    const madre = makeSession('madre', dir, { parentID: 'a' })
+    await act(async () => useCode.setState({ sessions: { ...sessions, hija, madre } }))
+    for (const label of labels) expect(host.textContent).toContain(label)
+    await act(async () => useCode.setState({ activeSessionID: 'b' }))
+    for (const label of labels) expect(host.textContent).not.toContain(label)
   })
 })

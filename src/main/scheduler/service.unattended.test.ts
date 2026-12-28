@@ -342,6 +342,8 @@ describe('Continuar una rutina sin heredar las decisiones de la sesión anterior
     expect(await task).toBe('ok')
     expect(rec.sessionId).toBe('sess-1')
     expect(fakeClient.session.promptAsync).toHaveBeenCalledWith(expect.objectContaining({ sessionID: 'sess-1' }))
+    // Una rutina no es un envío de la persona: no reabre una conversación detenida (F8-B546).
+    expect(fakeClient.session.promptAsync).not.toHaveBeenCalledWith(expect.objectContaining({ messageID: expect.anything() }))
     expect(fakeClient.permission.reply).not.toHaveBeenCalled()
     expect(fakeClient.question.reject).not.toHaveBeenCalled()
   })

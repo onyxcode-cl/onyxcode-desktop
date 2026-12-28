@@ -22,17 +22,8 @@ import { Button } from '../../../components/Button'
 import { confirmDialog } from '../../../components/ConfirmDialog'
 import { MODE_LABELS } from '@shared/labels'
 import { cw, hasTasksBridge } from '../../tasks/bridge'
-import {
-  connectFolder,
-  disconnect,
-  leaveRevokedFolder,
-  loadTasksPrefs,
-  loadPolicy,
-  rememberFullAccess,
-  saveTasksPrefs,
-  syncActivity,
-  useTasks
-} from '../../tasks/impl/store'
+import { disconnect, loadTasksPrefs, loadPolicy, rememberFullAccess, saveTasksPrefs, syncActivity, useTasks } from '../../tasks/impl/store'
+import { leaveRevokedFolder } from '../../tasks/impl/actions'
 import { Badge, Card, NOTICE_DESK, Row, Select, SectionHeader, TextInput, Toggle } from './ui'
 import { CraftComponentCard } from './CraftComponentCard'
 import { RuntimesCard } from './RuntimesCard'
@@ -363,7 +354,7 @@ export function TasksSection(): React.JSX.Element {
       await cw('tasks:revokeFullAccess', { folder: f.path })
       rememberFullAccess(f.path, false)
       const conn = useTasks.getState().conn
-      if (conn?.folder === f.path && conn.fullAccess) await connectFolder(f.path, false)
+      if (conn?.folder === f.path && conn.fullAccess) await leaveRevokedFolder(f.path)
       const list = await cw('tasks:listFolders')
       setFolders(list)
       useTasks.setState({ folders: list })

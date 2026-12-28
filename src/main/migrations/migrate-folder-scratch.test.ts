@@ -78,7 +78,7 @@ describe('migrateFolderScratch', () => {
     const f = tmpDir()
     const real = tmpDir()
     writeFileSync(join(real, 'secreto.txt'), 's')
-    symlinkSync(real, join(f, '.cowork'))
+    symlinkSync(real, join(f, '.cowork'), 'junction')
     const r = migrateFolderScratch(f)
     expect(r.status).toBe('skipped')
     expect(lstatSync(join(f, '.cowork')).isSymbolicLink()).toBe(true)
@@ -90,7 +90,7 @@ describe('migrateFolderScratch', () => {
     const f = tmpDir()
     const real = tmpDir()
     seedOld(f)
-    symlinkSync(real, join(f, '.lazunox'))
+    symlinkSync(real, join(f, '.lazunox'), 'junction')
     expect(migrateFolderScratch(f).status).toBe('skipped')
     expect(readdirSync(real)).toEqual([])
     expect(existsSync(join(f, '.cowork/pylib/x.py'))).toBe(true)
@@ -99,7 +99,7 @@ describe('migrateFolderScratch', () => {
   it('en la fusión los symlinks internos se quedan sin mover', () => {
     const f = tmpDir()
     seedOld(f)
-    symlinkSync('/tmp', join(f, '.cowork/enlace'))
+    symlinkSync(tmpDir(), join(f, '.cowork/enlace'), 'junction')
     mkdirSync(join(f, '.lazunox/trabajo'), { recursive: true })
     const r = migrateFolderScratch(f)
     expect(r.status).toBe('partial')
@@ -109,34 +109,31 @@ describe('migrateFolderScratch', () => {
   })
 })
 
-describe.skipIf(process.platform === 'win32')(
-  'migrateFolderScratch: carpeta cambiada por un enlace (1.8.18, corrección tras la revisión 1)',
-  () => {
-    it('`.cowork` cambiada por un enlace a otra carpeta después de listar: no se mueve nada del destino del enlace', async () => {
-      const { mkdtempSync, renameSync, realpathSync } = await import('node:fs')
-      const { tmpdir } = await import('node:os')
-      const root = realpathSync(mkdtempSync(join(tmpdir(), 'lzx-migr-')))
-      try {
-        const folder = join(root, 'tarea')
-        const outside = join(root, 'fuera')
-        mkdirSync(join(folder, '.cowork'), { recursive: true })
-        mkdirSync(join(folder, '.lazunox', 'trabajo'), { recursive: true })
-        writeFileSync(join(folder, '.cowork', 'a.txt'), 'a')
-        mkdirSync(outside)
-        writeFileSync(join(outside, 'a.txt'), 'SECRETO')
-        // Simula lo que haría un proceso de la tarea entre el `readdir` y el `rename`.
-        const swap = (): void => {
-          renameSync(join(folder, '.cowork'), join(folder, '.cowork-real'))
-          symlinkSync(outside, join(folder, '.cowork'))
-        }
-        const r = migrateFolderScratch(folder, () => undefined, { afterList: swap })
-        expect(r.status).toBe('skipped')
-        expect(readdirSync(outside)).toEqual(['a.txt'])
-        expect(readFileSync(join(outside, 'a.txt'), 'utf8')).toBe('SECRETO')
-        expect(readdirSync(join(folder, '.lazunox', 'trabajo'))).toEqual([])
-      } finally {
-        rmSync(root, { recursive: true, force: true })
+describe('migrateFolderScratch: carpeta cambiada por un enlace (1.8.18, corrección tras la revisión 1)', () => {
+  it('`.cowork` cambiada por un enlace a otra carpeta después de listar: no se mueve nada del destino del enlace', async () => {
+    const { mkdtempSync, renameSync, realpathSync } = await import('node:fs')
+    const { tmpdir } = await import('node:os')
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'lzx-migr-')))
+    try {
+      const folder = join(root, 'tarea')
+      const outside = join(root, 'fuera')
+      mkdirSync(join(folder, '.cowork'), { recursive: true })
+      mkdirSync(join(folder, '.lazunox', 'trabajo'), { recursive: true })
+      writeFileSync(join(folder, '.cowork', 'a.txt'), 'a')
+      mkdirSync(outside)
+      writeFileSync(join(outside, 'a.txt'), 'SECRETO')
+      // Simula lo que haría un proceso de la tarea entre el `readdir` y el `rename`.
+      const swap = (): void => {
+        renameSync(join(folder, '.cowork'), join(folder, '.cowork-real'))
+        symlinkSync(outside, join(folder, '.cowork'), 'junction')
       }
-    })
-  }
-)
+      const r = migrateFolderScratch(folder, () => undefined, { afterList: swap })
+      expect(r.status).toBe('skipped')
+      expect(readdirSync(outside)).toEqual(['a.txt'])
+      expect(readFileSync(join(outside, 'a.txt'), 'utf8')).toBe('SECRETO')
+      expect(readdirSync(join(folder, '.lazunox', 'trabajo'))).toEqual([])
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+})

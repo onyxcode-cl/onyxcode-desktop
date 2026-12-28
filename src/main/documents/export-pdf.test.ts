@@ -1,8 +1,10 @@
-import { mkdtemp, open, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { symlinkSync } from 'node:fs'
+import { mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { join, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { exportDocumentPdf, MAX_EXPORTED_PDF_BYTES } from './export-pdf'
+import { enlaceDeArchivo } from '../../test/platform'
 import { setPrivateTmpBase } from '../office/craft/private-tmp'
 import { CraftTimeoutError } from '../office/craft/craft-run'
 import { renderChatDocx } from '../office/craft/chat-word'
@@ -128,11 +130,30 @@ describe('exportación del documento original a PDF', () => {
       })
     ).rejects.toThrow(/perdió o añadió láminas/)
   })
-  it('rechaza enlace en lugar de la salida', async () => {
+  it('rechaza una carpeta enlazada en lugar de la salida y conserva su contenido', async () => {
+    const destino = join(root, 'destino')
+    await mkdir(destino)
+    await writeFile(join(destino, 'marca'), 'intacta')
     await expect(
       exportDocumentPdf('docx', input, tools, {
         run: async (_bin, args) => {
-          await symlink(args[1], args[2])
+          await symlink(destino, args[2], process.platform === 'win32' ? 'junction' : 'dir')
+          expect(await realpath(args[2])).toBe(await realpath(destino))
+        }
+      })
+    ).rejects.toThrow(/archivo PDF normal/)
+    expect(await readFile(join(destino, 'marca'), 'utf8')).toBe('intacta')
+    expect(await readdir(root)).toEqual(['destino'])
+  })
+  it('rechaza enlace en lugar de la salida', async ({ skip }) => {
+    // Preparar el enlace fuera del conversor evita que este oculte un EPERM de Windows.
+    const enlace = join(root, 'salida')
+    enlaceDeArchivo(() => symlinkSync('documento.docx', enlace, 'file'), skip)
+    await expect(
+      exportDocumentPdf('docx', input, tools, {
+        run: async (_bin, args) => {
+          await rename(enlace, args[2])
+          expect(await realpath(args[2])).toBe(await realpath(args[1]))
         }
       })
     ).rejects.toThrow(/archivo PDF normal/)

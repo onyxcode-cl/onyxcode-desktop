@@ -1,5 +1,6 @@
+import type { ModelRef } from '@shared/types'
 import { providerLabel } from '../../../lib/provider-label'
-import { reconcileChoices, type ModelChoices, type ProviderLike } from '@shared/ai-availability'
+import { isFactoryDefault, reconcileChoices, type ModelChoices, type ProviderLike } from '@shared/ai-availability'
 import { t } from '@shared/i18n'
 import type { OpencodeClient } from '../../../lib/opencode'
 import { useProviders } from '../../../stores/providers'
@@ -18,7 +19,7 @@ export async function snapshotProviderIds(client: OpencodeClient): Promise<strin
   if (st.loaded && st.client === client) return st.providers.map((p) => p.id)
   try {
     const res = await client.config.providers()
-    return res.data ? res.data.providers.map((p) => p.id) : null
+    return !res.error && res.data ? res.data.providers.map((p) => p.id) : null
   } catch {
     return null
   }
@@ -31,34 +32,77 @@ function currentChoices(): ModelChoices {
   }
 }
 
-async function applyChoices(choices: ModelChoices): Promise<void> {
-  const cur = currentChoices()
-  const d = choices.defaultModel
-  if (cur.defaultModel.providerID !== d.providerID || cur.defaultModel.modelID !== d.modelID) {
-    await useSettings.getState().update({ defaultModel: d })
+function sameChoice(a: ModelRef | undefined, b: ModelRef | undefined): boolean {
+  return a?.modelID === b?.modelID && a?.providerID === b?.providerID && a?.freeOnly === b?.freeOnly
+}
+
+/** Solo se aplica la diferencia si la persona no ha cambiado el campo durante la espera ni antes de deshacer. */
+async function applyChoices(from: ModelChoices, to: ModelChoices, restoreAutomatic = false) {
+  let applied = false
+  let failure: unknown
+  if (!sameChoice(from.defaultModel, to.defaultModel) && sameChoice(currentChoices().defaultModel, from.defaultModel)) {
+    try {
+      await useSettings.getState().update({ defaultModel: to.defaultModel, ...(restoreAutomatic ? { defaultModelChosen: false } : {}) })
+      applied = true
+    } catch (err) {
+      // Las elecciones por modo se guardan aparte. Un fallo global no impide restaurarlas.
+      failure = err
+    }
   }
-  if (JSON.stringify(cur.modelsByMode) !== JSON.stringify(choices.modelsByMode)) {
-    await useExtrasPrefs.getState().update({ modelsByMode: choices.modelsByMode })
+  const by = { ...currentChoices().modelsByMode }
+  let changed = false
+  for (const mode of ['chat', 'code', 'tasks'] as const) {
+    const before = from.modelsByMode[mode],
+      after = to.modelsByMode[mode]
+    if (sameChoice(before, after) || !sameChoice(by[mode], before)) continue
+    if (after) by[mode] = after
+    else delete by[mode]
+    changed = true
   }
+  if (changed) {
+    try {
+      await useExtrasPrefs.getState().update({ modelsByMode: by }, { requireSaved: true })
+      applied = true
+    } catch (err) {
+      failure ??= err
+    }
+  }
+  return { applied, failure }
 }
 
 /**
- * Tras conectar o desconectar un proveedor: revisa `settings.defaultModel` y `modelsByMode` contra los proveedores actuales
- * (`reconcileChoices`) y, si hay que cambiarlos, los persiste y devuelve el aviso «Ahora usas …» con la opción de deshacer.
+ * Tras desconectar con éxito un proveedor (`disconnectedId`): pasa sus elecciones guardadas a un modelo gratuito verificado
+ * (`reconcileChoices`), las persiste y devuelve el aviso «Ahora usas …» con la opción de deshacer.
+ * Sin `disconnectedId` (al conectar) no lee ni cambia nada.
  * Nunca lanza: si el motor no responde, las elecciones se quedan como estaban.
  */
-export async function reconcileAfterProviderChange(client: OpencodeClient, previousIds: string[] | null): Promise<SwitchNotice | null> {
+export async function reconcileAfterProviderChange(
+  client: OpencodeClient,
+  previousIds: string[] | null,
+  disconnectedId?: string,
+  onError?: (error: unknown) => void
+): Promise<SwitchNotice | null> {
+  if (!disconnectedId || !previousIds?.includes(disconnectedId)) return null
   try {
     const res = await client.config.providers()
     if (res.error || !res.data) return null
     const providers = res.data.providers
-    const out = reconcileChoices(currentChoices(), providers as unknown as ProviderLike[], res.data.default, previousIds)
+    const out = reconcileChoices(currentChoices(), providers as unknown as ProviderLike[], res.data.default, previousIds, disconnectedId)
     if (!out.changed) return null
-    await applyChoices(out.choices)
+    const restoreAutomatic = isFactoryDefault(out.previous.defaultModel) && !useSettings.getState().settings.defaultModelChosen
+    const change = await applyChoices(out.previous, out.choices)
+    if (change.failure) onError?.(change.failure)
+    if (!change.applied) return null
     const target = out.switchedTo
     if (!target) return null
     const name = providerLabel(target.providerID, providers.find((p) => p.id === target.providerID)?.name)
-    return { text: t('models.switched.now', { name }), undo: () => applyChoices(out.previous) }
+    return {
+      text: t('models.switched.now', { name }),
+      undo: async () => {
+        const { failure } = await applyChoices(out.choices, out.previous, restoreAutomatic)
+        if (failure) throw failure
+      }
+    }
   } catch {
     return null
   }

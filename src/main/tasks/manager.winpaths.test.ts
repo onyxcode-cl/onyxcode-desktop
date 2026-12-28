@@ -387,6 +387,37 @@ describe('TasksManager en win32: Control total no existe y el arranque falla cer
     expect(m.liveServers()[0]).toMatchObject({ folder: 'C:\\lzx\\tareas\\a', directory: '/win/c/lzx/tareas/a' })
     await m.stopAll()
   })
+  // Lo que el recorrido `tasks-permisos-cancelar.e2e.ts` no puede hacer en Windows (`e2e/win-skip.json`): el permiso llega al motor aislado.
+  it('permitir borrar se guarda para la carpeta de Windows y el motor aislado se reinicia con ese permiso; quitarlo, también', async () => {
+    const m = mk({ tasksWin: true })
+    await m.refreshPolicy()
+    m.approveFolder('C:\\lzx\\tareas\\a')
+    m.approveFolder('C:\\Users\\Ben\\Desktop\\p')
+    await m.start('C:\\lzx\\tareas\\a')
+    expect(started.at(-1)).toMatchObject({ allowDelete: false, noSandbox: false })
+    // Como el canal `tasks:deleteGrant:set`: la carpeta pasa antes por la autorización.
+    await m.setDeleteGrant(m.assertInsideApproved('C:/lzx/tareas/a/'), true)
+    expect(started).toHaveLength(2)
+    expect(started.at(-1)).toMatchObject({ folder: 'C:\\lzx\\tareas\\a', allowDelete: true, platform: 'win32', noSandbox: false })
+    // El permiso es de esa carpeta: otra arranca sin él.
+    await m.start('C:\\Users\\Ben\\Desktop\\p')
+    expect(started.at(-1)).toMatchObject({ folder: 'C:\\Users\\Ben\\Desktop\\p', allowDelete: false })
+    await m.setDeleteGrant('C:\\lzx\\tareas\\a', false)
+    expect(started.at(-1)).toMatchObject({ folder: 'C:\\lzx\\tareas\\a', allowDelete: false })
+    await m.stopAll()
+  })
+  it('permitir otra carpeta en Windows reinicia el motor aislado con ella, sin conceder borrar', async () => {
+    const m = mk({ tasksWin: true })
+    await m.refreshPolicy()
+    m.approveFolder('C:\\lzx\\tareas\\a')
+    await m.start('C:\\lzx\\tareas\\a')
+    const r = await m.linkFolder('C:\\lzx\\tareas\\a', 'C:\\Users\\Ben\\Desktop\\p', 'ro')
+    expect(r.restarted).toBe(true)
+    expect(started).toHaveLength(2)
+    expect(started.at(-1)).toMatchObject({ folder: 'C:\\lzx\\tareas\\a', allowDelete: false, noSandbox: false })
+    expect(started.at(-1)!.extraFolders).toEqual([expect.objectContaining({ path: 'C:\\Users\\Ben\\Desktop\\p', mode: 'ro' })])
+    await m.stopAll()
+  })
   it('start() sin bandera ni proveedor los pasa tal cual (sandbox.ts es quien lanza)', async () => {
     const m = mk()
     await m.refreshPolicy()

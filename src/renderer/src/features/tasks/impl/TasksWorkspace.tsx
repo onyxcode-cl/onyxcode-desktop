@@ -14,6 +14,7 @@ import { useControlNote } from './useControlNote'
 import { ControlNoteReceipt, OpenControlChat } from './ControlNote'
 import { workProgress } from './work-progress'
 import { FolderAccessCard } from '../../code/impl/ProjectPicker'
+import { choose } from './navigation'
 import '../../../app/mobile/switch.css'
 import { ErrorNotice } from '../../../components/conversation/ErrorNotice'
 import { openExportOptions } from '../../../components/ExportConversation'
@@ -86,6 +87,7 @@ import { useFolderDrop } from './useFolderDrop'
 import { ConfirmFolderDialog } from './ConfirmFolderDialog'
 import { hideRevertedEntries } from './conversation-logic'
 import { TasksComposer, type TasksComposerHandle } from './TasksComposer'
+import { cancelDictations } from './late-attachments'
 import { TasksBackgroundJobsProvider, useTasksBackgroundJobs } from './TasksBackgroundJobs'
 import { DeleteGrantHintCard } from './DeleteGrant'
 import { SandboxDenialNotice } from './SandboxDenialNotice'
@@ -114,7 +116,6 @@ import {
   addNetworkBlocked,
   clearUnseen,
   clearViewerRequest,
-  currentTasksModel,
   disconnect,
   setPanelOpen,
   syncAccessRequests,
@@ -412,6 +413,7 @@ function TasksWorkspaceContent(): React.JSX.Element {
   const fullAccess = conn?.fullAccess === true
   // Navegador integrado del `aside`: pestaña "Progreso | Navegador" y ancho redimensionable.
   const composerRef = useRef<TasksComposerHandle>(null)
+  useEffect(() => cancelDictations, [])
   const [asideTab, setAsideTab] = useState<AsideTab>('progress')
   const [fichaOpen, setFichaOpen] = useState(false)
   const readingMode = useWorkView('code')
@@ -735,11 +737,13 @@ function TasksWorkspaceContent(): React.JSX.Element {
       if (origin.folder ? !sameComposer() : useTasks.getState().folder !== useUnified.getState().chatFolder) return
       destination = useTasks.getState()
       if (destination.activeTaskId !== origin.activeTaskId) return
-      await sendToTask(text, currentTasksModel())
+      await sendToTask(text)
     } catch (err) {
       if (sameComposer()) setSendError(err)
     }
   }
+
+  const stop = (): void => void (fullAccess ? stopComputerControl() : unifiedHeader ? stopIsolatedTask() : abortTask())
 
   // Si estaba leyendo mensajes antiguos, la pregunta puede quedar fuera de la vista. Mostrarla
   // una vez, sin enfocar el editor ni interrumpir la lectura al llegar nuevos mensajes.
@@ -982,7 +986,7 @@ function TasksWorkspaceContent(): React.JSX.Element {
               onSend={send}
               compact={control.compact}
               allowInstruction={canInstruct}
-              onAbort={() => void (fullAccess ? stopComputerControl() : unifiedHeader ? stopIsolatedTask() : abortTask())}
+              onAbort={stop}
               busy={busy}
               disabled={phase !== 'ready'}
               hideModelNotice={status === 'done'}
@@ -1000,7 +1004,7 @@ function TasksWorkspaceContent(): React.JSX.Element {
             {control.compact && <OpenControlChat expand={control.expand} />}
           </>
         ) : (
-          <Home onSend={send} sendError={sendError} folderBusy={folderBusy} />
+          <Home onSend={send} onAbort={stop} sendError={sendError} folderBusy={folderBusy} />
         )}
       </div>
 
@@ -1096,7 +1100,7 @@ function TasksWorkspaceContent(): React.JSX.Element {
       <FullAccessDialog />
       <ProjectPanel />
 
-      <FolderAccessCard owner="tasks" onOpen={reopenBlockedFolder} onPickOther={() => void chooseFolder()} />
+      <FolderAccessCard owner="tasks" onOpen={reopenBlockedFolder} place={choose} onPickOther={() => void chooseFolder()} />
       {pending && <ConfirmFolderDialog folder={pending} onConfirm={() => void approvePending()} onCancel={cancelPending} />}
     </div>
   )

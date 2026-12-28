@@ -200,10 +200,13 @@ export function greetingKey(hour: number): 'tasks.home.greet.morning' | 'tasks.h
 
 export function Home({
   onSend,
+  onAbort,
   sendError,
   folderBusy
 }: {
   onSend: (text: string) => Promise<void>
+  /** El inicio también se pinta mientras se reconecta una tarea que va a continuar: el compositor enseña entonces «Detener». */
+  onAbort?: () => void
   sendError: unknown
   folderBusy: boolean
 }): React.JSX.Element {
@@ -285,6 +288,7 @@ export function Home({
           hero
           accessDisabled={folderBusy}
           onSend={onSend}
+          onAbort={onAbort}
           busy={false}
           disabled={phase === 'starting' || blocked}
           autoFocusKey={folder}

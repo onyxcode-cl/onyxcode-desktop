@@ -2,10 +2,12 @@
 // Paso 2 de la publicación en dos pasos: FIRMA el manifiesto `update.json` que generó el CI (`publish-update.mjs --manifest-only`).
 // Se ejecuta SOLO en el Mac del dueño: la clave privada Ed25519 nunca va a GitHub ni al CI. NO hace peticiones de red.
 //
-//   LAZUNOX_UPDATE_KEY_FILE=~/.lazunox-keys/update.pem node scripts/sign-update.mjs --dir ~/Descargas/release-0.4.0 [--zip ruta.zip] [--platform win32-x64]
+//   LAZUNOX_UPDATE_KEY_FILE=~/.lazunox-keys/update.pem node scripts/sign-update.mjs --dir ~/Descargas/release-0.4.0 [--zip ruta.zip] [--platform win32-x64] [--motor <zip>]
 //
 // `--platform win32-x64` firma update-win32-x64.json con la MISMA clave; además revisa la estructura del ZIP de Windows y la versión
 // de su app.asar. El `platform` queda dentro de los bytes firmados, así que ese manifiesto no vale para el Mac.
+//
+// Desde 2.x, Windows exige también el motor aprobado (`--motor`, por defecto dist/motor/; ver scripts/motor-empaquetado.mjs).
 //
 // Antes de firmar comprueba que lo descargado es lo que dice el manifiesto (tamaño y SHA-256 del ZIP, appId y keyId de brand.ts,
 // versión = tag, nombre del ZIP) y que la clave privada corresponde a UPDATE_PUBLIC_KEY; escribe `update.json.sig` junto al manifiesto.
@@ -28,10 +30,11 @@ import {
   validateManifest,
   verifyBytes
 } from './update-lib.mjs'
+import { winMotorReference } from './motor-empaquetado.mjs'
 
 const defaultRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
-export async function signUpdate({ dir, zipPath, keyFile, platform = 'darwin-arm64', root = defaultRoot }) {
+export async function signUpdate({ dir, zipPath, keyFile, platform = 'darwin-arm64', motorZip, root = defaultRoot }) {
   const spec = platformSpec(platform)
   const manifestPath = join(dir, spec.manifestName)
   if (!existsSync(manifestPath))
@@ -62,7 +65,10 @@ export async function signUpdate({ dir, zipPath, keyFile, platform = 'darwin-arm
   const sha256 = await sha256File(zip)
   if (sha256 !== manifest.zip.sha256) throw new Error('El SHA-256 del ZIP no coincide con el del manifiesto: no firmo.')
 
-  if (platform === 'win32-x64') checkWinZip(zip, { version: manifest.version })
+  if (platform === 'win32-x64') {
+    const { version } = manifest
+    checkWinZip(zip, { version, motor: winMotorReference({ root, version, motorZip }) })
+  }
 
   const priv = readPrivateKey(keyFile, root)
   if (spkiBase64(publicKeyOf(priv)) !== spkiBase64(pub)) throw new Error('La clave privada NO corresponde a UPDATE_PUBLIC_KEY de brand.ts.')
@@ -82,7 +88,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const dir = arg('--dir')
   if (!dir) {
     console.error(
-      'Uso: LAZUNOX_UPDATE_KEY_FILE=<clave.pem> node scripts/sign-update.mjs --dir <carpeta con el manifiesto y el ZIP> [--zip ruta.zip] [--platform win32-x64]'
+      'Uso: LAZUNOX_UPDATE_KEY_FILE=<clave.pem> node scripts/sign-update.mjs --dir <carpeta con el manifiesto y el ZIP> [--zip ruta.zip] [--platform win32-x64] [--motor <zip>]'
     )
     process.exit(2)
   }
@@ -90,6 +96,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     dir: resolve(dir),
     zipPath: arg('--zip') ? resolve(arg('--zip')) : undefined,
     platform: arg('--platform') ?? 'darwin-arm64',
+    motorZip: arg('--motor') ? resolve(arg('--motor')) : undefined,
     keyFile: process.env.LAZUNOX_UPDATE_KEY_FILE
   })
     .then((r) => {

@@ -4,8 +4,8 @@ import type { Provider, ProviderAuthAuthorization, ProviderAuthMethod } from '@o
 import { localeTag, t } from '@shared/i18n'
 import { errorMessage, type OpencodeClient } from '../../../lib/opencode'
 import { FREE_PROVIDER_ID } from '@shared/ai-availability'
+import { onCatalogChange } from '../../../app/catalog-watch'
 import { startKeyTest } from './useKeyTest'
-import { reconcileAfterProviderChange, snapshotProviderIds, type SwitchNotice } from './reconcileModels'
 
 /** Catálogo de proveedores de OpenCode (`provider.list` + `provider.auth`). */
 export interface ProviderCatalog {
@@ -14,7 +14,10 @@ export interface ProviderCatalog {
   auth: Record<string, ProviderAuthMethod[]>
 }
 
-/** Carga el catálogo de proveedores y métodos de autenticación; `reload` lo vuelve a pedir. */
+/** Un catálogo nuevo da varios avisos seguidos, y esta lista es la completa: se pide una vez, cuando paran. */
+const CATALOG_SETTLE_MS = 100
+
+/** Carga el catálogo de proveedores y métodos de autenticación; `reload` lo vuelve a pedir. Si el motor lo cambia, se pone al día solo. */
 export function useProviderCatalog(client: OpencodeClient | null): {
   catalog: ProviderCatalog | null
   loading: boolean
@@ -25,30 +28,58 @@ export function useProviderCatalog(client: OpencodeClient | null): {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const generation = useRef(0)
+  /** Petición más antigua cuya respuesta aún vale: la suben una recarga al empezar, una respuesta válida y el cambio de cliente. */
+  const oldest = useRef(0)
 
-  const reload = useCallback(async () => {
-    if (!client) return
-    const mine = ++generation.current
-    setLoading(true)
-    setError(null)
-    try {
-      const [list, auth] = await Promise.all([client.provider.list(), client.provider.auth()])
-      if (list.error || !list.data) throw new Error(errorMessage(list.error))
-      if (mine === generation.current) setCatalog({ all: list.data.all, connected: list.data.connected, auth: auth.data ?? {} })
-    } catch (err) {
-      if (mine === generation.current) setError(errorMessage(err))
-    } finally {
-      if (mine === generation.current) setLoading(false)
-    }
-  }, [client])
+  // `quiet`: sin mostrar una carga y, si falla, sin tocar nada (una carga anterior en curso aún puede mostrarse).
+  const request = useCallback(
+    async (quiet: boolean) => {
+      if (!client) return
+      const mine = ++generation.current
+      if (!quiet) {
+        oldest.current = mine
+        setLoading(true)
+        setError(null)
+      }
+      try {
+        const [list, auth] = await Promise.all([client.provider.list(), client.provider.auth()])
+        if (list.error || !list.data) throw new Error(errorMessage(list.error))
+        if (mine < oldest.current) return
+        oldest.current = mine
+        setError(null)
+        setLoading(false)
+        setCatalog({ all: list.data.all, connected: list.data.connected, auth: auth.data ?? {} })
+      } catch (err) {
+        if (quiet || mine < oldest.current) return
+        setError(errorMessage(err))
+        setLoading(false)
+      }
+    },
+    [client]
+  )
+  const reload = useCallback(() => request(false), [request])
 
   useEffect(() => {
     void reload()
     const gen = generation
+    const old = oldest
     return () => {
-      gen.current++
+      old.current = ++gen.current
     }
   }, [reload])
+
+  useEffect(() => {
+    if (!client) return
+    let settle: number | undefined
+    const off = onCatalogChange(() => {
+      window.clearTimeout(settle)
+      settle = window.setTimeout(() => void request(true), CATALOG_SETTLE_MS)
+    })
+    return () => {
+      window.clearTimeout(settle)
+      off()
+    }
+  }, [client, request])
 
   return { catalog, loading, error, reload }
 }
@@ -103,8 +134,7 @@ export function canDisconnect(p: Pick<Provider, 'id' | 'source'>): boolean {
 /**
  * Acciones para conectar un proveedor (API key u OAuth). `busy` cubre las acciones cortas (guardar una clave, iniciar el login);
  * `oauthPending` cubre la espera del login en el navegador (hasta 5 min) y NO bloquea guardar la clave de otro proveedor.
- * `onChanged` recarga lo que dependa de los proveedores conectados. Tras cada cambio se reconcilian el modelo predeterminado y
- * los de cada modo (`notice` = aviso «Ahora usas …» con «Deshacer»). Todas las acciones relanzan el error.
+ * Al conectar, se refresca el catálogo sin cambiar elecciones de modelo. Todas las acciones relanzan el error.
  */
 export function useProviderConnect(
   client: OpencodeClient | null,
@@ -113,8 +143,6 @@ export function useProviderConnect(
   busy: boolean
   oauthPending: boolean
   error: string | null
-  notice: SwitchNotice | null
-  setNotice: (n: SwitchNotice | null) => void
   setKey: (providerID: string, key: string) => Promise<void>
   oauthStart: (providerID: string, method: number) => Promise<ProviderAuthAuthorization>
   oauthFinish: (providerID: string, method: number, code?: string) => Promise<void>
@@ -124,7 +152,6 @@ export function useProviderConnect(
   const [busy, setBusy] = useState(false)
   const [oauthPending, setOauthPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [notice, setNotice] = useState<SwitchNotice | null>(null)
   /** Cada login pendiente tiene su número: cancelar lo invalida (su resultado tardío ya no toca el estado de la interfaz). */
   const pendingGen = useRef(0)
 
@@ -145,26 +172,15 @@ export function useProviderConnect(
     [client]
   )
 
-  /** Tras guardar credenciales: recarga y reconcilia las elecciones de modelo (el aviso solo si hubo cambio). */
-  const afterChange = useCallback(
-    async (c: OpencodeClient, previousIds: string[] | null): Promise<void> => {
-      await onChanged()
-      const n = await reconcileAfterProviderChange(c, previousIds)
-      if (n) setNotice(n)
-    },
-    [onChanged]
-  )
-
   const setKey = useCallback(
     (providerID: string, key: string) =>
       run(async (c) => {
-        const before = await snapshotProviderIds(c)
         await saveProviderKey(c, providerID, key)
         // Solo claves ya guardadas: main lee la clave de su almacén (no viaja por el IPC) y avisa si no sirve.
         startKeyTest(providerID)
-        await afterChange(c, before)
+        await onChanged()
       }),
-    [run, afterChange]
+    [run, onChanged]
   )
 
   const oauthStart = useCallback(
@@ -184,11 +200,10 @@ export function useProviderConnect(
       setOauthPending(true)
       setError(null)
       try {
-        const before = await snapshotProviderIds(client)
         const r = await client.provider.oauth.callback({ providerID, method, code })
         if (r.error) throw new Error(errorMessage(r.error))
         await client.global.dispose()
-        await afterChange(client, before)
+        await onChanged()
       } catch (err) {
         if (mine === pendingGen.current) setError(errorMessage(err))
         throw err
@@ -196,7 +211,7 @@ export function useProviderConnect(
         if (mine === pendingGen.current) setOauthPending(false)
       }
     },
-    [client, afterChange]
+    [client, onChanged]
   )
 
   const cancelOauth = useCallback(() => {
@@ -204,5 +219,5 @@ export function useProviderConnect(
     setOauthPending(false)
   }, [])
 
-  return { busy, oauthPending, error, notice, setNotice, setKey, oauthStart, oauthFinish, cancelOauth }
+  return { busy, oauthPending, error, setKey, oauthStart, oauthFinish, cancelOauth }
 }

@@ -18,6 +18,8 @@ export type KeyTestStatus =
   | 'not-stored'
   | 'oauth'
   | 'unsupported'
+  /** El proveedor usa una dirección propia, o no se pudo confirmar que sea la oficial: no se envió nada. */
+  | 'destination'
 
 export interface KeyTestResult {
   providerID: string
@@ -91,6 +93,12 @@ export function keyTestText(r: Pick<KeyTestResult, 'status' | 'httpStatus' | 'la
         tone: 'info',
         title: t('models.keyTest.unsupported.title'),
         message: t('models.keyTest.unsupported.message', { provider })
+      }
+    case 'destination':
+      return {
+        tone: 'info',
+        title: t('models.keyTest.destination.title'),
+        message: t('models.keyTest.destination.message', { provider })
       }
   }
 }

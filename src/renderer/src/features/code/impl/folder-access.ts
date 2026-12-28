@@ -52,12 +52,19 @@ export function useBlockedFolder(): BlockedFolder | null {
 /**
  * `true` si se puede seguir abriendo la carpeta. Si macOS la deniega (o no responde) deja la tarjeta visible y devuelve `false`.
  * Falla abierto: sin API nativa (celular) o ante un error de la propia comprobación, sigue adelante y que el motor informe.
+ * `current`: ¿sigue siendo esta la carpeta que se quiere abrir? Si ya no, no pide permisos ni toca la tarjeta, que es de otra.
  */
-export async function ensureFolderReadable(dir: string, opts: { reask?: boolean; owner?: 'code' | 'tasks' } = {}): Promise<boolean> {
+export async function ensureFolderReadable(
+  dir: string,
+  opts: { reask?: boolean; owner?: 'code' | 'tasks'; current?: () => boolean } = {}
+): Promise<boolean> {
   const native = nativeCode('dialogs')
   if (!native || typeof native.dialog?.checkFolderAccess !== 'function') return true
+  const owner = opts.owner ?? 'code'
+  const before = blocked
   try {
     let { status, canReset, cause } = await native.dialog.checkFolderAccess(dir)
+    if (opts.current?.() === false) return false
     // Acción EXPLÍCITA de la persona (elegir carpeta, abrir un reciente…) y macOS tiene guardado un «No permitir» para esa zona: se borra
     // esa decisión (la de Lazunox y la de su motor) y se vuelve a comprobar UNA vez, lo que hace que macOS muestre otra vez «Permitir /
     // No permitir». Así un clic equivocado en «No permitir» no deja la zona bloqueada para siempre. Si vuelve a decir que no, queda la
@@ -73,6 +80,7 @@ export async function ensureFolderReadable(dir: string, opts: { reask?: boolean;
       } else {
         lastResetFailed = dir
       }
+      if (opts.current?.() === false) return false
     }
     if (status === 'denied' || status === 'timeout') {
       setBlockedFolder({
@@ -81,7 +89,7 @@ export async function ensureFolderReadable(dir: string, opts: { reask?: boolean;
         cause: cause === 'engine' ? 'engine' : 'app',
         canReset: canReset === true && status === 'denied',
         resetFailed: prevResetFailed(dir),
-        owner: opts.owner ?? 'code'
+        owner
       })
       return false
     }
@@ -89,7 +97,8 @@ export async function ensureFolderReadable(dir: string, opts: { reask?: boolean;
     return true
   }
   if (lastResetFailed === dir) lastResetFailed = null
-  setBlockedFolder(null)
+  // Solo se quita la tarjeta que ya estaba, o la de esta carpeta. Una del otro modo o que salió mientras tanto es de otra cosa.
+  if (blocked && (blocked.owner ?? 'code') === owner && (blocked === before || blocked.dir === dir)) setBlockedFolder(null)
   return true
 }
 
@@ -101,21 +110,26 @@ function prevResetFailed(dir: string): boolean {
 /**
  * «Volver a preguntar a macOS» (solo tras el clic): pide a main que borre la decisión de privacidad de Lazunox para esa zona y vuelve
  * a comprobar la carpeta, lo que hace que macOS muestre de nuevo «Permitir / No permitir». `onOpen` abre el proyecto si ya se puede.
+ * Si mientras tanto la persona cerró la tarjeta, salió otra o se fue a otro sitio (`current`), ya no se abre ni se toca otra tarjeta.
  */
 export async function askMacAgain(
   dir: string,
-  onOpen: (dir: string, opts?: { passive?: boolean }) => Promise<unknown>,
-  scope: 'all' | 'engine' = 'all'
+  onOpen: (dir: string, opts?: { passive?: boolean; current?: () => boolean }) => Promise<unknown>,
+  scope: 'all' | 'engine' = 'all',
+  current: () => boolean = () => true
 ): Promise<void> {
   const native = nativeCode('dialogs')
+  const card = blocked
   let result: 'reset' | 'failed' | 'unsupported' = 'failed'
   try {
     result = (await native?.dialog.resetFolderPermission(dir, scope))?.result ?? 'failed'
   } catch {
     result = 'failed'
   }
+  if (blocked !== card) return
+  if (!current()) return setBlockedFolder(null)
   lastResetFailed = result === 'reset' ? null : dir
   setBlockedFolder(null)
   // Ya se acaba de borrar la decisión por este clic: la nueva comprobación no vuelve a borrarla (máximo un aviso por clic).
-  await onOpen(dir, { passive: true })
+  await onOpen(dir, { passive: true, current })
 }

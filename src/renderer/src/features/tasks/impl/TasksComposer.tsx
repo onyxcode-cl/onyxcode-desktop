@@ -31,12 +31,13 @@ import { UsageMeter, useUsageAction } from '../../../components/UsageMeter'
 import { errorMessage } from '../../../lib/opencode'
 import { isSubmitKey, useAutosizeTextarea } from '../../../lib/textarea'
 import { useSessions, type MessageEntry } from '../../../stores/sessions'
-import { adoptFreeModel, useModeModel } from '../../settings/preferences'
+import { adoptFreeModel, useAutomaticMode, useModeModel } from '../../settings/preferences'
 import { handlePaste, pasteRejectedMessages } from '../../../lib/paste-attachments'
 import { attachFiles, pasteFromClipboard, removeAttachment, removeElement, setElementInclude, unlinkFolder } from './actions'
+import { requestDictation, type DraftRequest } from './late-attachments'
 import { ElementChipRow } from '../../browser/ElementChip'
 import { AutoModeChip } from './AutoModeChip'
-import { currentTasksModel, currentTasksVariant, setTaskModel, setTaskVariant, useTasks } from './store'
+import { hasTaskModel, currentTasksModel, currentTasksVariant, setTaskModel, setTaskVariant, useTasks, visibleFolderResume } from './store'
 import { extOf } from './util'
 
 const IMAGE_EXT = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'heic'])
@@ -78,8 +79,10 @@ export const TasksComposer = forwardRef<TasksComposerHandle, Props>(function Tas
   const activeTaskId = useTasks((s) => s.activeTaskId)
   const ref = useRef<HTMLTextAreaElement>(null)
   const { locked, paused, notice } = useComposerCompaction(activeTaskId, text, ref)
-  const busy = working && !paused
-  const retrying = useSessions((s) => !!activeTaskId && s.status[activeTaskId] === 'retry')
+  // Al reconectar no hay tarea activa ni estado del motor, pero la continuación pendiente también se puede detener.
+  const resuming = useTasks((s) => !!visibleFolderResume(s))
+  const busy = resuming || (working && !paused)
+  const retrying = useSessions((s) => !resuming && !!activeTaskId && s.status[activeTaskId] === 'retry')
   const saving = useTasks((s) => s.restoreSaving)
   const sending = useTasks((s) => s.sending)
   const changingApproval = useTasks((s) => s.changingApproval)
@@ -91,7 +94,7 @@ export const TasksComposer = forwardRef<TasksComposerHandle, Props>(function Tas
   useTasks((s) => s.taskVariant)
   useModeModel('tasks')
   const wantedModel = currentTasksModel()
-  const aiGate = useAiGate(wantedModel)
+  const aiGate = useAiGate(wantedModel, { strict: true, automatic: useAutomaticMode('tasks') && !hasTaskModel() })
   const model = aiGate.effective ?? wantedModel
   const variant = sameModel(model, wantedModel) ? currentTasksVariant() : undefined
   const conn = useTasks((s) => s.conn)
@@ -102,8 +105,26 @@ export const TasksComposer = forwardRef<TasksComposerHandle, Props>(function Tas
   const [noticeOpen, setNoticeOpen] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const setText = (draft: string): void => useTasks.setState({ draft })
-  /** Inserta texto dictado en la posición del cursor — mismo patrón que Chat/Code. */
+  /** El dictado en curso: es del borrador donde se empezó a grabar. */
+  const dictation = useRef<DraftRequest | null>(null)
+  const startDictation = (): void => {
+    dictation.current?.end()
+    dictation.current = requestDictation()
+  }
+  // La caja se desmonta al pasar del inicio a una tarea: lo que se está transcribiendo termina y espera en su borrador.
+  const endDictation = (): void => dictation.current?.end()
+  /** Inserta texto dictado en la posición del cursor — mismo patrón que Chat/Code. Si ya no se está donde se dictó, espera ahí. */
   const insertDictated = (dictated: string): void => {
+    const request = dictation.current
+    dictation.current = null
+    if (!request?.live()) return
+    if (!request.here()) {
+      request.write(dictated)
+      return request.end()
+    }
+    request.end()
+    // `text` es el de cuando se dejó de grabar: mientras se transcribe pudo cambiar o enviarse.
+    const text = useTasks.getState().draft
     const el = ref.current
     const pos = el?.selectionStart ?? text.length
     const needsSpace = pos > 0 && !/\s/.test(text[pos - 1])
@@ -111,7 +132,9 @@ export const TasksComposer = forwardRef<TasksComposerHandle, Props>(function Tas
     const next = text.slice(0, pos) + insert + text.slice(pos)
     const np = pos + insert.length
     setText(next)
+    request.written()
     requestAnimationFrame(() => {
+      if (!request.here()) return
       el?.focus()
       el?.setSelectionRange(np, np)
     })
@@ -146,10 +169,13 @@ export const TasksComposer = forwardRef<TasksComposerHandle, Props>(function Tas
     setError(null)
     setAttaching(true)
     attachFiles()
-      .catch((err: unknown) => setError(errorMessage(err)))
-      .finally(() => {
+      .catch((err: unknown) => {
+        setError(errorMessage(err))
+        return true
+      })
+      .then((here) => {
         setAttaching(false)
-        ref.current?.focus()
+        if (here) ref.current?.focus()
       })
   }
 
@@ -296,7 +322,8 @@ export const TasksComposer = forwardRef<TasksComposerHandle, Props>(function Tas
               },
               readFallback: async () => {
                 const r = await pasteFromClipboard()
-                return { files: [], rejected: r.rejected, handled: r.added > 0 }
+                // El texto tampoco se pega en otra tarea.
+                return { files: [], rejected: r.rejected, handled: r.added > 0 || !r.here }
               },
               onErrors: (msgs) => setError(msgs.join(' '))
             })
@@ -336,9 +363,15 @@ export const TasksComposer = forwardRef<TasksComposerHandle, Props>(function Tas
             }
             end={
               <>
-                <VoiceDictationButton onText={insertDictated} size={16} className="size-7 shrink-0 justify-center" />
+                <VoiceDictationButton
+                  onStart={startDictation}
+                  onEnd={endDictation}
+                  onText={insertDictated}
+                  size={16}
+                  className="size-7 shrink-0 justify-center"
+                />
                 <ComposerSend
-                  sending={sending ? t('tasks.comp.sending') : undefined}
+                  sending={sending && !resuming ? t('tasks.comp.sending') : undefined}
                   stop={
                     busy && !retrying && !allowInstruction
                       ? {
@@ -376,7 +409,13 @@ export const TasksComposer = forwardRef<TasksComposerHandle, Props>(function Tas
                   {attaching ? <Loader2 size={15} className="animate-spin" /> : <Paperclip size={15} />}
                 </button>
               )}
-              <VoiceDictationButton onText={insertDictated} size={15} className="h-7 w-7 shrink-0 rounded-lg" />
+              <VoiceDictationButton
+                onStart={startDictation}
+                onEnd={endDictation}
+                onText={insertDictated}
+                size={15}
+                className="h-7 w-7 shrink-0 rounded-lg"
+              />
               {/* En el inicio ya está junto al selector de carpeta. */}
               {!hero && !compact && <AutoModeChip />}
               {!compact && <ModelPicker value={model} onChange={setTaskModel} effort={{ variant, onChange: setTaskVariant }} />}
@@ -392,7 +431,7 @@ export const TasksComposer = forwardRef<TasksComposerHandle, Props>(function Tas
               )}
             </div>
             {!compact && <UsageMeter messages={entries} model={model} />}
-            {sending ? (
+            {sending && !resuming ? (
               <button
                 type="button"
                 disabled

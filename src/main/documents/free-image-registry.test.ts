@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createHash } from 'node:crypto'
-import { mkdtemp, realpath, mkdir, rm, readFile, readdir, writeFile, symlink, stat } from 'node:fs/promises'
+import { symlinkSync } from 'node:fs'
+import { mkdtemp, realpath, mkdir, rm, readFile, readdir, writeFile, rename, symlink, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { enlaceDeArchivo } from '../../test/platform'
 import { FreeImageRegistry } from './free-image-registry'
 import type { FreeImageAsset } from './free-images'
 
@@ -82,7 +84,7 @@ describe('registro privado de fotos', () => {
     expect(recovered?.credit).toBe(asset.credit)
   })
 
-  it('rechaza corrupción de bytes, enlaces y registros enormes sin confiar en tarea', async () => {
+  it('rechaza corrupción de bytes y registros enormes sin confiar en tarea', async () => {
     const registry = new FreeImageRegistry(store)
     await registry.remember(root, 'test-id', rel, asset)
     const path = join(store, `photo-${sha}.json`)
@@ -91,14 +93,21 @@ describe('registro privado de fotos', () => {
     await writeFile(path, JSON.stringify(record))
     expect(await registry.get(root, sha)).toBeNull()
     await rm(path)
-    await writeFile(join(base, 'fake.json'), JSON.stringify(record))
-    await symlink(join(base, 'fake.json'), path)
-    expect(await registry.get(root, sha)).toBeNull()
-    await rm(path)
     await writeFile(path, Buffer.alloc(8 * 1024 * 1024 + 1))
     expect(await registry.get(root, sha)).toBeNull()
     expect(await registry.findId(root, 'test-id')).toBeNull()
   })
+
+  it('rechaza un enlace simbólico a un registro de foto válido', async ({ skip }) => {
+    const registry = new FreeImageRegistry(store)
+    await registry.remember(root, 'test-id', rel, asset)
+    const path = join(store, `photo-${sha}.json`)
+    const target = join(base, 'foto.json')
+    await rename(path, target)
+    enlaceDeArchivo(() => symlinkSync(target, path, 'file'), skip)
+    expect(await registry.get(root, sha)).toBeNull()
+  })
+
   it.each([
     ['status', 'inventada'],
     ['sha256', '0'.repeat(64)],
@@ -130,7 +139,8 @@ describe('registro privado de fotos', () => {
   })
   it('rechaza directorio de autoridad dentro de carpeta concedida o enlazado a ella', async () => {
     await expect(new FreeImageRegistry(join(root, 'private')).remember(root, 'test-id', rel, asset)).rejects.toThrow('registro privado')
-    await symlink(root, store)
+    await symlink(root, store, process.platform === 'win32' ? 'junction' : 'dir')
+    expect(await realpath(store)).toBe(await realpath(root))
     await expect(new FreeImageRegistry(store).remember(root, 'test-id', rel, asset)).rejects.toThrow('must not be a link')
   })
   it('acota tamaño por foto antes de guardar autoridad', async () => {

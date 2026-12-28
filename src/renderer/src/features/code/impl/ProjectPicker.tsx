@@ -9,6 +9,7 @@ import { PageHeader } from '../../../components/PageHeader'
 import { isRemoteSurface, platformCaps } from '../../../lib/platform'
 import { m } from '../../../app/mobile/m'
 import { useSettings } from '../../../stores/settings'
+import { useUi } from '../../../stores/ui'
 import type { ProjectScanItem, ProjectScanKind } from '@shared/ipc-code'
 import { errorMessage, nativeCode, useClient } from './client'
 import { pickAndOpenFolder } from './new-code-session'
@@ -114,14 +115,22 @@ export interface FolderAccessCardProps {
   /** Quién la pinta: cada modo (Code / Tareas) muestra solo las carpetas que él mismo intentó abrir. */
   owner?: 'code' | 'tasks'
   /** Reintenta abrir la carpeta (acción de la persona). Por defecto: abrir el proyecto en Code. */
-  onOpen?: (dir: string, opts?: { passive?: boolean }) => Promise<unknown>
+  onOpen?: (dir: string, opts?: { passive?: boolean; current?: () => boolean }) => Promise<unknown>
+  /** Anota dónde está la persona al reintentar y devuelve si sigue ahí. Por defecto: el proyecto y la conversación de Code. */
+  place?: () => () => boolean
   /** «Elegir otra carpeta». Por defecto: el selector de Code. */
   onPickOther?: () => void
+}
+
+function codePlace(): () => boolean {
+  const { directory, activeSessionID } = useCode.getState()
+  return () => useCode.getState().directory === directory && useCode.getState().activeSessionID === activeSessionID
 }
 
 export function FolderAccessCard({
   owner = 'code',
   onOpen = openProjectTrusted,
+  place = codePlace,
   onPickOther
 }: FolderAccessCardProps = {}): React.JSX.Element | null {
   const t = useT()
@@ -146,6 +155,11 @@ export function FolderAccessCard({
   const engine = cause === 'engine'
   const canReset = blocked.canReset
   const close = (): void => setBlockedFolder(null)
+  const askAgain = (): void => {
+    const here = place()
+    const { mode } = useUi.getState()
+    void askMacAgain(dir, onOpen, engine ? 'engine' : 'all', () => useUi.getState().mode === mode && here())
+  }
   const btn =
     'rounded-lg px-3 py-1.5 text-sm font-medium desk:h-10 desk:px-4 desk:py-0 desk:rounded-[10px] bg-elevated text-fg border border-border hover:bg-hover'
   const primaryBtn =
@@ -232,12 +246,7 @@ export function FolderAccessCard({
             {t('code.folderAccess.openSettings')}
           </button>
           {canReset && (
-            <button
-              ref={firstRef}
-              type="button"
-              className={primaryBtn}
-              onClick={() => void askMacAgain(dir, onOpen, engine ? 'engine' : 'all')}
-            >
+            <button ref={firstRef} type="button" className={primaryBtn} onClick={askAgain}>
               {t('code.folderAccess.askAgain')}
             </button>
           )}

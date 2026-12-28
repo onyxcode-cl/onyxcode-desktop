@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createHash } from 'node:crypto'
-import { mkdtemp, mkdir, rm, writeFile, symlink } from 'node:fs/promises'
+import { symlinkSync } from 'node:fs'
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { enlaceDeArchivo } from '../../test/platform'
 import type { FreeImageAsset } from './free-images'
 import { FreeImageRegistry } from './free-image-registry'
 import { MissingPreparedPhotoError, resolvePreparedHtml } from './html-photos'
@@ -84,7 +86,7 @@ it('embeds one copy per hash without adding visible photo credits or links', asy
   expect(provenance[0].provenance).toEqual(photo('p1').provenance)
   document.body.innerHTML = ''
 })
-it('rejects IDs from another conversation, arbitrary paths, changed bytes and symlinks', async () => {
+it('rejects IDs from another conversation, arbitrary paths and changed bytes', async () => {
   const other = join(base, 'other')
   await mkdir(other)
   await expect(resolvePreparedHtml('<section class="slide"><img src="imagen:p1">', { root: other }, registry)).rejects.toThrow(
@@ -96,8 +98,14 @@ it('rejects IDs from another conversation, arbitrary paths, changed bytes and sy
   await expect(resolvePreparedHtml('<section class="slide"><img src="/etc/passwd">', { root }, registry)).rejects.toThrow('relativa')
   await writeFile(join(root, rel), 'changed')
   await expect(resolvePreparedHtml('<section class="slide"><img src="imagen:p1">', { root }, registry)).rejects.toThrow('cambió')
+  const original = photo('p1').bytes
+  await writeFile(join(root, rel), original)
+  const restored = await resolvePreparedHtml('<section class="slide"><img src="imagen:p1">', { root }, registry)
+  expect(restored).toContain(original.toString('base64'))
+})
+it('rejects a prepared photo replaced by a dangling symlink', async ({ skip }) => {
   await rm(join(root, rel))
-  await symlink(join(base, 'elsewhere.jpg'), join(root, rel))
+  enlaceDeArchivo(() => symlinkSync(join(base, 'elsewhere.jpg'), join(root, rel), 'file'), skip)
   await expect(resolvePreparedHtml('<section class="slide"><img src="imagen:p1">', { root }, registry)).rejects.toThrow('enlace')
 })
 it('identifies the missing photo and explains recovery without blaming the document data', async () => {

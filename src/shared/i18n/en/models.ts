@@ -126,6 +126,9 @@ export const models = {
   'models.keyTest.oauth.message': '{provider} is connected with your account, not with a key: there is nothing to test.',
   'models.keyTest.unsupported.title': 'Cannot be tested',
   'models.keyTest.unsupported.message': 'It cannot be tested without spending credit. Send a message in Chat with {provider} to check it.',
+  'models.keyTest.destination.title': 'Check not available',
+  'models.keyTest.destination.message':
+    'The key was not sent: {provider} uses a custom address, or we could not confirm it uses the official one. To check it, send a message in Chat.',
   'models.keyTest.httpSuffix': ' (HTTP {status})',
   'models.planExec.title': 'Plan and execute in Code',
   'models.planExec.description':

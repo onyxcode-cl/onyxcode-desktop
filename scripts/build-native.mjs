@@ -3,9 +3,9 @@
 // hace nada (esos binarios solo existen en darwin): así `npm run dev` / `npm run build` no dependen
 // de `sh` en Windows. Sin dependencias.
 //
-// Helper de Control del PC para Windows (Rust, resources/computer-use/win): SOLO SI SE PIDE, nunca en `npm run dev`,
-// `npm run build` ni `npm run package:win` (no se incluye en el instalador hasta que se active la función):
-//   node scripts/build-native.mjs --win-helper [--target <triple>] [--jobs N]   compila → resources/computer-use/win/bin/cu-helper.exe
+// Windows: ejecutar --win-helper antes del empaquetado, incluso con Control del PC desactivado.
+// Una sola compilación de Cargo deja cu-helper.exe y lzx-engine-host.exe en resources/computer-use/win/bin.
+//   node scripts/build-native.mjs --win-helper [--target <triple>] [--jobs N]
 //   node scripts/build-native.mjs --win-helper-test [--jobs N]                  cargo test nativo (lo puro; en cualquier sistema)
 // Requisitos (NO se instalan solos; si faltan, se dice qué falta y se sale con error):
 //   - Rust (rustup) con el objetivo x86_64-pc-windows-gnu y, fuera de Windows, mingw-w64 (`x86_64-w64-mingw32-gcc`).
@@ -15,7 +15,7 @@ import { spawnSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { homedir, setPriority } from 'node:os'
-import { delimiter, dirname, join, resolve } from 'node:path'
+import { basename, delimiter, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -40,7 +40,10 @@ export function planWinHelper(args, platform = process.platform) {
   const target = explicit ?? (platform === 'win32' ? undefined : DEFAULT_GNU)
   const exe = target ? join(WIN_DIR, 'target', target, 'release', 'cu-helper.exe') : join(WIN_DIR, 'target', 'release', 'cu-helper.exe')
   const needsMingw = platform !== 'win32' && (target ?? '').endsWith('-gnu')
-  return { jobs, target, exe, out: join(WIN_DIR, 'bin', 'cu-helper.exe'), needsMingw }
+  const out = join(WIN_DIR, 'bin', 'cu-helper.exe')
+  const hostExe = join(dirname(exe), 'lzx-engine-host.exe')
+  const hostOut = join(dirname(out), 'lzx-engine-host.exe')
+  return { jobs, target, exe, out, hostExe, hostOut, needsMingw }
 }
 
 function pathWithCargo() {
@@ -90,18 +93,26 @@ function winHelperBuild(args) {
     return 1
   }
   lowPriority()
-  const cargoArgs = ['build', '--release', '--locked', '-j', String(plan.jobs)]
+  const cargoArgs = ['build', '--release', '--locked', '--bins', '-j', String(plan.jobs)]
   if (plan.target) cargoArgs.push('--target', plan.target)
   const r = run('cargo', cargoArgs)
   if (r.status !== 0) return r.status ?? 1
-  if (!existsSync(plan.exe)) {
-    console.error(`[build-native] cargo terminó sin error pero falta ${plan.exe}`)
-    return 1
+  const outputs = [
+    [plan.exe, plan.out],
+    [plan.hostExe, plan.hostOut]
+  ]
+  for (const [exe] of outputs) {
+    if (!existsSync(exe) || !statSync(exe).isFile() || !statSync(exe).size) {
+      console.error(`[build-native] cargo terminó sin error pero falta un ejecutable válido: ${exe}`)
+      return 1
+    }
   }
   mkdirSync(dirname(plan.out), { recursive: true })
-  copyFileSync(plan.exe, plan.out)
-  const sha = createHash('sha256').update(readFileSync(plan.out)).digest('hex')
-  console.log(`[build-native] cu-helper.exe: ${plan.out}\n  tamaño: ${statSync(plan.out).size} bytes\n  sha256: ${sha}`)
+  for (const [exe, out] of outputs) {
+    copyFileSync(exe, out)
+    const sha = createHash('sha256').update(readFileSync(out)).digest('hex')
+    console.log(`[build-native] ${basename(out)}: ${out}\n  tamaño: ${statSync(out).size} bytes\n  sha256: ${sha}`)
+  }
   return 0
 }
 

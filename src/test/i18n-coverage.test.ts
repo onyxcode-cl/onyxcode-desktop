@@ -150,6 +150,7 @@ export const MIGRATED: string[] = [
   'src/renderer/src/features/routines/impl/terms.ts',
   'src/renderer/src/features/routines/index.ts',
   'src/renderer/src/features/settings/impl/AboutSection.tsx',
+  'src/renderer/src/features/settings/impl/EngineRow.tsx',
   'src/renderer/src/features/settings/impl/AutoModeSection.tsx',
   'src/renderer/src/features/settings/impl/BrowserSection.tsx',
   'src/renderer/src/features/settings/impl/ComputerSection.tsx',

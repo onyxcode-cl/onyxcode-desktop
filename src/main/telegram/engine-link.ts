@@ -10,6 +10,7 @@
  * `not-found` para que el puente diga «ya respondido en el computador».
  */
 import { noteWork } from '../code/work-registry'
+import { turnOrigins } from '../opencode/turn-origin'
 import { createOpencodeClient, type OpencodeClient } from '@opencode-ai/sdk/v2/client'
 import { CHAT_AGENT, type ModelRef, type OpencodeConnection } from '@shared/types'
 import { freePriceMessage } from '@shared/ai-errors'
@@ -531,6 +532,7 @@ export function createEngineLink(deps: EngineLinkDeps): EngineLink {
         noteWork(directory)
         res = (await client.session.promptAsync({
           sessionID: id,
+          messageID: turnOrigins.start(id),
           directory,
           agent: input.agent,
           model: input.model ? { providerID: input.model.providerID, modelID: input.model.modelID } : undefined,

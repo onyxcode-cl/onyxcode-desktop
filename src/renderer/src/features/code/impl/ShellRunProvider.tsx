@@ -26,6 +26,8 @@ export function deliverCommandOutput(opts: {
   view: OutputView
   status: ShareStatus
   shareOn: boolean
+  /** Capturada al iniciar el comando. Una parada o reconexión posterior impide el envío automático. */
+  current?: () => boolean
   /** Fuerza el envío directo (botón «Enviar a la IA ahora»). */
   force?: boolean
 }): ShareState {
@@ -39,10 +41,13 @@ export function deliverCommandOutput(opts: {
     return 'attached'
   }
   if (!(shareOn || force) || !sessionID || st.activeSessionID !== sessionID) return attach()
+  if (st.sessionProject[sessionID] && st.sessionProject[sessionID] !== directory) return attach()
+  const share = force ? undefined : (opts.current ?? st.terminalShareGuard(sessionID))
+  if (share && !share()) return attach()
   const busy = st.runState[sessionID] === 'busy' || st.runState[sessionID] === 'retry'
-  if (busy) return st.enqueue(sessionID, msg) ? 'queued' : attach()
+  if (busy) return st.enqueue(sessionID, msg, [], [], share) ? 'queued' : attach()
   // Si no se aceptó, la salida queda adjunta para el siguiente mensaje.
-  void st.send(msg, [], [], sessionID).then(
+  void st.send(msg, [], [], sessionID, !force).then(
     (ok) => void (ok || attach()),
     () => void attach()
   )
@@ -58,6 +63,7 @@ class RunHandle implements ShellRunHandle {
   private snap: ShellRunSnapshot
   private share: ShareState = 'pending'
   private shareOn: boolean
+  private readonly current?: () => boolean
   private capture: OutputCapture | null = null
   private off: (() => void) | null = null
   /** Pestaña donde corre (se fija al crear la captura). */
@@ -68,6 +74,7 @@ class RunHandle implements ShellRunHandle {
     private readonly sessionID: string | null
   ) {
     this.shareOn = useShareCommandOutput.getState().on
+    if (sessionID) this.current = useCode.getState().terminalShareGuard(sessionID)
     this.snap = this.compute()
   }
 
@@ -80,7 +87,14 @@ class RunHandle implements ShellRunHandle {
   }
 
   onShare = (view: OutputView, status: ShareStatus): void => {
-    this.share = deliverCommandOutput({ directory: this.directory, sessionID: this.sessionID, view, status, shareOn: this.shareOn })
+    this.share = deliverCommandOutput({
+      directory: this.directory,
+      sessionID: this.sessionID,
+      view,
+      status,
+      shareOn: this.shareOn,
+      current: this.current
+    })
     this.refresh()
   }
 

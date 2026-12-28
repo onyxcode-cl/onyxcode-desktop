@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { enlaceDeArchivo } from '../../test/platform'
 import { OutputPathError, cleanName, parseSubfolder, writeNewFile } from './output-path'
 
 let root: string
@@ -18,18 +19,6 @@ afterEach(() => {
 
 const bytes = Buffer.from('contenido')
 const req = (over: Record<string, unknown> = {}) => ({ name: 'informe', ext: 'docx', bytes, maxBytes: 1024, ...over })
-
-function canSymlink(): boolean {
-  try {
-    const t = mkdtempSync(join(tmpdir(), 'lzx-sl-'))
-    symlinkSync(t, join(t, 'x'))
-    rmSync(t, { recursive: true, force: true })
-    return true
-  } catch {
-    return false
-  }
-}
-const linksOk = canSymlink()
 
 async function fails(p: Promise<unknown>, code?: string): Promise<OutputPathError> {
   try {
@@ -143,31 +132,36 @@ describe('writeNewFile', () => {
     expect(readdirSync(root)).toEqual([])
   })
 
-  it.skipIf(!linksOk)('una subcarpeta que es un enlace hacia fuera se rechaza', async () => {
-    symlinkSync(outside, join(root, 'salida'))
+  it('una subcarpeta que es un enlace hacia fuera se rechaza', async () => {
+    const link = join(root, 'salida')
+    symlinkSync(outside, link, process.platform === 'win32' ? 'junction' : 'dir')
+    expect(realpathSync.native(link)).toBe(realpathSync.native(outside))
     await fails(writeNewFile(root, req({ subfolder: 'salida' })), 'subfolder')
     expect(readdirSync(outside)).toEqual([])
   })
 
-  it.skipIf(!linksOk)('un nivel intermedio que es un enlace también se rechaza', async () => {
+  it('un nivel intermedio que es un enlace también se rechaza', async () => {
     mkdirSync(join(root, 'a'))
-    symlinkSync(outside, join(root, 'a', 'b'))
+    const link = join(root, 'a', 'b')
+    symlinkSync(outside, link, process.platform === 'win32' ? 'junction' : 'dir')
+    expect(realpathSync.native(link)).toBe(realpathSync.native(outside))
     await fails(writeNewFile(root, req({ subfolder: 'a/b/c' })), 'subfolder')
     expect(readdirSync(outside)).toEqual([])
   })
 
-  it.skipIf(!linksOk)('un nombre que ya es un enlace (a un archivo ajeno) no se sigue ni se pisa', async () => {
+  it('un nombre que ya es un enlace (a un archivo ajeno) no se sigue ni se pisa', async ({ skip }) => {
     const ajeno = join(outside, 'secreto.txt')
     writeFileSync(ajeno, 'NO TOCAR')
-    symlinkSync(ajeno, join(root, 'informe.docx'))
+    enlaceDeArchivo(() => symlinkSync(ajeno, join(root, 'informe.docx'), 'file'), skip)
     const r = await writeNewFile(root, req())
     expect(r.rel).toBe('informe (2).docx')
     expect(readFileSync(ajeno, 'utf8')).toBe('NO TOCAR')
   })
 
-  it.skipIf(!linksOk)('si la propia carpeta de la tarea es un enlace, se escribe en su destino real', async () => {
+  it('si la propia carpeta de la tarea es un enlace, se escribe en su destino real', async () => {
     const link = join(outside, 'enlace-a-root')
-    symlinkSync(root, link)
+    symlinkSync(root, link, process.platform === 'win32' ? 'junction' : 'dir')
+    expect(realpathSync.native(link)).toBe(realpathSync.native(root))
     const r = await writeNewFile(link, req())
     expect(readFileSync(join(root, 'informe.docx'), 'utf8')).toBe('contenido')
     expect(r.rel).toBe('informe.docx')

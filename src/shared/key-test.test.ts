@@ -14,7 +14,8 @@ const ALL: KeyTestStatus[] = [
   'unexpected',
   'not-stored',
   'oauth',
-  'unsupported'
+  'unsupported',
+  'destination'
 ]
 
 describe('keyTestText', () => {
@@ -34,6 +35,13 @@ describe('keyTestText', () => {
     expect(keyTestText({ status: 'offline', httpStatus: null, latencyMs: null }, 'OpenAI').message).toMatch(/conexión/i)
     expect(keyTestText({ status: 'rate-limited', httpStatus: 429, latencyMs: 5 }, 'OpenAI').title).toMatch(/Límite/)
     expect(keyTestText({ status: 'provider-down', httpStatus: 503, latencyMs: 5 }, 'OpenAI').message).toMatch(/503/)
+  })
+
+  it('F8-B558: «destination» dice que la clave no se envió, sin tono de error ni direcciones', () => {
+    const text = keyTestText({ status: 'destination', httpStatus: null, latencyMs: null }, 'Groq')
+    expect(text.tone).toBe('info')
+    expect(text.message).toMatch(/no se envió.*Groq/)
+    expect(text.message).not.toMatch(/https?:|personalizado/)
   })
 
   it('«unsupported» no promete gastar tokens', () => {

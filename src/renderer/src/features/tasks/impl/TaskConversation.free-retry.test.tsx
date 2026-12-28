@@ -22,7 +22,7 @@ const entries = [
 ]
 let mounted: Mounted | undefined
 const promptAsync = vi.fn(async (_p: unknown) => ({ data: {} }))
-const revert = vi.fn(async (_p: unknown) => ({}))
+const revert = vi.fn(async (_p: unknown) => ({ data: { id: 's1', revert: { messageID: 'm1' } } }))
 
 beforeEach(() => {
   useLang.setState({ lang: 'es' })
@@ -67,7 +67,10 @@ it('«Reintentar» confirma y reenvía el pedido original con «solo gratis»', 
   await act(async () => button.click())
   await act(async () => void (await vi.waitFor(() => expect(promptAsync).toHaveBeenCalledTimes(1))))
   expect(confirmDialog).toHaveBeenCalledTimes(1)
-  expect(revert).toHaveBeenCalledWith(expect.objectContaining({ sessionID: 's1', messageID: 'm1' }))
+  expect(revert).toHaveBeenCalledWith(
+    expect.objectContaining({ sessionID: 's1', messageID: 'm1' }),
+    expect.objectContaining({ signal: expect.any(AbortSignal) })
+  )
   expect(promptAsync.mock.calls[0][0]).toMatchObject({
     model: { providerID: 'p', modelID: 'm' },
     parts: [{ type: 'text', text: expect.stringContaining('ordena la carpeta'), metadata: { lazunox_free_only: true } }]

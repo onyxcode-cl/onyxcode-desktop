@@ -399,6 +399,8 @@ export interface ComputerKillState {
   /** false si el atajo global ⌘⇧Esc no se pudo registrar (otra app lo usa). */
   shortcutRegistered: boolean
   shortcut: string
+  /** Solo en el aviso de una parada: la tarea aislada que se detuvo. Sin él, la parada es global. */
+  requestedBy?: string
 }
 
 /** Mensajes del proceso principal al overlay de control (`src/renderer/overlay`). */
@@ -1332,7 +1334,8 @@ export interface TasksInvokeContract {
   /**
    * «Detener» de un chat aislado (modo unificado): si ESA sesión usó o espera el control de apps (concesiones, tarjeta pendiente o plan
    * aprobado) hace el mismo Detener global que `computer:stop` y devuelve `stopped: true`; si no, no toca nada (`stopped: false`) para no
-   * mostrar «control detenido» en un chat que nunca usó apps.
+   * mostrar «control detenido» en un chat que nunca usó apps. A diferencia de `computer:stop`, los turnos de las conversaciones que no se
+   * detienen conservan su origen (`TurnOrigins.stopControl`).
    */
   'computer:stopSession': { req: { sessionId: string }; res: { stopped: boolean } }
   /** "Reanudar control": acción explícita del usuario; quita la parada. */
@@ -1572,6 +1575,8 @@ export interface TasksInvokeContract {
   /** El renderer pide considerar una petición de acceso a apps a mitad de tarea (vía rápida). */
   /** `note`: motivo del revisor por IA cuando ya se llegó al tope de bloqueos y la tarjeta queda para la persona (V29). */
   'tasks:auto:consider': { req: { folder: string; fullAccess: boolean; requestId: string }; res: { auto: boolean; note?: string } }
+  /** Interrumpe la revisión de la tarea. El siguiente envío aceptado solo reabre las revisiones futuras. */
+  'tasks:auto:turn': { req: { folder: string; fullAccess: boolean; sessionId: string; stopped: boolean }; res: void }
   /** V29: la persona aprobó una petición de esta tarea; se corta la racha de bloqueos seguidos del revisor. */
   'tasks:auto:personApproved': { req: { sessionId: string }; res: void }
 }
@@ -1593,6 +1598,8 @@ export interface TasksEventContract {
   'tasks:connector:approvalDone': { id: string }
   /** Se detuvo el control (atajo global Cmd+Shift+Escape o computer:stop). */
   'computer:stopped': { at: number }
+  /** Solo para la ventana principal. Turnos aislados que estaban controlando la pantalla al detenerla. */
+  'computer:isolatedStopped': { at: number; sessionIds: string[] }
   /** Cambio del kill-switch (parada, reanudación o fallo al registrar el atajo global). */
   'computer:killState': ComputerKillState
   /** Solo para las ventanas del overlay de control (no se difunde al resto). */
@@ -1807,6 +1814,7 @@ export const TASKS_INVOKE_CHANNELS = [
   'tasks:auto:revoke',
   'tasks:auto:clearLog',
   'tasks:auto:consider',
+  'tasks:auto:turn',
   'tasks:auto:personApproved'
 ] as const satisfies readonly TasksInvokeChannel[]
 
@@ -1818,6 +1826,7 @@ export const TASKS_EVENT_CHANNELS = [
   'computer:action',
   'computer:chatStatus',
   'computer:stopped',
+  'computer:isolatedStopped',
   'computer:killState',
   'computer:overlay',
   'computer:accessRequest',

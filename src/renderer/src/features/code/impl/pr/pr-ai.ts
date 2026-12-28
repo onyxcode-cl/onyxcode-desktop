@@ -9,7 +9,7 @@ import { NO_AI_ERROR } from '@shared/ai-errors'
 import { freeRequestParts, verifyFreeRequest } from '@shared/free-request'
 import { t } from '@shared/i18n'
 import { currentAiGate } from '../../../../lib/ai-gate'
-import { resolveModelForMode } from '../../../settings/preferences'
+import { automaticMode, resolveModelForMode } from '../../../settings/preferences'
 import { errorMessage, requireClient } from '../client'
 import { codeSendModel, useCode } from '../store'
 
@@ -74,7 +74,7 @@ function helperModel(mode: AskOptions['mode']) {
     return effective
   }
   const wanted = resolveModelForMode('chat')
-  const { effective, gate } = currentAiGate(wanted, { strict: true })
+  const { effective, gate } = currentAiGate(wanted, { strict: true, automatic: automaticMode('chat') })
   if (gate.reason === 'model-unavailable') throw new Error(t('chat.modelUnavailable.send', { model: wanted.modelID }))
   if (gate.blocked || !effective) throw NO_AI_ERROR
   return effective

@@ -40,6 +40,15 @@ test('rechaza etiquetas, nombres y archivos inválidos; SHA256SUMS no se pasa a 
   assert.throws(() => publishGithub({ tag: 'v1.0.0', outDir: join(src, 'o'), files: [f, f] }), /repetido/)
 })
 
+test('una candidata sale como prerelease aunque se olvide la opción; una estable, no', () => {
+  const src = tmp()
+  const f = join(src, 'a.zip')
+  writeFileSync(f, 'x')
+  const cmd = (tag) => publishGithub({ tag, outDir: join(tmp(), 'o'), files: [f] }).command
+  assert.match(cmd('v2.0.0-rc.1'), / --draft .* --prerelease$/)
+  assert.doesNotMatch(cmd('v2.0.0'), /--prerelease/)
+})
+
 test('--prerelease se añade al comando', () => {
   const src = tmp()
   const f = join(src, 'a.zip')

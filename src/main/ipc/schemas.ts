@@ -627,6 +627,9 @@ const APP_SCHEMAS: { [C in IpcInvokeChannel]: Validator<IpcRequest<C>> } = {
   'app:openExternal': obj({ url: str({ max: 8192, pattern: /^https?:\/\//i }) }),
   'app:notify': obj({ title: str({ max: 300, min: 1 }), body: str({ max: 2000, min: 1 }), target: optional(notifyTarget) }),
   'app:setAttention': obj({ count: num({ int: true, min: 0, max: 999_999 }) }),
+  'turns:start': obj({ sessionID: sessionId, fullAccess: optional(bool) }),
+  'turns:stop': obj({ sessionID: sessionId }),
+  'turns:check': obj({ sessionID: sessionId, messageID: sessionId }),
   'app:opencodeInfo': none,
   'app:relaunch': none,
   'app:opencodeAction': obj({ action: literal(...OPENCODE_ACTIONS) }),
@@ -778,6 +781,7 @@ const APP_SCHEMAS: { [C in IpcInvokeChannel]: Validator<IpcRequest<C>> } = {
   'settings:get': none,
   'settings:set': partial({
     defaultModel: modelChoice,
+    defaultModelChosen: bool,
     theme: literal('system', 'light', 'dark'),
     sidebarGlass: literal('solid', 'soft', 'glass'),
     summaryCardOrder: partial({
@@ -1281,6 +1285,7 @@ const TASKS_SCHEMAS: { [C in TasksInvokeChannel]: Validator<TasksRequest<C>> } =
     fullAccess: bool,
     requestId: str({ max: 200, min: 1, pattern: /^[A-Za-z0-9_-]+$/ })
   }),
+  'tasks:auto:turn': obj({ folder: absPath, fullAccess: bool, sessionId, stopped: bool }),
   'tasks:auto:personApproved': obj({ sessionId })
 }
 

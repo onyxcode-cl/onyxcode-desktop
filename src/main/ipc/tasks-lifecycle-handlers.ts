@@ -119,7 +119,8 @@ export function registerTasksLifecycleHandlers(ctx: TasksIpcContext): TasksSubmo
     windowState,
     normalizeFolder: realOrResolved,
     // Lote C: Modo auto (paquete C3); si está desactivado o sin opt-in, no hace nada.
-    onPermissions: (s, p) => getAutoApprover()?.considerPermissions(s, p),
+    permissionEpoch: () => getAutoApprover()?.permissionEpoch(),
+    onPermissions: (s, p, epoch) => getAutoApprover()?.considerPermissions(s, p, epoch),
     log: (...args) => console.log(...args)
   })
   tasksManager.setBeforeSpawn((folder, fullAccess) => monitor.ensureCapacity(folder, fullAccess))

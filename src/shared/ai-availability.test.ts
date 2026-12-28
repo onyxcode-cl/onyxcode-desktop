@@ -258,21 +258,34 @@ describe('reconcileChoices', () => {
   const gpt = { providerID: 'openai', modelID: 'gpt-5' }
   const openai: ProviderLike = { id: 'openai', source: 'custom', models: { 'gpt-5': {} } }
   const base = { defaultModel: gpt, modelsByMode: { chat: gpt, code: { providerID: 'opencode-go', modelID: 'other-go' } } }
-  it('al conectar Go puede volver a DEFAULT_MODEL y limpiar el modo si el destino es gratuito', () => {
-    const r = reconcileChoices(base, [openai, freeGo], defaults, ['openai'])
-    expect(r.changed).toBe(true)
-    expect(r.choices.defaultModel).toEqual(DEFAULT_MODEL)
-    expect(r.choices.modelsByMode).toEqual({ code: { providerID: 'opencode-go', modelID: 'other-go' } })
-    expect(r.switchedTo).toEqual(DEFAULT_MODEL)
-    expect(r.previous.defaultModel).toEqual(gpt)
+  it('conectar una cuenta o recibir una lista incompleta no autoriza a cambiar las elecciones', () => {
+    for (const previous of [null, [], ['openai']]) {
+      for (const providers of [[openai, freeGo], [freeGo]]) {
+        expect(reconcileChoices(base, providers, defaults, previous)).toMatchObject({ changed: false, choices: base, switchedTo: null })
+      }
+    }
   })
   it('si Go ya estaba conectado no toca la elección explícita', () => {
     expect(reconcileChoices(base, [openai, go], defaults, ['openai', 'opencode-go']).changed).toBe(false)
   })
-  it('al desconectar el proveedor sustituye el predeterminado y limpia los modos', () => {
-    const r = reconcileChoices(base, [freeGo], defaults, ['openai', 'opencode-go'])
-    expect(r.choices.defaultModel).toEqual({ providerID: 'opencode-go', modelID: 'other-go' })
-    expect(r.choices.modelsByMode.chat).toBeUndefined()
+  it('solo mueve las elecciones de la cuenta desconectada a una alternativa protegida', () => {
+    const r = reconcileChoices(base, [freeGo], defaults, ['openai', 'opencode-go'], 'openai')
+    expect(r.choices.defaultModel).toEqual({ providerID: 'opencode-go', modelID: 'other-go', freeOnly: true })
+    expect(r.choices.modelsByMode.chat).toEqual(r.choices.defaultModel)
+    expect(r.choices.modelsByMode.code).toEqual(base.modelsByMode.code)
+    expect(r.previous).toEqual(base)
+  })
+  it('una desconexión no implica aceptar cambios para otras cuentas ni «solo gratis»', () => {
+    const limited = { ...gpt, freeOnly: true as const }
+    const third = { providerID: 'otra', modelID: 'sin-listar' }
+    const x = { defaultModel: third, modelsByMode: { chat: limited, code: gpt, tasks: third } }
+    expect(reconcileChoices(x, [freeGo], defaults, null, 'openai').changed).toBe(false)
+    expect(reconcileChoices(x, [freeGo, openai], defaults, ['openai'], 'openai').changed).toBe(false)
+    const after = reconcileChoices(x, [freeGo], defaults, ['openai'], 'openai')
+    expect(after.choices).toEqual({
+      ...x,
+      modelsByMode: { chat: limited, code: { ...base.modelsByMode.code, freeOnly: true }, tasks: third }
+    })
   })
   it('conectar Go o perder un proveedor no lleva a pago el predeterminado ni las elecciones de cada modo', () => {
     const ref = { providerID: 'opencode', modelID: 'retirado' }
@@ -280,16 +293,16 @@ describe('reconcileChoices', () => {
     for (const defaultModel of [ref, saved]) {
       const choices = { defaultModel, modelsByMode: { code: ref, tasks: ref } }
       expect(reconcileChoices(choices, [paid], defaults, ['opencode']).changed).toBe(false)
-      expect(reconcileChoices(choices, [paid], defaults, ['opencode', 'opencode-go']).changed).toBe(false)
+      expect(reconcileChoices(choices, [paid], defaults, ['opencode', 'opencode-go'], 'opencode').changed).toBe(false)
     }
   })
   it('sin lista cargada o sin IA configurada no cambia nada', () => {
     expect(reconcileChoices(base, null, defaults, []).changed).toBe(false)
     expect(reconcileChoices(base, [free], defaults, []).changed).toBe(false)
   })
-  it('si Go no tiene DEFAULT_MODEL usa su predeterminado', () => {
+  it('si Go no tiene DEFAULT_MODEL tampoco reescribe la selección', () => {
     const g2: ProviderLike = { id: 'opencode-go', source: 'api', models: { 'other-go': verified } }
-    expect(reconcileChoices(base, [openai, g2], defaults, ['openai']).choices.defaultModel.modelID).toBe('other-go')
+    expect(reconcileChoices(base, [openai, g2], defaults, ['openai']).choices).toEqual(base)
   })
 })
 

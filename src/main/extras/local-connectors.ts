@@ -321,7 +321,8 @@ export async function installLocalFiles(
   const tool = tc.file
   const nodeBin = tc.node
   // PATH acotado: solo la carpeta del runtime y las del sistema (nunca el PATH del usuario ni el ampliado de la app).
-  const pathOnly = scopedPath(deps.platform, tc.binDirs)
+  // El motor puede heredar OPENCODE_BIN. Los instaladores de terceros no necesitan conocer esa ruta.
+  const installerEnv = { PATH: scopedPath(deps.platform, tc.binDirs), OPENCODE_BIN: undefined }
 
   mkdirSync(deps.baseDir, { recursive: true, mode: 0o700 })
   mkdirSync(dir, { mode: 0o700 })
@@ -335,7 +336,7 @@ export async function installLocalFiles(
     }
     if (rt.manager === 'uv') {
       const env = minimalEnv({
-        PATH: pathOnly,
+        ...installerEnv,
         UV_PYTHON_INSTALL_DIR: join(dir, 'python'),
         UV_NO_PROGRESS: '1',
         UV_NO_CONFIG: '1',
@@ -370,7 +371,7 @@ export async function installLocalFiles(
       writeFileSync(emptyRc, '', { encoding: 'utf8', mode: 0o600 })
       writeFileSync(emptyGlobalRc, '', { encoding: 'utf8', mode: 0o600 })
       const cache = join(dir, '.npm-cache')
-      const env = minimalEnv({ PATH: pathOnly, npm_config_cache: cache, npm_config_update_notifier: 'false', NO_COLOR: '1' })
+      const env = minimalEnv({ ...installerEnv, npm_config_cache: cache, npm_config_update_notifier: 'false', NO_COLOR: '1' })
       await step(
         deps,
         'npm ci',

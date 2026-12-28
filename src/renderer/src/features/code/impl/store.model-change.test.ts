@@ -424,12 +424,46 @@ describe('cambio de modelo pedido con palabras en Código', () => {
     expect(useCode.getState().variant).toBeNull()
     expect(useCode.getState().sessionModels.s1.variant).toBeNull()
   })
-  it('si el modelo solicitado desaparece, su esfuerzo no se envía al sustituto gratuito verificado', async () => {
+  it.each([
+    ['otro servicio gratuito', { id: 'p', source: 'api' }],
+    ['solo el servicio preinstalado', { id: 'opencode', source: 'custom' }]
+  ])('si el modelo elegido desaparece (%s) no se envía con otro, y sale con su esfuerzo al reaparecer', async (_name, provider) => {
     const { useProviders } = await import('../../../stores/providers')
-    useProviders.setState({ providers: [{ id: 'p', models: { old: { cost: { input: 0, output: 0 } } } }] as never })
-    useCode.setState({ model: { providerID: 'gone', modelID: 'old' }, variant: 'high' })
-    await useCode.getState().send('sigue', [])
-    expect(promptAsync).toHaveBeenCalledWith(expect.objectContaining({ model: old, variant: undefined }))
+    const chosen = { providerID: provider.id, modelID: 'ausente' }
+    const free = { cost: { input: 0, output: 0 } }
+    const catalog = (models: object) => useProviders.setState({ providers: [{ ...provider, models }] as never })
+    catalog({ libre: free })
+    useCode.setState({ model: chosen, variant: 'low' })
+    useCode.getState().setVariant('high')
+    expect(useCode.getState()).toMatchObject({ model: chosen, variant: 'high' })
+    expect(await useCode.getState().send('sigue', [])).toBe(false)
+    expect(promptAsync).not.toHaveBeenCalled()
+    expect(useCode.getState().errors.s1).toContain('ausente')
+    expect(useCode.getState().model).toEqual(chosen)
+    catalog({ libre: free, ausente: {} })
+    expect(await useCode.getState().send('sigue', [])).toBe(true)
+    expect(promptAsync).toHaveBeenCalledWith(expect.objectContaining({ model: chosen, variant: 'high' }))
+  })
+  it('sin el modelo elegido, «Enviar ahora» y «Reintentar» no cortan el turno en curso ni deshacen mensajes', async () => {
+    const { useProviders } = await import('../../../stores/providers')
+    const { useServer } = await import('../../../stores/server')
+    const abort = vi.fn(async () => ({ data: true }))
+    const revert = vi.fn(async () => ({ data: makeSession('s1', D) }))
+    useServer.setState({ client: { session: { ...useServer.getState().client!.session, abort, revert } } as never })
+    // Como el selector: la elección consta en la conversación y sobrevive al cambio de servicios conectados.
+    useCode.getState().setModel(old, false)
+    useProviders.setState({ providers: [{ id: 'q', source: 'api', models: { libre: { cost: { input: 0, output: 0 } } } }] as never })
+    expect(useCode.getState()).toMatchObject({ model: old, variant: 'low' })
+    useCode.setState({ messages: { s1: history(false) }, runState: { s1: 'busy' } })
+    for (const attempt of [() => useCode.getState().sendNow('ya'), () => useCode.getState().retryLast()]) {
+      useCode.setState({ errors: {} })
+      expect(await attempt()).toBe(false)
+      expect(useCode.getState().errors.s1).toContain('«old»')
+    }
+    expect(abort).not.toHaveBeenCalled()
+    expect(revert).not.toHaveBeenCalled()
+    expect(promptAsync).not.toHaveBeenCalled()
+    expect(useCode.getState().runState.s1).toBe('busy')
   })
   it('si desaparece un modelo gratuito, espera una elección explícita antes de usar otro de coste desconocido', async () => {
     useCode.setState({ model: { providerID: 'opencode', modelID: 'retirado' }, variant: 'high' })

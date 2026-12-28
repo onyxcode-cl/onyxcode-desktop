@@ -192,7 +192,12 @@ export type BridgeRejection = 'bad-server' | 'bad-session' | 'foreign-session'
 export type BridgeVerdict = { isolated: false } | { isolated: true; ok: true } | { isolated: true; ok: false; reason: BridgeRejection }
 const TIERS: ReadonlySet<string> = new Set(['view', 'click', 'full'])
 
-/** Resultado de abortar las sesiones de los servidores de acceso total. */
+interface IsolatedController {
+  folder: string
+  sessionId: string
+}
+
+/** Resultado de abortar las sesiones que estaban controlando el equipo. */
 export interface AbortReport {
   aborted: number
   failed: number
@@ -232,11 +237,10 @@ export class ComputerService extends EventEmitter<ServiceEvents> {
   private stoppedAt: number | null = null
   // Un permiso todavía cargando iconos no debe sobrevivir a Detener, ni tras reanudar.
   private readonly preparingAccess = new Map<symbol, string | undefined>()
-  /**
-   * Aborta toda sesión en curso de los servidores de acceso total (inyectado por tasks-handlers;
-   * el gestor de Tareas conoce los servidores y sus credenciales).
-   */
-  abortSessions: (() => Promise<AbortReport>) | null = null
+  /** Autor de la acción de pantalla que se muestra en la píldora. La concesión por sí sola no implica actividad. */
+  isolatedController?: () => IsolatedController | undefined
+  /** Todos los turnos de acceso total y solo la tarea aislada que tenía el control. */
+  abortSessions: ((isolated?: IsolatedController & { at: number }, requestedBy?: string) => Promise<AbortReport>) | null = null
   /** Sin animación del cursor (también lo usa el overlay para no simular el viaje). */
   readonly instant = process.env.LAZUNOX_COMPUTER_INSTANT === '1'
   /**
@@ -1162,11 +1166,18 @@ export class ComputerService extends EventEmitter<ServiceEvents> {
    * Kill-switch. Idempotente (pulsarlo otra vez vuelve a abortar y matar). Orden: primero el estado
    * en memoria y el archivo (el MCP rechaza desde ya cualquier acción nueva), luego matar los
    * helpers en vuelo, avisar a la UI y abortar las sesiones (que mata también sus bash).
+   * `requestedBy`: tarea aislada cuyo «Detener» lo pidió. Sin ella es la parada global. El control se revoca igual en los dos casos.
    */
-  async stop(reason?: string): Promise<AbortReport> {
+  async stop(reason?: string, requestedBy?: string): Promise<AbortReport> {
     const at = Date.now()
     if (this.platform.auditLog) this.auditWrite({ at, tool: 'stop', outcome: 'stopped', reason })
     this.stopped = true
+    // La parada revoca el puente y retira la píldora. Vincular primero la acción con su servidor de origen.
+    const owner = this.isolatedController?.()
+    const isolated =
+      owner && this.sessionOwner.get(owner.sessionId) === owner.folder && this.isForeground(owner.sessionId, true)
+        ? { ...owner, at }
+        : undefined
     this.preparingAccess.clear()
     this.stoppedAt ??= at
     try {
@@ -1194,10 +1205,10 @@ export class ComputerService extends EventEmitter<ServiceEvents> {
     const killed = this.killHelpers()
     this.cleanScreenshots()
     this.emit('stopped', { at })
-    this.emit('killState', this.state())
+    this.emit('killState', { ...this.state(), ...(requestedBy ? { requestedBy } : {}) })
     let report: AbortReport = { aborted: 0, failed: 0 }
     try {
-      if (this.abortSessions) report = await this.abortSessions()
+      if (this.abortSessions) report = await this.abortSessions(isolated, requestedBy)
     } catch (err) {
       console.error('[computer] abortar sesiones:', err)
     }

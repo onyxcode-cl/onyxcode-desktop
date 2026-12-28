@@ -39,12 +39,13 @@ const reject = vi.fn()
 const promptAsync = vi.fn()
 const abort = vi.fn()
 const command = vi.fn()
-const client = {
+const engine = {
   permission: { reply },
   question: { reject },
   session: {
     promptAsync,
     abort,
+    status: vi.fn(async () => ({ data: {} })),
     command,
     update: vi.fn(async (args: { sessionID: string; permission?: unknown }) => ({
       data: { ...makeSession(args.sessionID, directory), permission: args.permission }
@@ -52,6 +53,8 @@ const client = {
     revert: vi.fn(async (args: { sessionID: string }) => ({ data: makeSession(args.sessionID, directory) }))
   }
 }
+// Overdrive recuerda por conexión lo detenido y lo resuelto: cada caso estrena la suya.
+let client: typeof engine
 const html = (mode: 'code' | 'tasks', sessionID = 'root', folder = directory): string => {
   const host = document.createElement('div')
   const root = createRoot(host)
@@ -63,6 +66,7 @@ const html = (mode: 'code' | 'tasks', sessionID = 'root', folder = directory): s
 
 beforeEach(() => {
   vi.clearAllMocks()
+  client = { ...engine }
   // El store recuerda los permisos resueltos fuera de Zustand: cada caso representa una solicitud nueva.
   permission = makePermission(`p${++permissionID}`)
   Object.defineProperty(window, 'api', { configurable: true, value: {} })
@@ -219,6 +223,7 @@ describe.each(['code', 'tasks'] as const)('cierre de tarjeta en %s', (mode) => {
       await useCode.getState().replyPermission(permission, 'reject', true)
     } else {
       await replyPermission(permission.id, 'once')
+      permission = makePermission(`${permission.id}-quiet`)
       useTasks.setState({ permissions: { [permission.id]: permission } })
       await replyPermission(permission.id, 'reject', 'reinicio', true)
     }
@@ -249,13 +254,17 @@ it.each(['busy', 'retry'] as const)(
     if (run === 'busy') {
       expect(promptAsync).not.toHaveBeenCalled()
       expect(abort).not.toHaveBeenCalled()
+      expect(client.session.status).not.toHaveBeenCalled()
       expect(html('tasks')).toContain('npm run build')
       useSessions.getState().setStatus('root', 'idle')
       expect(promptAsync).not.toHaveBeenCalled()
       await sendToTask('Otra instrucción', { providerID: 'opencode', modelID: 'test' })
     } else {
       expect(abort).toHaveBeenCalledTimes(1)
-      expect(abort.mock.invocationCallOrder[0]).toBeLessThan(promptAsync.mock.invocationCallOrder[0])
+      expect(client.session.status).toHaveBeenCalledExactlyOnceWith({ directory }, { signal: expect.any(AbortSignal) })
+      const checked = client.session.status.mock.invocationCallOrder[0]
+      expect(abort.mock.invocationCallOrder[0]).toBeLessThan(checked)
+      expect(checked).toBeLessThan(promptAsync.mock.invocationCallOrder[0])
     }
     expect(promptAsync).toHaveBeenCalledTimes(1)
     expect(useRejectionNotices.getState().notices.map((notice) => notice.requestID)).toEqual(['nuevo'])

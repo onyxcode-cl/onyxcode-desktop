@@ -4,6 +4,7 @@ import { useTasks } from './store'
 import { BackgroundJobs } from '../../code/impl/BackgroundJobs'
 import { useSessionsJobsData } from '../../code/impl/BackgroundJobsConnectors'
 import { sdkDir } from './conn-paths'
+import { abortTaskHelper } from './actions'
 
 const TasksJobsContext = createContext<
   | (ReturnType<typeof useSessionsJobsData> & {
@@ -32,6 +33,7 @@ export function TasksBackgroundJobsProvider({ children }: { children: ReactNode 
     client,
     pendingSessionIds: pending,
     engineSource: 'tasks',
+    abortTaskHelper,
     includeForeground: true
   })
   const [focusRequest, setFocusRequest] = useState(0)

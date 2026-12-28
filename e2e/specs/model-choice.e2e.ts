@@ -7,8 +7,8 @@ import { join } from 'node:path'
 import type { Page } from 'playwright-core'
 import { afterAll, afterEach, describe, expect, it } from 'vitest'
 import { MODE, startApp, type E2EApp } from '../lib/launch'
-import { setMode, storeCall, storeState } from '../lib/stores'
-import { expectAttr, expectCount, expectVisible } from '../lib/wait'
+import { setMode, storeCall, storeSet, storeState } from '../lib/stores'
+import { expectAttr, expectModelRef, expectCount, expectVisible } from '../lib/wait'
 
 const GO = { providerID: 'opencode-go', modelID: 'fake-go-model' }
 const REASONER = { providerID: 'fake', modelID: 'fake-reasoner' }
@@ -85,7 +85,7 @@ describe('el modelo elegido en Chat persiste', () => {
       const { page } = await launch(userData)
       await expectVisible(picker(page))
       await choose(page, 'Fake Reasoner')
-      await expectAttr(picker(page), 'title', 'fake/fake-reasoner')
+      await expectModelRef(picker(page), 'fake/fake-reasoner')
       await shot(page, 'a1-elegido')
 
       for (const mode of ['code', 'tasks', 'routines', 'chat'] as const) {
@@ -98,7 +98,7 @@ describe('el modelo elegido en Chat persiste', () => {
       await storeCall(page, 'useUi', 'openSettings', false)
       await goTo(page, 'chat')
 
-      await expectAttr(picker(page), 'title', 'fake/fake-reasoner')
+      await expectModelRef(picker(page), 'fake/fake-reasoner')
       await expectText(picker(page), 'Fake Reasoner')
       expect(await storeModel(page)).toEqual(GO) // el predeterminado global no se tocó
       expect(diskModel(userData)).toEqual(GO)
@@ -111,9 +111,9 @@ describe('el modelo elegido en Chat persiste', () => {
   it('(b) cerrar y reabrir la app con el mismo userData: sigue el mismo modelo', async () => {
     const userData = newUserData()
     let app = await launch(userData)
-    await expectAttr(picker(app.page), 'title', 'opencode-go/fake-go-model')
+    await expectModelRef(picker(app.page), 'opencode-go/fake-go-model')
     await choose(app.page, 'Fake Reasoner')
-    await expectAttr(picker(app.page), 'title', 'fake/fake-reasoner')
+    await expectModelRef(picker(app.page), 'fake/fake-reasoner')
     await expect.poll(() => diskChat(userData)).toEqual(REASONER)
     await app.stop()
     apps.splice(apps.indexOf(app), 1)
@@ -121,7 +121,7 @@ describe('el modelo elegido en Chat persiste', () => {
     app = await launch(userData)
     await expectVisible(picker(app.page))
     await expectText(picker(app.page), 'Fake Reasoner')
-    await expectAttr(picker(app.page), 'title', 'fake/fake-reasoner')
+    await expectModelRef(picker(app.page), 'fake/fake-reasoner')
     expect(diskModel(userData)).toEqual(GO)
     expect(diskChat(userData)).toEqual(REASONER)
   })
@@ -132,8 +132,8 @@ describe('el modelo elegido en Chat persiste', () => {
     await expectVisible(picker(page))
     await choose(page, 'Fake Reasoner')
     // Lista aún sin cargar (transitorio): no se cambia nada.
-    await page.evaluate(() => (window as any).__lazunoxE2E.useProviders.setState({ loaded: false, providers: [], defaults: {} }))
-    await expectAttr(picker(page), 'title', 'fake/fake-reasoner')
+    await storeSet(page, 'useProviders', { loaded: false, providers: [], defaults: {} })
+    await expectModelRef(picker(page), 'fake/fake-reasoner')
     expect(diskModel(userData)).toEqual(GO)
     await expect.poll(() => diskChat(userData)).toEqual(REASONER)
   })
@@ -145,7 +145,7 @@ describe.skipIf(MODE === 'prod')('modelo que ya no está en la lista (o proveedo
     const { page, fake } = await launch(userData, GONE)
     await expectVisible(picker(page))
     // El selector no esconde la elección: sigue apuntando al modelo guardado y lo marca como no disponible.
-    await expectAttr(picker(page), 'title', 'opencode-go/gpt-5.6-luna')
+    await expectModelRef(picker(page), 'opencode-go/gpt-5.6-luna')
     await expectText(picker(page), 'gpt-5.6-luna')
     await expectText(picker(page), 'no disponible')
     await expectVisible(page.getByTestId('model-unavailable-notice'))
@@ -165,7 +165,7 @@ describe.skipIf(MODE === 'prod')('modelo que ya no está en la lista (o proveedo
 
     // Elegir uno disponible lo reemplaza y el aviso desaparece.
     await choose(page, 'Fake Reasoner')
-    await expectAttr(picker(page), 'title', 'fake/fake-reasoner')
+    await expectModelRef(picker(page), 'fake/fake-reasoner')
     expect(diskModel(userData)).toEqual(GONE) // el predeterminado global no se toca
     await expect.poll(() => diskChat(userData)).toEqual(REASONER)
   })
@@ -175,17 +175,24 @@ describe.skipIf(MODE === 'prod')('modelo que ya no está en la lista (o proveedo
     const app = await launch(userData, { providerID: 'anthropic', modelID: 'fake-claude' })
     const { page } = app
     await expectVisible(picker(page))
-    await expectAttr(picker(page), 'title', 'anthropic/fake-claude')
+    await expectModelRef(picker(page), 'anthropic/fake-claude')
     await expectText(picker(page), 'no disponible')
     expect(diskModel(userData)).toEqual({ providerID: 'anthropic', modelID: 'fake-claude' })
 
     // Al conectar el proveedor y recargar la lista, la elección vuelve a valer sin que el usuario la repita.
     await app.fake.set({ connectedProviders: ['fake', 'opencode-go', 'anthropic'] })
     await page.evaluate(() => {
-      const w = (window as any).__lazunoxE2E
+      const w = (
+        window as unknown as {
+          __lazunoxE2E: {
+            useProviders: { getState(): { load: (client: unknown, refresh: boolean) => Promise<void> } }
+            useServer: { getState(): { client: unknown } }
+          }
+        }
+      ).__lazunoxE2E
       return w.useProviders.getState().load(w.useServer.getState().client, true)
     })
-    await expectAttr(picker(page), 'title', 'anthropic/fake-claude')
+    await expectModelRef(picker(page), 'anthropic/fake-claude')
     await expectCount(page.getByTestId('model-unavailable-notice'), 0)
     await expectVisible(page.getByPlaceholder('Escribe un mensaje…'))
     expect(diskModel(userData)).toEqual({ providerID: 'anthropic', modelID: 'fake-claude' })

@@ -14,6 +14,7 @@ const FILE = { id: 'prt_f', type: 'file', mime: 'image/png', filename: 'a.png', 
 async function setup(opts: { promptAsync?: () => Promise<unknown> } = {}) {
   const calls: string[] = []
   const session = {
+    get: vi.fn(async () => ({ data: makeChatSession('c1', CHAT) })),
     create: vi.fn(async () => ({ data: makeChatSession('c3', CHAT) })),
     delete: vi.fn(async () => ({ data: true })),
     revert: vi.fn(
@@ -62,6 +63,109 @@ beforeEach(() => {
 })
 
 describe('retryChat', () => {
+  it.each(['propio', 'otro', 'sin recorte', 'previo', 'otro id', 'rechazo HTTP'])(
+    'si se pierde el acuse de revert solo recupera el recorte propio y nuevo (%s)',
+    async (caso) => {
+      const { session, retryChat, useSessions } = await setup()
+      const destino = caso === 'otro' ? 'm1' : 'm3'
+      const recorte = caso === 'sin recorte' ? {} : { revert: { messageID: destino } }
+      const fresh = makeChatSession('c1', CHAT, recorte)
+      if (caso === 'previo') {
+        useSessions.getState().upsertSession(fresh)
+      }
+      session.get.mockResolvedValueOnce({ data: caso === 'otro id' ? { ...fresh, id: 'distinta' } : fresh })
+      if (caso === 'rechazo HTTP')
+        session.revert.mockResolvedValueOnce({ error: { message: 'rechazado' }, response: { ok: false, status: 403 } } as never)
+      else session.revert.mockRejectedValueOnce(new Error('sin red'))
+      await expect(retryChat('c1')).rejects.toThrow()
+      expect(session.promptAsync).not.toHaveBeenCalled()
+      expect(session.unrevert).toHaveBeenCalledTimes(caso === 'propio' ? 1 : 0)
+      if (caso === 'propio')
+        expect(session.unrevert).toHaveBeenCalledWith(
+          { sessionID: 'c1', directory: CHAT },
+          expect.objectContaining({ signal: expect.any(AbortSignal) })
+        )
+    }
+  )
+  it.each(['revert', 'lectura'])('libera el reintento ante un bloqueo de %s aunque el transporte ignore la cancelación', async (etapa) => {
+    const { session, retryChat } = await setup()
+    vi.useFakeTimers()
+    try {
+      if (etapa === 'revert') session.revert.mockReturnValueOnce(new Promise(() => {}))
+      else {
+        session.revert.mockRejectedValueOnce(new Error('sin red'))
+        session.get.mockReturnValueOnce(new Promise(() => {}))
+      }
+      const fin = vi.fn()
+      const first = retryChat('c1').catch(fin)
+      await vi.advanceTimersByTimeAsync(63001)
+      expect(fin).toHaveBeenCalledOnce()
+      await first
+      expect(session.promptAsync).not.toHaveBeenCalled()
+      expect(session.unrevert).not.toHaveBeenCalled()
+      expect(await retryChat('c1')).toBe(true)
+      expect(session.revert).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('un doble clic en Reintentar ejecuta un solo revert y un solo prompt', async () => {
+    const { retryChat, session } = await setup()
+    const results = await Promise.all([retryChat('c1'), retryChat('c1')])
+    expect(session.revert).toHaveBeenCalledTimes(1)
+    expect(session.promptAsync).toHaveBeenCalledTimes(1)
+    expect(results).toEqual([true, false])
+  })
+
+  it('mientras se regenera bloquea también las ediciones de ese chat, deja libre otro y permite reintentar tras un error', async () => {
+    const { session, useSessions, resendFromMessage, retryChat } = await setup()
+    useSessions.getState().upsertSession(makeChatSession('c2', CHAT))
+    useSessions.setState((s) => ({
+      messages: { ...s.messages, c2: [{ info: userMessage('m5', 'c2'), parts: [textPart('p5', 'm5', 'c2', 'otro')] }] }
+    }))
+    const gate = Promise.withResolvers<Awaited<ReturnType<typeof session.revert>>>()
+    session.revert.mockReturnValueOnce(gate.promise)
+    const failed = expect(resendFromMessage('c1', 'm3')).rejects.toThrow('sin red')
+    await vi.waitFor(() => expect(session.revert).toHaveBeenCalled())
+    const edit = await resendFromMessage('c1', 'm1', 'edición')
+    session.revert.mockResolvedValueOnce({ data: makeChatSession('c2', CHAT, { revert: { messageID: 'm5' } }) })
+    const other = await retryChat('c2')
+    gate.reject(new Error('sin red'))
+    await failed
+    expect(edit).toBe(false)
+    expect(other).toBe(true)
+    expect(await retryChat('c1')).toBe(true)
+    expect(session.promptAsync.mock.calls.map(([p]) => (p as { sessionID: string }).sessionID)).toEqual(['c2', 'c1'])
+  })
+
+  it('el reintento sigue protegido mientras se restaura el historial tras un rechazo del motor', async () => {
+    const { session, retryChat } = await setup({ promptAsync: async () => ({ error: { message: 'rechazado' } }) })
+    const gate = Promise.withResolvers<Awaited<ReturnType<typeof session.unrevert>>>()
+    session.unrevert.mockReturnValueOnce(gate.promise)
+    const pending = retryChat('c1')
+    await vi.waitFor(() => expect(session.unrevert).toHaveBeenCalled())
+    const duplicate = await retryChat('c1')
+    gate.resolve({ data: makeChatSession('c1', CHAT) })
+    expect(await pending).toBe(false)
+    expect(duplicate).toBe(false)
+    expect(session.revert).toHaveBeenCalledTimes(1)
+    expect(session.promptAsync).toHaveBeenCalledTimes(1)
+  })
+
+  it('Detener mientras se espera el recorte impide enviar el turno y deshace el recorte', async () => {
+    const { session, retryChat, abortChat } = await setup()
+    const gate = Promise.withResolvers<Awaited<ReturnType<typeof session.revert>>>()
+    session.revert.mockReturnValueOnce(gate.promise)
+    const pending = retryChat('c1')
+    await vi.waitFor(() => expect(session.revert).toHaveBeenCalled())
+    await abortChat('c1')
+    gate.resolve({ data: makeChatSession('c1', CHAT, { revert: { messageID: 'm3' } }) })
+    expect(await pending).toBe(false)
+    expect(session.promptAsync).not.toHaveBeenCalled()
+    expect(session.unrevert).toHaveBeenCalledTimes(1)
+  })
+
   it('revierte hasta el último mensaje del usuario y reenvía texto y adjuntos (un solo mensaje, sin duplicar)', async () => {
     const { session, useSessions, calls, retryChat } = await setup()
     expect(await retryChat('c1')).toBe(true)
@@ -121,7 +225,7 @@ describe('retryChat', () => {
   })
 
   it('si se reemplaza la conexión durante revert, deshace el recorte en el cliente original', async () => {
-    const { session, retryChat, useServer } = await setup()
+    const { session, retryChat, useServer, useSessions } = await setup()
     const gate = Promise.withResolvers<void>()
     const beforeRevert = session.revert.getMockImplementation()!
     session.revert.mockImplementationOnce(async (params) => {
@@ -133,13 +237,22 @@ describe('retryChat', () => {
     await vi.waitFor(() => expect(session.revert).toHaveBeenCalled())
     const nextPrompt = vi.fn()
     useServer.setState({ client: { session: { promptAsync: nextPrompt } } as never })
+    const nueva = makeChatSession('c1', CHAT, { title: 'Otra conexión' })
+    useSessions.getState().upsertSession(nueva)
+    const historial = [{ info: userMessage('m5', 'c1'), parts: [textPart('p5', 'm5', 'c1', 'Último mensaje')] }]
+    useSessions.setState({ messages: { c1: historial } })
     gate.resolve()
 
     await rejected
     expect(session.promptAsync).not.toHaveBeenCalled()
     expect(nextPrompt).not.toHaveBeenCalled()
-    expect(session.unrevert).toHaveBeenCalledWith({ sessionID: 'c1', directory: CHAT })
-    expect(session.messages).toHaveBeenCalledWith({ sessionID: 'c1', directory: CHAT })
+    expect(session.unrevert).toHaveBeenCalledWith(
+      { sessionID: 'c1', directory: CHAT },
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    )
+    expect(session.messages).not.toHaveBeenCalled()
+    expect(useSessions.getState().sessions.c1).toBe(nueva)
+    expect(useSessions.getState().messages.c1).toBe(historial)
   })
 
   it('envía un PDF convertido a la conversación elegida antes de empezar la conversión', async () => {
@@ -197,6 +310,23 @@ describe('retryChat', () => {
     expect(session.messages).toHaveBeenCalled()
   })
 
+  it('si falla también el relevo de la lectura al deshacer, recupera el texto local sin repetir el envío', async () => {
+    const { session, useServer, useSessions, retryChat } = await setup({ promptAsync: async () => ({ error: { message: 'rechazado' } }) })
+    const messages = useSessions.getState().messages.c1
+    const old = Promise.withResolvers<{ data: never[] }>()
+    session.messages.mockReturnValueOnce(old.promise).mockRejectedValueOnce(new Error('sin conexión'))
+    const sending = retryChat('c1')
+    await vi.waitFor(() => expect(session.messages).toHaveBeenCalledOnce())
+    const replacement = useSessions.getState().loadMessages(useServer.getState().client!, 'c1', CHAT, { reconnect: true })
+    await expect(replacement).rejects.toThrow('sin conexión')
+    old.resolve({ data: [] })
+    expect(await sending).toBe(false)
+    expect(session.promptAsync).toHaveBeenCalledOnce()
+    expect(session.unrevert).toHaveBeenCalledOnce()
+    expect(useSessions.getState().messages.c1).toEqual(messages)
+    expect(useSessions.getState().loaded.c1).toBe(false)
+  })
+
   it('sin mensajes de usuario no hace nada', async () => {
     const { session, useSessions, retryChat } = await setup()
     useSessions.setState({ messages: { c1: [] } })
@@ -206,12 +336,112 @@ describe('retryChat', () => {
 })
 
 describe('resendFromMessage (editar y reintentar)', () => {
+  it('si falla la consulta de parada conserva historial y estado hasta un nuevo intento confirmado', async () => {
+    const { session, useSessions, resendFromMessage } = await setup()
+    useSessions.getState().setStatus('c1', 'busy')
+    const before = useSessions.getState().messages.c1
+    session.status.mockRejectedValueOnce(new Error('sin conexión'))
+    await expect(resendFromMessage('c1', 'm3', 'edición')).rejects.toThrow()
+    expect(session.revert).not.toHaveBeenCalled()
+    expect(session.promptAsync).not.toHaveBeenCalled()
+    expect(useSessions.getState().messages.c1).toBe(before)
+    expect(useSessions.getState().status.c1).toBe('busy')
+    session.status.mockResolvedValueOnce({ data: { c1: { type: 'idle' } } })
+    expect(await resendFromMessage('c1', 'm3', 'edición')).toBe(true)
+    expect(session.revert).toHaveBeenCalledTimes(1)
+    expect(session.promptAsync).toHaveBeenCalledTimes(1)
+  })
+
+  it('si la conexión cambia durante la consulta, el estado anterior no marca la nueva sesión como inactiva', async () => {
+    const { useSessions, session, useServer, retryChat } = await setup()
+    useSessions.getState().setStatus('c1', 'busy')
+    session.status.mockImplementationOnce(async () => {
+      useServer.setState({ client: { session } as unknown as OpencodeClient })
+      return { data: {} }
+    })
+    await expect(retryChat('c1')).rejects.toThrow()
+    expect(useSessions.getState().status.c1).toBe('busy')
+    expect(session.revert).not.toHaveBeenCalled()
+    expect(session.promptAsync).not.toHaveBeenCalled()
+  })
+
+  it('si el motor sigue ocupado después de cinco segundos no recorta la conversación ni reenvía', async () => {
+    const { session, useSessions, retryChat } = await setup()
+    useSessions.getState().setStatus('c1', 'busy')
+    session.status.mockResolvedValue({ data: { c1: { type: 'busy' } } })
+    vi.useFakeTimers()
+    try {
+      const result = retryChat('c1').catch((error: unknown) => error)
+      await vi.advanceTimersByTimeAsync(5200)
+      expect(await result).toBeInstanceOf(Error)
+      expect(session.status.mock.calls.length).toBeGreaterThan(1)
+      expect(session.revert).not.toHaveBeenCalled()
+      expect(session.promptAsync).not.toHaveBeenCalled()
+      expect(useSessions.getState().status.c1).toBe('busy')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each(['abort', 'status'] as const)('una respuesta tardía a %s no reactiva el envío y permite otro intento', async (method) => {
+    const { session, useSessions, retryChat } = await setup()
+    useSessions.getState().setStatus('c1', 'busy')
+    const gate = Promise.withResolvers<void>()
+    if (method === 'abort')
+      session.abort.mockImplementationOnce(async () => {
+        await gate.promise
+        return { data: true }
+      })
+    else
+      session.status.mockImplementationOnce(async () => {
+        await gate.promise
+        return { data: {} }
+      })
+    vi.useFakeTimers()
+    try {
+      const result = retryChat('c1').catch((error: unknown) => error)
+      await vi.advanceTimersByTimeAsync(5200)
+      const timedOut = await Promise.race([result, Promise.resolve('pendiente')])
+      gate.resolve()
+      await result
+      expect(timedOut).toBeInstanceOf(Error)
+      expect(session.revert).not.toHaveBeenCalled()
+      expect(session.promptAsync).not.toHaveBeenCalled()
+      expect(useSessions.getState().status.c1).toBe('busy')
+      expect(await retryChat('c1')).toBe(true)
+      expect(session.revert).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('editar un mensaje antiguo descarta lo posterior y envía el texto editado con los adjuntos de ese mensaje', async () => {
     const { session, useSessions, resendFromMessage } = await setup()
     expect(await resendFromMessage('c1', 'm1', '  primero editado ')).toBe(true)
-    expect(session.revert).toHaveBeenCalledWith(expect.objectContaining({ messageID: 'm1' }))
+    expect(session.revert).toHaveBeenCalledWith(
+      expect.objectContaining({ messageID: 'm1' }),
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    )
     expect((session.promptAsync.mock.calls[0][0] as { parts: unknown[] }).parts).toEqual([{ type: 'text', text: 'primero editado' }])
     expect(useSessions.getState().messages['c1']).toEqual([])
+  })
+
+  it('corte de permisos al reintentar en Chat permite solo la consulta del turno nuevo', async () => {
+    const { session, useSessions, useServer, retryChat } = await setup()
+    const { receiveChatApproval, useChatApprovals } = await import('./approvals')
+    const reply = vi.fn(async () => ({ data: true }))
+    Object.assign(useServer.getState().client!, { permission: { reply } })
+    const p = { id: 'anterior', sessionID: 'c1', permission: 'websearch', patterns: ['pan'], metadata: { query: 'pan' }, always: [] }
+    receiveChatApproval({ ...p, metadata: {} })
+    expect(useChatApprovals.getState().pending.anterior).toBeDefined()
+    useSessions.getState().setStatus('c1', 'busy')
+    session.abort.mockRejectedValueOnce(new Error('sin red'))
+    expect(await retryChat('c1')).toBe(true)
+    receiveChatApproval(p)
+    receiveChatApproval({ ...p, id: 'nuevo' })
+    expect(reply).toHaveBeenCalledTimes(2)
+    expect(reply).toHaveBeenNthCalledWith(1, { requestID: 'anterior', reply: 'reject', directory: CHAT })
+    expect(reply).toHaveBeenNthCalledWith(2, { requestID: 'nuevo', reply: 'once', directory: CHAT })
   })
 
   it('si la conversación está ocupada la detiene antes de revertir', async () => {
