@@ -1,4 +1,4 @@
-name: Windows · recuperación de procesos y conjunto
+name: Windows · alias de documentos y batería completa
 
 on:
   push:
@@ -11,7 +11,7 @@ permissions:
 jobs:
   windows:
     name: Windows · ${{ matrix.alcance }}
-    if: github.event.before == 'd4b997919c0839ffbc8ce28d10f01c928a0d1e5d' && github.event.deleted == false && github.run_attempt == 1 && github.ref == 'refs/heads/prueba/rc1-windows-34-20261228'
+    if: github.event.before == '9e9617c1ec0c9dac6e43bae4877fb095579a6c05' && github.event.deleted == false && github.run_attempt == 1 && github.ref == 'refs/heads/prueba/rc1-windows-34-20261228'
     runs-on: windows-latest
     timeout-minutes: 45
     strategy:
@@ -22,25 +22,27 @@ jobs:
       CI: '1'
       ALCANCE: ${{ matrix.alcance }}
     steps:
-      - name: Obtener cinco niveles sin conservar credenciales
+      - name: Obtener seis niveles sin conservar credenciales
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 5
+          fetch-depth: 6
           persist-credentials: false
 
       - name: Comprobar el árbol de origen y el alcance del cambio
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^1)" = d4b997919c0839ffbc8ce28d10f01c928a0d1e5d
+          test "$(git rev-parse HEAD^1)" = 9e9617c1ec0c9dac6e43bae4877fb095579a6c05
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git rev-list --parents -1 HEAD | awk '{print NF}')" = 2
-          test "$(git rev-parse 'HEAD~4^{tree}')" = 6da9ced45c3cae0acfc259ffdb8105bb15701e9d
-          test "$(git diff-tree --no-commit-id --no-renames --name-status -r HEAD~4 HEAD)" = $'A\t.github/workflows/rc1-windows-34.yml\nM\tsrc/main/opencode/pids.ts\nM\tsrc/main/opencode/pids.win.test.ts'
+          test "$(git rev-parse 'HEAD~5^{tree}')" = 6da9ced45c3cae0acfc259ffdb8105bb15701e9d
+          test "$(git diff-tree --no-commit-id --no-renames --name-status -r HEAD~5 HEAD)" = $'A\t.github/workflows/rc1-windows-34.yml\nM\tsrc/main/files/doc-files.test.ts\nM\tsrc/main/opencode/pids.ts\nM\tsrc/main/opencode/pids.win.test.ts'
           test "$(git hash-object src/main/opencode/pids.ts)" = df330c639baec06d06264d8d0400740b9f9ad1bb
           test "$(git hash-object src/main/opencode/pids.win.test.ts)" = 83f9b4341dd0aebcdd1d9f8078f6d295f54b4f79
+          test "$(git hash-object src/main/files/doc-files.test.ts)" = e0482049d890dda1b6933aac7a7ba15410e9d900
+          test "$(git diff --name-only HEAD^1 HEAD)" = $'.github/workflows/rc1-windows-34.yml\nsrc/main/files/doc-files.test.ts'
           git diff --quiet HEAD --
-          echo "Árbol base 6da9ced45c3cae0acfc259ffdb8105bb15701e9d verificado. Cambios limitados a la selección de PowerShell, su prueba y este flujo."
+          echo "Árbol base 6da9ced45c3cae0acfc259ffdb8105bb15701e9d verificado. Se compara únicamente el cambio de la prueba de documentos sobre la corrección de procesos."
 
       - name: Node 22 sin caché de Actions
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
@@ -267,6 +269,10 @@ jobs:
               for (const t of suite.assertionResults) {
                 const id = clave(n,t.fullName)
                 const estado = codigo(t.status)
+                if (estado==='failed' && esperados.has(n)) {
+                  const index=suite.assertionResults.indexOf(t)+1
+                  console.log('Fallo '+n+' #'+index+' · '+diagnostico(t))
+                }
                 if (!buscados.has(id)) {
                   if (!completa && (estado === 'passed' || estado === 'failed')) extras++
                   continue
@@ -300,6 +306,51 @@ jobs:
             }
             return !mal && !extras && vistos.size===esperados.size && cuenta.aprobadas===34 && buscados.size===34
           }
+          function diagnostico(t) {
+            const m = String(t.failureMessages || '')
+            return /fuera de la carpeta/.test(m) ? 'fuera de carpeta'
+              : /expected\s*\[\s*\]\s*to deeply equal/i.test(m) ? 'sin tarjeta'
+              : /timed out|timeout/i.test(m) ? 'plazo'
+              : /EPERM|EACCES/i.test(m) ? 'permiso'
+              : /to deeply equal|to be|to equal/i.test(m) ? 'resultado distinto'
+              : 'otro'
+          }
+          function documentos(env, temporal) {
+            const final = 'src/main/files/doc-files.test.ts'
+            const base = 'src/main/files/doc-files.anterior.test.ts'
+            const original = execFileSync('git',['show','HEAD^:'+final],{stdio:['ignore','pipe','ignore']})
+            const tmp = require('node:os').tmpdir()
+            console.log('TEMP distinto al nativo '+(fs.realpathSync(tmp)!==fs.realpathSync.native(tmp)))
+            console.log('TEMP con nombre corto '+/~[0-9]/.test(tmp))
+            const resultados=[]
+            for (const [id,ruta] of [['antes',base],['despues',final]]) {
+              const informe=path.join(temporal,id+'.json')
+              if (id==='antes') fs.writeFileSync(base,original,{flag:'wx'})
+              try {
+                const args=['node_modules/vitest/vitest.mjs','run','--no-cache','--maxWorkers=1','--reporter=json','--outputFile',informe,ruta]
+                const child=spawnSync(process.execPath,args,{env,stdio:'ignore',shell:false,windowsHide:true,timeout:150000})
+                const r=JSON.parse(read(informe))
+                if(r.testResults.length!==1 || normal(r.testResults[0].name)!==ruta || ![0,1].includes(child.status)) throw new Error()
+                const casos=r.testResults[0].assertionResults
+                const ok=casos.filter(t=>t.status==='passed')
+                const omitidos=casos.filter(t=>['pending','skipped'].includes(t.status))
+                const malos=casos.filter(t=>t.status==='failed')
+                console.log('Documentos '+id+' '+JSON.stringify({total:casos.length,aprobados:ok.length,fallidos:malos.length,omitidos:omitidos.length}))
+                for(const t of malos) console.log('Caso '+id+' '+diagnostico(t)+' | '+t.fullName.replace(/[\r\n]/g,' ').slice(0,200))
+                if(casos.length!==(id==='antes'?15:16) || malos.length!==r.numFailedTests || omitidos.length!==1 ||
+                   !omitidos[0].fullName.endsWith('rechaza archivos con bit de ejecución') ||
+                   casos.length!==ok.length+malos.length+omitidos.length) throw new Error()
+                if(id==='despues' && (child.status!==0 || !r.success || malos.length!==0 || ok.length!==15)) throw new Error()
+                resultados.push(casos)
+              } finally {
+                if (id==='antes') fs.unlinkSync(base)
+                if (fs.existsSync(informe)) fs.unlinkSync(informe)
+              }
+            }
+            const [antes,despues]=resultados
+            if(!antes.every(t=>despues.filter(o=>o.fullName===t.fullName).length===1)) throw new Error()
+            console.log('Documentos mismos 15 títulos y una regresión nueva')
+          }
           function main() {
             if (process.platform!=='win32' || !['dirigida','completa'].includes(process.env.ALCANCE) ||
                 archivos.length!==25 || objetivos.length!==34) throw new Error()
@@ -322,6 +373,7 @@ jobs:
               '--reporter=json','--outputFile',informe]
             if (!completa) args.push('--testNamePattern',filtro,...archivos)
             try {
+              if(!completa) documentos(env,temporal)
               const child=spawnSync(process.execPath,args,{env,stdio:'ignore',windowsHide:true,shell:false})
               let report
               try { report=JSON.parse(read(informe)) } catch { console.log('No se recibió un informe JSON válido.') }
