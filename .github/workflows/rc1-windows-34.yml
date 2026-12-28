@@ -1,4 +1,4 @@
-name: Windows RC1 · 34 y conjunto
+name: Windows RC1 · diagnóstico de procesos
 
 on:
   push:
@@ -11,31 +11,32 @@ permissions:
 jobs:
   windows:
     name: Windows · ${{ matrix.alcance }}
-    if: github.event.created == true && github.event.deleted == false && github.run_attempt == 1 && github.ref == 'refs/heads/prueba/rc1-windows-34-20261228'
+    if: github.event.before == '3571007ab3b9f924ca1d8ac15ab5bfe6bc5e921e' && github.event.deleted == false && github.run_attempt == 1 && github.ref == 'refs/heads/prueba/rc1-windows-34-20261228'
     runs-on: windows-latest
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        alcance: [dirigida, completa]
+        alcance: [dirigida]
     env:
       CI: '1'
       ALCANCE: ${{ matrix.alcance }}
     steps:
-      - name: Obtener dos niveles sin conservar credenciales
+      - name: Obtener tres niveles sin conservar credenciales
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
 
       - name: Comprobar el árbol de origen y el único archivo añadido
         shell: bash
         run: |
           set -euo pipefail
+          test "$(git rev-parse HEAD^1)" = 3571007ab3b9f924ca1d8ac15ab5bfe6bc5e921e
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git rev-list --parents -1 HEAD | awk '{print NF}')" = 2
-          test "$(git rev-parse 'HEAD^1^{tree}')" = 6da9ced45c3cae0acfc259ffdb8105bb15701e9d
-          test "$(git diff-tree --no-commit-id --no-renames --name-status -r HEAD^1 HEAD)" = $'A\t.github/workflows/rc1-windows-34.yml'
+          test "$(git rev-parse 'HEAD~2^{tree}')" = 6da9ced45c3cae0acfc259ffdb8105bb15701e9d
+          test "$(git diff-tree --no-commit-id --no-renames --name-status -r HEAD~2 HEAD)" = $'A\t.github/workflows/rc1-windows-34.yml'
           git diff --quiet HEAD --
           echo "Árbol base 6da9ced45c3cae0acfc259ffdb8105bb15701e9d verificado. Único añadido: flujo de ensayo."
 
@@ -263,7 +264,11 @@ jobs:
               for (const t of suite.assertionResults) {
                 const id = clave(n,t.fullName)
                 const estado = codigo(t.status)
-                if (!buscados.has(id)) {
+                if (estado==='failed' && buscados.has(id)) {
+                const msg=String(t.failureMessages)
+                console.log('Motivo '+JSON.stringify({tiempo:/timed out|timeout/i.test(msg),bloqueo:/EBUSY|EPERM/.test(msg),cero:/expected 0 to be 1/i.test(msg),pidVivo:/expected false to be true/i.test(msg),duracion:t.duration}))
+              }
+              if (!buscados.has(id)) {
                   if (!completa && (estado === 'passed' || estado === 'failed')) extras++
                   continue
                 }
@@ -296,7 +301,48 @@ jobs:
             }
             return !mal && !extras && vistos.size===esperados.size && cuenta.aprobadas===34 && buscados.size===34
           }
-          function main() {
+          async function diagnostico(env, temporal) {
+            const bin = path.join(temporal,'opencode.exe')
+            fs.copyFileSync(process.execPath, bin)
+            const lanzado=Date.now()
+            const proc = require('node:child_process').spawn(bin, ['-e','process.stdin.resume();setTimeout(()=>process.exit(0),45000)','serve'],{
+              env, windowsHide:true, stdio:['pipe','ignore','ignore'],
+            })
+            if (!Number.isInteger(proc.pid) || proc.pid < 2) throw new Error()
+            const pid = proc.pid
+            const created = "@{Name='Created';Expression={if ($_.CreationDate) { $_.CreationDate.ToFileTimeUtc().ToString() }}}"
+            const script = "$rows = @(Get-CimInstance Win32_Process -Filter 'ProcessId="+pid+"' -ErrorAction Stop | Select-Object ProcessId,ParentProcessId,CommandLine,"+created+"); ConvertTo-Json -InputObject $rows -Compress"
+            try {
+              for(const [nombre,vars] of [['base',env],['modulos',{...env,PSModulePath:process.env.PSModulePath,COMPUTERNAME:process.env.COMPUTERNAME}]]) {
+                const inicio=Date.now()
+                const ps=spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],{
+                  encoding:'utf8',timeout:8000,windowsHide:true,stdio:['ignore','pipe','pipe'],env:vars,
+                })
+                const r={nombre,ms:Date.now()-inicio,estado:ps.status,tiempo:ps.error?.code==='ETIMEDOUT',denegado:/denied|80041003/i.test(ps.stderr),faltaModulo:/module|not recognized/i.test(ps.stderr)}
+                try {
+                  const records=JSON.parse(ps.stdout)
+                  const row=Array.isArray(records)?records[0]:records
+                  Object.assign(r,{lista:Array.isArray(records),filas:records.length,pid:row.ProcessId===pid,padre:row.ParentProcessId===process.pid,
+                    ejecutable:/(^|[\\/"])opencode(\.exe)?"?(\s|$)/i.test(row.CommandLine),serve:/\sserve(\s|$)/.test(row.CommandLine),
+                    creado:typeof row.Created,fecha:/^[1-9]\d{16,18}$/.test(row.Created),fechaLongitud:String(row.Created).length})
+                } catch { r.formato=false }
+                console.log('Sonda '+JSON.stringify(r))
+              }
+              if(Date.now()-lanzado<20000 && proc.exitCode===null) {
+                const inicio=Date.now()
+                const salida=spawnSync('taskkill.exe',['/PID',String(pid),'/T','/F'],{env,timeout:5000,windowsHide:true,stdio:'ignore'})
+                let vivo=true, codigo='ninguno'
+                try { process.kill(pid,0) } catch(e) { vivo=false; codigo=e.code }
+                console.log('Salida '+JSON.stringify({ms:Date.now()-inicio,estado:salida.status,vivo,codigo}))
+              }
+            } finally {
+              const fin=require('node:events').once(proc,'exit')
+              proc.stdin.end()
+              await fin
+              fs.unlinkSync(bin)
+            }
+          }
+          async function main() {
             if (process.platform!=='win32' || !['dirigida','completa'].includes(process.env.ALCANCE) ||
                 archivos.length!==25 || objetivos.length!==34) throw new Error()
             const rastreados = execFileSync('git',['ls-files','-z','--','src'],{ encoding:'utf8',stdio:['ignore','pipe','ignore'] })
@@ -314,6 +360,7 @@ jobs:
               OPENCODE_DISABLE_MODELS_FETCH:'1',OPENCODE_DISABLE_AUTOUPDATE:'1',npm_config_offline:'true',
               LAZUNOX_CI_ROOT:path.join(process.env.TEMP,'lazunox-ci'),
             })
+            await diagnostico(env,temporal)
             const args = ['node_modules/vitest/vitest.mjs','run','--no-cache','--maxWorkers='+(completa?'2':'1'),
               '--reporter=json','--outputFile',informe]
             if (!completa) args.push('--testNamePattern',filtro,...archivos)
@@ -330,5 +377,5 @@ jobs:
               fs.rmdirSync(temporal)
             }
           }
-          try { main() } catch { console.log('Control incompleto. No se acredita el resultado.'); process.exitCode=1 }
+          main().catch(()=>{ console.log('Control incompleto. No se acredita el resultado.'); process.exitCode=1 })
           NODE
