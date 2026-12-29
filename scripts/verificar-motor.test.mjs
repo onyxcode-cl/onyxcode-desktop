@@ -10,7 +10,7 @@ import { readPin } from './fetch-opencode.mjs'
 import { files, releaseAssets, releaseSha256, requireNeutral, verifyMotor } from './fork-motor/verificar-motor.mjs'
 
 const sha = (text) => createHash('sha256').update(text).digest('hex')
-const tag = 'v1.19.0-lazunox.2'
+const tag = 'v1.19.0-lazunox.42'
 const linux = 'lazunox-motor-linux-x64.tar.gz'
 const mac = 'lazunox-motor-darwin-arm64.zip'
 
@@ -144,43 +144,96 @@ test('publicar-motor se detiene antes de gh y desconfía de sumas remotas altera
   copyFileSync(new URL('./fetch-opencode.mjs', import.meta.url), join(scripts, 'helpers.mjs'))
   copyFileSync(new URL('./update-lib.mjs', import.meta.url), join(scripts, 'update-lib.mjs'))
   writeFileSync(join(scripts, 'fetch-opencode.mjs'), "export * from './helpers.mjs'\n")
+  copyFileSync(new URL('./verificar-pin-motor.mjs', import.meta.url), join(scripts, 'verificar-pin-motor.mjs'))
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ version: '2.0.0' }))
   const log = join(root, 'gh.log')
-  writeFileSync(log, '')
+  const approval = join(scripts, 'fork-motor/motor-aprobado.json')
+  const commit = 'ca'.repeat(20)
+  const expected = { tag, releaseSha256: approved, commit }
+  const approve = (fields) => writeFileSync(approval, JSON.stringify(fields))
+  const assets = [...sums.map((line) => ({ name: line.slice(66).trim() })), { name: 'SHA256SUMS' }]
+  const draft = { databaseId: 17, tagName: tag, isDraft: true, targetCommitish: commit, assets }
+  // Ninguna prueba usa la CLI real ni una credencial. El supuesto servidor solo lee esta carpeta.
   writeFileSync(
     join(root, 'gh'),
     `#!/bin/sh
 set -eu
 echo "$2" >> "$HOME/gh.log"
-if [ "$2" = download ]; then
-  [ "$6" = --dir ] && [ -d "$7" ] && [ "$7" != / ] || exit 2
-  cp "$FROM"/*.zip "$FROM"/*.tar.gz "$7/"
-  cp "$FROM/alteradas" "$7/SHA256SUMS"
-  printf 'cambio' > "$7/${mac}"
-fi
+case "$1:$2" in
+  api:*/git/commits/*) printf '%s\\n' "$REMOTE" ;;
+  api:*/git/matching-refs/*)
+    if [ "$MODE" = error ]; then exit 2; fi
+    if [ "$MODE" = ocupada ] || { [ "$MODE" = carrera ] && [ -f "$HOME/download" ]; }; then echo "refs/tags/$TAG"; fi ;;
+  release:create)
+    [ "$3" = "$TAG" ] && [ "$6" = --draft ] && [ "$7" = --target ] && [ "$8" = "$COMMIT" ] || exit 4 ;;
+  release:view) printf '%s\\n' "$DRAFT" ;;
+  release:download)
+    [ "$6" = --dir ] && [ -d "$7" ] && [ "$7" != / ] || exit 2
+    touch "$HOME/download"
+    cp "$FROM"/*.zip "$FROM"/*.tar.gz "$7/"
+    cp "$FROM/SHA256SUMS" "$7/"
+    if [ "$MODE" = sumas ]; then cp "$FROM/alteradas" "$7/SHA256SUMS"; fi
+    if [ "$MODE" = archivo ]; then printf 'cambio' > "$7/${mac}"; fi ;;
+  api:--method)
+    [ "$3" = PATCH ] && [ "$4" = repos/onyxcode-cl/lazunox-motor/releases/17 ] &&
+      [ "$6" = draft=false ] && [ "$8" = "target_commitish=$COMMIT" ] || exit 5 ;;
+  api:*/git/ref/tags/*) printf '%s\\n' "$REF" ;;
+  *) exit 3 ;;
+esac
 `,
     { mode: 0o755 }
   )
-  const run = (label, hash = approved) =>
-    spawnSync('bash', ['scripts/fork-motor/publicar-motor.sh', label, opts.dir, hash], {
+  function run({ label = tag, hash = approved, mode = '', remote = commit, ref = commit, view = draft } = {}) {
+    writeFileSync(log, '')
+    rmSync(join(root, 'download'), { force: true })
+    const result = spawnSync('bash', ['scripts/fork-motor/publicar-motor.sh', label, opts.dir, hash], {
       cwd: root,
-      env: { HOME: root, PATH: root + ':' + process.env.PATH, FROM: opts.dir },
+      env: {
+        HOME: root,
+        PATH: root + ':' + process.env.PATH,
+        FROM: opts.dir,
+        MODE: mode,
+        TAG: tag,
+        REMOTE: remote,
+        COMMIT: commit,
+        REF: ref,
+        DRAFT: JSON.stringify(view)
+      },
       timeout: 10000,
       encoding: 'utf8'
     })
-  const rejected = run(tag + '0')
-  assert.equal(rejected.status, 1, rejected.stderr)
-  assert.match(rejected.stderr, /etiqueta/)
-  const unapproved = run(tag, 'a'.repeat(64))
-  assert.equal(unapproved.status, 1, unapproved.stderr)
-  assert.match(unapproved.stderr, /no es el manifiesto aprobado/)
-  assert.equal(readFileSync(log, 'utf8'), '')
+    return { ...result, calls: readFileSync(log, 'utf8') }
+  }
+  function blocked(options, forbidden = '--method') {
+    const result = run(options)
+    assert.ok(result.status > 0, result.stderr)
+    if (forbidden) assert.ok(!result.calls.includes(forbidden), result.calls)
+    assert.deepEqual(JSON.parse(readFileSync(opts.pinPath, 'utf8')), pin)
+    return result
+  }
+  assert.match(blocked({ label: tag + '0' }, 'repos').stderr, /etiqueta/)
+  assert.match(blocked({ hash: 'a'.repeat(64) }, 'repos').stderr, /no es el manifiesto aprobado/)
+  for (const bad of [{}, { tag: tag + '0', commit }, { releaseSha256: sha('otro'), commit }, { commit: 'main' }, { commit: null }]) {
+    approve({ ...expected, commit: undefined, ...bad })
+    const failure = blocked({}, 'repos')
+    assert.match(failure.stderr, /Falta la aprobación/)
+    assert.equal(failure.calls, '')
+  }
+  approve(expected)
+  blocked({ remote: 'ab'.repeat(20) }, 'create')
+  blocked({ mode: 'ocupada' }, 'create')
+  blocked({ mode: 'error' }, 'create')
+  blocked({ mode: 'carrera' })
+  for (const wrong of [{ isDraft: false }, { targetCommitish: 'main' }, { tagName: 'otro' }, { assets: [] }, { databaseId: 0 }])
+    blocked({ view: { ...draft, ...wrong } }, 'download')
   writeFileSync(join(opts.dir, 'alteradas'), sums.join('').replace(release.assets['darwin-arm64'].sha256, sha('cambio')))
-  const remote = run(tag)
-  assert.equal(remote.status, 1, remote.stderr)
-  assert.equal(readFileSync(log, 'utf8'), 'create\ndownload\n')
-  copyFileSync(join(opts.dir, 'SHA256SUMS'), join(opts.dir, 'alteradas'))
-  const alteredFile = run(tag)
-  assert.equal(alteredFile.status, 1, alteredFile.stderr)
-  assert.match(alteredFile.stdout, /lazunox-motor-darwin-arm64\.zip: FAILED/)
-  assert.deepEqual(JSON.parse(readFileSync(opts.pinPath, 'utf8')), pin)
+  assert.match(blocked({ mode: 'sumas' }).calls, /download/)
+  assert.match(blocked({ mode: 'archivo' }).stdout, /lazunox-motor-darwin-arm64\.zip: FAILED/)
+  const moved = blocked({ ref: 'ab'.repeat(20) }, null)
+  assert.match(moved.calls, /--method/)
+  assert.match(moved.stderr, /etiqueta publicada/)
+  const success = run()
+  assert.equal(success.status, 0, success.stderr)
+  assert.match(success.calls, /create\nview\ndownload\n.*\n--method\n.*git\/ref\/tags\//)
+  assert.equal(releaseSha256(readPin(opts.pinPath)), approved)
 })
