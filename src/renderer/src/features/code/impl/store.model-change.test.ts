@@ -156,7 +156,7 @@ describe('cambio de modelo pedido con palabras en Código', () => {
     const config = { providers: async () => ({ data: { providers: catalog } }) }
     const session = {
       ...useServer.getState().client!.session,
-      revert: async () => ({ data: makeSession('s1', D) }),
+      revert: async () => ({ data: makeSession('s1', D, { revert: { messageID: 'm1' } }) }),
       status: async () => ({ data: {} })
     }
     useServer.setState({ client: { session, config } as never })
@@ -191,7 +191,7 @@ describe('cambio de modelo pedido con palabras en Código', () => {
     const config = { providers: async () => ({ data: { providers: catalog } }) }
     const session = {
       ...useServer.getState().client!.session,
-      revert: async () => ({ data: makeSession('s1', D) }),
+      revert: async () => ({ data: makeSession('s1', D, { revert: { messageID: 'm1' } }) }),
       status: async () => ({ data: {} })
     }
     useServer.setState({ client: { session, config } as never })

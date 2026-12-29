@@ -50,7 +50,9 @@ const engine = {
     update: vi.fn(async (args: { sessionID: string; permission?: unknown }) => ({
       data: { ...makeSession(args.sessionID, directory), permission: args.permission }
     })),
-    revert: vi.fn(async (args: { sessionID: string }) => ({ data: makeSession(args.sessionID, directory) }))
+    revert: vi.fn(async (args: { sessionID: string }) => ({
+      data: makeSession(args.sessionID, directory, { revert: { messageID: 'u1' } })
+    }))
   }
 }
 // Overdrive recuerda por conexión lo detenido y lo resuelto: cada caso estrena la suya.

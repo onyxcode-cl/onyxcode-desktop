@@ -3,6 +3,9 @@
  * las partes del mensaje de usuario sin duplicarlo ni perder adjuntos; «Compactar» resume con `session.summarize`.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { SHELL_BG_WAKE_HEAD, SHELL_BG_WAKE_KEY } from '@shared/shell-bg-wake-marker'
+import { VIDEO_REMINDER_KEY } from '@shared/video-intent'
+import { ELEMENT_MARKER } from '../browser/element-context'
 import type { OpencodeClient } from '../../lib/opencode'
 import { assistantMessage, makeChatSession, textPart, userMessage } from '../../../../test/fixtures/events'
 
@@ -63,6 +66,77 @@ beforeEach(() => {
 })
 
 describe('retryChat', () => {
+  it('F8-B629 si falla Compactar después de una respuesta completa, no deshace ni repite el pedido', async () => {
+    const { useSessions, retryChat, session } = await setup()
+    const compact = { id: 'p5', messageID: 'm5', sessionID: 'c1', type: 'compaction' as const, auto: false }
+    const summary = assistantMessage('m6', 'c1', { summary: true, parentID: 'm5', error: { name: 'UnknownError', data: { message: 'x' } } })
+    useSessions.setState((s) => ({
+      messages: {
+        c1: [...s.messages.c1.slice(0, 2), { info: userMessage('m5', 'c1'), parts: [compact] }, { info: summary, parts: [] }]
+      }
+    }))
+    const history = useSessions.getState().messages.c1
+    expect(await retryChat('c1')).toBe(false)
+    expect(session.revert).not.toHaveBeenCalled()
+    expect(session.promptAsync).not.toHaveBeenCalled()
+    expect(useSessions.getState().messages.c1).toBe(history)
+  })
+
+  it.each([
+    ['aviso activo', 'trabajo terminado', { metadata: { lazunox: SHELL_BG_WAKE_KEY } }],
+    ['recordatorio', 'revisa el video', { metadata: { lazunox: VIDEO_REMINDER_KEY } }],
+    ['encabezado ambiguo', SHELL_BG_WAKE_HEAD, {}],
+    ['elemento sin texto', ELEMENT_MARKER, { synthetic: true }]
+  ] as const)('F8-B629 conserva el pedido ya terminado ante un %s', async (_, value, extra) => {
+    const { useSessions, retryChat, session } = await setup()
+    const entry = { info: userMessage('m5', 'c1'), parts: [textPart('p5', 'm5', 'c1', value, extra)] }
+    useSessions.setState((s) => ({ messages: { c1: [...s.messages.c1, entry, { info: assistantMessage('m6', 'c1'), parts: [] }] } }))
+    const history = useSessions.getState().messages.c1
+    expect(await retryChat('c1')).toBe(false)
+    expect(session.abort).not.toHaveBeenCalled()
+    expect(session.revert).not.toHaveBeenCalled()
+    expect(session.promptAsync).not.toHaveBeenCalled()
+    expect(useSessions.getState().messages.c1).toBe(history)
+  })
+
+  it('F8-B629 recupera el pedido y su archivo tras una respuesta vacía y otra continuación interna', async () => {
+    const { session, useSessions, calls, retryChat } = await setup()
+    useSessions.setState((s) => ({
+      messages: {
+        c1: [
+          ...s.messages.c1,
+          { info: userMessage('m5', 'c1'), parts: [textPart('p5', 'm5', 'c1', 'continúa', { synthetic: true })] },
+          {
+            info: userMessage('m6', 'c1'),
+            parts: [textPart('p6', 'm6', 'c1', 'aviso', { synthetic: true, metadata: { lazunox_respuesta_vacia: 'aviso' } })]
+          },
+          { info: assistantMessage('m7', 'c1'), parts: [] }
+        ]
+      }
+    }))
+    expect(await retryChat('c1')).toBe(true)
+    expect(calls).toEqual(['revert:m3', 'prompt'])
+    expect(session.promptAsync.mock.calls[0][0]).toMatchObject({
+      sessionID: 'c1',
+      parts: [
+        { type: 'text', text: 'segundo' },
+        { type: 'file', url: FILE.url }
+      ]
+    })
+  })
+
+  it('F8-B629 nunca reenvía un pedido de otra sesión ni una continuación sola', async () => {
+    const { session, useSessions, retryChat } = await setup()
+    const note = { info: userMessage('m7', 'c1'), parts: [textPart('p7', 'm7', 'c1', 'continúa', { synthetic: true })] }
+    const other = { info: userMessage('m6', 'c2'), parts: [textPart('p6', 'm6', 'c2', 'otro')] }
+    useSessions.setState({ messages: { c1: [note], c2: [other] } })
+    expect(await retryChat('c1')).toBe(false)
+    useSessions.setState({ messages: { c1: [other, note] } })
+    expect(await retryChat('c1')).toBe(false)
+    expect(session.revert).not.toHaveBeenCalled()
+    expect(session.promptAsync).not.toHaveBeenCalled()
+  })
+
   it.each(['propio', 'otro', 'sin recorte', 'previo', 'otro id', 'rechazo HTTP'])(
     'si se pierde el acuse de revert solo recupera el recorte propio y nuevo (%s)',
     async (caso) => {
@@ -336,6 +410,20 @@ describe('retryChat', () => {
 })
 
 describe('resendFromMessage (editar y reintentar)', () => {
+  it('F8-B630 mantiene solo los mensajes anteriores a la edición con IDs en orden inverso', async () => {
+    const { useSessions, resendFromMessage } = await setup()
+    const entries = useSessions.getState().messages.c1.map((entry, i) => {
+      const id = ['z', 'y', 'x', 'a'][i]
+      return {
+        info: { ...entry.info, id, time: { created: 10 + i } },
+        parts: entry.parts.map((p) => ({ ...p, messageID: id }))
+      }
+    })
+    useSessions.setState({ messages: { c1: entries } })
+    expect(await resendFromMessage('c1', 'x', 'corregido')).toBe(true)
+    expect(useSessions.getState().messages.c1.map((m) => m.info.id)).toEqual(['z', 'y'])
+  })
+
   it('si falla la consulta de parada conserva historial y estado hasta un nuevo intento confirmado', async () => {
     const { session, useSessions, resendFromMessage } = await setup()
     useSessions.getState().setStatus('c1', 'busy')

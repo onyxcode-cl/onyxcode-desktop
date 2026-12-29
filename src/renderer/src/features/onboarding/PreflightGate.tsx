@@ -197,6 +197,7 @@ export function PreflightGate({
   // Al volver a pulsar el botón o salir de la pantalla se descartan las lecturas del intento anterior.
   const permsAttempt = useRef(0)
   const latestCheck = useRef(0)
+  const returning = useRef(false)
   const macReportAt = useRef<number | null>(null)
   const sample = useRef<PreflightComponent | null>(null)
   const alive = useRef(true)
@@ -227,43 +228,47 @@ export function PreflightGate({
   }, [])
 
   /** Al volver de Ajustes, una lectura anterior puede llegar después de la nueva. Solo la más reciente actualiza la pantalla. */
-  const check = useCallback(async (): Promise<void> => {
-    const id = ++latestCheck.current
-    macReportAt.current = null
-    sample.current = null
-    const race = await fetchReport(initialFirstRun.current)
-    if (!alive.current || id !== latestCheck.current) return
-    const present = (raw: PreflightReport): void => {
+  const check = useCallback(
+    async (fromSettings = false): Promise<void> => {
+      const id = ++latestCheck.current
+      returning.current = fromSettings
+      macReportAt.current = null
+      sample.current = null
+      const race = await fetchReport(initialFirstRun.current)
       if (!alive.current || id !== latestCheck.current) return
-      macReportAt.current = raw.at
-      const r = applyReport(raw)
-      const current = { ...r, components: r.components.map((c) => (autoCompleted().has(c.id) ? { ...c, ok: true } : c)) }
-      // Si venció la revisión inicial, el informe tardío permite descargar sin retroceder en el recorrido ya anunciado.
-      if (initialFirstRun.current && firstTotal.current === 2 && !forced.current) return
-      firstTotal.current ??= firstRunTotal(r)
-      const v = screenReport(current, true)
-      const autoMissing = !v.skipped && v.components.some((c) => AUTO_INSTALL_IDS.includes(c.id) && !c.ok)
-      const show =
-        forced.current ||
-        (!continued.current &&
-          ((!v.skipped && initialFirstRun.current) || presented.current || autoMissing || shouldShow(screenReport(v), readDismissed())))
-      setStage((cur) => {
-        if (!initialFirstRun.current && cur === 'install' && !installStageNeeded(v) && permsStageNeeded(v)) return 'perms'
-        return cur
-      })
-      presented.current = Boolean(show)
-      setPhase(show ? 'show' : 'clear')
-    }
-    if (race.report) present(race.report)
-    else {
-      // Un fallo al revisar de nuevo no salta etapas que ya se anunciaron.
-      if (firstTotal.current === null) {
-        firstTotal.current = firstRunTotal(null)
-        setPhase('clear')
+      const present = (raw: PreflightReport): void => {
+        if (!alive.current || id !== latestCheck.current) return
+        macReportAt.current = raw.at
+        const r = applyReport(raw)
+        const current = { ...r, components: r.components.map((c) => (autoCompleted().has(c.id) ? { ...c, ok: true } : c)) }
+        // Si venció la revisión inicial, el informe tardío permite descargar sin retroceder en el recorrido ya anunciado.
+        if (initialFirstRun.current && firstTotal.current === 2 && !forced.current) return
+        firstTotal.current ??= firstRunTotal(r)
+        const v = screenReport(current, true)
+        const autoMissing = !v.skipped && v.components.some((c) => AUTO_INSTALL_IDS.includes(c.id) && !c.ok)
+        const show =
+          forced.current ||
+          (!continued.current &&
+            ((!v.skipped && initialFirstRun.current) || presented.current || autoMissing || shouldShow(screenReport(v), readDismissed())))
+        setStage((cur) => {
+          if (!initialFirstRun.current && cur === 'install' && !installStageNeeded(v) && permsStageNeeded(v)) return 'perms'
+          return cur
+        })
+        presented.current = Boolean(show)
+        setPhase(show ? 'show' : 'clear')
       }
-      if (race.timedOut) void race.late.then((r) => r && present(r))
-    }
-  }, [applyReport])
+      if (race.report) present(race.report)
+      else {
+        // Un fallo al revisar de nuevo no salta etapas que ya se anunciaron.
+        if (firstTotal.current === null) {
+          firstTotal.current = firstRunTotal(null)
+          setPhase('clear')
+        }
+        if (race.timedOut) void race.late.then((r) => r && present(r))
+      }
+    },
+    [applyReport]
+  )
 
   useEffect(() => {
     if (!report || welcoming) return
@@ -333,7 +338,7 @@ export function PreflightGate({
   }, [check])
 
   // Al volver de Ajustes del Sistema se revalida (permisos, ubicación) sin esperar a que la persona pulse nada.
-  useMacSettingsReturn(() => void check(), phase === 'show' && !installing)
+  useMacSettingsReturn(() => void check(true), phase === 'show' && !installing)
   useEffect(() => {
     if (phase !== 'show' || platformCaps().computerBackend === 'ax') return
     const onFocus = (): void => {
@@ -345,20 +350,23 @@ export function PreflightGate({
 
   const guided = firstRun || forced.current
 
-  // Si el primer arranque no logró leer el ayudante, intentar una vez más al mostrar los permisos.
+  // Tras volver de Ajustes, macOS puede tardar en reflejar la concesión tanto en la app como en el ayudante.
+  // En el arranque normal solo repetir si la lectura falló o la app y el ayudante discrepan.
   // Una revisión, un clic o una respuesta tardía de main cancelan la lectura pendiente.
   useEffect(() => {
     if (sample.current || welcoming || phase !== 'show' || !report || (guided && stage !== 'perms')) return
     const issue = report.components.find((c) => c.id === 'perms' && !c.ok)?.reason
-    if (issue !== 'unknown' && !issue?.endsWith('-helper')) return
+    if (!issue || (!returning.current && issue !== 'unknown' && !issue.endsWith('-helper'))) return
     const id = latestCheck.current
     const attempt = permsAttempt.current
     let cancelled = false
-    const current = (): boolean => !cancelled && id === latestCheck.current && attempt === permsAttempt.current
+    const current = (): boolean => !cancelled && !sample.current && id === latestCheck.current && attempt === permsAttempt.current
     const timer = setTimeout(async () => {
       if (!current()) return
       const status = await cw('computer:status').catch(() => null)
-      if (!current() || !status || status.helperOk === false) return
+      if (!current()) return
+      returning.current = false
+      if (!status || status.helperOk === false) return
       const row = permissionsComponent(status)
       sample.current = row
       setReport((previous) => previous && withPermissions(previous, row))

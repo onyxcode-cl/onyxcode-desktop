@@ -4,7 +4,7 @@
  * "Controlando tu Mac", miniaturas de capturas de pantalla, tarjeta de concesión por app
  * (`request_access`) y lista de permisos por app para Ajustes.
  */
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Ban,
   Camera,
@@ -341,7 +341,27 @@ export function ComputerPermissionsCard(): React.JSX.Element | null {
   const full = conn?.fullAccess === true
 
   const win = platformCaps().computerBackend === 'uia'
-  useMacSettingsReturn(() => void checkComputer(), full)
+  const pending = useRef<{ controller: AbortController; requesting: boolean } | null>(null)
+  useEffect(() => () => pending.current?.controller.abort(), [conn])
+  const checkMac = (mode: 'read' | 'request' = 'read'): void => {
+    // El regreso de Ajustes puede adelantarse a la respuesta del sistema. La solicitud
+    // pendiente hará su propia lectura final y debe conservar cualquier error.
+    if (pending.current?.requesting && !pending.current.controller.signal.aborted) return
+    pending.current?.controller.abort()
+    const job = { controller: new AbortController(), requesting: mode === 'request' }
+    pending.current = job
+    const { signal } = job.controller
+    setError(null)
+    const action = mode === 'request' ? requestComputerPermissions : checkComputer
+    void action(signal)
+      .catch((err: unknown) => {
+        if (!signal.aborted) setError(errorMessage(err))
+      })
+      .finally(() => {
+        job.requesting = false
+      })
+  }
+  useMacSettingsReturn(() => checkMac(), full)
   useEffect(() => {
     if (!full || !win) return
     const onFocus = (): void => void checkComputer()
@@ -368,11 +388,6 @@ export function ComputerPermissionsCard(): React.JSX.Element | null {
   const { helperOk, accessibility, screenRecording, location } = status
   const disagrees = perms.reason?.endsWith('-helper')
 
-  const request = (): void => {
-    setError(null)
-    requestComputerPermissions().catch((err: unknown) => setError(errorMessage(err)))
-  }
-
   return (
     <div className="mx-auto mt-4 w-full max-w-3xl px-6">
       <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm">
@@ -389,16 +404,16 @@ export function ComputerPermissionsCard(): React.JSX.Element | null {
         <AppLocationNotice location={location} />
         {helperOk && !location && accessibility && !screenRecording && <ScreenRestartNotice />}
         {helperOk && !location && (
-          <PermsHelp key={perms.reason} allowRepair={perms.canRepairPermission === true} recheck={() => void checkComputer()} />
+          <PermsHelp key={perms.reason} allowRepair={perms.canRepairPermission === true} recheck={() => checkMac()} />
         )}
         {error && <p className="mt-2 text-xs text-danger">{error}</p>}
         <div className="mt-3 flex flex-wrap gap-2">
           {perms.canRequestPermission && (
-            <Button variant="primary" onClick={request} disabled={checking}>
+            <Button variant="primary" onClick={() => checkMac('request')} disabled={checking}>
               <ShieldAlert size={14} /> {t('tasksComputer.perms.grant')}
             </Button>
           )}
-          <Button variant="secondary" onClick={() => void checkComputer()} disabled={checking}>
+          <Button variant="secondary" onClick={() => checkMac()} disabled={checking}>
             {checking ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />} {t('tasksComputer.perms.recheck')}
           </Button>
         </div>

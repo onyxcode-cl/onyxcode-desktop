@@ -3,6 +3,8 @@
  * mismos adjuntos, sin duplicar el mensaje; si el envío falla se deshace el revert.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { SHELL_BG_WAKE_KEY } from '@shared/shell-bg-wake-marker'
+import { VIDEO_REMINDER_KEY } from '@shared/video-intent'
 import {
   assistantMessage,
   makeSession,
@@ -70,6 +72,186 @@ beforeEach(async () => {
 })
 
 describe('editAndRetry', () => {
+  it('F8-B630 conserva el pedido anterior en la exportación mientras el reenvío está en curso', async () => {
+    const gate = Promise.withResolvers<{ data: object }>()
+    const { session } = install(() => gate.promise)
+    session.update = async ({ sessionID, permission }) => ({ data: { ...useCode.getState().sessions[sessionID], permission } })
+    const before = { info: userMessage('z9', 's1', { time: { created: 100 } }), parts: [textPart('p0', 'z9', 's1', 'antes')] }
+    const target = { info: userMessage('m3', 's1', { time: { created: 200 } }), parts: [textPart('p3', 'm3', 's1', 'editar')] }
+    useCode.setState({ messages: { s1: [before, target] } })
+    const action = await import('../../../components/ExportConversation')
+    const { exportCodeConversation } = await import('./export')
+    const { visibleRevertID } = await import('./retry-history')
+    const output = vi.spyOn(action, 'runExportAction').mockImplementation(async (_action, read) => {
+      const doc = await read()
+      expect(doc?.turns).toHaveLength(1)
+      expect(doc?.turns[0]).toMatchObject({ role: 'user', at: 100 })
+    })
+    const retry = useCode.getState().editAndRetry('m3', 'edición')
+    try {
+      await vi.waitFor(() => expect(session.promptAsync).toHaveBeenCalledOnce())
+      const st = useCode.getState()
+      expect(st.sessions.s1.revert?.messageID).toBe('m3')
+      expect(visibleRevertID(st, 's1')).toBeUndefined()
+      expect(visibleRevertID({ ...st, localRetryCuts: {} }, 's1')).toBe('m3')
+      expect(visibleRevertID({ ...st, localRetryCuts: { s1: { id: 'otro', pending: true } } }, 's1')).toBe('m3')
+      await exportCodeConversation(st.sessions.s1, 'md')
+      expect(output).toHaveBeenCalledOnce()
+    } finally {
+      output.mockRestore()
+      gate.resolve({ data: {} })
+      await retry
+    }
+    expect(useCode.getState().localRetryCuts).toEqual({})
+  })
+
+  it('F8-B630 conserva el prefijo si fallan envío, restauración y lectura, y respeta el recorte al reconectar', async () => {
+    const { session } = install(async () => ({ error: 'sin conexión' }))
+    session.update = async ({ sessionID, permission }) => ({ data: { ...useCode.getState().sessions[sessionID], permission } })
+    session.unrevert.mockRejectedValueOnce(new Error('sin restauración'))
+    session.messages.mockRejectedValueOnce(new Error('sin historial'))
+    const before = { info: userMessage('z9', 's1', { time: { created: 100 } }), parts: [textPart('p0', 'z9', 's1', 'antes')] }
+    const target = { info: userMessage('m3', 's1', { time: { created: 200 } }), parts: [textPart('p3', 'm3', 's1', 'editar')] }
+    const { visibleRevertID } = await import('./retry-history')
+    const { beforeMessage } = await import('../../../lib/session-reducer')
+    const visible = () => {
+      const st = useCode.getState()
+      return beforeMessage(st.messages.s1, visibleRevertID(st, 's1')).map((m) => m.info.id)
+    }
+    useCode.setState({ messages: { s1: [before, target] } })
+    expect(await useCode.getState().editAndRetry('m3', 'edición')).toBe(false)
+    expect(session.unrevert).toHaveBeenCalledOnce()
+    expect(session.messages).toHaveBeenCalledOnce()
+    expect(visible()).toEqual(['z9'])
+    session.messages.mockResolvedValueOnce({ data: [target, before] } as never)
+    await useCode.getState().selectSession('s1')
+    expect(useCode.getState().messages.s1).toHaveLength(2)
+    expect(visible()).toEqual(['z9'])
+    expect(useCode.getState().localRetryCuts).toEqual({})
+  })
+
+  it.each(['cliente nuevo', 'evento tardío'])('F8-B630 conserva solo el prefijo tras fallar la restauración con %s', async (caso) => {
+    const { session } = install(async () => ({ error: 'sin conexión' }))
+    session.update = async ({ sessionID, permission }) => ({ data: { ...useCode.getState().sessions[sessionID], permission } })
+    const undo = Promise.withResolvers<Awaited<ReturnType<typeof session.unrevert>>>()
+    session.unrevert.mockReturnValueOnce(undo.promise)
+    session.messages.mockRejectedValueOnce(new Error('sin historial'))
+    const before = { info: userMessage('z9', 's1', { time: { created: 100 } }), parts: [textPart('p0', 'z9', 's1', 'antes')] }
+    const target = { info: userMessage('m3', 's1', { time: { created: 200 } }), parts: [textPart('p3', 'm3', 's1', 'editar')] }
+    useCode.setState({ messages: { s1: [before, target] } })
+    const { visibleRevertID } = await import('./retry-history')
+    const { beforeMessage } = await import('../../../lib/session-reducer')
+    const retry = useCode.getState().editAndRetry('m3', 'edición')
+    try {
+      await vi.waitFor(() => expect(session.unrevert).toHaveBeenCalledOnce())
+      const next = caso === 'cliente nuevo' ? install() : undefined
+      undo.reject(new Error('sin restauración'))
+      expect(await retry).toBe(false)
+      if (next) {
+        expect(next.session.unrevert).not.toHaveBeenCalled()
+        expect(next.session.promptAsync).not.toHaveBeenCalled()
+        expect(useCode.getState().globalError).toBeTruthy()
+      } else {
+        const late = assistantMessage('a1', 's1', { time: { created: 210 }, parentID: 'm3' })
+        useCode.getState().applyEvent(msgUpdated(late, D).event, D)
+        useCode.getState().applyEvent(partUpdated(textPart('p5', 'a1', 's1', 'oculto'), D).event, D)
+      }
+      const state = useCode.getState()
+      expect(state.sessions.s1.revert?.messageID).toBe('m3')
+      expect(state.messages.s1.map((m) => m.info.id)).toEqual(next ? ['z9'] : ['z9', 'a1'])
+      expect(beforeMessage(state.messages.s1, visibleRevertID(state, 's1')).map((m) => m.info.id)).toEqual(['z9'])
+      const action = await import('../../../components/ExportConversation')
+      const { exportCodeConversation } = await import('./export')
+      const output = vi.spyOn(action, 'runExportAction').mockImplementation(async (_, read) => {
+        const doc = await read()
+        expect(doc?.turns.map((turn) => turn.parts)).toEqual([[{ kind: 'text', text: 'antes' }]])
+      })
+      try {
+        await exportCodeConversation(state.sessions.s1, 'md')
+        expect(output).toHaveBeenCalledOnce()
+      } finally {
+        output.mockRestore()
+      }
+    } finally {
+      undo.resolve({ data: makeSession('s1', D) })
+      await retry
+    }
+  })
+
+  it('F8-B630 quita las respuestas del pedido editado aunque sus identificadores sean anteriores', async () => {
+    const { session } = install()
+    const before = { info: userMessage('z9', 's1', { time: { created: 100 } }), parts: [textPart('p0', 'z9', 's1', 'antes')] }
+    const target = { info: userMessage('m3', 's1', { time: { created: 200 } }), parts: [textPart('p3', 'm3', 's1', 'editar')] }
+    const after = { info: assistantMessage('a1', 's1', { time: { created: 201 }, parentID: 'm3' }), parts: [] }
+    useCode.setState({ messages: { s1: [before, target, after] } })
+    expect(await useCode.getState().editAndRetry('m3', 'edición')).toBe(true)
+    expect(useCode.getState().messages.s1.map((x) => x.info.id)).toEqual(['z9'])
+    expect(session.promptAsync).toHaveBeenCalledTimes(1)
+  })
+
+  it('F8-B630 restaura en orden de creación el tramo oculto si el envío y la recarga fallan', async () => {
+    const { session } = install(async () => ({ error: 'cancelado' }))
+    session.messages.mockRejectedValueOnce(new Error('sin historial'))
+    const target = { info: userMessage('z9', 's1', { time: { created: 200 } }), parts: [textPart('p3', 'z9', 's1', 'editar')] }
+    const after = { info: assistantMessage('a1', 's1', { time: { created: 201 }, parentID: 'z9' }), parts: [] }
+    useCode.setState({ messages: { s1: [target, after] } })
+    expect(await useCode.getState().editAndRetry('z9', 'edición')).toBe(false)
+    expect(useCode.getState().localRetryCuts).toEqual({})
+    expect(useCode.getState().messages.s1.map((x) => x.info.id)).toEqual(['z9', 'a1'])
+    expect(session.unrevert).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([SHELL_BG_WAKE_KEY, VIDEO_REMINDER_KEY])('F8-B629 el fallo de %s no vuelve a ejecutar el pedido terminado', async (lazunox) => {
+    const { session } = install()
+    const wake = { info: userMessage('m5', 's1'), parts: [textPart('p5', 'm5', 's1', 'aviso', { metadata: { lazunox } })] }
+    const empty = { info: userMessage('m6', 's1'), parts: [textPart('p6', 'm6', 's1', 'continúa', { synthetic: true })] }
+    useCode.setState((s) => ({ messages: { s1: [...s.messages.s1, wake, empty] } }))
+    const history = useCode.getState().messages.s1
+    expect(await useCode.getState().retryLast()).toBe(false)
+    expect(session.abort).not.toHaveBeenCalled()
+    expect(session.revert).not.toHaveBeenCalled()
+    expect(session.promptAsync).not.toHaveBeenCalled()
+    expect(useCode.getState().messages.s1).toBe(history)
+  })
+
+  it('F8-B629 tras recuperar una respuesta vacía reintenta solo el adjunto del último pedido', async () => {
+    const { session, calls } = install()
+    useCode.setState((s) => ({
+      messages: {
+        s1: [
+          ...s.messages.s1,
+          { info: userMessage('m5', 's1'), parts: [IMG as never] },
+          { info: assistantMessage('m6', 's1'), parts: [] },
+          {
+            info: userMessage('m7', 's1'),
+            parts: [textPart('p7', 'm7', 's1', 'continúa', { synthetic: true, metadata: { lazunox_respuesta_vacia: 'aviso' } })]
+          },
+          { info: assistantMessage('m8', 's1'), parts: [textPart('p8', 'm8', 's1', 'respuesta recuperada')] }
+        ]
+      }
+    }))
+    expect(await useCode.getState().retryLast()).toBe(true)
+    expect(calls).toEqual(['revert:m5', 'prompt'])
+    expect(session.promptAsync).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionID: 's1', parts: [expect.objectContaining({ type: 'file', url: IMG.url })] })
+    )
+  })
+
+  it('F8-B629 Detener durante el recorte del pedido original cancela el reenvío tras el aviso', async () => {
+    const { session } = install()
+    const note = { info: userMessage('m5', 's1'), parts: [textPart('p5', 'm5', 's1', 'continúa', { synthetic: true })] }
+    useCode.setState((s) => ({ messages: { s1: [...s.messages.s1, note] } }))
+    const gate = Promise.withResolvers<Awaited<ReturnType<typeof session.revert>>>()
+    session.revert.mockReturnValueOnce(gate.promise)
+    const retry = useCode.getState().retryLast()
+    await vi.waitFor(() => expect(session.revert).toHaveBeenCalledOnce())
+    await useCode.getState().abort('s1')
+    gate.resolve({ data: makeSession('s1', D, { revert: { messageID: 'm3' } }) })
+    expect(await retry).toBe(false)
+    expect(session.unrevert).toHaveBeenCalledOnce()
+    expect(session.promptAsync).not.toHaveBeenCalled()
+  })
+
   it.each(['propio', 'otro', 'sin recorte', 'previo', 'otro id', 'rechazo HTTP'])(
     'si se pierde el acuse de revert solo recupera el recorte propio y nuevo (%s)',
     async (caso) => {

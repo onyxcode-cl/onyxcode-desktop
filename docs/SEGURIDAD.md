@@ -116,6 +116,8 @@ Lo mismo vale para `app:testProviderKey` y `diag:*` (§3 nonies).
 
 ## 3. Procesos hijos y permisos de macOS (TCC)
 
+**F8-B631.** Al volver de Ajustes, la app confirma el estado de los permisos pendientes mediante una lectura adicional limitada. Esa lectura no solicita ni repara permisos y respeta la diferencia entre el proceso principal y el ayudante. La autorización de apertura de Gatekeeper es independiente de Accesibilidad y Grabación de pantalla.
+
 - **`lazunox-disclaim`** (`resources/launcher/disclaim.c`, `npm run build:launcher`, va en
   `Contents/Resources/launcher/`): `posix_spawn` con `POSIX_SPAWN_SETEXEC` + atributo _disclaim_
   (`responsibility_spawnattrs_setdisclaim`, vía `dlsym`; sin él, falla cerrado). El programa
@@ -2561,6 +2563,13 @@ preguntar; el motor (hijo de Lazunox) no puede leer y Code «no funciona» sin e
 usuario sin preguntar carpeta por carpeta (la barrera de TCC desaparece; siguen valiendo la confianza de carpeta de Code y el sandbox de
 Overdrive, que no dependen de TCC). Por eso es opcional, explicado en lenguaje llano, apagado por defecto y nunca se solicita sin clic. macOS
 puede pedir reiniciar la app al activarlo (la fila ofrece «Reiniciar Lazunox»).
+
+**Diagnóstico del motor en Mac (F8-B628).** La comprobación del motor se ejecuta después de la lectura de la app. Un fallo al preparar
+el entorno temporal, crear la caché o ejecutar el lanzador deja la sonda sin resultado. Por sí solo no justifica restablecer permisos.
+Para identificar una denegación se contrasta la operación y la ruta que declara el motor con la carpeta elegida. Se conserva la respuesta
+exacta de las versiones antiguas que ocultaban el error de lectura. La sonda no guarda el listado ni la salida de error. Un resultado
+inconcluso deja que el motor real comunique su propio error al abrir el proyecto. Los permisos efectivos los sigue aplicando macOS.
+La prueba `engine-folder-probe.test.ts` cubre los casos simulados y la lectura con permisos de archivo cuando está disponible el binario.
 
 **No verificado.** Un TCC real (negar, restablecer, volver a preguntar), el nombre de servicio de iCloud Drive, si el motor (que corre
 desvinculado de TCC con `disclaim`) hereda el permiso concedido a Lazunox, y que `~/Library/Safari` dé `EPERM` en todas las versiones de macOS.

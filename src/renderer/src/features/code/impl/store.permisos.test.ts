@@ -1805,7 +1805,10 @@ describe('V29: Automático en tres salidas con el revisor por IA', () => {
       useCode.setState({ activeSessionID: 's1', runState: { s1: via === 'cola' ? 'retry' : 'busy' } })
       const abortado = Promise.withResolvers<{ data: boolean }>()
       const abort = vi.fn(() => abortado.promise)
-      Object.assign(useServer.getState().client!.session, { abort, revert: async () => ({ data: st().sessions.s1 }) })
+      Object.assign(useServer.getState().client!.session, {
+        abort,
+        revert: async () => ({ data: { ...st().sessions.s1, revert: { messageID: 'm1' } } })
+      })
       useServer.setState({ connection: { baseUrl: 'http://motor.invalid' } as never })
       const original = globalThis.fetch
       restoreFetch = () => {

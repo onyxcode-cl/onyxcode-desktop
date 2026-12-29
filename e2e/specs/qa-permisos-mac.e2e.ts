@@ -76,7 +76,12 @@ describe.skipIf(process.platform !== 'darwin')('Acceso de macOS al volver de Aju
     await set('revoked')
     await expectCount(ask, 1, 5000)
     await expectCount(ready, 1, 5000)
-    await set('ready')
+    // El sistema hace efectiva la concesión después de recuperar el foco.
+    // No se emite un segundo evento de retorno ni se pulsa «Volver a comprobar».
+    await electronApp.evaluate(() => {
+      const ctx = (globalThis as MacTestGlobal).macGrantTest
+      ctx.mode = 'ready'
+    })
     await expectCount(ready, 2, 5000)
     await expectCount(ask, 0)
     expect(await electronApp.evaluate(() => (globalThis as MacTestGlobal).macGrantTest.requests)).toBe(0)

@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { allEntries, assistantFull, userWithFile } from '../../../../../test/fixtures/entries'
+import { textPart, userMessage } from '../../../../../test/fixtures/events'
+import { VIDEO_REMINDER_KEY } from '@shared/video-intent'
 import { stripDesk } from '../../../../../test/strip-desk'
 
 // NO se importa el store real de Tareas (suscribe a useSessions al cargar): se sustituye por un
@@ -13,6 +15,24 @@ vi.mock('../../../lib/notify', () => ({ sendNotification: vi.fn(), setAttentionC
 import { TaskConversation } from './TaskConversation'
 
 describe('TaskConversation (render estático)', () => {
+  it('F8-B629 ofrece reintentar el pedido tras un aviso y evita el pedido anterior si el último solo tenía adjuntos', () => {
+    const id = userWithFile.info.sessionID
+    const note = { info: userMessage('m5', id), parts: [textPart('p5', 'm5', id, 'continúa', { synthetic: true })] }
+    const file = { info: userMessage('m4', id), parts: userWithFile.parts.filter((p) => p.type === 'file') }
+    const retry = (entries: (typeof userWithFile)[]) =>
+      renderToStaticMarkup(<TaskConversation entries={entries} busy={false} permissions={[]} taskId={id} error="Fallo" />).includes(
+        '>Reintentar<'
+      )
+    expect(retry([userWithFile, note])).toBe(true)
+    expect(retry([userWithFile, file, note])).toBe(false)
+    const reminder = {
+      info: userMessage('m6', id),
+      parts: [textPart('p6', 'm6', id, 'aviso', { metadata: { lazunox: VIDEO_REMINDER_KEY } })]
+    }
+    expect(retry([userWithFile, reminder, note])).toBe(false)
+    expect(retry([note])).toBe(false)
+  })
+
   it('conversación completa', () => {
     expect(stripDesk(renderToStaticMarkup(<TaskConversation entries={allEntries} busy={false} permissions={[]} />))).toMatchSnapshot()
   })

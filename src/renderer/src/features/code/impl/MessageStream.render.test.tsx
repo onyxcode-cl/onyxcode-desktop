@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { MessageStream } from './MessageStream'
-import { allEntries, assistantFull, userWithFile } from '../../../../../test/fixtures/entries'
+import { SHELL_BG_WAKE_KEY } from '@shared/shell-bg-wake-marker'
+import { textPart, userMessage } from '../../../../../test/fixtures/events'
+import { allEntries, assistantFull, assistantWithError, userWithFile } from '../../../../../test/fixtures/entries'
 import { stripDesk } from '../../../../../test/strip-desk'
 
 vi.mock('../../../lib/notify', () => ({ sendNotification: vi.fn(), setAttentionCount: vi.fn() }))
@@ -9,6 +11,19 @@ vi.mock('../../../lib/notify', () => ({ sendNotification: vi.fn(), setAttentionC
 const base = { busy: false, error: null, root: '/proj', permissions: [], questions: [], onUnrevert: () => undefined, loading: false }
 
 describe('MessageStream (render estático)', () => {
+  it.each([true, false])('F8-B629 ofrece Reintentar solo si el aviso de fondo era una nota pasiva (%s)', (note) => {
+    const id = userWithFile.info.sessionID
+    const wake = {
+      info: userMessage('m2', id),
+      parts: [textPart('p2', 'm2', id, 'aviso', { metadata: { lazunox: SHELL_BG_WAKE_KEY, note } })]
+    }
+    const entries = note ? [userWithFile, assistantWithError, wake] : [userWithFile, wake, assistantWithError]
+    expect(renderToStaticMarkup(<MessageStream {...base} entries={entries} />).includes('>Reintentar<')).toBe(note)
+    expect(renderToStaticMarkup(<MessageStream {...base} entries={[userWithFile, wake]} error="Fallo" />).includes('>Reintentar<')).toBe(
+      note
+    )
+  })
+
   it('conversación completa', () => {
     expect(stripDesk(renderToStaticMarkup(<MessageStream {...base} entries={allEntries} />))).toMatchSnapshot()
   })

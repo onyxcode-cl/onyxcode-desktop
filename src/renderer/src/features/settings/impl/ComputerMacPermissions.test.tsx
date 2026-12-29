@@ -139,3 +139,66 @@ it('permite pedir Pantalla pero oculta reparación si Electron discrepa sobre Ac
   expect(button('Reparar permisos…')).toBeDefined()
   expect(channels()).toEqual(['computer:status', 'computer:status'])
 })
+
+it.each(['concesión', 'sin cambios', 'fallo', 'desmontaje'])(
+  'al volver confirma una sola vez un permiso que ambas lecturas aún dan por pendiente (%s)',
+  async (scenario) => {
+    vi.useFakeTimers()
+    const pending = { ...ready, screenRecording: false }
+    invoke.mockResolvedValueOnce(pending).mockResolvedValueOnce(pending)
+    if (scenario === 'fallo') invoke.mockRejectedValueOnce(new Error('sin IPC'))
+    else invoke.mockResolvedValueOnce(scenario === 'concesión' ? ready : pending)
+    await mount()
+    await focus()
+    expect(button('Dar permisos')).toBeDefined()
+    if (scenario === 'desmontaje') await act(async () => root.render(null))
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10000)
+    })
+    expect(channels()).toEqual(Array(scenario === 'desmontaje' ? 2 : 3).fill('computer:status'))
+    if (scenario === 'desmontaje') return
+    expect(host.textContent).toContain('AccesibilidadListo')
+    expect(host.textContent).toContain('Grabación de pantalla' + (scenario === 'concesión' ? 'Listo' : 'Pendiente'))
+    expect(!!button('Dar permisos')).toBe(scenario !== 'concesión')
+  }
+)
+
+it('una confirmación retrasada no restaura la autorización retirada después en Ajustes', async () => {
+  vi.useFakeTimers()
+  const pending = { ...ready, screenRecording: false }
+  const old = Promise.withResolvers<ComputerStatus>()
+  invoke
+    .mockResolvedValueOnce(pending)
+    .mockResolvedValueOnce(pending)
+    .mockReturnValueOnce(old.promise)
+    .mockResolvedValueOnce({ ...pending, accessibility: false })
+  await mount()
+  await focus()
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1600)
+  })
+  await focus()
+  await act(async () => old.resolve(ready))
+  expect(channels()).toEqual(Array(4).fill('computer:status'))
+  expect(host.textContent).toContain('AccesibilidadPendiente')
+  expect(host.textContent).toContain('Grabación de pantallaPendiente')
+})
+
+it.each(['IPC', 'lectura válida'])('la confirmación conserva la ubicación incluso si falla el ayudante tras %s', async (first) => {
+  vi.useFakeTimers()
+  const pending = { ...ready, screenRecording: false }
+  const moved = { ...pending, helperOk: false, accessibility: false, location: 'translocated' }
+  if (first === 'IPC') invoke.mockRejectedValueOnce(new Error('IPC'))
+  else invoke.mockResolvedValueOnce(pending).mockResolvedValueOnce(pending)
+  invoke.mockResolvedValueOnce(moved)
+  await mount()
+  if (first !== 'IPC') await focus()
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(10000)
+  })
+  expect(host.querySelector('[role=alert]')?.textContent).toBe(es['wizard.perms.location.translocated'])
+  expect(button('Dar permisos')).toBeUndefined()
+  expect(button('Los permisos no se activan')).toBeUndefined()
+  expect(host.textContent?.includes('AccesibilidadListo')).toBe(first !== 'IPC')
+  expect(channels()).toEqual(Array(first === 'IPC' ? 2 : 3).fill('computer:status'))
+})

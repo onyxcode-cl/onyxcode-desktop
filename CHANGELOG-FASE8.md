@@ -1,5 +1,29 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B631 — Confirmación de permisos al volver de Ajustes en Mac
+
+- Si macOS aún devuelve el estado anterior, se confirma la lectura sin abrir otra solicitud de permisos. Se descartan respuestas tardías de una consulta anterior y se conserva el aviso si la copia está en una ubicación temporal.
+- La guía de instalación distingue el aviso de verificación de Apple de una descarga dañada. La prueba de Electron `qa-permisos-mac.e2e.ts` reproduce una concesión que llega después del foco, sin otro clic.
+
+## F8-B630 — Historial al editar y reintentar
+
+- Chat, Code y Overdrive ordenan los mensajes por su fecha de creación en el motor. La edición conserva los mensajes anteriores aunque sus identificadores se hayan generado con relojes distintos. Code restaura en orden las respuestas ocultas si falla el reenvío.
+- Antes de reenviar se comprueba que el motor confirmó el recorte del mensaje completo en la misma sesión. Una respuesta sin marca o con una parte aislada no autoriza repetir el trabajo.
+- Cubierto en `session-reducer.test.ts`, `sessions.fase7.test.ts`, `conversation-logic.test.ts`, `revertir-para-reintento.test.ts`, las pruebas de calidad de Chat y Code, `continuidad-reintento.e2e.ts` y el servidor de pruebas.
+
+## F8-B629 — Reintentar el último pedido de la persona
+
+- En Chat y Code, «Reintentar» recupera el pedido y sus adjuntos aunque el motor haya añadido avisos para completar una respuesta vacía. La acción sigue siendo manual y se puede cancelar con «Detener».
+- Si falla un aviso que inició su propio turno, como el de un proceso de fondo o un recordatorio de video, se oculta «Reintentar» para evitar que se repita el trabajo anterior. Una nota de fondo guardada al detener conserva el reintento del pedido original.
+- Compactar a mano tras completar un pedido tampoco permite reenviarlo por accidente. Se conserva el reintento del pedido que agotó el contexto cuando el error indica su identificador.
+- Overdrive conserva la confirmación previa. Si el último pedido solo tenía adjuntos, evita ofrecer la repetición de una tarea anterior.
+- Las pruebas de `user-request.test.ts`, `actions.calidad-t2.test.ts`, `store.calidad-t2.test.ts` y `TaskConversation.render.test.tsx` cubren continuaciones, compactación, sesiones, cancelación y adjuntos.
+
+## F8-B628 — Diagnóstico de lectura de carpetas en Mac
+
+- Code y Overdrive evitan pedir que se cambien los permisos de una carpeta cuando falla la caché, el directorio temporal o el arranque del motor. Un listado correcto prevalece sobre avisos auxiliares. Se conserva la detección de las denegaciones de lectura.
+- `engine-folder-probe.test.ts` comprueba la diferencia entre errores de preparación y de lectura, rutas parecidas, permisos de entrada, directorios vacíos y esperas vencidas.
+
 ## F8-B627 — Recuperación del historial y verificación del motor
 
 - Se evita perder o repetir texto al coincidir el historial con mensajes en curso. Se comprueba en Chat, Comparar y el reductor de sesiones.

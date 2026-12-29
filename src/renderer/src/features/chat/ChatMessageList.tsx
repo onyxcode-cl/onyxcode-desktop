@@ -39,7 +39,7 @@ import { ChatFiles } from './ChatFiles'
 import { SentOfficeAction } from './SentOfficeAction'
 import { ElicitationCard, ElicitationNoticeRow } from '../code/impl/ElicitationCard'
 import type { ElicitationNotice, ElicitationRequest } from '@shared/mcp-elicitation'
-import { rejectChatQuestion, replyChatElicitation, replyChatQuestion } from './actions'
+import { chatRetryRequest, rejectChatQuestion, replyChatElicitation, replyChatQuestion } from './actions'
 import { useChat, type ChatPendingQuestion } from './store'
 import { stripMemoryProposalBlock } from '@shared/memory-proposal'
 import { parseCompaction } from '@shared/compaction'
@@ -594,8 +594,7 @@ export function ChatMessageList({
   // Mientras espera una respuesta tuya el agente sigue «ocupado», pero no está pensando: no se muestra el indicador.
   const showThinking = busy && !compacting && !lastHasOutput && questions.length === 0 && elicitations.length === 0
 
-  // Sin ningún mensaje de usuario no hay nada que reenviar: no se ofrece «Reintentar».
-  const canRetry = entries.some((e) => e.info.role === 'user')
+  const canRetry = !compacting && !!entries.length && !!chatRetryRequest(entries, entries[0].info.sessionID)
 
   // Una nota de `bgshell` guardada tras Detener no quita las acciones de la última respuesta.
   const lastRow = rows.findLastIndex((e) => e.info.role !== 'user' || !isShellBgNote(e.parts))
@@ -647,7 +646,7 @@ export function ChatMessageList({
                 live={busy && isLast}
                 isLast={isLast}
                 animate={i >= firstRows.current.count}
-                onRetry={!compacting && isLast && canRetry ? onRetry : undefined}
+                onRetry={isLast && canRetry ? onRetry : undefined}
                 onCompact={!compacting && isLast ? onCompact : undefined}
                 old={old}
                 source={rows[i - 1]?.info.role === 'user' ? rows[i - 1] : undefined}

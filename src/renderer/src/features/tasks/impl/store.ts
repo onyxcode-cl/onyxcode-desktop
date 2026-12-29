@@ -79,6 +79,7 @@ import { cw, onTasks } from '../bridge'
 import { useSandbox } from './sandbox-store'
 import { endedMidTurn, isArchivedSession, isHelperFile, isViewerExt, lastCreatedDocument } from './util'
 import { platformCaps } from '../../../lib/platform'
+import { permsStage } from '@shared/mac-permissions'
 import { hostFolderOf, sdkDirOf } from './path-map'
 import type { RestoreResult } from './restore-logic'
 
@@ -2068,21 +2069,33 @@ export function selectTasksAttentionCount(s: Pick<TasksState, 'unseen' | 'permis
 let computerRead = 0
 
 /** Una comprobación al volver de Ajustes invalida las que empezaron antes, incluso si fallan después. */
-export async function refreshComputerStatus(): Promise<void> {
+export async function refreshComputerStatus(signal?: AbortSignal): Promise<void> {
   const read = ++computerRead
   const { conn } = useTasks.getState()
+  const current = (): boolean => !signal?.aborted && read === computerRead && conn === useTasks.getState().conn
   useTasks.setState({ computerChecking: true })
   try {
     const status = await cw('computer:status')
-    if (read === computerRead && conn === useTasks.getState().conn) useTasks.setState({ computerStatus: status })
+    if (current()) useTasks.setState({ computerStatus: status })
   } catch {
-    if (read === computerRead && conn === useTasks.getState().conn) {
+    if (current()) {
       // El fallo del canal deja ambos permisos sin comprobar. No afirmar que el usuario los revocó.
       useTasks.setState({ computerStatus: { helperOk: false, accessibility: false, screenRecording: false, screens: [] } })
     }
   } finally {
     if (read === computerRead) useTasks.setState({ computerChecking: false })
   }
+  // Solo la tarjeta del Mac solicita una confirmación tras volver de Ajustes o pulsar un botón.
+  // No repetir la solicitud de permisos ni sustituir la primera lectura válida por un fallo transitorio.
+  if (!signal || !current() || !conn?.fullAccess || platformCaps().computerBackend !== 'ax') return
+  const first = useTasks.getState().computerStatus
+  if (first && (first.location || permsStage(first) === 'ready')) return
+  const timer = setTimeout(async () => {
+    if (!current()) return
+    const status = await cw('computer:status').catch(() => null)
+    if (current() && status?.helperOk) useTasks.setState({ computerStatus: status })
+  }, 1200)
+  signal.addEventListener('abort', () => clearTimeout(timer), { once: true })
 }
 
 // ── Estado nuevo del Lote B: actividad, carpetas, preferencias, política y modelo ──

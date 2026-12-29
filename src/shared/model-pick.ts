@@ -1,21 +1,10 @@
 /** Cuándo deja de valer el modelo que la persona eligió en una conversación y aún no ha usado. Común a Code y Overdrive. */
 import { restoredSelection, sameModel, type ModelSelection } from './model-change'
-import { shellBgWakeOf } from './shell-bg-wake-marker'
 import type { ModelRef } from './types'
-import { videoReminderOf } from './video-intent'
+import { isAutomaticUserMessage } from './user-request'
 
 type Part = { type?: unknown; text?: unknown; metadata?: unknown; synthetic?: unknown }
 type Entry = { info: { id: string; role: string }; parts: readonly Part[] }
-
-/** Marca del motor en lo que añade una compactación: la continuación y la copia del pedido que reenvía, con el texto de la persona. */
-const FROM_COMPACTION = 'lazunox_compactacion'
-
-/** Mensaje de usuario que no escribió la persona: del motor (compactación, continuación, trabajo de fondo) o un aviso de la app. */
-const automatic = (parts: readonly Part[]): boolean =>
-  (parts.length > 0 && parts.every((p) => p.type === 'compaction' || (p.type === 'text' && p.synthetic === true))) ||
-  parts.some((p) => p.synthetic === true && !!(p.metadata as Record<string, unknown> | null | undefined)?.[FROM_COMPACTION]) ||
-  !!shellBgWakeOf(parts) ||
-  !!videoReminderOf(parts)
 
 /** Último mensaje de usuario, de quien sea (`''` = ninguno): el punto del historial en el que se hizo la elección. */
 export const lastUserID = (messages: readonly Entry[] | undefined): string =>
@@ -44,7 +33,7 @@ export function unusedPick<T extends ModelSelection>(
     if (info.role !== 'user') continue
     const model = (info as { model?: ModelRef }).model
     if (info.id > since) {
-      if (automatic(parts)) {
+      if (isAutomaticUserMessage(parts)) {
         if (model && sameModel(pick.model, model)) continue // compactar con lo elegido no lo gasta
         changed ||= !!previous && !!model && !sameModel(previous, model)
       } else if (pending) pending = false

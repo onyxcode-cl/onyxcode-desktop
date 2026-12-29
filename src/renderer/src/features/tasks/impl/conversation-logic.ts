@@ -4,17 +4,16 @@
  * declara el agente, reconocimiento de herramientas MCP y qué botones se ofrecen.
  */
 
+import { beforeMessage } from '../../../lib/session-reducer'
+
 // ───────────────────────────── Mensajes deshechos (session.revert) ─────────────────────────────
 
 /**
  * `session.revert({messageID})` deja los mensajes en la lista hasta el siguiente prompt (el servidor los
- * limpia entonces). Se ocultan los que tienen id >= `revertMessageID`: los ids de OpenCode crecen con el
- * tiempo, así que la comparación de cadenas equivale a la cronológica. Sin marca devuelve la MISMA lista.
+ * limpia entonces). Se ocultan el mensaje seleccionado y los posteriores en el orden de la conversación.
  */
 export function hideRevertedEntries<T extends { info: { id: string } }>(entries: T[], revertMessageID?: string | null): T[] {
-  if (!revertMessageID) return entries
-  const kept = entries.filter((e) => e.info.id < revertMessageID)
-  return kept.length === entries.length ? entries : kept
+  return beforeMessage(entries, revertMessageID)
 }
 
 /** Id del bloque de la conversación que contiene la parte `partId` (o null). Los ids de bloque van en el DOM. */

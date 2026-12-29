@@ -34,7 +34,54 @@ describe('probeFolderAsEngine (execFile simulado)', () => {
   })
   it('denied: EPERM del motor (TCC) en stderr', async () => {
     const stderr = "Error: Unexpected error\n\nEPERM: operation not permitted, lstat '/Users/yo/Documents/Andes Re'"
-    expect(await probeFolderAsEngine('/x', deps({ error: err(1), stdout: '', stderr }))).toBe('denied')
+    expect(await probeFolderAsEngine('/Users/yo/Documents/Andes Re', deps({ error: err(1), stdout: '', stderr }))).toBe('denied')
+  })
+  it.each(['[]', '[{"path":"EPERM.txt"}]'])('respeta un listado correcto con un aviso ajeno en stderr (%s)', async (stdout) => {
+    const d = deps({ error: null, stdout, stderr: "EACCES: permission denied, mkdir '/tmp/cache'" })
+    expect(await probeFolderAsEngine('/proyecto', d)).toBe('ok')
+    expect(d.run).toHaveBeenCalledTimes(1)
+  })
+  it.each([
+    [1, "EACCES: permission denied, mkdir '/tmp/cache/opencode'"],
+    [1, "EPERM: operation not permitted, lstat '/proyecto-otro'"],
+    [1, 'Error: Unexpected error\n\nPath escapes the location'],
+    [1, 'Error: Unexpected error\n\nfallo de inicio'],
+    [126, 'lazunox-disclaim: no se pudo ejecutar el motor: Permission denied'],
+    [127, 'lazunox-disclaim: no se pudo ejecutar el motor'],
+    [2, 'error: An unknown error occurred (Unexpected)']
+  ] as const)('no atribuye a la carpeta un fallo ajeno (%s, %s)', async (code, stderr) => {
+    expect(await probeFolderAsEngine('/proyecto', deps({ error: err(code), stdout: '', stderr }))).toBe('unavailable')
+  })
+  it.each(["EACCES: permission denied, scandir '.'", "EPERM: operation not permitted, readdir '/proyecto'"])(
+    'reconoce un rechazo real al listar la carpeta (%s)',
+    async (stderr) => {
+      expect(await probeFolderAsEngine('/proyecto', deps({ error: err(1), stdout: '', stderr }))).toBe('denied')
+    }
+  )
+  it('distingue un ejecutable sin permiso de una carpeta en la que sí se puede entrar', async () => {
+    const d = deps({ error: err('EACCES'), stdout: '', stderr: '' })
+    expect(await probeFolderAsEngine(tmpdir(), d)).toBe('unavailable')
+  })
+  it('si falla la creación del temporal, no lanza el motor ni culpa a la carpeta', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'lzx-inexistente-'))
+    const d = deps({ error: null, stdout: '[]', stderr: '' })
+    try {
+      for (const key of ['TMPDIR', 'TEMP', 'TMP']) vi.stubEnv(key, join(root, 'ausente'))
+      expect(await probeFolderAsEngine(root, d)).toBe('unavailable')
+      expect(d.run).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllEnvs()
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+  it('reconoce la ruta física, los acentos descompuestos y el diagnóstico con color', () => {
+    const stderr = "\u001b[91mError: \u001b[0mUnexpected error\n\nEACCES: permission denied, lstat '/private/tmp/Disen\u0303o, 1'"
+    expect(classifyEngineProbe({ error: err(1), stdout: '', stderr }, '/tmp/Diseño, 1/')).toBe('denied')
+    expect(classifyEngineProbe({ error: null, stdout: '', stderr }, '/tmp/Diseño, 1')).toBe('denied')
+  })
+  it('un nombre parecido o un fallo de la caché sin listado no acredita una denegación de lectura', () => {
+    const stderr = "EPERM: operation not permitted, mkdir '/tmp/cache'"
+    expect(classifyEngineProbe({ error: null, stdout: '', stderr }, '/tmp/cache')).toBe('unavailable')
   })
   it('timeout: el aviso de macOS puede estar esperando; nunca «denied»', async () => {
     expect(await probeFolderAsEngine('/x', deps({ error: err('X', { killed: true, signal: 'SIGKILL' }), stdout: '', stderr: '' }))).toBe(
@@ -52,7 +99,7 @@ describe('probeFolderAsEngine (execFile simulado)', () => {
     // TCC real, medido en la app instalada: el motor oculta el EPERM y solo dice «Unexpected» con código 1.
     expect(classifyEngineProbe({ error: err(1), stdout: '', stderr: 'error: An unknown error occurred (Unexpected)\n' })).toBe('denied')
     expect(classifyEngineProbe({ error: err(1), stdout: '', stderr: 'Error: Unexpected error\n\nPath escapes the location' })).toBe(
-      'denied'
+      'unavailable'
     )
     // …pero un subcomando desconocido o el uso del comando NO bloquea.
     expect(classifyEngineProbe({ error: err(1), stdout: '', stderr: 'Usage: opencode debug file <command>' })).toBe('ok')

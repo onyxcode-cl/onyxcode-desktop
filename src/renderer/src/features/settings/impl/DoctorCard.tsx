@@ -6,7 +6,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertTriangle, Check, Copy, Info, RefreshCw, X } from 'lucide-react'
 import type { MsgKey, Params } from '@shared/i18n'
-import type { DoctorFix, DoctorId, DoctorItem, DoctorLevel, DoctorReport } from '@shared/doctor'
+import {
+  doctorOverall,
+  macDoctorPermission,
+  type DoctorFix,
+  type DoctorId,
+  type DoctorItem,
+  type DoctorLevel,
+  type DoctorReport
+} from '@shared/doctor'
 import { Button } from '../../../components/Button'
 import { useT } from '../../../lib/i18n'
 import { useMacSettingsReturn } from '../../../lib/useMacSettingsReturn'
@@ -277,18 +285,43 @@ export function DoctorCard(): React.JSX.Element {
   const [fixing, setFixing] = useState<DoctorFixAction | null>(null)
   const [returned, setReturned] = useState(false)
   const checkId = useRef(0)
+  const retry = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const [copied, setCopied] = useState(false)
   const alive = useRef(true)
 
   /** Ejecuta una revisión (o una acción seguida de revisión) y refleja el resultado. `t` no entra aquí a propósito. */
-  const runCheck = useCallback(async (job: () => Promise<DoctorReport>): Promise<void> => {
+  const runCheck = useCallback(async (job: () => Promise<DoctorReport>, settle = false): Promise<void> => {
+    clearTimeout(retry.current)
     const id = ++checkId.current
     const current = (): boolean => alive.current && id === checkId.current
     setChecking(true)
     setError(false)
     try {
       const r = await job()
-      if (current()) setReport(r)
+      if (!current()) return
+      setReport(r)
+      // Al volver de Ajustes, la concesión puede llegar a los dos procesos con retraso.
+      // Confirmar una vez solo los permisos sin volver a ejecutar las herramientas del diagnóstico.
+      const helperFailed = r.items.some((i) => i.id === 'macos') && r.items.some((i) => i.id === 'controlHelper' && i.level === 'fail')
+      if (settle && (helperFailed || r.items.some((item) => item.fix === 'requestPermissions' || item.helperMismatch))) {
+        retry.current = setTimeout(async () => {
+          if (!current()) return
+          const status = await cw('computer:status').catch(() => null)
+          if (!current() || !status?.helperOk) return
+          const items = r.items.flatMap<DoctorItem>((item) => {
+            if (item.id === 'controlHelper' && helperFailed) {
+              // Sin respuesta del ayudante el diagnóstico inicial omite ambos permisos.
+              return [
+                { ...item, level: 'ok' },
+                macDoctorPermission('accessibility', status),
+                macDoctorPermission('screenRecording', status)
+              ]
+            }
+            return item.id === 'accessibility' || item.id === 'screenRecording' ? macDoctorPermission(item.id, status) : item
+          })
+          setReport({ ...r, items, overall: doctorOverall(items) })
+        }, 1200)
+      }
     } catch {
       if (current()) {
         setReport(null)
@@ -305,6 +338,7 @@ export function DoctorCard(): React.JSX.Element {
     void runCheck(CHANNELS.run)
     return () => {
       alive.current = false
+      clearTimeout(retry.current)
     }
   }, [runCheck])
 
@@ -314,7 +348,7 @@ export function DoctorCard(): React.JSX.Element {
   useEffect(() => {
     if (!returned || checking || fixing) return
     setReturned(false)
-    void runCheck(CHANNELS.run)
+    void runCheck(CHANNELS.run, true)
   }, [returned, checking, fixing, runCheck])
 
   const onRerun = (): void => void runCheck(CHANNELS.run)
@@ -324,7 +358,7 @@ export function DoctorCard(): React.JSX.Element {
     setFixing(fix)
     const ctl = doctorController({ ...CHANNELS, installCraft: () => requestCraftInstall(t) })
     const job = fix === 'requestPermissions' ? () => ctl.grantPermissions() : () => ctl.installCraft()
-    void runCheck(job).finally(() => {
+    void runCheck(job, fix === 'requestPermissions').finally(() => {
       if (alive.current) setFixing(null)
     })
   }

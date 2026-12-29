@@ -132,6 +132,25 @@ export function markSeen(seen: SeenSet, id: string): boolean {
 
 export const byId = <T extends { id: string }>(a: T, b: T): number => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
 
+type MessageOrder = { id: string; time?: { created?: number } }
+
+/** La app y el motor pueden asignar IDs por separado. La fecha la guarda el motor para ambos. */
+export function byMessage(a: MessageOrder, b: MessageOrder): number {
+  const x = a.time?.created
+  const y = b.time?.created
+  if (x !== undefined && y !== undefined && Number.isFinite(x) && Number.isFinite(y) && x !== y) return x - y
+  return byId(a, b)
+}
+
+/** Al editar se conserva el prefijo de la conversación. Con historial parcial se mantiene el corte por ID. */
+export function beforeMessage<T extends { info: { id: string } }>(entries: T[], messageID?: string | null): T[] {
+  if (!messageID) return entries
+  const index = entries.findIndex((m) => m.info.id === messageID)
+  if (index >= 0) return entries.slice(0, index)
+  const kept = entries.filter((m) => m.info.id < messageID)
+  return kept.length === entries.length ? entries : kept
+}
+
 export function upsertSorted<T extends { id: string }>(list: T[], item: T): T[] {
   const idx = list.findIndex((x) => x.id === item.id)
   if (idx >= 0) {
@@ -236,7 +255,7 @@ export function mergeSnapshot(snapshot: MessageEntry[], current: MessageEntry[],
       if (live) out.set(id, live)
     }
   }
-  return [...out.values()].sort((a, b) => byId(a.info, b.info))
+  return [...out.values()].sort((a, b) => byMessage(a.info, b.info))
 }
 
 export type Effect =
@@ -450,7 +469,8 @@ export function reduceEvent(slice: ConvSlice, ev: OcEvent, b: Buffers, opt: Redu
         t.removedMessages.delete(info.id) // vuelto a crear tras un borrado durante la carga
       })
       const out = updateMessages(slice, info.sessionID, (list) => {
-        const existing = list.find((m) => m.info.id === info.id)
+        const idx = list.findIndex((m) => m.info.id === info.id)
+        const existing = list[idx]
         pruneOrphans(b.orphanParts, b.orphanAt.parts, b.now())
         const orphans = b.orphanParts.get(info.id) ?? []
         b.orphanParts.delete(info.id)
@@ -465,9 +485,16 @@ export function reduceEvent(slice: ConvSlice, ev: OcEvent, b: Buffers, opt: Redu
           parts = upsertSorted(parts, applyOrphanDeltas(b, next, 'message', parts))
         }
         const entry: MessageEntry = { info, parts }
-        const idx = list.findIndex((m) => m.info.id === info.id)
-        if (idx >= 0) return list.map((m, i) => (i === idx ? entry : m))
-        return [...list, entry].sort((a, c) => byId(a.info, c.info))
+        const next = list.slice()
+        const position = idx < 0 ? next.length : idx
+        next[position] = entry
+        // Un evento posterior puede corregir la fecha inicial. El recorrido habitual conserva el orden.
+        if (
+          (position > 0 && byMessage(next[position - 1].info, info) > 0) ||
+          (position + 1 < next.length && byMessage(info, next[position + 1].info) > 0)
+        )
+          next.sort((a, c) => byMessage(a.info, c.info))
+        return next
       })
       return { slice: out, effects: [] }
     }

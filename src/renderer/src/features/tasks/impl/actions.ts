@@ -99,6 +99,7 @@ import {
 } from './late-attachments'
 import { markFirstStepDone } from '../../../stores/first-steps'
 import { sdkDir, showPath } from './conn-paths'
+import { hideRevertedEntries } from './conversation-logic'
 import {
   CREATE_SKILL_PROMPT,
   buildContinuationPrompt,
@@ -619,14 +620,14 @@ export function cancelFullAccess(): void {
   useTasks.setState({ pendingFullAccess: null })
 }
 
-export async function checkComputer(): Promise<void> {
-  await refreshComputerStatus()
+export async function checkComputer(signal?: AbortSignal): Promise<void> {
+  await refreshComputerStatus(signal)
 }
 
 /** Abre los prompts de macOS / Ajustes › Privacidad y vuelve a comprobar. */
-export async function requestComputerPermissions(): Promise<void> {
+export async function requestComputerPermissions(signal?: AbortSignal): Promise<void> {
   await cw('computer:requestPermissions')
-  await refreshComputerStatus()
+  if (!signal?.aborted) await refreshComputerStatus(signal)
 }
 
 /** Sesiones de la carpeta actual que están trabajando. */
@@ -2304,9 +2305,10 @@ async function ensureEntries(taskId: string): Promise<import('../../../stores/se
     const now = useTasks.getState()
     if (client !== now.client || folder !== now.folder || conn !== now.conn) throw new Error(t('common.error.historyUnavailable'))
   }
-  const { loaded, messages } = useSessions.getState()
+  const { loaded, messages, sessions } = useSessions.getState()
   if (!loaded[taskId]) throw new Error(t('common.error.historyUnavailable'))
-  return messages[taskId] ?? []
+  // La vista ya oculta los turnos pendientes de recorte. La exportación y las consultas leen el historial completo del store.
+  return hideRevertedEntries(messages[taskId] ?? [], sessions[taskId]?.revert?.messageID)
 }
 
 /** «Continuar en una tarea nueva»: nueva tarea (mismo modelo y límite) con el encargo original y lo último concluido. */

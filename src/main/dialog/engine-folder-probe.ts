@@ -9,11 +9,12 @@
  * configuración ni los datos de la persona), sin plugins externos, plazo corto y SIGKILL al vencer (con SETEXEC el PID es el mismo).
  */
 import type { ExecFileException } from 'node:child_process'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { access, constants, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, posix } from 'node:path'
+import { stripVTControlCharacters } from 'node:util'
 
-/** `unavailable`: no hay binario o no se pudo lanzar; no bloquea (falla abierto, como la comprobación de Lazunox). */
+/** Una comprobación inconclusa no justifica pedir que se restablezca un permiso del sistema. */
 export type EngineProbeResult = 'ok' | 'denied' | 'timeout' | 'unavailable'
 
 export interface RunResult {
@@ -36,35 +37,55 @@ export interface EngineProbeDeps {
 /** Margen para que la persona responda si macOS pregunta por el motor (mismo plazo que la comprobación de Lazunox). */
 export const ENGINE_PROBE_TIMEOUT_MS = 20_000
 
-const DENIED_RE = /\b(EPERM|EACCES)\b|operation not permitted|permission denied/i
+// El motor también prepara su caché al arrancar. Solo un fallo de lectura del directorio
+// elegido acredita una denegación. Los errores pueden traer el nombre físico de /tmp o /var.
+function folderName(path: string): string {
+  return posix
+    .normalize(path)
+    .normalize('NFC')
+    .replace(/\/$/, '')
+    .replace(/^\/private\/(tmp|var)(?=\/|$)/, '/$1')
+}
+
+function deniedListing(text: string, folder: string): boolean {
+  for (const line of text.split('\n')) {
+    const comma = line.indexOf(',')
+    if (comma < 0 || !/\b(EPERM|EACCES)\b|operation not permitted|permission denied/i.test(line.slice(0, comma))) continue
+    const target = /^(?:lstat|stat|scandir|readdir|opendir|open|chdir)\s+(['"])(.*)\1$/i.exec(line.slice(comma + 1).trim())?.[2]
+    if (target && (target === '.' || folderName(target) === folderName(folder))) return true
+  }
+  return false
+}
 
 /** Clasifica la salida de la sonda. Exportada para las pruebas. */
-export function classifyEngineProbe(r: RunResult): EngineProbeResult {
-  // Solo stderr: stdout es la lista de nombres de la carpeta (un archivo puede llamarse «EPERM»).
-  const text = r.stderr
-  if (!r.error) return DENIED_RE.test(text) ? 'denied' : 'ok'
+export function classifyEngineProbe(r: RunResult, folder = '.'): EngineProbeResult {
+  // Al terminar correctamente, un aviso auxiliar de stderr no invalida el listado.
+  if (!r.error) {
+    if (r.stdout.trimStart().startsWith('[') || !r.stderr) return 'ok'
+    return deniedListing(stripVTControlCharacters(r.stderr), folder) ? 'denied' : 'unavailable'
+  }
   // Carpeta enorme: el motor la pudo listar (Node lo corta por tamaño de salida, no por plazo).
   if (r.error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return 'ok'
   // Plazo vencido: el aviso de macOS puede estar esperando respuesta; nunca se trata como «denegado».
   if (r.error.killed || r.error.code === 'ETIMEDOUT') return 'timeout'
-  // `cwd` ilegible al lanzar (chdir lo hace todavía Lazunox): permiso de archivo, no de TCC, pero el motor tampoco podría.
+  // La sonda comprueba antes si falló el permiso para entrar en el cwd o el del ejecutable.
   if (r.error.code === 'EACCES' || r.error.code === 'EPERM') return 'denied'
-  if (r.error.code === 'ENOENT') return 'unavailable'
-  if (DENIED_RE.test(text)) return 'denied'
-  // Con TCC el motor NO escribe EPERM: envuelve el error y solo dice «An unknown error occurred (Unexpected)» con código 1 (el EPERM queda
-  // en su registro). Medido en la app instalada: carpeta legible → lista JSON y código 0; carpeta denegada → «Unexpected» y código 1. Como
-  // esta sonda solo corre cuando Lazunox SÍ puede leer la carpeta, ese fallo es el permiso del motor. Solo se acepta con ese texto exacto,
-  // para no bloquear por otros fallos (p. ej. una versión del motor sin este subcomando, que muestra el uso, no «Unexpected»).
-  if (typeof r.error.code === 'number' && /\(Unexpected\)|\bUnexpected error\b/i.test(text)) return 'denied'
-  // Cualquier otro fallo (versión del motor sin este subcomando, etc.): no bloquea; lo informará el motor.
-  return 'ok'
+  if (r.error.code !== 1) return 'unavailable'
+  const text = stripVTControlCharacters(r.stderr).trim()
+  if (deniedListing(text, folder)) return 'denied'
+  // Respuesta exacta observada con TCC en versiones que ocultan el EPERM. La cabecera
+  // «Unexpected error» por sí sola también aparece por errores ajenos a la carpeta.
+  if (/^(?:error:\s*)?An unknown error occurred \(Unexpected\)$/i.test(text)) return 'denied'
+  if (/^(?:Unknown command|Usage:)/i.test(text)) return 'ok'
+  return 'unavailable'
 }
 
 export async function probeFolderAsEngine(path: string, deps: EngineProbeDeps): Promise<EngineProbeResult> {
-  const bin = deps.binary()
-  if (!bin) return 'unavailable'
-  const home = await mkdtemp(join(tmpdir(), 'lazunox-probe-'))
+  let home: string | undefined
   try {
+    const bin = deps.binary()
+    if (!bin) return 'unavailable'
+    home = await mkdtemp(join(tmpdir(), 'lazunox-probe-'))
     const launch = deps.wrap(bin, ['debug', 'file', 'list', '--pure', '.'])
     const env: NodeJS.ProcessEnv = {
       HOME: home,
@@ -80,10 +101,20 @@ export async function probeFolderAsEngine(path: string, deps: EngineProbeDeps): 
       NO_COLOR: '1'
     }
     const r = await deps.run(launch.command, launch.args, { cwd: path, env, timeoutMs: deps.timeoutMs })
-    return classifyEngineProbe(r)
+    if (r.error?.code === 'EACCES' || r.error?.code === 'EPERM') {
+      // execFile puede fallar antes de arrancar al intentar ejecutar el lanzador.
+      try {
+        await access(path, constants.X_OK)
+        return 'unavailable'
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code
+        if (code !== 'EACCES' && code !== 'EPERM') return 'unavailable'
+      }
+    }
+    return classifyEngineProbe(r, path)
   } catch {
     return 'unavailable'
   } finally {
-    await rm(home, { recursive: true, force: true }).catch(() => undefined)
+    if (home) await rm(home, { recursive: true, force: true }).catch(() => undefined)
   }
 }

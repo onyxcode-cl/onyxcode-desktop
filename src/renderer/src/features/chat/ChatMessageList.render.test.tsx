@@ -1,10 +1,40 @@
 import { describe, expect, it } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { ChatMessageList } from './ChatMessageList'
+import { VIDEO_REMINDER_KEY } from '@shared/video-intent'
+import { textPart, userMessage } from '../../../../test/fixtures/events'
 import { allEntries, assistantFull, userWithFile } from '../../../../test/fixtures/entries'
 import { stripDesk } from '../../../../test/strip-desk'
 
 describe('ChatMessageList (render estático)', () => {
+  it('F8-B629 no ofrece reenviar el pedido anterior cuando falla una compactación manual', () => {
+    const sessionID = userWithFile.info.sessionID
+    const compact = {
+      info: userMessage('m5', sessionID),
+      parts: [{ id: 'p5', sessionID, messageID: 'm5', type: 'compaction' as const, auto: false }]
+    }
+    const html = renderToStaticMarkup(
+      <ChatMessageList entries={[userWithFile, assistantFull, compact]} busy={false} error="Fallo al resumir" onRetry={() => undefined} />
+    )
+    expect(html).toContain('Fallo al resumir')
+    expect(html).not.toContain('>Reintentar<')
+    expect(html).not.toContain('aria-label="Reintentar"')
+  })
+
+  it('F8-B629 oculta Reintentar tras el fallo de un recordatorio de video', () => {
+    const id = userWithFile.info.sessionID
+    const reminder = {
+      info: userMessage('m2', id),
+      parts: [textPart('p2', 'm2', id, 'aviso', { metadata: { lazunox: VIDEO_REMINDER_KEY } })]
+    }
+    const html = renderToStaticMarkup(
+      <ChatMessageList entries={[userWithFile, reminder, assistantFull]} busy={false} error="Fallo" onRetry={() => undefined} />
+    )
+    expect(html).toContain('Fallo')
+    expect(html).not.toContain('>Reintentar<')
+    expect(html).not.toContain('aria-label="Reintentar"')
+  })
+
   it('conversación completa: usuario con archivo, reasoning, tools, error y abortado', () => {
     expect(stripDesk(renderToStaticMarkup(<ChatMessageList entries={allEntries} busy={false} />))).toMatchSnapshot()
   })

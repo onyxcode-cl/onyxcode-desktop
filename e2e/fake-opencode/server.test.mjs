@@ -244,6 +244,24 @@ test('abort durante un retraso termina la ejecución con MessageAbortedError', a
   s.close()
 })
 
+test('los mensajes conservan el orden del escritorio si el pedido ya trae un identificador', async () => {
+  await ctl('POST', 'reset', {})
+  const s = (await call('POST', `/session?${q()}`, {})).data
+  const messageID = 'msg_' + BigInt.asUintN(48, (BigInt(Date.now() + 1000) << 12n) + 1n).toString(16).padStart(12, '0') + 'X'.repeat(14)
+  const parts = [{ type: 'text', text: 'probar orden' }]
+  const url = `/session/${s.id}/message?${q()}`
+  await call('POST', url, { messageID, parts })
+  await call('POST', url, { parts })
+  const messages = (await call('GET', url)).data
+  assert.equal(messages.length, 4)
+  const ids = messages.map((m) => m.info.id)
+  assert.equal(ids[0], messageID)
+  assert.equal(messages[1].info.parentID, messageID)
+  assert.equal(messages[3].info.parentID, ids[2])
+  assert.equal(new Set(ids).size, 4)
+  assert.deepEqual([...ids].sort(), ids)
+})
+
 test('CRUD de sesiones, revert, fork y listados', async () => {
   await ctl('POST', 'reset', {})
   const a = (await call('POST', `/session?${q()}`, { title: 'A' })).data

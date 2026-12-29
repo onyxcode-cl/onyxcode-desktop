@@ -7,6 +7,8 @@ import { chatApprovalMode, chatApprovalRules, shownChatApproval } from '@shared/
 import { continueChat, loadChatApprovals, resumeChatApprovals, stopChatApprovals, selectChatApproval, useChatApprovals } from './approvals'
 import { NO_AI_ERROR } from '@shared/ai-errors'
 import { isShellBgNote } from '@shared/shell-bg-wake-marker'
+import { lastRetryRequest } from '@shared/user-request'
+import { isElementContextText } from '../browser/element-context'
 import { t } from '@shared/i18n'
 import { buildChatSystemPrompt } from '@shared/chat-prompt'
 import { videoCorrection, videoEffort, withVideoCorrection, withVideoPrompt, type ReminderMessage } from '@shared/video-intent'
@@ -41,7 +43,15 @@ import { errorMessage } from '../../lib/opencode'
 import { HistoryTimeoutError } from '../../lib/history-reads'
 import { readPending, pendingQuestionList } from '../../lib/pending-reads'
 import { elicitationConn } from '../../lib/elicitation-conn'
-import { interruptSettledSessions, reconcilePending, reconcileRunStatus, runStatusScope, unchangedSince } from '../../lib/session-reducer'
+import {
+  beforeMessage,
+  byMessage,
+  interruptSettledSessions,
+  reconcilePending,
+  reconcileRunStatus,
+  runStatusScope,
+  unchangedSince
+} from '../../lib/session-reducer'
 import { sameDir } from '../../stores/eventRouter'
 import { onOpencodeEvent, onStreamReconnect, useServer } from '../../stores/server'
 import { registerVideoReminderMode } from '../../lib/video-reminder'
@@ -714,7 +724,7 @@ async function performResend(sessionID: string, messageID: string, newText?: str
   store.upsertSession(reverted)
   // Lo posterior se descarta ya en pantalla (el motor lo borra al aceptar el nuevo prompt).
   useSessions.setState((s) => ({
-    messages: { ...s.messages, [sessionID]: (s.messages[sessionID] ?? []).filter((e) => e.info.id < messageID) }
+    messages: { ...s.messages, [sessionID]: beforeMessage(s.messages[sessionID] ?? [], messageID) }
   }))
   const undo = async (): Promise<void> => {
     const un = await deshacerReintento(client, sessionID, directory).catch(() => null)
@@ -733,7 +743,7 @@ async function performResend(sessionID: string, messageID: string, newText?: str
           if (!s.sessions[sessionID]) return s
           const entries = new Map(previous.map((entry) => [entry.info.id, entry]))
           for (const entry of s.messages[sessionID] ?? []) entries.set(entry.info.id, entry)
-          const messages = [...entries.values()].sort((a, b) => a.info.id.localeCompare(b.info.id))
+          const messages = [...entries.values()].sort((a, b) => byMessage(a.info, b.info))
           return { messages: { ...s.messages, [sessionID]: messages }, loaded: { ...s.loaded, [sessionID]: false } }
         })
       })
@@ -749,10 +759,20 @@ async function performResend(sessionID: string, messageID: string, newText?: str
   return ok
 }
 
+/** Chat muestra los elementos del navegador, pero no puede reenviar un elemento suelto. */
+export function chatRetryRequest(entries: readonly MessageEntry[], sessionID: string): MessageEntry | undefined {
+  const request = lastRetryRequest(entries, sessionID, isElementContextText)
+  return request?.parts.some(
+    (p) => p.type === 'file' || (p.type === 'text' && !p.synthetic && !p.ignored && !!p.text.trim() && !isElementContextText(p.text))
+  )
+    ? request
+    : undefined
+}
+
 /** «Reintentar» tras un error: reenvía el último mensaje del usuario sin duplicarlo. */
 export async function retryChat(sessionID: string): Promise<boolean> {
-  const id = lastUserMessageId(useSessions.getState().messages[sessionID] ?? [])
-  return id ? resendFromMessage(sessionID, id) : false
+  const target = chatRetryRequest(useSessions.getState().messages[sessionID] ?? [], sessionID)
+  return target ? resendFromMessage(sessionID, target.info.id) : false
 }
 
 const limitPlace = (id: string | null) => ({ id, messages: id ? useSessions.getState().messages[id] : undefined })

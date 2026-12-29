@@ -56,7 +56,7 @@ const client = {
     messages: history,
     todo: async () => ({ data: [] }),
     status: async () => ({ data: {} }),
-    revert: async () => ({ data: makeSession('s1', D) }),
+    revert: async () => ({ data: makeSession('s1', D, { revert: { messageID: 'm-s1' } }) }),
     unrevert: async () => ({ data: makeSession('s1', D) }),
     delete: async () => ({ data: true }),
     create: async () => ({ data: makeSession('nueva', D) }),

@@ -28,7 +28,7 @@ import { ErrorNotice } from '../../../components/conversation/ErrorNotice'
 import { Reasoning } from '../../../components/conversation/Reasoning'
 import { friendlyError } from '@shared/ai-errors'
 import { degradedSummaryNoteOf, engineNote } from '@shared/engine-notes'
-import type { ConvError } from '../../../lib/session-reducer'
+import { beforeMessage, type ConvError } from '../../../lib/session-reducer'
 import { PermissionCard, QuestionCard } from './PermissionCard'
 import { CodeElicitationCard } from './CodeElicitationCard'
 import { ElicitationNoticeRow } from './ElicitationCard'
@@ -56,6 +56,7 @@ import { ShellBgWakeNote } from '../../../components/conversation/ShellBgWakeNot
 import { VideoReminderNote } from '../../../components/conversation/VideoReminderNote'
 import { isShellBgNote, shellBgWakeOf } from '@shared/shell-bg-wake-marker'
 import { videoReminderOf } from '@shared/video-intent'
+import { lastRetryRequest } from '@shared/user-request'
 import { elementTextsOf, isElementContextText, parseElementContext } from '../../browser/element-context'
 import { isRemoteSurface } from '../../../lib/platform'
 import { expandStepGroups, showReasoning, showStepGroup, useWorkView } from '../../../lib/reading-mode'
@@ -473,6 +474,7 @@ interface TurnViewProps {
   user: CodeMessage | null
   assistant: CodeMessage[]
   isLastTurn: boolean
+  onRetry?: () => Promise<boolean>
   compacting: boolean
   /** Turno antiguo: `content-visibility: auto`. */
   old: boolean
@@ -501,6 +503,7 @@ const TurnView = memo(
     user,
     assistant,
     isLastTurn,
+    onRetry,
     compacting,
     old,
     busy,
@@ -512,7 +515,6 @@ const TurnView = memo(
     revertedFiles
   }: TurnViewProps): React.JSX.Element {
     const t = useT()
-    const retryLast = useCode((s) => s.retryLast)
     const compactSession = useCode((s) => s.compactSession)
     const loadTurnDiff = useCode((s) => s.loadTurnDiff)
     const openRewind = useCode((s) => s.openRewind)
@@ -600,7 +602,7 @@ const TurnView = memo(
               info={b.info}
               abortedLabel={t('code.msg.aborted')}
               parts={b.parts}
-              onRetry={canAct ? () => retryLast() : undefined}
+              onRetry={onRetry}
               onCompact={canAct && sessionID ? () => compactSession(sessionID) : undefined}
             />
           )
@@ -724,6 +726,7 @@ const TurnView = memo(
   (a, b) =>
     a.user === b.user &&
     a.isLastTurn === b.isLastTurn &&
+    a.onRetry === b.onRetry &&
     a.compacting === b.compacting &&
     a.old === b.old &&
     a.busy === b.busy &&
@@ -787,10 +790,7 @@ export function MessageStream(props: Props): React.JSX.Element {
   const { scrollRef, stickRef, atBottom, onScroll, scrollToBottom } = useStickToBottom(entries[0]?.info.id)
   usePrimerVisible(entries, scrollRef)
 
-  const visible = useMemo(
-    () => (revertMessageID ? entries.filter((e) => e.info.id < revertMessageID) : entries),
-    [entries, revertMessageID]
-  )
+  const visible = useMemo(() => beforeMessage(entries, revertMessageID), [entries, revertMessageID])
   const hidden = entries.length - visible.length
   const turns = useMemo(() => buildTurns(visible), [visible])
   const changeNotes = useMemo(() => modelChangeNotes(visible, modelChanges), [visible, modelChanges])
@@ -840,6 +840,8 @@ export function MessageStream(props: Props): React.JSX.Element {
 
   // Una nota de `bgshell` guardada tras Detener no quita las acciones del último turno de la persona.
   const lastTurnAt = turns.findLastIndex((x) => !x.user || !isShellBgNote(x.user.parts))
+  const onRetry =
+    !busy && !compacting && streamSessionID && lastRetryRequest(visible, streamSessionID, isElementContextText) ? retryLast : undefined
   const lastTurn = turns[lastTurnAt]
   const lastAssistant = lastTurn?.assistant[lastTurn.assistant.length - 1]
   const lastHasOutput = !!lastAssistant?.parts.some((p) => (p.type === 'text' && p.text) || p.type === 'tool' || p.type === 'reasoning')
@@ -867,6 +869,7 @@ export function MessageStream(props: Props): React.JSX.Element {
                 user={turn.user}
                 assistant={turn.assistant}
                 isLastTurn={ti === lastTurnAt}
+                onRetry={ti === lastTurnAt ? onRetry : undefined}
                 compacting={compacting}
                 old={isOldRow(ti, turns.length, 4)}
                 busy={busy}
@@ -910,7 +913,7 @@ export function MessageStream(props: Props): React.JSX.Element {
           {error && !errorAlreadyShown(entries, error) && (
             <ErrorNotice
               error={error}
-              onRetry={!busy && turns.length > 0 ? () => retryLast() : undefined}
+              onRetry={onRetry}
               onCompact={!busy && entries.length > 0 ? () => compactSession(entries[0].info.sessionID) : undefined}
             />
           )}

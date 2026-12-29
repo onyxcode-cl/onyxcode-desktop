@@ -36,6 +36,35 @@ function deferred<T>(): { promise: Promise<T>; resolve: (v: T) => void; reject: 
 }
 const clientWith = (messages: () => Promise<unknown>): OpencodeClient => ({ session: { messages } }) as unknown as OpencodeClient
 
+it('F8-B630 fusiona historial y eventos por fecha sin repetir mensajes ni ordenar las partes por fecha', async () => {
+  st().upsertSession(makeSession('s', D))
+  const snapshot = deferred<unknown>()
+  const loading = st().loadMessages(
+    clientWith(() => snapshot.promise),
+    's',
+    D
+  )
+  const response = assistantMessage('a', 's', { time: { created: 30 }, parentID: 'z' })
+  st().applyEvent(msgUpdated(response, D).event)
+  st().applyEvent(partUpdated(textPart('p1', 'a', 's', 'en vivo'), D).event)
+  st().applyEvent(msgUpdated(userMessage('b', 's', { time: { created: 40 } }), D).event)
+  const p2 = textPart('p2', 'a', 's', 'segundo', { time: { start: 1, end: 2 } })
+  snapshot.resolve({
+    data: [
+      { info: assistantMessage('a', 's', { time: { created: 10 } }), parts: [p2, textPart('p1', 'a', 's', 'anterior')] },
+      { info: userMessage('z', 's', { time: { created: 20 } }), parts: [] }
+    ]
+  })
+  await loading
+  const rows = st().messages.s
+  expect(rows.map((r) => r.info.id)).toEqual(['z', 'a', 'b'])
+  expect(rows[1].info.time.created).toBe(30)
+  expect(rows[1].parts).toMatchObject([
+    { id: 'p1', text: 'en vivo' },
+    { id: 'p2', text: 'segundo' }
+  ])
+})
+
 describe('F7-B12: deltas entre part.updated y message.updated (integración con el store)', () => {
   it('part.updated → delta → message.updated conserva el delta', () => {
     st().upsertSession(makeSession('s', D))

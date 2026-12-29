@@ -9,6 +9,7 @@ import { create } from 'zustand'
 import { engineSelection, modelSelection, parseModelChanged, restoredSelection, sameModel, type ModelSelection } from '@shared/model-change'
 import { matchesTodoTurn } from '../../../lib/conversation/parts'
 import { lastUserID, unusedPick, withLimit } from '@shared/model-pick'
+import { lastRetryRequest } from '@shared/user-request'
 import { modelChangeAnchor, type ModelChangeNotice } from '../../../lib/model-change-notes'
 import { deferWorkingChange } from '../../../lib/working-change'
 import { acuseMensaje } from '../../../lib/acuse-mensaje'
@@ -122,6 +123,8 @@ import { elicitationConn } from '../../../lib/elicitation-conn'
 import { findPlanQuestion, parsePlanDecided, parsePlanReady, planAnswers, type PlanReady } from '@shared/plan-mode'
 import {
   byId,
+  byMessage,
+  beforeMessage,
   createBuffers,
   evictMessages,
   forgetOrphansOf,
@@ -158,7 +161,7 @@ import { checkLaterTurn, heldTurn, isLaterTurn, noteStop, startTurn } from './tu
 import { acceptFilesIn, acceptSessionIn, parseReviewed, trimReviewed, withBaseline, type ReviewRecord } from './review-logic'
 import { noteRetryStatus } from '../../../lib/retry-info'
 import { getClient, requireClient, sdkData, errorMessage, subscribeEvents, subscribeReconnect, type OcEvent } from './client'
-import { ELEMENT_METADATA, elementPartsOf, elementTextsOf, isElementAttachment } from '../../browser/element-context'
+import { ELEMENT_METADATA, elementPartsOf, elementTextsOf, isElementAttachment, isElementContextText } from '../../browser/element-context'
 import { markFirstStepDone } from '../../../stores/first-steps'
 import { MAX_OPEN_PROJECTS, nextFocusAfterClose, parseOpenProjects, planOpen, sameDir } from './open-projects'
 import {
@@ -300,6 +303,8 @@ export interface CodeState {
   sessionProject: Record<string, string>
   activeSessionID: string | null
   messages: Record<string, CodeMessage[]>
+  /** Recorte aplicado en memoria. Si se pierde la conexión, su fecha identifica el prefijo hasta la próxima lectura. */
+  localRetryCuts: Record<string, { id: string; pending: boolean; time?: { created: number } }>
   runState: Record<string, RunState>
   errors: Record<string, ConvError | null>
   permissions: Record<string, PendingPermission>
@@ -729,7 +734,7 @@ export const useCode = create<CodeState>((set, get) => {
   const known = (sessionID: string): boolean => sessionID in get().sessionProject
   // Una carga puede empezar antes del recorte y terminar después del acuse. Sus filas
   // antiguas no deben reponer lo que se acaba de descartar ni ocultar eventos recientes.
-  const exclusions = new Map<string, { from?: string }>()
+  const exclusions = new Map<string, { from?: ReturnType<typeof retryHistory>['boundary'] }>()
   const retryHistories = new Map<string, { tail: ReturnType<typeof retryHistory>; current: () => boolean; overlapped: boolean }>()
 
   /**
@@ -908,7 +913,7 @@ export const useCode = create<CodeState>((set, get) => {
       async (read) => {
         const { signal, merge, current: valid, applied } = read
         const retry = retryHistories.get(sessionID)
-        const omit = { from: retry?.current() ? retry.tail.from : undefined }
+        const omit = { from: retry?.current() ? retry.tail.boundary : undefined }
         if (retry && omit.from) retry.overlapped = true
         exclusions.set(sessionID, omit)
         unread.add(sessionID)
@@ -918,14 +923,16 @@ export const useCode = create<CodeState>((set, get) => {
           deltaQueue.flush()
           if (!valid()) return
           const from = omit.from
-          const rows = from ? data.filter((m) => m.info.id < from) : data
-          const entries = rows.map((m) => ({ info: m.info, parts: [...m.parts].sort(byId) })).sort((a, b) => byId(a.info, b.info))
+          const rows = from ? data.filter((m) => byMessage(m.info, from) < 0) : data
+          const entries = rows.map((m) => ({ info: m.info, parts: [...m.parts].sort(byId) })).sort((a, b) => byMessage(a.info, b.info))
           set((s) => {
             const visible = s.messages[sessionID] ?? []
             const updated = merge(entries, visible)
             // La foto tomada antes de confirmar el envío puede traer incluso mensajes viejos
             // no cargados en esta ventana. Del tramo nuevo solo son vigentes los eventos locales.
-            const merged = from ? [...updated.filter((m) => m.info.id < from), ...visible.filter((m) => m.info.id >= from)] : updated
+            const merged = from
+              ? [...updated.filter((m) => byMessage(m.info, from) < 0), ...visible.filter((m) => byMessage(m.info, from) >= 0)]
+              : updated
             // El último usuario también puede ser sintético: es como el motor persiste un cambio de modelo.
             // Al reabrir manda el historial; una elección/evento recibido DURANTE la carga gana al snapshot anterior.
             // Tampoco pisa lo que la persona eligió y todavía no ha usado: ese mensaje es de antes de elegirlo.
@@ -941,6 +948,7 @@ export const useCode = create<CodeState>((set, get) => {
               restored && restored !== own ? { ...restored, requested: !stepUnused, ...(unused ? { unusedSince: since } : {}) } : undefined
             // Sesión que SE SABE ociosa: lo «en curso» que traiga la base del motor es un fantasma (reinicio del motor).
             return {
+              ...(!from && s.localRetryCuts[sessionID] && { localRetryCuts: withoutKey(s.localRetryCuts, sessionID) }),
               ...(selection
                 ? {
                     sessionModels: { ...s.sessionModels, [sessionID]: selection },
@@ -1084,6 +1092,7 @@ export const useCode = create<CodeState>((set, get) => {
       sessions: without(s.sessions),
       sessionProject: without(s.sessionProject),
       messages: without(s.messages),
+      localRetryCuts: without(s.localRetryCuts),
       queue: without(s.queue),
       todos: without(s.todos),
       runState: without(s.runState),
@@ -2087,6 +2096,7 @@ export const useCode = create<CodeState>((set, get) => {
     sessionProject: {},
     activeSessionID: null,
     messages: {},
+    localRetryCuts: {},
     runState: {},
     errors: {},
     permissions: {},
@@ -2663,7 +2673,7 @@ export const useCode = create<CodeState>((set, get) => {
         const { client, dir, sid } = activeDir()
         const sess = get().sessions[sid]
         const boundary = sess?.revert?.messageID
-        const users = (get().messages[sid] ?? []).filter((m) => isRequest(m) && (!boundary || m.info.id < boundary))
+        const users = beforeMessage(get().messages[sid] ?? [], boundary).filter(isRequest)
         const target = users[users.length - 1]
         if (!target) throw new Error(t('code.store.nothingToRevert'))
         const updated = sdkData(await client.session.revert({ sessionID: sid, directory: dir, messageID: target.info.id }))
@@ -2756,12 +2766,24 @@ export const useCode = create<CodeState>((set, get) => {
           const current = () => stillThere(target) && known(sid)
           const pending = { tail, current, overlapped: false }
           retryHistories.set(sid, pending)
+          const localCut = { id: messageID, time: entry.info.time, pending: true }
+          const releaseCut = (uncertain = false) => {
+            if (retryHistories.get(sid) !== pending) return
+            retryHistories.delete(sid)
+            set((st) => ({
+              localRetryCuts:
+                uncertain && st.localRetryCuts[sid] === localCut && st.sessions[sid]?.revert?.messageID === messageID
+                  ? { ...st.localRetryCuts, [sid]: { ...localCut, pending: false } }
+                  : withoutKey(st.localRetryCuts, sid)
+            }))
+          }
           try {
             const omit = exclusions.get(sid)
-            if (omit && (!omit.from || messageID < omit.from)) omit.from = messageID
+            if (omit && (!omit.from || byMessage(tail.boundary, omit.from) < 0)) omit.from = tail.boundary
             set((st) => ({
               sessions: withSession(st.sessions, reverted.id, reverted),
-              messages: { ...st.messages, [sid]: (st.messages[sid] ?? []).filter((m) => m.info.id < messageID) },
+              localRetryCuts: { ...st.localRetryCuts, [sid]: localCut },
+              messages: { ...st.messages, [sid]: beforeMessage(st.messages[sid] ?? [], messageID) },
               fsVersion: st.fsVersion + 1
             }))
             const ok = await doSend({ ...target, before }, trimmed, [], attachments, elementTexts, subtasks)
@@ -2771,7 +2793,7 @@ export const useCode = create<CodeState>((set, get) => {
               // Una lectura iniciada durante el envío omitió el tramo nuevo. Si se perdió su evento,
               // una sola consulta después del acuse recupera el mensaje ya persistido.
               if (pending.overlapped && current() && retryHistories.get(sid) === pending) {
-                retryHistories.delete(sid)
+                releaseCut()
                 void loadMessages(sid, false, true)
               }
               return true
@@ -2811,11 +2833,12 @@ export const useCode = create<CodeState>((set, get) => {
               } else if ((!restored || restored.revert) && known(sid) && getClient() !== client && !get().globalError) {
                 set({ globalError: t('common.error.retryUnconfirmed') })
               }
+              // La conexión nueva puede seguir mostrando el prefijo local hasta su primera lectura completa.
+              releaseCut(getClient() !== client)
               return false
             }
             if (!restored || restored.revert) unreplaced.delete(sid)
             deltaQueue.flush()
-            retryHistories.delete(sid)
             if (restored && current()) {
               // Reponer el tramo solo con acuse válido antes de releer. La lectura puede fallar o expirar.
               set((st) => ({
@@ -2823,10 +2846,11 @@ export const useCode = create<CodeState>((set, get) => {
                 ...(!restored.revert && { messages: { ...st.messages, [sid]: tail.restore(st.messages[sid] ?? []) } })
               }))
             }
+            releaseCut(!restored || !!restored.revert)
             if (current()) await loadMessages(sid, false, true)
             return false
           } finally {
-            if (retryHistories.get(sid) === pending) retryHistories.delete(sid)
+            releaseCut()
           }
         })
       } catch (err) {
@@ -2838,8 +2862,8 @@ export const useCode = create<CodeState>((set, get) => {
     retryLast: async () => {
       const sid = get().activeSessionID
       if (!sid) return false
-      const users = (get().messages[sid] ?? []).filter(isRequest)
-      const target = users[users.length - 1]
+      const visible = beforeMessage(get().messages[sid] ?? [], get().sessions[sid]?.revert?.messageID)
+      const target = lastRetryRequest(visible, sid, isElementContextText)
       if (!target) return false
       const text = target.parts
         .filter((p): p is TextPart => p.type === 'text' && !p.synthetic)

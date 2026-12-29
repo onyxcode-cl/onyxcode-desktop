@@ -11,7 +11,7 @@ async function setup() {
   const session = {
     promptAsync: vi.fn(async (_body: unknown) => ({ data: undefined })),
     create: vi.fn(async () => ({ data: makeChatSession('new', CHAT) })),
-    revert: vi.fn(async () => ({ data: makeChatSession('c1', CHAT) })),
+    revert: vi.fn(async () => ({ data: makeChatSession('c1', CHAT, { revert: { messageID: 'm1' } }) })),
     abort: vi.fn(async () => ({ data: true })),
     status: vi.fn(async () => ({ data: {} }))
   }

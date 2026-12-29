@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { commandWrites } from './conversation-logic'
+import { commandWrites, hideRevertedEntries } from './conversation-logic'
+
+it('F8-B630 esconde el turno deshecho y su respuesta aunque la respuesta tenga un ID menor', () => {
+  const entries = ['z', 'm', 'a'].map((id) => ({ info: { id } }))
+  expect(hideRevertedEntries(entries, 'm')).toEqual([entries[0]])
+  expect(hideRevertedEntries(entries, null)).toBe(entries)
+})
 
 describe('commandWrites (modo por defecto de la tarjeta de carpeta fuera de la tarea)', () => {
   it.each([

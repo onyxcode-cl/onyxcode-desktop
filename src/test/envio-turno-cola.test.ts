@@ -88,7 +88,7 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-function newClient() {
+function newClient(recorte?: Response) {
   return createOpencodeClient({
     baseUrl: 'http://local.invalid',
     fetch: (async (req: Request) => {
@@ -111,6 +111,7 @@ function newClient() {
       }
       if (path.endsWith('/revert')) {
         ops.push('revert')
+        if (recorte) return recorte
         const { messageID } = await req.json()
         return Response.json(makeSession('s1', D, { revert: { messageID } }))
       }
@@ -134,6 +135,17 @@ const VIA: Record<string, { text: string; rest: string[]; go: () => Promise<bool
   'editar y reintentar': { text: 'editado', rest: ['primero', 'segundo'], go: () => useCode.getState().editAndRetry('msg_1', 'editado') }
 }
 const rejected = (code = 503): Response => Response.json({ name: 'UnknownError', data: { message: 'No se guardó.' } }, { status: code })
+
+it.each(['sin marca', 'parcial'])('una sesión %s tras editar conserva el historial y los pendientes', async (caso) => {
+  const marca = caso === 'parcial' ? { revert: { messageID: 'msg_1', partID: 'p1' } } : {}
+  useServer.setState({ client: newClient(Response.json(makeSession('s1', D, marca))) })
+  const original = useCode.getState().messages.s1
+  expect(await useCode.getState().editAndRetry('msg_1', 'editado')).toBe(false)
+  await settle()
+  expect(ops).toEqual(['abort', 'revert'])
+  expect(useCode.getState().messages.s1).toBe(original)
+  expect(queue()).toEqual(['primero', 'segundo'])
+})
 
 describe.each(Object.entries(VIA))('%s', (_name, { text, rest, go }) => {
   /** Tras el envío: solo salió el elegido; al acabar su turno sale el siguiente, y así hasta vaciar la cola. */

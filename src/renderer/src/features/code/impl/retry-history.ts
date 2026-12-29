@@ -1,6 +1,21 @@
 import type { Session } from '@opencode-ai/sdk/v2/client'
 import type { OcEvent } from '../../../lib/opencode'
-import { byId, createBuffers, reduceEvent, type MessageEntry } from '../../../lib/session-reducer'
+import { byMessage, createBuffers, reduceEvent, type MessageEntry } from '../../../lib/session-reducer'
+import type { CodeState } from './store'
+
+/** La vista y la exportación comparten la lista ya recortada. Tras un fallo solo se acepta el prefijo conocido. */
+export function visibleRevertID(state: Pick<CodeState, 'sessions' | 'localRetryCuts' | 'messages'>, sid: string): string | undefined {
+  const mark = state.sessions[sid]?.revert
+  if (!mark) return undefined
+  const cut = state.localRetryCuts[sid]
+  if (mark.partID || cut?.id !== mark.messageID) return mark.messageID
+  if (cut.pending) return undefined
+  const entries = state.messages[sid]
+  if (!entries) return mark.messageID
+  // Si la fila de corte sigue ausente, un evento tardío puede ser la primera fila oculta.
+  // Usar su posición en la lista cronológica evita comparar por ID con una fila que ya no está.
+  return entries.find((row) => row.info.id === cut.id || byMessage(row.info, cut) >= 0)?.info.id
+}
 
 /**
  * Mientras se reenvía, el tramo recortado no forma parte ni de la vista ni de una exportación.
@@ -8,10 +23,14 @@ import { byId, createBuffers, reduceEvent, type MessageEntry } from '../../../li
  */
 export function retryHistory(sessionID: string, entries: MessageEntry[], from: string) {
   const hidden = new Map<string, MessageEntry>()
-  for (let i = entries.length - 1; i >= 0 && entries[i].info.id >= from; i--) hidden.set(entries[i].info.id, entries[i])
+  const cut = entries.findIndex((e) => e.info.id === from)
+  const boundary = cut >= 0 ? entries[cut].info : { id: from }
+  for (let i = Math.max(0, cut); i < entries.length; i++) {
+    if (cut >= 0 || entries[i].info.id >= from) hidden.set(entries[i].info.id, entries[i])
+  }
   const buffers = createBuffers()
   return {
-    from,
+    boundary,
     /** Los eventos de otros mensajes siguen el camino habitual. El store ya deduplicó el evento. */
     consume(event: OcEvent): boolean {
       let id: string
@@ -45,7 +64,7 @@ export function retryHistory(sessionID: string, entries: MessageEntry[], from: s
       if (!hidden.size) return visible
       const current = new Set(visible.map((entry) => entry.info.id))
       const missing = [...hidden.values()].filter((entry) => !current.has(entry.info.id))
-      return missing.length ? [...visible, ...missing].sort((a, b) => byId(a.info, b.info)) : visible
+      return missing.length ? [...visible, ...missing].sort((a, b) => byMessage(a.info, b.info)) : visible
     }
   }
 }

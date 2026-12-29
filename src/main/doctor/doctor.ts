@@ -3,7 +3,7 @@
  * sin ejecutar nada real. Ninguna comprobación abre ventanas del sistema ni pide permisos: solo MIRA. (Ojo: ejecutar `/usr/bin/git`
  * en un Mac sin las herramientas de Apple abre un instalador; por eso se pregunta a `xcode-select -p`, que no abre nada.)
  */
-import type { DoctorItem, DoctorReport } from '@shared/doctor'
+import { doctorOverall, macDoctorPermission, type DoctorItem, type DoctorReport } from '@shared/doctor'
 import type { MacPermissionState } from '@shared/mac-permissions'
 
 export interface DoctorDeps {
@@ -66,9 +66,7 @@ export async function runDoctor(d: DoctorDeps, now: () => number = Date.now): Pr
     // Sin una lectura del ayudante, los valores de la app no prueban ni descartan su acceso.
     if (d.platform === 'darwin' && c.helperOk) {
       for (const id of ['accessibility', 'screenRecording'] as const) {
-        if (c[id]) push({ id, level: 'ok' })
-        else if (c.macClient?.[id]) push({ id, level: 'fail', helperMismatch: true })
-        else push({ id, level: 'fail', ...(c.location ? {} : { fix: 'requestPermissions' }) })
+        push(macDoctorPermission(id, c))
       }
     }
     push({
@@ -123,6 +121,5 @@ export async function runDoctor(d: DoctorDeps, now: () => number = Date.now): Pr
   const free = d.freeBytes()
   push({ id: 'disk', level: free < MIN_FREE_BYTES ? 'warn' : 'ok', detail: `${Math.round(free / (1024 * MB))} GB libres` })
 
-  const overall = items.some((i) => i.level === 'fail') ? 'fail' : items.some((i) => i.level === 'warn') ? 'warn' : 'ok'
-  return { items, overall, at: now() }
+  return { items, overall: doctorOverall(items), at: now() }
 }

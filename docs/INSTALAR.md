@@ -1,24 +1,32 @@
 # Instalar Lazunox
 
-**Mac con chip Apple** (M1 o posterior; no funciona en Mac con Intel) **o Windows 10/11 de 64 bits** (más abajo). La vía normal es **descargar el instalador** (macOS o Windows muestran un aviso de seguridad que se pasa con un par de clics). Quien sabe usar la terminal tiene además una vía de **un comando**, sin avisos.
+Lazunox funciona en Mac con chip de Apple (M1 o posterior) y en Windows 10 u 11 de 64 bits. Los modelos de Mac con procesador Intel quedan fuera de esta versión.
 
-Lazunox va firmada con un certificado propio (autofirmado), no con un Developer ID de Apple, y no está notarizada. Por eso
-macOS puede mostrar un aviso la primera vez. No es un fallo: es lo esperado, y abajo se explica cómo comprobar que la app es la auténtica.
+## Descargar e instalar en Mac
 
-## Vía 1: descargar el DMG (la más común)
+1. Desde la [página oficial de versiones](https://github.com/onyxcode-cl/onyxcode-desktop/releases/latest), descarga el archivo `lazunox-X.Y.Z-arm64.dmg` y `SHA256SUMS` de la misma versión. Sustituye X.Y.Z por el número de tu descarga.
+2. Verifica la huella del DMG antes de abrirlo. En Terminal, escribe `shasum -a 256`, deja un espacio, arrastra el DMG a la ventana y pulsa Retorno. El resultado debe coincidir con el que figura junto a ese archivo en `SHA256SUMS`. Si difiere, descarta la descarga.
+3. Abre el DMG, arrastra **Lazunox** a **Aplicaciones** y expulsa el disco de instalación. Abre Lazunox desde **Aplicaciones**.
 
-1. Descarga `lazunox-X.Y.Z-arm64.dmg` y `SHA256SUMS` de `https://github.com/onyxcode-cl/onyxcode-desktop/releases/latest/download/` (o de la lista de archivos de la página de la release).
-2. Ábrelo y arrastra **Lazunox** a **Aplicaciones**.
-3. Ábrela. macOS dirá que no puede verificar que esté libre de software malicioso: pulsa **Hecho** (nunca «Mover a la papelera»).
-4. Abre **Ajustes del Sistema › Privacidad y seguridad**, baja hasta el mensaje sobre «Lazunox» y pulsa **Abrir de todos modos**; confirma con tu contraseña o Touch ID. Solo hace falta la primera vez.
-5. La primera vez que se abre, Lazunox te da la bienvenida, revisa tu equipo y pide los permisos de macOS que usa (Accesibilidad y Grabación de pantalla). Actívalos en Ajustes del Sistema; si macOS pide reiniciar Lazunox, hazlo.
-6. Opcional, comprueba que es la auténtica: `shasum -a 256 lazunox-X.Y.Z-arm64.dmg` debe coincidir con su línea en `SHA256SUMS`, y
+### Si ves «Apple no pudo verificar que Lazunox no contenga software malicioso»
 
-   ```sh
-   codesign -d -r- /Applications/Lazunox.app
-   ```
+La edición con firma local carece de notarización de Apple. Si verificaste el archivo y confías en su origen, sigue los pasos de la [guía de Apple](https://support.apple.com/es-cl/102445).
 
-   debe mostrar `identifier "cl.bentec.lazunox"` y `certificate leaf = H"8446c25f2c710d66701c262f048390d8f6edba31"`. Si el hash es otro, no abras la app.
+1. Pulsa **Listo** o **Hecho**.
+2. Abre **Ajustes del Sistema** o **Configuración del Sistema**. Si estabas buscando «Lazunox», borra el texto del buscador. En la barra lateral, entra en **Privacidad y seguridad**.
+3. Baja a **Seguridad**, localiza el aviso de Lazunox y pulsa **Abrir igualmente** o **Abrir de todos modos**. Confirma en tu Mac. Si falta el botón, vuelve a abrir Lazunox desde Aplicaciones y regresa enseguida a esa sección.
+4. Una vez abierta, puedes habilitar Accesibilidad y Grabación de pantalla si vas a usar el control del Mac. Si macOS te pide reiniciarla, cierra y vuelve a abrir Lazunox.
+
+**Si la alerta dice que la app está dañada o que dañará tu Mac, detente.** Descarta esa copia y comprueba el origen de la descarga. Mantén activadas las protecciones del sistema.
+
+Para comprobar también la identidad de la firma local de la edición instalada, usa Terminal.
+
+```sh
+codesign --verify --deep --strict /Applications/Lazunox.app
+codesign -d -r- /Applications/Lazunox.app
+```
+
+El primer comando debe terminar correctamente. El segundo debe mostrar `identifier "cl.bentec.lazunox"` y `certificate leaf = H"8446c25f2c710d66701c262f048390d8f6edba31"`. Si falla la comprobación, no abras la app.
 
 ## Vía 2: línea de comando (para quien usa la terminal, sin avisos)
 
@@ -46,17 +54,14 @@ El tap propio aún no está publicado; cuando lo esté, la receta quedará en é
 
 ## Qué significa el aviso y por qué verificar el hash
 
-El aviso aparece porque Apple no ha revisado la app (no hay Developer ID ni notarización). No significa que tenga virus,
-pero tampoco que alguien lo haya comprobado por ti. Las dos comprobaciones cubren eso: el **SHA-256** demuestra que el archivo
-descargado es exactamente el publicado (no se corrompió ni lo cambiaron por el camino) y la **firma** demuestra que lo creó quien tiene la clave del certificado.
-Verificar es gratis y tarda segundos.
+El SHA-256 comprueba si el archivo coincide con el publicado. La firma permite contrastar su identidad con el certificado de Lazunox. Ninguna de esas comprobaciones garantiza la ausencia de software malicioso.
 
 ## Qué avisos verás y qué hacer (Mac)
 
 | Aviso                                                                                                                  | Qué significa                                                                                              | Qué hacer                                                                                                                                                                             |
 | ---------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Bienvenida: «Esperando que los actives» (permisos de macOS: Accesibilidad y Grabación de pantalla)                     | macOS exige que actives esos dos permisos tú, y la Grabación de pantalla solo se aplica al reabrir la app. | Actívalos en Ajustes del Sistema › Privacidad y seguridad y pulsa **Reiniciar ahora** si Lazunox lo ofrece.                                                                           |
-| «Lazunox no se puede abrir porque no se puede verificar que esté libre de software malicioso» (solo con el DMG a mano) | La app no está notarizada por Apple.                                                                       | **Aceptar**; luego Ajustes del Sistema › Privacidad y seguridad › **Abrir de todos modos**. Antes, comprueba el hash y la firma (Vía 3). No hace falta con el script ni con Homebrew. |
+| «Apple no pudo verificar…» | La edición lleva firma local y carece de notarización. | Verifica la descarga y sigue las instrucciones de apertura en Mac de esta página. |
 | «Acceso para ayudar / Grabación de pantalla»                                                                           | Permisos de macOS para que el agente use el ratón y vea la pantalla.                                       | Concédelos solo si vas a usar Control del Mac. El último paso de la guía de primeros pasos («Prepara tu equipo») los pide de una vez.                                                 |
 | El script dice «la firma de la app NO corresponde al certificado esperado» (o falla la comprobación del hash)          | El archivo no es el publicado o está corrupto.                                                             | No se instala nada. Vuelve a ejecutar el script; si se repite, no instales.                                                                                                           |
 | «Lazunox solo está disponible para Mac con chip Apple»                                                                 | Tu Mac es de Intel.                                                                                        | Esta versión no funciona en él.                                                                                                                                                       |

@@ -10,6 +10,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { AssistantMessage, Part, PermissionRequest, ReasoningPart, ToolPart } from '@opencode-ai/sdk/v2/client'
 import { AlertCircle, Brain, ChevronRight, FileText, Info, Loader2, Pencil, RotateCw, Sparkles, Undo2 } from 'lucide-react'
 import { friendlyError } from '@shared/ai-errors'
+import { lastRetryRequest } from '@shared/user-request'
 import { t as translate } from '@shared/i18n'
 import { Button } from '../../../components/Button'
 import { confirmDialog } from '../../../components/ConfirmDialog'
@@ -548,7 +549,9 @@ export function TaskConversation({
 
   const onCompact = useMemo(() => (taskId ? () => compactTask(taskId) : undefined), [taskId])
   // «Reintentar»: el mismo camino que «Editar y reintentar» con el texto original, así que pide la misma confirmación.
-  const lastAsk = allBlocks.findLast((b): b is Extract<Block, { kind: 'user' }> => b.kind === 'user' && !b.wake && !b.reminder && !!b.text)
+  const retryId = taskId && lastRetryRequest(entries, taskId, isElementContextText)?.info.id
+  const lastAsk =
+    retryId && allBlocks.findLast((b): b is Extract<Block, { kind: 'user' }> => b.kind === 'user' && b.id === retryId && !!b.text)
   const onRetry =
     taskId && lastAsk && !busy && !compacting
       ? async (): Promise<void> => {

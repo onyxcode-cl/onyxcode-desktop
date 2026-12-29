@@ -14,6 +14,7 @@ import { liveShellCount } from '@shared/engine-notes'
 import { adoptFreeModel } from '../../settings/preferences'
 import { NoAiBanner } from '../../../components/NoAiBanner'
 import { exportCodeConversation } from './export'
+import { visibleRevertID } from './retry-history'
 import { ErrorNotice } from '../../../components/conversation/ErrorNotice'
 import type { ConvError } from '../../../lib/session-reducer'
 import type { MsgKey } from '@shared/i18n'
@@ -772,7 +773,7 @@ function ChatColumn({ directory }: { directory: string }): React.JSX.Element {
   const error = useCode((s) => (sid ? (s.errors[sid] ?? null) : null))
   const loading = useCode((s) => (sid ? !!s.loadingMessages[sid] : false))
   const evictedLoading = useCode((s) => isCodeTranscriptLoading(s, sid))
-  const revertID = useCode((s) => (sid ? s.sessions[sid]?.revert?.messageID : undefined))
+  const revertID = useCode((s) => (sid ? visibleRevertID(s, sid) : undefined))
   const globalError = useCode((s) => s.globalError)
   const setGlobalError = useCode((s) => s.setGlobalError)
   const unrevert = useCode((s) => s.unrevert)

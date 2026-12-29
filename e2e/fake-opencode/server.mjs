@@ -206,6 +206,16 @@ export function createFakeServer(options = {}) {
 
   const nextId = (kind, prefix) => `${prefix}_${String(++state.seq[kind]).padStart(4, '0')}`
 
+  // El escritorio aporta el ID de los envíos explícitos. Usar la misma escala que
+  // el motor para que, con fechas iguales, la respuesta siga al pedido.
+  const nextMessageId = (previous) => {
+    const last = /^msg_([0-9a-f]{12})[0-9A-Za-z]{14}$/.exec(previous ?? '')
+    const now = BigInt.asUintN(48, BigInt(Date.now()) * 0x1000n + 1n)
+    const floor = last ? BigInt('0x' + last[1]) + 1n : 0n
+    const time = (now < floor ? floor : now).toString(16).padStart(12, '0')
+    return `msg_${time}${String(++state.seq.message).padStart(14, '0')}`
+  }
+
   // ───────────── eventos ─────────────
 
   function emit(type, properties, directory, id) {
@@ -442,7 +452,7 @@ export function createFakeServer(options = {}) {
     }
     const agent = body.agent ?? s.info.agent ?? 'build'
 
-    const userId = body.messageID ?? nextId('message', 'msg')
+    const userId = body.messageID ?? nextMessageId(s.messages.at(-1)?.info.id)
     const userInfo = {
       id: userId,
       sessionID: s.info.id,
@@ -471,7 +481,7 @@ export function createFakeServer(options = {}) {
 
     await sleep(run, script?.startDelayMs ?? runOpts.startDelayMs ?? 0)
     setStatus(s, { type: 'busy' })
-    const asstId = nextId('message', 'msg')
+    const asstId = nextMessageId(userId)
     const asstInfo = {
       id: asstId,
       sessionID: s.info.id,

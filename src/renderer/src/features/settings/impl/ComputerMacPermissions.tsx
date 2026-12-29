@@ -25,19 +25,27 @@ export function ComputerMacPermissions(): React.JSX.Element | null {
     clearTimeout(retry.current)
     return ++latest.current
   }, [])
-  const refresh = useCallback((): void => {
-    const id = invalidate()
-    setChecking(true)
-    const read = async (repeat: boolean): Promise<void> => {
-      const s = await cw('computer:status').catch(() => null)
-      if (id !== latest.current) return
-      setStatus(s)
-      setChecking(false)
-      // Tras autorizar, el ayudante puede tardar en responder o en reflejar lo que ya ve la app.
-      if (repeat && (!s?.helperOk || permissionIssue(s)?.endsWith('-helper'))) retry.current = setTimeout(() => void read(false), 1200)
-    }
-    void read(true)
-  }, [invalidate])
+  const refresh = useCallback(
+    (settle = false): void => {
+      const id = invalidate()
+      setChecking(true)
+      const read = async (repeat: boolean): Promise<void> => {
+        const s = await cw('computer:status').catch(() => null)
+        if (id !== latest.current) return
+        // La ubicación se obtiene de la app aunque falle el ayudante. Conservar los permisos
+        // ya comprobados sin perder el aviso de una copia montada o temporal.
+        if (repeat || s?.helperOk) setStatus(s)
+        else if (s) setStatus((previous) => (previous?.helperOk ? { ...previous, location: s.location } : s))
+        setChecking(false)
+        // Tras autorizar, el ayudante puede tardar en responder o en reflejar lo que ya ve la app.
+        const issue = s && permissionIssue(s)
+        if (repeat && (!s?.helperOk || issue?.endsWith('-helper') || (settle && issue && !s.location)))
+          retry.current = setTimeout(() => void read(false), 1200)
+      }
+      void read(true)
+    },
+    [invalidate]
+  )
   useEffect(() => {
     if (!available) return
     refresh()
@@ -45,7 +53,7 @@ export function ComputerMacPermissions(): React.JSX.Element | null {
       invalidate()
     }
   }, [available, refresh, invalidate])
-  useMacSettingsReturn(refresh, available && !asking)
+  useMacSettingsReturn(() => refresh(true), available && !asking)
 
   if (!available) return null
   const { reason, canRequestPermission: canAsk, canRepairPermission } = permissionsComponent(status)
@@ -55,7 +63,7 @@ export function ComputerMacPermissions(): React.JSX.Element | null {
     setAsking(true)
     await cw('computer:requestPermissions').catch(() => undefined)
     setAsking(false)
-    if (id === latest.current) refresh()
+    if (id === latest.current) refresh(true)
   }
   const badge = (ok: boolean): React.JSX.Element => (
     <Badge tone={ok ? 'ok' : 'muted'}>{t(ok ? 'preflight.state.ready' : 'preflight.state.pending')}</Badge>
@@ -86,7 +94,7 @@ export function ComputerMacPermissions(): React.JSX.Element | null {
                 {t('preflight.perms.grant')}
               </Button>
             )}
-            <Button size="sm" variant="secondary" disabled={checking || asking} onClick={refresh}>
+            <Button size="sm" variant="secondary" disabled={checking || asking} onClick={() => refresh()}>
               {t('preflight.recheck')}
             </Button>
           </div>

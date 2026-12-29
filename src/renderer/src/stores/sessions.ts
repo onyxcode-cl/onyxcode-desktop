@@ -27,6 +27,7 @@ import { nextSessionsLimit, SESSIONS_PAGE, sessionsMayHaveMore } from '../lib/se
 import {
   appendWithoutOverlap,
   byId,
+  byMessage,
   createBuffers,
   evictMessages,
   forgetOrphansOf,
@@ -338,7 +339,7 @@ export const useSessions = create<SessionsState>((set, get) => {
           if (res.error || !res.data) throw new Error(errorMessage(res.error))
           deltaQueue.flush()
           if (!valid()) return
-          const entries = res.data.map((m) => ({ info: m.info, parts: [...m.parts].sort(byId) })).sort((a, b) => byId(a.info, b.info))
+          const entries = res.data.map((m) => ({ info: m.info, parts: [...m.parts].sort(byId) })).sort((a, b) => byMessage(a.info, b.info))
           set((s) => ({
             messages: {
               ...s.messages,

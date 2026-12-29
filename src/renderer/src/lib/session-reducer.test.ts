@@ -10,6 +10,8 @@ import {
   userMessage
 } from '../../../test/fixtures/events'
 import {
+  beforeMessage,
+  byMessage,
   createBuffers,
   evictMessages,
   forgetOrphansOf,
@@ -30,6 +32,48 @@ const open = { accept: () => true, dedupe: false }
 type Ev = Parameters<typeof reduceEvent>[1]
 const status = (sessionID: string, type: string, id?: string): Ev =>
   ({ id, type: 'session.status', properties: { sessionID, status: { type } } }) as unknown as Ev
+
+describe('F8-B630 orden del motor', () => {
+  it('usa fecha de creación y desempata por ID, también cuando falta una fecha válida', () => {
+    const a = { id: 'msg_a', time: { created: 10 } }
+    const z = { id: 'msg_z', time: { created: 0 } }
+    expect(byMessage(z, a)).toBeLessThan(0)
+    expect(byMessage(a, { ...z, time: a.time })).toBeLessThan(0)
+    expect(byMessage({ id: 'msg_z' }, a)).toBeGreaterThan(0)
+    expect(byMessage(a, { id: 'msg_z', time: { created: NaN } })).toBeLessThan(0)
+    expect(byMessage(a, a)).toBe(0)
+  })
+
+  it('recorta por posición, conserva la referencia sin marca y usa el ID solo cuando la marca falta en el historial', () => {
+    const entries = ['z', 'b', 'a'].map((id) => ({ info: { id } }))
+    expect(beforeMessage(entries)).toBe(entries)
+    expect(beforeMessage(entries, null)).toBe(entries)
+    expect(beforeMessage(entries, 'b')).toEqual([entries[0]])
+    expect(beforeMessage(entries, 'z')).toEqual([])
+    expect(beforeMessage(entries, 'c')).toEqual(entries.slice(1))
+    expect(beforeMessage(entries, 'zz')).toBe(entries)
+  })
+
+  it('reubica una fecha corregida sin duplicar el mensaje ni cambiar sus partes', () => {
+    const b = createBuffers()
+    let s = empty()
+    const emit = (event: Ev) => {
+      s = reduceEvent(s, event, b, open).slice
+    }
+    emit(msgUpdated(userMessage('z', 's', { time: { created: 20 } }), '/d').event)
+    emit(msgUpdated(assistantMessage('a', 's', { time: { created: 10 } }), '/d').event)
+    emit(partUpdated(textPart('p2', 'a', 's', 'segundo'), '/d').event)
+    emit(partUpdated(textPart('p1', 'a', 's', 'primero'), '/d').event)
+    const previous = s.messages.s
+    const changed = msgUpdated(assistantMessage('a', 's', { time: { created: 30 } }), '/d').event
+    emit(changed)
+    emit(changed)
+    expect(previous.map((m) => m.info.id)).toEqual(['a', 'z'])
+    expect(s.messages.s.map((m) => m.info.id)).toEqual(['z', 'a'])
+    expect(s.messages.s[1].parts).toBe(previous[0].parts)
+    expect(s.messages.s[1].parts.map((p) => p.id)).toEqual(['p1', 'p2'])
+  })
+})
 
 describe('reduceEvent', () => {
   it('devuelve la misma referencia si no hay cambio', () => {

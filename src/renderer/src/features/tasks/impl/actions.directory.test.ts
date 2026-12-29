@@ -4,7 +4,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PermissionRequest } from '@opencode-ai/sdk/v2/client'
-import { makeSession, textPart, userMessage } from '../../../../../test/fixtures/events'
+import { assistantMessage, makeSession, textPart, userMessage } from '../../../../../test/fixtures/events'
 import { toSandboxPath } from '@shared/wsl-paths'
 import type { PathMapWire } from '@shared/tasks-path-map'
 
@@ -136,6 +136,34 @@ describe('acciones: directory enviado al SDK', () => {
     expect(S.useSessions.getState().errors.t1).toBe('otro fallo')
     expect(todo).not.toHaveBeenCalled()
     expect(status).not.toHaveBeenCalled()
+  })
+  it.each([true, false])('exporta solo los turnos visibles con IDs desordenados (historial cargado %s)', async (loaded) => {
+    connect('win')
+    const entries = [
+      { info: userMessage('m9', 't1', { time: { created: 1 } }), parts: [textPart('p1', 'm9', 't1', 'Anterior')] },
+      { info: userMessage('m5', 't1', { time: { created: 2 } }), parts: [textPart('p2', 'm5', 't1', 'En edición')] },
+      {
+        info: assistantMessage('m1', 't1', { time: { created: 3 }, parentID: 'm5' }),
+        parts: [textPart('p3', 'm1', 't1', 'Respuesta oculta')]
+      }
+    ]
+    const messages = vi.fn().mockResolvedValue({ data: entries })
+    C.useTasks.setState({ client: { session: { messages } } as never })
+    S.useSessions.getState().upsertSession(makeSession('t1', WIN_SB, { revert: { messageID: 'm5' } }), SRC)
+    if (loaded) S.useSessions.setState({ messages: { t1: entries }, loaded: { t1: true } })
+    const exportar = await import('../../../components/ExportConversation')
+    const salida = vi.spyOn(exportar, 'runExportAction').mockImplementation(async (_, getDoc) => {
+      const doc = await getDoc()
+      expect(doc?.turns.map((turn) => turn.parts)).toEqual([[{ kind: 'text', text: 'Anterior' }]])
+    })
+    try {
+      await A.exportTaskConversation('t1', 'md')
+      expect(salida).toHaveBeenCalledOnce()
+      expect(messages).toHaveBeenCalledTimes(loaded ? 0 : 1)
+      expect(S.useSessions.getState().messages.t1).toHaveLength(3)
+    } finally {
+      salida.mockRestore()
+    }
   })
   it.each(['Lectura interrumpida', ''])('no continúa con un fragmento si falla la lectura del historial (%j)', async (detalle) => {
     connect('win')
