@@ -21,29 +21,29 @@ describe('resources/opencode-bin/pin.json (beta de Tareas en Windows, 2026-10-07
     expect(pin!.rootfs.sha256).toBe('3af972f6074b8915bde473a6d5c615d37f6e4fb6aa5646219adce3ee3716a248')
     expect(pin!.rootfs.size).toBe(128236044)
     expect(pin!.rootfs.unpackedMax).toBeGreaterThanOrEqual(274501120)
-    // Solo la candidata local B577. La etiqueta .42 por sí sola también identifica otros ensayos.
+    // Solo la candidata local de RC2 y RC3 (motor e097be4). Otros ensayos también usaron la etiqueta .42.
     if ('localCandidate' in raw) {
       const mac = raw.localCandidate?.platform === 'darwin-arm64'
       expect(raw.localCandidate).toStrictEqual({
         platform: mac ? 'darwin-arm64' : 'win32-x64',
-        manifestSha256: '4b98ff58e12b19b1be877a8b6b399cc0e9c5819eb193d47cd2b48136eca2240b',
+        manifestSha256: '3747d5668b00452ab3cee36631fbb8d61c0b729377c3df26347aaa71611c0d3e',
         binarySha256: mac
-          ? '7f962797aa2a2f307c3f3e0d506a2f5bb797995b9e7036fb6566125af405db0e'
-          : '16776748541a90fbafb7bc56603f3d9717932b140afb9201a4283c8fa3c2f16f'
+          ? '80faeec4b898536482a11de3441d1bf537ca9bc86d95c71602340fefeee9c1e7'
+          : 'b018d8f6f7e7d00e7df188023e8d2130c6d6d4e904dfda65b8c5a040b5a6806c'
       })
       const base = 'https://github.com/onyxcode-cl/lazunox-motor/releases/download/v1.19.0-lazunox.42/'
       expect(raw.assets['darwin-arm64']).toStrictEqual({
         url: base + 'lazunox-motor-darwin-arm64.zip',
-        size: 35545736,
-        sha256: '27528fa512ca79023f7e910286c30072f545df8e68d008537689a7eb79cd6248'
+        size: 35548607,
+        sha256: 'a573a68460edfe3fb2a7c7fe59243cd5838e2204609c81ee7fe8cf6a994f426a'
       })
       expect(raw.assets['win32-x64']).toStrictEqual({
         url: base + 'lazunox-motor-windows-x64.zip',
-        size: 50870318,
-        sha256: '30f21e68e944d7af2fbb5f6cdfffffcd79850d9cdda42398dd5f742b4458da28'
+        size: 50871919,
+        sha256: '94ae88e481abc68be3ff28f9e3821a861cf7ef3a6f06d1a446d9b87267dfbd13'
       })
-      expect(pin!.opencode.sha256).toBe('62054a7d35cff107238a3b772a4c55cd688b62f1fd747bbc556aa35544795d49')
-      expect(pin!.opencode.size).toBe(51023521)
+      expect(pin!.opencode.sha256).toBe('92ca925691390cd5b3db55fda73ec12da7ebcf87feb88a0f39c39315fc96d5c3')
+      expect(pin!.opencode.size).toBe(51024498)
       expect(pin!.opencode.url).toBe(base + 'opencode-linux-x64.tar.gz')
       return
     }
