@@ -4,6 +4,23 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). L
 Cada sección se usa tal cual como notas de la release en GitHub (`scripts/release-notes.mjs`), así que se escribe en lenguaje llano para
 quien usa la app. El detalle técnico de cada cambio está en `CHANGELOG-FASE6.md`, `CHANGELOG-FASE7.md` y `CHANGELOG-FASE8.md`.
 
+## [2.0.0-rc.3] - 2026-12-28
+
+**Versión de prueba para revisión local.** La versión estable sigue siendo 1.9.2.
+
+- En Mac, al volver de Ajustes del Sistema se comprueban otra vez los permisos pendientes sin volver a solicitarlos.
+- Al reintentar un mensaje, Lazunox recupera tu solicitud y sus adjuntos aunque se haya intercalado un aviso automático.
+- Al editar un mensaje en Code, se conserva el orden de la conversación incluso si se interrumpe la conexión.
+- En Overdrive, los mensajes que deshiciste quedan fuera de la exportación, de las consultas laterales y de las tareas que continúes.
+- Si el motor falla al arrancar, el aviso distingue ese problema de un permiso de carpeta denegado.
+
+## [2.0.0-rc.2] - 2026-12-28
+
+**Versión de prueba para revisión local.** Quienes usan Lazunox 1.9.2 conservan su versión estable.
+
+- Cuando se interrumpe el resumen de una conversación, Lazunox conserva el último resumen completo. También respeta los caracteres del código que aparecen en él.
+- En Windows, Lazunox usa PowerShell 7 si está disponible para identificar procesos de una sesión anterior antes de cerrarlos.
+
 ## [2.0.0-rc.1] - 2026-12-27
 
 **Es una versión de prueba, no la 2.0 definitiva.** Lazunox 1.9.2 no la ofrece ni la instala sola: hay que descargarla a mano. Úsala si quieres probarla y contarnos qué falla; para el trabajo diario, sigue con la 1.9.2.
