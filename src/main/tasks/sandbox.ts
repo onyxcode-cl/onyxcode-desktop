@@ -26,7 +26,7 @@ import { resolveOpencodeAsync } from '../opencode/server'
 import { engineTrust } from '../opencode/engine-trust'
 import { engineContractEnv } from '@shared/engine-contract-env'
 import { getFreePort, waitForHealth } from '../util/net'
-import { killTree, trackPid, untrackPid } from '../opencode/pids'
+import { killTree, trackPid, untrackPid, stopWindowsChild } from '../opencode/pids'
 import { getOpencodeEnv } from './opencode-config'
 import { syncConfigModels } from './models-cache'
 import type { SandboxDenial, FolderAccessMode } from '@shared/ipc-tasks'
@@ -83,6 +83,7 @@ export interface TasksServerHandle {
   /** Se resuelve cuando el proceso termina. */
   exited: Promise<number | null>
   stop: () => Promise<void>
+  killSync?: () => void
   /** Puerto del proxy de egress (si el servidor está sandboxeado). */
   egressPort?: number
   /** true si esta instancia arrancó con "Permitir borrar, mover y renombrar" concedido. */
@@ -112,6 +113,8 @@ export interface StartTasksServerOptions {
   extraEnv?: Record<string, string>
   /** Dirs privados + userData (obligatorio para el modo sandbox). */
   isolation?: SandboxIsolation
+  /** Si falla el arranque y no se confirmó el cierre del Job, bloquear la sustitución hasta poder cerrarlo. */
+  onPendingStop?: (stop: () => Promise<void>, killSync: () => void) => void
   onExit?: (code: number | null) => void
   /** Lista blanca de red EFECTIVA en este instante (se re-evalúa en cada intento de conexión). */
   networkAllowlist?: () => readonly string[]
@@ -165,7 +168,8 @@ export async function startTasksServer(folder: string, options: StartTasksServer
     }
     if (elevated !== false) throw new WinBackendUnavailable('elevated')
   }
-  const bin = (await resolveOpencodeAsync())?.path
+  const engine = await resolveOpencodeAsync()
+  const bin = engine?.path
   timed('resolve-binary')
   if (!bin) throw new Error(t('merr.engine.noBinaryShort'))
   if (!existsSync(folder)) throw new Error(t('merr.task.noFolder', { folder }))
@@ -181,6 +185,8 @@ export async function startTasksServer(folder: string, options: StartTasksServer
     timed('backend-status')
     if (st.state !== 'ready') throw new TasksSandboxNotReady(st)
   }
+  const windowsJob =
+    platform === 'win32' && options.noSandbox === true && backend.id === 'none' && app.isPackaged === true && engine.source === 'bundled'
   const sandboxed = backend.id !== 'none'
   const port = await getFreePort()
   timed('port')
@@ -271,6 +277,7 @@ export async function startTasksServer(folder: string, options: StartTasksServer
     onDenialUnavailable: options.onDenialUnavailable,
     denialNotices: options.denialNotices,
     bin,
+    ...(windowsJob ? { windowsJob: true } : {}),
     serveArgs,
     serverPort: port,
     isolation: options.isolation,
@@ -312,7 +319,8 @@ export async function startTasksServer(folder: string, options: StartTasksServer
   const exited = new Promise<number | null>((resolve) => {
     child.once('exit', async (code) => {
       untrackPid(child.pid)
-      killTree(child.pid, 'SIGKILL') // resto del grupo
+      // El Job ya retiró el árbol. No volver a buscar un PID que Windows podría haber reutilizado.
+      if (!windowsJob) killTree(child.pid, 'SIGKILL') // resto del grupo
       try {
         await launched.dispose()
       } catch {
@@ -331,7 +339,20 @@ export async function startTasksServer(folder: string, options: StartTasksServer
     })
   })
 
+  const killSync = (): void => {
+    if (child.exitCode !== null || child.signalCode !== null) return
+    try {
+      child.kill('SIGKILL')
+    } catch {
+      // Al salir Electron también se cierra el canal del supervisor.
+    }
+  }
   const stop = async (): Promise<void> => {
+    if (windowsJob) {
+      await stopWindowsChild(child)
+      await exited
+      return
+    }
     if (child.exitCode !== null || child.signalCode !== null) {
       await exited
       return
@@ -352,7 +373,12 @@ export async function startTasksServer(folder: string, options: StartTasksServer
     timed('health')
   } catch (err) {
     timed('health-failed')
-    await stop()
+    try {
+      await stop()
+    } catch (closeError) {
+      if (windowsJob && child.exitCode === null && child.signalCode === null) options.onPendingStop?.(stop, killSync)
+      throw closeError
+    }
     const msg = err instanceof Error ? err.message : String(err)
     throw new Error(`${msg}\n${tail.slice(-5).join('').trim()}`)
   }
@@ -383,6 +409,7 @@ export async function startTasksServer(folder: string, options: StartTasksServer
     setDenialNotices: launched.setDenialNotices,
     exited,
     stop,
+    ...(windowsJob ? { killSync } : {}),
     egressPort: egress?.port,
     deleteAllowed: !sandboxed || options.allowDelete === true,
     paths: launched.mounts

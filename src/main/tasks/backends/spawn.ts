@@ -1,12 +1,22 @@
 /**
- * Lanzamiento común de `opencode serve` en el anfitrión (Seatbelt y sin aislamiento). Movido SIN cambios
- * desde `sandbox.ts` (F8-B81): `withDisclaim` + `spawn` con entorno mínimo, `detached` y sin stdin.
+ * Lanzamiento en el anfitrión. Solo el motor nativo incluido en Windows usa el canal de vida.
  */
 import { spawn, type ChildProcess } from 'node:child_process'
+import { spawnWindowsJob } from './windows-job'
 import { minimalEnv } from '../../process/child-env'
 import { withDisclaim } from '../../process/disclaim'
 
-export function spawnOnHost(command: string, args: string[], folder: string, env: Record<string, string>): ChildProcess {
+export function spawnOnHost(
+  command: string,
+  args: string[],
+  folder: string,
+  env: Record<string, string>,
+  windowsJob = false
+): ChildProcess {
+  if (windowsJob) {
+    if (process.platform !== 'win32' || !process.resourcesPath) throw new Error('No se encuentra el supervisor de Windows')
+    return spawnWindowsJob(process.resourcesPath, args, folder, env)
+  }
   // Sin heredar los permisos TCC de la app (S6): el lanzador se ejecuta ANTES de sandbox-exec, así
   // que sandbox-exec y opencode (y todo lo que lancen) quedan desvinculados. Entorno mínimo.
   const launch = withDisclaim(command, args)

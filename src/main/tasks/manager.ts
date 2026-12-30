@@ -71,6 +71,7 @@ import { hostExecMcp } from '../host-exec'
 import { HOST_ROUTE_NAME } from '../host-exec/names'
 import { projectProfiles } from '../project-profile'
 import { killTree } from '../opencode/pids'
+import type { FullAccessServer, FullAccessTarget } from '../computer/abort'
 import { sandboxKey, startTasksServer, type TasksServerHandle, type SandboxDenialControl } from './sandbox'
 import { ensureTaskPrivateDir } from './private-dir'
 import { projectCodeEnv, quarantineEngineUserConfig, sandboxProjectText } from './project-code'
@@ -209,7 +210,7 @@ interface Entry {
   /** Un solo cierre por carpeta y modo. Los arranques esperan a que termine y vuelven a validar el acceso. */
   stopping?: Promise<void>
   /** Se conserva hasta confirmar la salida, también para un reintento o el cierre de la app. */
-  closingHandle?: TasksServerHandle
+  closingHandle?: Pick<TasksServerHandle, 'stop' | 'pid' | 'killSync'>
 }
 
 /** Servidor vivo con sus credenciales y marcas de tiempo (monitor de ciclo de vida). */
@@ -1277,12 +1278,26 @@ export class TasksManager extends EventEmitter<ManagerEvents> {
     }
   }
 
-  /** Servidores de acceso total vivos, con sus credenciales (kill-switch del control del Mac). */
-  fullAccessConnections(): Array<{ folder: string; baseUrl: string; authorization: string }> {
-    const out: Array<{ folder: string; baseUrl: string; authorization: string }> = []
+  /** Parada global. Un cierre pendiente permite reintentar sin recuperar credenciales ni apuntar a otro motor. */
+  fullAccessConnections(): FullAccessTarget[] {
+    const out: FullAccessTarget[] = []
     for (const e of this.servers.values()) {
-      if (e.info.fullAccess && e.handle) {
-        out.push({ folder: e.info.folder, baseUrl: e.handle.baseUrl, authorization: e.handle.authorization })
+      if (!e.info.fullAccess) continue
+      const { folder } = e.info
+      const handle = e.handle ?? e.closingHandle
+      if (!handle) continue
+      const stopJob = async (): Promise<void> => {
+        // Una respuesta tardía nunca debe cerrar el servidor que sustituyó al original.
+        if (this.servers.get(serverKey(folder, true)) === e && (e.handle === handle || e.closingHandle === handle)) {
+          await this.stopOne(folder, true)
+        }
+      }
+      if (e.handle) {
+        const server: FullAccessServer = { folder, baseUrl: e.handle.baseUrl, authorization: e.handle.authorization }
+        if (handle.killSync) server.stopJob = stopJob
+        out.push(server)
+      } else if (handle.killSync) {
+        out.push({ retryStop: stopJob })
       }
     }
     return out
@@ -2038,6 +2053,9 @@ export class TasksManager extends EventEmitter<ManagerEvents> {
             },
         extraFolders: fullAccess ? undefined : extras,
         onEgressBlocked: fullAccess ? undefined : (ev) => this.emit('networkBlocked', { folder, ...ev }),
+        onPendingStop: (stop, killSync) => {
+          if (!exited && this.servers.get(key) === entry) entry.closingHandle = { stop, killSync, pid: undefined }
+        },
         onExit: (code) => {
           exited = true
           revokeBrowserToken()
@@ -2107,7 +2125,7 @@ export class TasksManager extends EventEmitter<ManagerEvents> {
     // Registrar el cierre antes de esperar nada, incluso si el arranque aún no ha entregado su proceso.
     e.stopping = Promise.resolve()
       .then(async () => {
-        if (starting) e.closingHandle = await starting.catch(() => undefined)
+        if (starting) e.closingHandle = (await starting.catch(() => undefined)) ?? e.closingHandle
         try {
           await e.closingHandle?.stop()
         } catch (err) {
@@ -2136,9 +2154,9 @@ export class TasksManager extends EventEmitter<ManagerEvents> {
     this.stopBackgroundWarmup()
     for (const e of this.servers.values()) {
       e.denialControl?.killSync()
-      // Grupo entero (MCP, bash…): los servidores se lanzan detached.
-      const pid = (e.handle ?? e.closingHandle)?.pid
-      if (pid) killTree(pid, 'SIGKILL')
+      const server = e.handle ?? e.closingHandle
+      if (server?.killSync) server.killSync()
+      else if (server?.pid) killTree(server.pid, 'SIGKILL')
     }
   }
 

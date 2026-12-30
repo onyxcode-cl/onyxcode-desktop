@@ -1,33 +1,59 @@
 /**
- * A18 en `startTasksServer` con la plataforma inyectada (macOS, sin Electron real): en win32 no se lanza NINGÚN proceso sin
- * aislamiento. `noSandbox` lanza, sin bandera o sin proveedor lanza, con la distro no lista lanza `TasksSandboxNotReady`, y
- * el backend `none` jamás llega a `launch`. Con todo listo, `paths` lleva los montajes de la distro.
+ * A18 en `startTasksServer` con la plataforma inyectada. Solo Control total autorizado puede arrancar sin WSL.
+ * Se usan los backends de producción para el motor nativo y un doble para la distro, sin lanzar procesos.
  */
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { EventEmitter } from 'node:events'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { OpencodeSource } from '@shared/types'
 
-const rec = vi.hoisted(() => ({ launches: 0, proxies: 0, userData: '', hostSpawns: 0 }))
+function fakeChild(pid: number) {
+  return Object.assign(new EventEmitter(), {
+    pid,
+    exitCode: null as number | null,
+    signalCode: null,
+    stdout: new EventEmitter(),
+    stderr: new EventEmitter(),
+    kill: vi.fn()
+  })
+}
 
-vi.mock('electron', () => ({ app: { getPath: () => rec.userData, getAppPath: () => '/fixture/app' } }))
-vi.mock('../opencode/server', () => ({ resolveOpencodeAsync: async () => ({ path: '/fixture/bin/opencode' }) }))
-vi.mock('../util/net', () => ({ getFreePort: async () => 51000, waitForHealth: async () => '9.9.9' }))
-vi.mock('../opencode/pids', () => ({ killTree: () => undefined, trackPid: () => undefined, untrackPid: () => undefined }))
-vi.mock('./opencode-config', () => ({ getOpencodeEnv: () => ({ OPENCODE_CONFIG_DIR: 'C:\\cfg' }) }))
-vi.mock('./backends/spawn', () => ({
-  spawnOnHost: () => {
-    rec.hostSpawns++
-    return Object.assign(new EventEmitter(), {
-      pid: 78,
-      exitCode: null,
-      signalCode: null,
-      stdout: new EventEmitter(),
-      stderr: new EventEmitter()
-    })
+const rec = vi.hoisted(() => ({
+  launches: 0,
+  proxies: 0,
+  userData: '',
+  packaged: true,
+  source: 'bundled' as OpencodeSource,
+  spawnOnHost: vi.fn((..._args: unknown[]) => fakeChild(78)),
+  health: vi.fn(async () => '9.9.9'),
+  stopWindowsChild: vi.fn<(_child: EventEmitter) => Promise<void>>(),
+  killTree: vi.fn(),
+  untrackPid: vi.fn()
+}))
+
+vi.mock('electron', () => ({
+  app: {
+    getPath: () => rec.userData,
+    getAppPath: () => '/fixture/app',
+    get isPackaged() {
+      return rec.packaged
+    }
   }
 }))
+vi.mock('../opencode/server', () => ({ resolveOpencodeAsync: async () => ({ path: '/fixture/bin/opencode', source: rec.source }) }))
+vi.mock('../util/net', () => ({ getFreePort: async () => 51000, waitForHealth: rec.health }))
+vi.mock('../opencode/pids', () => ({
+  stopWindowsChild: rec.stopWindowsChild,
+  killTree: rec.killTree,
+  trackPid: () => undefined,
+  untrackPid: rec.untrackPid
+}))
+vi.mock('../opencode/engine-trust', () => ({ engineTrust: { declareOn: async () => 'ok' } }))
+vi.mock('./models-cache', () => ({ syncConfigModels: () => () => undefined }))
+vi.mock('./opencode-config', () => ({ getOpencodeEnv: () => ({ OPENCODE_CONFIG_DIR: 'C:\\cfg' }) }))
+vi.mock('./backends/spawn', () => ({ spawnOnHost: rec.spawnOnHost }))
 vi.mock('./proxy', () => {
   class P {
     port = 1
@@ -53,7 +79,13 @@ beforeEach(() => {
   rec.userData = dir
   rec.launches = 0
   rec.proxies = 0
-  rec.hostSpawns = 0
+  rec.packaged = true
+  rec.source = 'bundled'
+  rec.spawnOnHost.mockClear()
+  rec.health.mockReset()
+  rec.stopWindowsChild.mockReset().mockResolvedValue(undefined)
+  rec.killTree.mockClear()
+  rec.untrackPid.mockClear()
 })
 afterEach(() => rmSync(dir, { recursive: true, force: true }))
 
@@ -61,15 +93,10 @@ function wslBackend(state: SandboxState): SandboxBackend {
   return {
     id: 'wsl',
     status: async () => ({ state }),
-    launch: async () => {
+    launch: async ({ windowsJob }) => {
+      expect(windowsJob).toBeFalsy()
       rec.launches++
-      const child = Object.assign(new EventEmitter(), {
-        pid: 77,
-        exitCode: null,
-        signalCode: null,
-        stdout: new EventEmitter(),
-        stderr: new EventEmitter()
-      })
+      const child = fakeChild(77)
       return {
         child: child as never,
         mounts: [{ win: 'C:\\lzx\\a', linux: '/win/c/lzx/a' }],
@@ -174,6 +201,7 @@ describe('startTasksServer en win32 (A18)', () => {
     expect(h.sandboxed).toBe(true)
     expect(h.paths).toEqual({ map: { kind: 'wsl', mounts: [{ win: 'C:\\lzx\\a', linux: '/win/c/lzx/a' }] }, directory: '/win/c/lzx/a' })
     expect(rec.launches).toBe(1)
+    expect(rec.spawnOnHost).not.toHaveBeenCalled()
   })
 })
 
@@ -183,11 +211,11 @@ describe('startTasksServer en win32: Control total (sin WSL) solo con todas las 
     await expect(
       startTasksServer(dir, { platform: 'win32', noSandbox: true, tasksWin: true, isElevated: async () => false })
     ).rejects.toThrow()
-    expect(rec.hostSpawns).toBe(0)
+    expect(rec.spawnOnHost).not.toHaveBeenCalled()
   })
   it('sin la bandera tasksWin cierra con WinBackendUnavailable', async () => {
     await expect(startTasksServer(dir, { ...full, isElevated: async () => false })).rejects.toBeInstanceOf(WinBackendUnavailable)
-    expect(rec.hostSpawns).toBe(0)
+    expect(rec.spawnOnHost).not.toHaveBeenCalled()
   })
   it('elevado, o sin saberlo, cierra: nunca se lanza como administrador', async () => {
     for (const elevated of [true, null]) {
@@ -204,15 +232,96 @@ describe('startTasksServer en win32: Control total (sin WSL) solo con todas las 
         }
       })
     ).rejects.toMatchObject({ block: 'elevated' })
-    expect(rec.hostSpawns).toBe(0)
+    expect(rec.spawnOnHost).not.toHaveBeenCalled()
   })
   it('con todo en regla lanza OpenCode en el equipo: sin distro, sin proxies y con rutas de Windows tal cual', async () => {
     const h = await startTasksServer(dir, { ...full, tasksWin: true, isElevated: async () => false })
-    expect(rec.hostSpawns).toBe(1)
+    expect(rec.spawnOnHost).toHaveBeenCalledTimes(1)
     expect(rec.launches).toBe(0)
     expect(rec.proxies).toBe(0)
     expect(h.sandboxed).toBe(false)
     expect(h.deleteAllowed).toBe(true)
     expect(h.paths.directory).toBe(dir)
+  })
+})
+
+describe('cierre del motor nativo de Control total en Windows', () => {
+  const options = { platform: 'win32', noSandbox: true, winFullAccess: true, tasksWin: true, isElevated: async () => false } as const
+  const spawned = (): ReturnType<typeof fakeChild> => {
+    expect(rec.spawnOnHost).toHaveBeenCalledTimes(1)
+    return rec.spawnOnHost.mock.results[0].value
+  }
+  const exit = (child: ReturnType<typeof fakeChild>): void => {
+    child.exitCode = 0
+    child.emit('exit', 0, null)
+  }
+  // El doble confirma la solicitud de cierre antes de que salga el proceso. El servidor todavía debe esperar el evento.
+  const confirmExit = async (stop: () => Promise<void>, child: ReturnType<typeof fakeChild>): Promise<void> => {
+    const done = vi.fn()
+    const closing = stop().then(done)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(rec.stopWindowsChild.mock.calls.at(-1)?.[0]).toBe(child)
+    expect(done).not.toHaveBeenCalled()
+    expect(rec.untrackPid).not.toHaveBeenCalled()
+    expect(rec.killTree).not.toHaveBeenCalled()
+    exit(child)
+    await closing
+    expect(done).toHaveBeenCalledTimes(1)
+    expect(rec.untrackPid).toHaveBeenCalledExactlyOnceWith(child.pid)
+    expect(rec.killTree).not.toHaveBeenCalled()
+  }
+
+  it('entrega el motor incluido al lanzador con supervisor y espera su salida sin volver a buscar el PID', async () => {
+    const h = await startTasksServer(dir, options)
+    expect(rec.spawnOnHost).toHaveBeenCalledWith('/fixture/bin/opencode', expect.arrayContaining(['serve']), dir, expect.any(Object), true)
+    await confirmExit(h.stop, spawned())
+    expect(rec.stopWindowsChild).toHaveBeenCalledTimes(1)
+    await expect(h.exited).resolves.toBe(0)
+  })
+
+  it('un cierre sin confirmar rechaza y admite otro intento sobre el mismo hijo', async () => {
+    const h = await startTasksServer(dir, options)
+    const child = spawned()
+    const failure = new Error('cierre sin confirmar')
+    rec.stopWindowsChild.mockRejectedValueOnce(failure)
+    await expect(h.stop()).rejects.toBe(failure)
+    expect(rec.stopWindowsChild.mock.calls[0][0]).toBe(child)
+    await confirmExit(h.stop, child)
+    expect(rec.stopWindowsChild).toHaveBeenCalledTimes(2)
+    expect(rec.spawnOnHost).toHaveBeenCalledTimes(1)
+  })
+
+  it('si fallan la comprobación inicial y el cierre, conserva la parada para reintentar', async () => {
+    const onPendingStop = vi.fn<(stop: () => Promise<void>, killSync: () => void) => void>()
+    rec.health.mockRejectedValueOnce(new Error('el motor no responde'))
+    rec.stopWindowsChild.mockRejectedValueOnce(new Error('cierre pendiente'))
+    await expect(startTasksServer(dir, { ...options, onPendingStop })).rejects.toThrow()
+    const child = spawned()
+    expect(rec.stopWindowsChild.mock.calls[0][0]).toBe(child)
+    expect(onPendingStop).toHaveBeenCalledExactlyOnceWith(expect.any(Function), expect.any(Function))
+    const [retry, killSync] = onPendingStop.mock.calls[0]
+    await confirmExit(retry, child)
+    expect(rec.stopWindowsChild).toHaveBeenCalledTimes(2)
+    killSync()
+    expect(child.kill).not.toHaveBeenCalled()
+  })
+
+  it.each<[OpencodeSource, boolean]>([
+    ['bundled', false],
+    ['cli', true],
+    ['env', true],
+    ['settings', true]
+  ])('origen %s y aplicación empaquetada %s conservan el cierre sin supervisor', async (source, packaged) => {
+    rec.source = source
+    rec.packaged = packaged
+    const h = await startTasksServer(dir, options)
+    const child = spawned()
+    expect(rec.spawnOnHost.mock.calls[0][4]).toBeFalsy()
+    expect(h.killSync).toBeUndefined()
+    const closing = h.stop()
+    expect(rec.killTree).toHaveBeenCalledWith(child.pid, 'SIGTERM')
+    exit(child)
+    await closing
+    expect(rec.stopWindowsChild).not.toHaveBeenCalled()
   })
 })

@@ -1361,6 +1361,23 @@
       ],
       "nota": "En Windows, el motor incluido usa un supervisor sin consola y espera a que salga el proceso anterior antes de reiniciarlo. En macOS y Linux se cierra el grupo de procesos. En los tres sistemas, una parada posterior cancela el arranque pendiente. Las pruebas de ciclo de vida emplean procesos de prueba. Queda pendiente repetir el recorrido con la aplicación empaquetada.",
       "comprobacion": null
+    },
+    {
+      "id": "N38",
+      "funcion": "Inicio y parada de Overdrive con Acceso completo sin WSL",
+      "estado": "DIFERENTE A PROPÓSITO",
+      "evidencia": [
+        "src/main/tasks/sandbox.ts:189",
+        "src/main/tasks/backends/spawn.ts:17",
+        "src/main/tasks/backends/windows-job.ts:7",
+        "src/main/computer/abort.ts:55",
+        "src/main/computer/abort.ts:108",
+        "src/main/tasks/sandbox.win.test.ts:274",
+        "src/main/computer/abort.test.ts:1",
+        "src/renderer/src/features/tasks/impl/TasksWorkspace.reconexion.test.tsx:1"
+      ],
+      "nota": "Windows permite iniciar la tarea si ya tiene un servidor nativo autorizado para esa carpeta. Solo el motor incluido en la aplicación empaquetada con Acceso completo usa un Job de Windows. Si no confirma la parada en un segundo, se solicita cerrar ese grupo. Los reintentos se limitan a la instancia original. Las tareas aisladas usan WSL. En macOS se conserva la gestión de procesos existente.",
+      "comprobacion": null
     }
   ]
 }

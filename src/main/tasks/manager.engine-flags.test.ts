@@ -10,6 +10,12 @@ import { macOnly } from '../../test/platform'
 const state = vi.hoisted(() => ({ userData: '', home: '', node: null as string | null, uv: null as string | null }))
 vi.mock('node:os', async (orig) => ({ ...(await orig<typeof import('node:os')>()), homedir: () => state.home }))
 vi.mock('../runtimes/service', () => ({ runtimesService: () => ({ bins: () => ({ node: state.node, uv: state.uv, npmCli: null }) }) }))
+const job = vi.hoisted(() => ({
+  enabled: false,
+  failStart: false,
+  sync: vi.fn(),
+  stop: vi.fn(async (): Promise<void> => {})
+}))
 const started = vi.hoisted(
   () => [] as Array<{ extraEnv?: Record<string, string>; onExit: (code: number) => void; stop: Mock<() => Promise<void>> }>
 )
@@ -41,9 +47,20 @@ vi.mock('./mcp-proxy', () => ({
 vi.mock('./policy', () => ({ loadManagedPolicy: () => null, isHostCommandsDisabled: () => false }))
 vi.mock('./sandbox', () => ({
   sandboxKey: (f: string) => f,
-  startTasksServer: async (folder: string, opts: { extraEnv?: Record<string, string>; onExit: (code: number) => void }) => {
-    const stop = vi.fn(async (): Promise<void> => {})
+  startTasksServer: async (
+    folder: string,
+    opts: {
+      onPendingStop?: (stop: () => Promise<void>, kill: () => void) => void
+      extraEnv?: Record<string, string>
+      onExit: (code: number) => void
+    }
+  ) => {
+    const stop = job.enabled ? job.stop : vi.fn(async (): Promise<void> => {})
     started.push({ extraEnv: opts.extraEnv, onExit: opts.onExit, stop })
+    if (job.failStart) {
+      opts.onPendingStop?.(stop, job.sync)
+      throw new Error('falló el arranque y el cierre')
+    }
     return {
       folder,
       baseUrl: `http://127.0.0.1:${started.length}`,
@@ -51,12 +68,14 @@ vi.mock('./sandbox', () => ({
       sandboxed: false,
       version: '0',
       pid: undefined,
+      ...(job.enabled ? { killSync: job.sync } : {}),
       stop
     }
   },
   isHostCommandsDisabled: (p: { disableHostCommands?: boolean } | null | undefined) => p?.disableHostCommands === true
 }))
 
+import { abortFullAccessSessions } from '../computer/abort'
 import { TasksManager } from './manager'
 
 let root: string
@@ -71,6 +90,10 @@ beforeEach(() => {
   state.userData = join(root, 'userData')
   mkdirSync(state.userData, { recursive: true })
   started.length = 0
+  job.enabled = false
+  job.failStart = false
+  job.sync.mockClear()
+  job.stop.mockReset()
   state.node = null
   state.uv = null
   prevHome = process.env.HOME
@@ -92,6 +115,52 @@ function pause() {
 }
 
 describe.skipIf(!macOnly)('reconexión del gestor de Tareas', () => {
+  it('el segundo intento de parada global retoma el supervisor anterior sin credenciales ni afectar a su reemplazo', async () => {
+    job.enabled = true
+    const m = new TasksManager()
+    m.grantFullAccessConsent()
+    const folder = m.approveFolder(join(home, 'Documents')).path
+    await m.start(folder, true)
+    const [original] = m.fullAccessConnections()
+    if (!('stopJob' in original) || !original.stopJob) throw Error('sin supervisor')
+    job.stop.mockRejectedValueOnce(new Error('cierre incompleto'))
+    await expect(original.stopJob()).rejects.toThrow('cierre incompleto')
+    await expect(m.start(folder, true)).rejects.toThrow('cierre incompleto')
+    const pending = m.fullAccessConnections()
+    expect(pending).toEqual([{ retryStop: expect.any(Function) }])
+    const stop = vi.fn(async () => undefined)
+    expect(await abortFullAccessSessions(pending, stop)).toEqual({ aborted: 0, failed: 0 })
+    expect(stop).not.toHaveBeenCalled()
+    expect(job.stop).toHaveBeenCalledTimes(2)
+    expect(m.fullAccessConnections()).toEqual([])
+    await m.start(folder, true)
+    await original.stopJob()
+    await abortFullAccessSessions(pending, stop)
+    expect(job.stop).toHaveBeenCalledTimes(2)
+    expect(m.liveServers()).toHaveLength(1)
+    m.killAllSync()
+    expect(job.sync).toHaveBeenCalledOnce()
+  })
+
+  it('si falla el arranque y el cierre conserva la referencia del Job hasta que sale', async () => {
+    job.enabled = true
+    job.failStart = true
+    const m = new TasksManager()
+    m.grantFullAccessConsent()
+    const folder = m.approveFolder(join(home, 'Documents')).path
+    await expect(m.start(folder, true)).rejects.toThrow('falló el arranque')
+    job.failStart = false
+    await expect(m.start(folder, true)).rejects.toThrow('falló el arranque')
+    expect(started).toHaveLength(1)
+    expect(m.fullAccessConnections()).toEqual([{ retryStop: expect.any(Function) }])
+    m.killAllSync()
+    expect(job.sync).toHaveBeenCalledOnce()
+    started[0].onExit(1)
+    expect(m.fullAccessConnections()).toEqual([])
+    await m.start(folder, true)
+    expect(started).toHaveLength(2)
+  })
+
   it.each([false, true])('Control total %s espera un único cierre y descarta la salida tardía del proceso anterior', async (fullAccess) => {
     const m = new TasksManager()
     const folder = m.approveFolder(join(home, 'Documents')).path

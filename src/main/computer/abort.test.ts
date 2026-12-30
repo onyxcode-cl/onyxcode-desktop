@@ -104,3 +104,52 @@ it('el servidor aislado recibe solo el aborto de la sesión pedida y rechaza tam
   expect(await abortIsolatedSession({ ...server(1), directory: '/win/c/prueba' }, 'ses_1')).toEqual({ aborted: 0, failed: 1 })
   expect(calls).toEqual(['POST 9001 /session/ses_1/abort /win/c/prueba'])
 })
+
+it('el plazo de emergencia se comparte entre consulta y órdenes de un Job sin afectar a WSL', async () => {
+  const stopJob = vi.fn(async () => undefined)
+  const stop = vi.fn(async () => undefined)
+  const timeout = vi.spyOn(AbortSignal, 'timeout')
+  const signals: Array<AbortSignal | null | undefined> = []
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    signals.push(init?.signal)
+    return new Request(input, init).method === 'GET' ? json({ a: busy, b: busy }) : json(true)
+  })
+  expect(await abortFullAccessSessions([{ ...server(1), stopJob }], stop)).toEqual({ aborted: 2, failed: 0 })
+  expect(timeout).toHaveBeenCalledWith(1000)
+  expect(signals).toHaveLength(3)
+  expect(signals[0]).toBeDefined()
+  expect(new Set(signals).size).toBe(1)
+  expect(stopJob).not.toHaveBeenCalled()
+  expect(stop).not.toHaveBeenCalled()
+  await abortIsolatedSession({ ...server(2), directory: '/aislada' }, 'ses_2')
+  expect(timeout).toHaveBeenLastCalledWith(4000)
+  expect(signals[3]).not.toBe(signals[0])
+})
+
+it('un Job sin respuesta se cierra una sola vez sin atribuir éxito al SDK ni buscar otra instancia por carpeta', async () => {
+  const stopJob = vi.fn(async () => undefined)
+  const stop = vi.fn(async () => undefined)
+  const abort = new AbortController()
+  vi.spyOn(AbortSignal, 'timeout').mockReturnValue(abort.signal)
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    if (new Request(input, init).method === 'GET') return json({ a: busy, b: busy })
+    abort.abort()
+    init?.signal?.throwIfAborted()
+    return json(true)
+  })
+  expect(await abortFullAccessSessions([{ ...server(1), stopJob }], stop)).toEqual({ aborted: 0, failed: 1 })
+  expect(stopJob).toHaveBeenCalledOnce()
+  expect(stop).not.toHaveBeenCalled()
+})
+
+it('informa el fallo al reintentar un cierre pendiente y no consulta al SDK', async () => {
+  const calls = transport(() => json(true))
+  const retryStop = vi.fn(async () => {
+    throw Error('no salió')
+  })
+  const stop = vi.fn(async () => undefined)
+  expect(await abortFullAccessSessions([{ retryStop }], stop)).toEqual({ aborted: 0, failed: 1 })
+  expect(calls).toEqual([])
+  expect(stop).not.toHaveBeenCalled()
+  expect(retryStop).toHaveBeenCalledOnce()
+})

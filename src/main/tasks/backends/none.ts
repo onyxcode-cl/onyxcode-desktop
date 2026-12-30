@@ -10,7 +10,7 @@ export const noneBackend: SandboxBackend = {
   },
   async launch(spec) {
     const env = { ...spec.baseEnv, ...bundledRipgrepPathEnv(), ...spec.extraEnv }
-    const child = spawnOnHost(spec.bin, spec.serveArgs, spec.folder, env)
+    const child = spawnOnHost(spec.bin, spec.serveArgs, spec.folder, env, spec.windowsJob)
     return { child, toHostPath: (p) => p, toSandboxPath: (p) => p, dispose: async () => {} }
   }
 }

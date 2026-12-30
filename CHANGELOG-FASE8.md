@@ -1,5 +1,15 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B666 — Parada de emergencia del motor de Overdrive en Windows
+
+- Las tareas de Acceso completo del motor incluido usan un supervisor de Windows. Si el motor no confirma la cancelación en un segundo, Lazunox solicita cerrar ese grupo de procesos. Un segundo intento retoma los cierres pendientes sin interrumpir un motor nuevo.
+- Las pruebas cubren el inicio, la salida, los plazos, los reintentos y la separación de WSL, motores externos y otras carpetas.
+
+## F8-B665 — Iniciar una tarea con Acceso completo en Windows sin WSL
+
+- El inicio de Overdrive permite enviar el primer mensaje cuando el proceso principal ya autorizó y conectó el motor nativo de la carpeta elegida. Las tareas aisladas siguen esperando a que WSL esté listo.
+- La prueba de la vista de Windows cubre el consentimiento, el arranque del servidor, el envío y los cambios de carpeta y de modo.
+
 ## F8-B664 — Contar las cancelaciones confirmadas al detener el control del equipo
 
 - Al detener varios servidores a la vez se suman todas las cancelaciones confirmadas, incluso si otra sesión falla.

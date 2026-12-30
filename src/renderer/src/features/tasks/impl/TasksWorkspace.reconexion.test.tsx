@@ -188,7 +188,7 @@ beforeEach(async () => {
     'routines:list': [],
     'computer:stop': { stopped: true },
     'computer:stopSession': { stopped: false },
-    // En Windows no se envía nada hasta que el entorno aislado está listo.
+    // En Windows, las tareas aisladas esperan a que el entorno esté listo.
     ...(WSL ? { 'tasks:sandbox:setup': SANDBOX_READY, 'tasks:sandbox:status': SANDBOX_READY } : {})
   }
   const conn = connection('t1')
@@ -792,6 +792,103 @@ const resting = (over: Record<string, unknown> = {}): void =>
     S.useSessions.setState({ status: {} })
     C.useTasks.setState({ permissions: {}, ...over } as never)
   })
+
+if (WSL) {
+  describe('Inicio de Overdrive en Windows sin WSL', () => {
+    const api = (window as unknown as { api: { capsFlags: { tasksWin: boolean; computerWin?: boolean } } }).api
+    const flags = api.capsFlags
+    const missing = { ...SANDBOX_READY, state: 'needsWsl' }
+    const native = () => ({ ...connection('nativo'), fullAccess: true, directory: DIR, pathMap: { kind: 'identity' } })
+
+    beforeEach(async () => {
+      api.capsFlags = { tasksWin: true, computerWin: true }
+      ipc['tasks:sandbox:setup'] = missing
+      resting({ activeTaskId: null, draft: 'prueba', conn: { ...connection('aislado'), sandboxed: true } })
+      await until(() => expect(view.q('[data-kind="needsWsl"]')).toBeTruthy())
+    })
+    afterEach(() => {
+      api.capsFlags = flags
+    })
+
+    it('solo habilita el primer envío al consentir y recibir la conexión nativa de esa carpeta', async () => {
+      resting({ folder: null, folders: [], conn: null, client: null, phase: 'idle' })
+      const info = { workspace: DIR, home: DIR, disabled: false, consentAt: null }
+      ipc['tasks:fullAccess:state'] = info
+      ipc['tasks:fullAccess:consent'] = () => (ipc['tasks:fullAccess:state'] = { ...info, consentAt: 1 })
+      const start = Promise.withResolvers<unknown>()
+      ipc['tasks:start'] = start.promise
+      expect(box()?.disabled).toBe(true)
+      await act(() => A.selectTaskApproval('bypass'))
+      expect(sendButton()?.disabled).toBe(true)
+      expect(channel('tasks:start')).toHaveLength(0)
+      click(button(t('tasksComputer.full.allow')))
+      await until(() => expect(channel('tasks:start')).toHaveLength(1))
+      expect(channel('tasks:fullAccess:consent')).toHaveLength(1)
+      expect(channel('tasks:start')[0][1]).toEqual({ folder: DIR, fullAccess: true })
+      expect(box()?.disabled).toBe(true)
+      expect(prompts).toHaveLength(0)
+      start.resolve(native())
+      await until(() => expect(box()?.disabled).toBe(false))
+      typeInto(box(), 'pedido de prueba')
+      click(sendButton())
+      await until(() => expect(prompts).toHaveLength(1))
+      expect(prompts[0]).toMatchObject({ directory: DIR, sessionID: 'nueva' })
+      expect(channel('turns:start').map(([, p]) => p)).toEqual([{ sessionID: 'nueva', fullAccess: true }])
+    })
+
+    it('no permite enviar desde una preferencia, una conexión anterior o tras la parada global', () => {
+      const ready = { ...C.useTasks.getState(), fullAccess: true, conn: native() }
+      for (const patch of [
+        { conn: null },
+        { client: null },
+        { folder: OTHER },
+        { fullAccess: false },
+        { conn: connection('aislado') },
+        { conn: { ...native(), sandboxed: true } },
+        { conn: { ...native(), directory: SEEN } },
+        { conn: { ...native(), pathMap: connection('aislado').pathMap } },
+        { phase: 'error' },
+        { pendingFullAccess: DIR },
+        { changingApproval: true },
+        { controlStoppedAt: 1 },
+        { fullAccessInfo: { disabled: true } },
+        { policy: { disableWslTasks: true } },
+        { policy: { disableFullAccess: true } }
+      ]) {
+        resting({ ...ready, ...patch })
+        expect(sendButton()?.disabled).toBe(true)
+      }
+      expect(prompts).toHaveLength(0)
+      expect(channel('tasks:start')).toHaveLength(0)
+    })
+
+    it('sin la capacidad de Control del PC no acepta ni una conexión nativa previa', () => {
+      api.capsFlags = { tasksWin: true, computerWin: false }
+      resting({ fullAccess: true, conn: native() })
+      expect(box()?.disabled).toBe(true)
+      expect(sendButton()?.disabled).toBe(true)
+    })
+
+    it('mantiene los bloqueos de política, integridad y preparación en curso', () => {
+      resting({ fullAccess: true, conn: native() })
+      for (const state of ['needsWsl', 'needsWsl2', 'needsVirtualization', 'needsSetup']) {
+        emit('tasks:sandbox:progress', { ...missing, state })
+        expect(sendButton()?.disabled).toBe(false)
+      }
+      for (const state of ['policyDisabled', 'unsupported', 'broken']) {
+        emit('tasks:sandbox:progress', { ...missing, state })
+        expect(sendButton()?.disabled).toBe(true)
+      }
+      emit('tasks:sandbox:progress', { ...missing, detail: 'org' })
+      expect(sendButton()?.disabled).toBe(true)
+      emit('tasks:sandbox:progress', { ...missing, setup: { running: true, phase: 'installing', pct: 20 } })
+      expect(sendButton()?.disabled).toBe(true)
+      emit('tasks:sandbox:progress', { ...missing, setup: { running: false, phase: 'verifying', pct: 0, error: 'bad-hash' } })
+      expect(sendButton()?.disabled).toBe(true)
+    })
+  })
+}
+
 const askDelete = (): void => {
   resting({ deleteGrant: false })
   ipc['tasks:deleteGrant:set'] = true

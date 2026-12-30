@@ -43,6 +43,8 @@ export interface SandboxLaunchSpec {
   folder: string
   /** Binario de OpenCode (el del anfitrión; un backend remoto usa el suyo). */
   bin: string
+  /** Solo para el motor incluido de Control total en Windows. */
+  windowsJob?: boolean
   serveArgs: string[]
   serverPort: number
   /** Obligatorio en los backends que aíslan; ausente solo en `none`. */

@@ -224,7 +224,33 @@ export function Home({
   // Sin Control del PC (Windows) no hay categoría de «controlar el equipo»: sus plantillas exigirían un modo que no existe.
   const caps = platformCaps()
   const categories = getCategories(t).filter((c) => !c.computer || caps.computer)
-  const blocked = sandboxBlocksStart(useSandbox((s) => s.status))
+  // Solo main puede autorizar Control total. La preferencia de la carpeta no basta para enviar sin WSL.
+  const nativeReady = useTasks(
+    (s) =>
+      s.phase === 'ready' &&
+      s.fullAccess &&
+      !!s.client &&
+      !!s.folder &&
+      s.conn?.folder === s.folder &&
+      s.conn.fullAccess === true &&
+      s.conn.sandboxed === false &&
+      s.conn.pathMap?.kind !== 'wsl' &&
+      (s.conn.directory ?? s.folder) === s.folder &&
+      !s.changingApproval &&
+      !s.pendingFullAccess &&
+      !s.fullAccessInfo?.disabled &&
+      !s.policy?.disableFullAccess &&
+      !s.policy?.disableWslTasks &&
+      s.controlStoppedAt === null
+  )
+  const sandbox = useSandbox((s) => s.status)
+  const missingWsl =
+    sandbox?.backend === 'wsl' &&
+    sandbox.detail !== 'org' &&
+    !sandbox.setup?.running &&
+    !sandbox.setup?.error &&
+    ['needsWsl', 'needsWsl2', 'needsVirtualization', 'needsSetup'].includes(sandbox.state)
+  const blocked = sandboxBlocksStart(sandbox) && !(missingWsl && caps.computer && nativeReady)
   const category = categories.find((c) => c.id === cat) ?? categories[0]
   // El saludo se calcula al montar (no en el render): así el marcado estático de las pruebas no depende de la hora.
   const [hour, setHour] = useState<number | null>(null)
