@@ -5,6 +5,7 @@ import { ENGINE_EXPERIMENTS_DEFAULTS } from '@shared/engine-experiments'
 
 const state = vi.hoisted(() => ({
   settings: {} as Record<string, unknown>,
+  child: null as (EventEmitter & { pid: number }) | null,
   spawnEnv: null as Record<string, string> | null,
   configFor: null as
     null | ((binding: { folder: string; code?: { roots: () => readonly string[] } }) => Promise<Record<string, unknown> | null>),
@@ -35,6 +36,7 @@ vi.mock('node:child_process', async (orig) => {
         stderr: EventEmitter
       }
       Object.assign(child, { pid: 4243, exitCode: null, signalCode: null, stdout: new EventEmitter(), stderr: new EventEmitter() })
+      state.child = child
       return child
     }
   }
@@ -59,7 +61,14 @@ vi.mock('../diagnostics/problem-log', () => ({ recordProblem: () => {} }))
 vi.mock('../util/net', () => ({ getFreePort: async () => 4998, waitForHealth: async () => '1.19.0' }))
 vi.mock('./pids', () => ({
   stopWindowsChild: async () => {},
-  killTree: () => [],
+  killTree: (pid: number, signal: NodeJS.Signals) => {
+    const child = state.child
+    if (child && child.pid === pid) {
+      state.child = null
+      queueMicrotask(() => child.emit('exit', null, signal))
+    }
+    return []
+  },
   killPids: () => {},
   trackPid: () => {},
   untrackPid: () => {}
@@ -201,8 +210,7 @@ describe('sidecar principal: documentos en Code', () => {
     await server.restart()
     expect(state.revoked).toEqual(['tok-1', 'tok-2'])
     expect(inline().mcp[DOCUMENTS_SERVER].headers.Authorization).toBe('Bearer tok-3')
-    // El motor falso no muere al SIGTERM: cada `stop()` espera el período de gracia (3 s) antes de rematarlo.
-  }, 20_000)
+  })
 
   it('killSync() también revoca', async () => {
     const server = new OpencodeServer({ chatDirectory: '/tmp/lazunox-test/chat' })

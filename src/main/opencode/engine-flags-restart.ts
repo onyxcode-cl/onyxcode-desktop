@@ -23,7 +23,8 @@ import { engineLimitEnvFor } from '@shared/engine-limits'
 import { modelFallbackKey } from '@shared/model-fallback'
 import { permissionPersistEnvFor } from '@shared/permission-persist'
 import { userHooksEnvFor } from '@shared/user-hooks'
-import { recentWorkKeys, workKey } from '../code/work-registry'
+import { recentWorkKeys, workKey, workRevision } from '../code/work-registry'
+import { observeDirectTurns, type DirectRequests } from './direct-turns'
 import { engineLastMileEnv } from './engine-lastmile'
 import type { OpencodeConnection, ServerStatus, Settings } from '@shared/types'
 
@@ -55,6 +56,7 @@ export interface EngineFlagsLiveServer {
   baseUrl: string
   authorization: string
   startedAt: number
+  lastStartCallAt?: number
   fallbackKey?: string
 }
 
@@ -73,6 +75,8 @@ export interface EngineFlagsRestartDeps {
   chatDirectory: string
   /** Carpetas de Code abiertas con confianza vigente (las únicas, además de `chatDirectory`, cuyo estado se puede preguntar al motor). */
   liveFolders?: () => string[]
+  /** Los envíos del cliente al motor local no pasan por los servicios de main. */
+  directRequests?: DirectRequests
   /** ¿Todas las sesiones de esos directorios están ociosas? Si no se puede saber, `false` (no se reinicia). */
   isIdle?: (baseUrl: string, authorization: string, directories: string[]) => Promise<boolean>
   /**
@@ -172,7 +176,7 @@ async function discoverSessions(baseUrl: string, authorization: string): Promise
   }
 }
 
-/** Misma carpeta aunque difieran las mayúsculas, el separador o la barra final (Windows y macOS no distinguen mayúsculas). */
+/** Normaliza los separadores y la barra final. Las mayúsculas pueden distinguir carpetas. */
 const dirKey = (d: string): string => workKey(d)
 
 /**
@@ -190,7 +194,8 @@ export async function fetchSessionsIdle(
   baseUrl: string,
   authorization: string,
   directories: string[],
-  now: () => number = Date.now
+  now: () => number = Date.now,
+  current: () => boolean = () => true
 ): Promise<boolean> {
   try {
     const allowed = new Set(directories.map(dirKey))
@@ -202,6 +207,8 @@ export async function fetchSessionsIdle(
       if (k.updated !== undefined && now() - k.updated < RECENT_WORK_MS) return false
     }
     for (const dir of new Set(directories)) {
+      // La consulta carga la carpeta. Si perdió la confianza durante otra petición, no hay que abrirla.
+      if (!current()) return false
       const res = await fetch(`${baseUrl}/session/status?directory=${encodeURIComponent(dir)}`, {
         headers: { Authorization: authorization },
         signal: AbortSignal.timeout(3000)
@@ -221,7 +228,7 @@ export type EngineFlagsRestartHandle = (() => void) & { recheck(): void }
 
 /** Instala el listener. Devuelve una función que lo quita y cancela los reintentos (con `recheck()`). */
 export function installEngineFlagsRestart(deps: EngineFlagsRestartDeps): EngineFlagsRestartHandle {
-  const isIdle = deps.isIdle ?? fetchSessionsIdle
+  const direct = deps.directRequests && observeDirectTurns(deps.directRequests)
   const retryMs = deps.retryMs ?? 15_000
   const now = deps.now ?? Date.now
   const first = deps.settings.get()
@@ -243,7 +250,12 @@ export function installEngineFlagsRestart(deps: EngineFlagsRestartDeps): EngineF
 
   // Solo la carpeta del Chat y las carpetas de Code ABIERTAS Y CON CONFIANZA vigente (las informa el renderer, que guarda la confianza). Nunca las
   // recientes: preguntar el estado de una carpeta hace que el motor la cargue (R2).
-  const mainDirs = (): string[] => [deps.chatDirectory, ...(deps.liveFolders?.() ?? [])]
+  const mainDirs = (): Set<string> => new Set([deps.chatDirectory, ...(deps.liveFolders?.() ?? [])])
+
+  const isIdle = (connection: Pick<OpencodeConnection, 'baseUrl' | 'authorization'>, dirs: string[], current: () => boolean) =>
+    deps.isIdle
+      ? deps.isIdle(connection.baseUrl, connection.authorization, dirs)
+      : fetchSessionsIdle(connection.baseUrl, connection.authorization, dirs, now, current)
 
   // Si el proceso se recuperó por su cuenta, pudo haber leído un ajuste que después se deshizo.
   // Hasta que esté listo se conserva la última estimación y se vuelve a mirar al recibir la conexión.
@@ -285,19 +297,32 @@ export function installEngineFlagsRestart(deps: EngineFlagsRestartDeps): EngineF
     }
     const conn = deps.server.getConnection()
     if (state !== 'ready' || !conn) return false
-    const idle = await isIdle(conn.baseUrl, conn.authorization, mainDirs())
+    const dirs = [...mainDirs()]
+    const revision = workRevision()
+    const quiet = direct?.probe(conn.baseUrl)
+    if (quiet && !quiet()) return false
+    const sameConnection = (): boolean => {
+      const live = deps.server.getConnection()
+      return deps.server.getStatus().state === 'ready' && live?.baseUrl === conn.baseUrl && live.authorization === conn.authorization
+    }
+    const sameActivity = (): boolean => {
+      if (disposed || revision !== workRevision() || (quiet && !quiet())) return false
+      const live = mainDirs()
+      return live.size === dirs.length && dirs.every((dir) => live.has(dir))
+    }
+    const idle = await isIdle(conn, dirs, () => sameActivity() && sameConnection())
     if (disposed) return true
     // Mientras se consultaban las sesiones se pudo deshacer el cambio, incluso sin otro aviso.
     const latest = pendingMain()
     if (!latest) return true
-    const live = deps.server.getConnection()
-    if (deps.server.getStatus().state !== 'ready' || !live || live.baseUrl !== conn.baseUrl || live.authorization !== conn.authorization) {
+    if (!sameConnection()) {
       // El sondeo solo vale para el proceso consultado. El nuevo arranque lee los Ajustes y, si llegó
       // otro cambio, el intento pendiente volverá a comprobar la actividad de la conexión nueva.
       mainApplied = want
       return true
     }
-    if (!idle) return false
+    // Una carpeta nueva o un envío después de comprobar su carpeta exigen otro sondeo completo.
+    if (!idle || !sameActivity()) return false
     // Se fija ANTES de reiniciar: el arranque lee los Ajustes de ese momento.
     mainApplied = latest
     try {
@@ -327,7 +352,24 @@ export function installEngineFlagsRestart(deps: EngineFlagsRestartDeps): EngineF
       const stale =
         s.fallbackKey !== undefined ? s.fallbackKey !== want.fallbackKey : oldSandbox && want.fallbackKey !== tasksApplied.fallbackKey
       if (!stale && !(oldSandbox && flagsChanged)) continue
-      if (!(await isIdle(s.baseUrl, s.authorization, [s.directory]))) {
+      // Overdrive puede cambiar de proceso en la misma carpeta o volver a usarlo durante el sondeo.
+      const quiet = direct?.probe(s.baseUrl)
+      const current = (): boolean =>
+        !disposed &&
+        (!quiet || quiet()) &&
+        tasks
+          .liveServers()
+          .some(
+            (live) =>
+              live.folder === s.folder &&
+              live.fullAccess === s.fullAccess &&
+              live.directory === s.directory &&
+              live.baseUrl === s.baseUrl &&
+              live.authorization === s.authorization &&
+              live.startedAt === s.startedAt &&
+              live.lastStartCallAt === s.lastStartCallAt
+          )
+      if (!current() || !(await isIdle(s, [s.directory], current)) || !current()) {
         pending = true
         continue
       }
@@ -408,7 +450,9 @@ export function installEngineFlagsRestart(deps: EngineFlagsRestartDeps): EngineF
   })
 
   const dispose = (): void => {
+    if (disposed) return
     disposed = true
+    direct?.dispose()
     off()
     if (timer) clearTimeout(timer)
     timer = null

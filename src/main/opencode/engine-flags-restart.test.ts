@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ENGINE_EXPERIMENTS_DEFAULTS } from '@shared/engine-experiments'
 import type { EngineLimits } from '@shared/engine-limits'
 import { modelFallbackKey } from '@shared/model-fallback'
+import { clearWorkForTests, noteWork, WORK_TTL_MS } from '../code/work-registry'
 import type { EngineExperiments, ModelFallback, ServerState } from '@shared/types'
 import { installEngineFlagsRestart, mainFlagsOf, type EngineFlagsLiveServer, type EngineFlagsRestartDeps } from './engine-flags-restart'
 
@@ -37,6 +38,8 @@ function harness(
     permissionDir?: string
     hooksFile?: string
     liveFolders?: string[]
+    realIdle?: boolean
+    directRequests?: EngineFlagsRestartDeps['directRequests']
     mainEnvApplied?: EngineFlagsRestartDeps['mainEnvApplied']
   } = {}
 ) {
@@ -71,10 +74,11 @@ function harness(
     tasks,
     chatDirectory: '/chat',
     liveFolders: () => opts.liveFolders ?? [],
+    directRequests: opts.directRequests,
     permissionDir: opts.permissionDir,
     hooksFile: opts.hooksFile,
     mainEnvApplied: opts.mainEnvApplied,
-    isIdle,
+    isIdle: opts.realIdle ? undefined : isIdle,
     notify,
     retryMs: 1000,
     now: () => Date.now()
@@ -92,9 +96,118 @@ beforeEach(() => {
   vi.useFakeTimers()
   vi.setSystemTime(10_000)
 })
-afterEach(() => vi.useRealTimers())
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+  clearWorkForTests()
+})
 
 const base: S = { engineExperiments: ENGINE_EXPERIMENTS_DEFAULTS }
+
+describe('envíos directos del cliente durante el sondeo de inactividad', () => {
+  const main = 'http://127.0.0.1:47880'
+  const task = 'http://127.0.0.1:47881'
+  const change = { ...base, webSearchAnyProvider: true }
+
+  function network() {
+    const requests = { onSendHeaders: vi.fn(), onCompleted: vi.fn(), onErrorOccurred: vi.fn(), onBeforeRedirect: vi.fn() }
+    const send = (url: string, id = 1, method = 'POST') => requests.onSendHeaders.mock.calls.at(-1)?.at(-1)?.({ id, method, url })
+    const end = (id: number, event: Exclude<keyof typeof requests, 'onSendHeaders'> = 'onCompleted') =>
+      requests[event].mock.calls.at(-1)?.at(-1)?.({ id })
+    return { requests, send, end }
+  }
+
+  it.each(['/chat', '/code'])('aplaza el reinicio si llega un turno en %s después de consultar esa carpeta', async (dir) => {
+    const n = network()
+    const h = harness(base, { directRequests: n.requests, realIdle: true, liveFolders: ['/code', '/otra'] })
+    vi.spyOn(h.server, 'getConnection').mockReturnValue({ ...h.server.getConnection(), baseUrl: main })
+    const last = Promise.withResolvers<Response>()
+    const asked: string[] = []
+    let busy = false
+    vi.stubGlobal('fetch', async (url: string) => {
+      const folder = new URL(url).searchParams.get('directory')
+      if (!folder) return Response.json([])
+      asked.push(folder)
+      if (asked.length === 3) return last.promise
+      return Response.json(busy && folder === dir ? { ses: { type: 'busy' } } : {})
+    })
+    await h.change(change)
+    expect(asked).toEqual(['/chat', '/code', '/otra'])
+    n.send(`${main}/session/ses_1/prompt_async?directory=${encodeURIComponent(dir)}`)
+    n.end(1) // El POST ya respondió, pero el turno sigue en curso.
+    busy = true
+    last.resolve(Response.json({}))
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(h.server.restart).not.toHaveBeenCalled()
+    expect(h.notify.mock.calls).toEqual([['pending']])
+    busy = false
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(h.server.restart).toHaveBeenCalledTimes(1)
+    expect(h.notify.mock.calls).toEqual([['pending'], ['restarted']])
+    h.dispose()
+  })
+
+  it('Overdrive descarta solo el sondeo del motor al que se envió el comando', async () => {
+    const n = network()
+    const live = [task, 'http://127.0.0.1:47882'].map((baseUrl, i) => ({
+      folder: '/p' + i,
+      directory: '/p' + i,
+      baseUrl,
+      fullAccess: false,
+      authorization: 'b',
+      startedAt: 1
+    }))
+    const h = harness(base, { directRequests: n.requests, live })
+    const status = Promise.withResolvers<boolean>()
+    h.isIdle.mockReturnValueOnce(status.promise)
+    await h.change({ engineExperiments: on({ codeMode: flag(false, false, true) }) })
+    n.send(`${task}/session/ses_1/command`)
+    n.end(1)
+    status.resolve(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.tasks.restartSandbox.mock.calls).toEqual([['/p1']])
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(h.tasks.restartSandbox.mock.calls).toEqual([['/p1'], ['/p0']])
+    h.dispose()
+  })
+
+  it('espera a todas las peticiones pendientes, incluso cuando fallan o se redirigen', async () => {
+    const n = network()
+    const h = harness(base, { directRequests: n.requests })
+    vi.spyOn(h.server, 'getConnection').mockReturnValue({ ...h.server.getConnection(), baseUrl: main })
+    n.send(`${main}/session/ses_1/summarize`, 1)
+    n.send(`${main}/session/ses_2/message`, 2)
+    await h.change(change)
+    n.end(1, 'onErrorOccurred')
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(h.server.restart).not.toHaveBeenCalled()
+    expect(h.isIdle).not.toHaveBeenCalled()
+    n.end(2, 'onBeforeRedirect')
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(h.server.restart).toHaveBeenCalledTimes(1)
+    h.dispose()
+    for (const listener of Object.values(n.requests)) expect(listener).toHaveBeenLastCalledWith(null)
+  })
+
+  it('no aplaza por lecturas, cancelaciones, otros puertos ni rutas que imitan un envío', async () => {
+    const n = network()
+    const h = harness(base, { directRequests: n.requests })
+    vi.spyOn(h.server, 'getConnection').mockReturnValue({ ...h.server.getConnection(), baseUrl: main })
+    const status = Promise.withResolvers<boolean>()
+    h.isIdle.mockReturnValueOnce(status.promise)
+    await h.change(change)
+    n.send(`${main}/session/ses_1/message`, 1, 'GET')
+    n.send(`${main}/session/ses_1/prompt_async`, 2, 'OPTIONS')
+    n.send(`${main}/session/ses_1/abort`, 3)
+    n.send(`${main}/session/ses_1/message/msg_a`, 4)
+    n.send(`${task}/session/ses_1/command`, 5)
+    n.send(`${main}/session/ses_1/summarize-other`, 6)
+    status.resolve(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.server.restart).toHaveBeenCalledTimes(1)
+    h.dispose()
+  })
+})
 
 describe('reinicio al cambiar las funciones experimentales', () => {
   it('reinicia el sidecar principal si cambió su entorno y está ocioso', async () => {
@@ -180,6 +293,65 @@ describe('reinicio al cambiar las funciones experimentales', () => {
     expect(h.tasks.restartSandbox).toHaveBeenLastCalledWith('/b')
     await vi.advanceTimersByTimeAsync(5000)
     expect(h.tasks.restartSandbox).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['reemplazo', 'nuevo uso', 'cierre'])(
+    'Overdrive descarta un sondeo obsoleto por %s antes de detener el sandbox',
+    async (change) => {
+      const initial = {
+        folder: '/a',
+        directory: '/a',
+        fullAccess: false,
+        baseUrl: 'http://a',
+        authorization: 'a',
+        startedAt: 1,
+        lastStartCallAt: 1
+      }
+      const live = [initial]
+      const h = harness(base, { live })
+      const result = Promise.withResolvers<boolean>()
+      h.isIdle.mockReturnValueOnce(result.promise)
+      await h.change({ engineExperiments: on({ codeMode: flag(false, false, true) }) })
+      expect(h.isIdle).toHaveBeenCalledWith('http://a', 'a', ['/a'])
+      if (change === 'cierre') live.pop()
+      else if (change === 'nuevo uso') live[0] = { ...initial, lastStartCallAt: 11_000 }
+      else live[0] = { ...initial, authorization: 'otra', startedAt: 11_000 }
+      h.idle.value = false
+      result.resolve(true)
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(h.tasks.restartSandbox).not.toHaveBeenCalled()
+      expect(h.notify).not.toHaveBeenCalledWith('restarted')
+      h.idle.value = true
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(h.tasks.restartSandbox).toHaveBeenCalledTimes(change === 'nuevo uso' ? 1 : 0)
+    }
+  )
+
+  it('el cambio de respaldo de Overdrive se vuelve a consultar si cambia el servidor en el mismo puerto', async () => {
+    const live = [
+      {
+        folder: '/a',
+        directory: '/a',
+        fullAccess: true,
+        baseUrl: 'http://a',
+        authorization: 'a',
+        startedAt: 1,
+        fallbackKey: modelFallbackKey(undefined)
+      }
+    ]
+    const h = harness(base, { live })
+    const result = Promise.withResolvers<boolean>()
+    h.isIdle.mockReturnValueOnce(result.promise)
+    await h.change({ ...base, modelFallback: { enabled: true, models: ['p/a'], otherProvider: true } })
+    live[0] = { ...live[0], authorization: 'otra', startedAt: 11_000 }
+    h.idle.value = false
+    result.resolve(true)
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(h.tasks.restartForFallback).not.toHaveBeenCalled()
+    expect(h.isIdle).toHaveBeenLastCalledWith('http://a', 'otra', ['/a'])
+    h.idle.value = true
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(h.tasks.restartForFallback).toHaveBeenCalledExactlyOnceWith(live[0])
   })
 
   it('aplica la lista y la revocación a cada servidor al quedar libre, incluso con dos modos en la misma carpeta', async () => {
@@ -288,6 +460,96 @@ describe('sondeo de inactividad del motor principal en curso', () => {
     expect(h.server.restart).not.toHaveBeenCalled()
     expect(h.notify).not.toHaveBeenCalled()
     expect(h.isIdle).toHaveBeenCalledTimes(1)
+  })
+
+  it('una carpeta abierta durante el sondeo requiere comprobar también su actividad', async () => {
+    const liveFolders = ['/a']
+    const h = await polling({ liveFolders })
+    liveFolders.push('/nueva')
+    h.idle.value = false
+    h.resolve(true)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(h.server.restart).not.toHaveBeenCalled()
+    expect(h.isIdle).toHaveBeenLastCalledWith('http://main', 'a', ['/chat', '/a', '/nueva'])
+    h.idle.value = true
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(h.server.restart).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['carpeta cerrada', 'motor reemplazado'])(
+    'no consulta una carpeta pendiente de sondear tras un cambio de contexto (%s)',
+    async (cause) => {
+      const liveFolders = ['/cerrada']
+      const h = harness(base, { liveFolders, realIdle: true })
+      const chat = Promise.withResolvers<Response>()
+      const asked: string[] = []
+      vi.stubGlobal('fetch', async (url: string) => {
+        const dir = new URL(url).searchParams.get('directory')
+        if (!dir) return Response.json([])
+        asked.push(dir)
+        return chat.promise
+      })
+      await h.change(change)
+      expect(asked).toEqual(['/chat'])
+      if (cause === 'carpeta cerrada') liveFolders.pop()
+      else vi.spyOn(h.server, 'getConnection').mockReturnValue({ ...h.server.getConnection(), authorization: 'otra' })
+      chat.resolve(Response.json({}))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(asked).toEqual(['/chat'])
+      expect(h.server.restart).not.toHaveBeenCalled()
+    }
+  )
+
+  it('con actividad continua solo repite en el plazo previsto y al quedar libre reinicia una vez', async () => {
+    const h = harness(base)
+    h.isIdle.mockImplementation(async () => {
+      noteWork('/chat')
+      return true
+    })
+    await h.change(change)
+    await vi.advanceTimersByTimeAsync(4500)
+    expect(h.isIdle).toHaveBeenCalledTimes(5)
+    expect(h.notify.mock.calls).toEqual([['pending']])
+    expect(h.server.restart).not.toHaveBeenCalled()
+    h.isIdle.mockResolvedValue(true)
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(h.isIdle).toHaveBeenCalledTimes(6)
+    expect(h.server.restart).toHaveBeenCalledTimes(1)
+    expect(h.notify.mock.calls).toEqual([['pending'], ['restarted']])
+  })
+
+  it('una rutina enviada durante la última consulta aplaza el cambio sin cargar su carpeta', async () => {
+    const h = harness(base, { realIdle: true })
+    const asked: string[] = []
+    vi.stubGlobal('fetch', async (url: string) => {
+      const dir = new URL(url).searchParams.get('directory')
+      if (!dir) return Response.json([])
+      asked.push(dir)
+      if (asked.length === 1) noteWork('/rutina')
+      return Response.json({})
+    })
+    await h.change(change)
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(h.server.restart).not.toHaveBeenCalled()
+    expect(asked).toEqual(['/chat'])
+    vi.setSystemTime(Date.now() + WORK_TTL_MS)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(asked).toEqual(['/chat', '/chat'])
+    expect(h.server.restart).toHaveBeenCalledTimes(1)
+    expect(h.notify.mock.calls).toEqual([['pending'], ['restarted']])
+  })
+
+  it.each(['/chat', '/rutina'])('un nuevo turno en %s invalida el sondeo aunque coincidan carpeta y milisegundo', async (directory) => {
+    noteWork(directory)
+    const h = await polling()
+    noteWork(directory)
+    h.idle.value = false
+    h.resolve(true)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(h.server.restart).not.toHaveBeenCalled()
+    h.idle.value = true
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(h.server.restart).toHaveBeenCalledTimes(1)
   })
 
   it('si el motor se detuvo durante el sondeo, la respuesta no lo vuelve a arrancar', async () => {

@@ -1,5 +1,15 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B668 — Proteger los envíos directos durante los cambios de configuración
+
+- Chat, Code y Overdrive esperan si un envío al motor está en curso o llega mientras se comprueba la actividad. Se vuelve a consultar el estado antes de reiniciar solo el motor afectado.
+- Las pruebas en `engine-flags-restart.test.ts` cubren mensajes y comandos durante la consulta, envíos simultáneos, errores y aislamiento entre motores.
+
+## F8-B667 — Recuperación del motor y continuidad del trabajo
+
+- Si el motor arranca pero no llega a responder, el escritorio reintenta con esperas crecientes. Antes de abrir otra instancia comprueba que la anterior haya salido. Al detener el motor se cancelan los reintentos.
+- Cuando cambia la configuración, el escritorio vuelve a comprobar la actividad antes de reiniciar. Un trabajo nuevo o un cambio de motor durante la consulta invalida la decisión anterior.
+
 ## F8-B666 — Parada de emergencia del motor de Overdrive en Windows
 
 - Las tareas de Acceso completo del motor incluido usan un supervisor de Windows. Si el motor no confirma la cancelación en un segundo, Lazunox solicita cerrar ese grupo de procesos. Un segundo intento retoma los cierres pendientes sin interrumpir un motor nuevo.

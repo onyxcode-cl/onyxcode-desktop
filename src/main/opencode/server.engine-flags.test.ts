@@ -9,7 +9,7 @@ import type { EngineExperiments } from '@shared/types'
 
 const state = vi.hoisted(() => ({
   settings: {} as Record<string, unknown>,
-  child: null as EventEmitter | null,
+  child: null as (EventEmitter & { pid: number; exitCode: number | null; signalCode: NodeJS.Signals | null }) | null,
   spawnEnv: null as Record<string, string> | null,
   appServers: {} as Record<string, unknown>,
   appPermission: {} as Record<string, unknown>,
@@ -90,7 +90,20 @@ vi.mock('../diagnostics/problem-log', () => ({ recordProblem: () => {} }))
 const health = vi.hoisted(() => vi.fn(async () => '1.19.0'))
 vi.mock('../util/net', () => ({ getFreePort: async () => 4999, waitForHealth: health }))
 const winStop = vi.hoisted(() => vi.fn<() => Promise<void>>(async () => {}))
-vi.mock('./pids', () => ({ stopWindowsChild: winStop, killTree: () => [], killPids: () => {}, trackPid: () => {}, untrackPid: () => {} }))
+const tree = vi.hoisted(() =>
+  vi.fn((pid: number | undefined, signal: NodeJS.Signals): number[] => {
+    const child = state.child
+    if (child && child.pid === pid && child.exitCode === null && child.signalCode === null) {
+      void Promise.resolve().then(() => {
+        child.signalCode = signal
+        child.emit('exit', null, signal)
+      })
+    }
+    return []
+  })
+)
+const descendants = vi.hoisted(() => vi.fn())
+vi.mock('./pids', () => ({ stopWindowsChild: winStop, killTree: tree, killPids: descendants, trackPid: () => {}, untrackPid: () => {} }))
 vi.mock('./catalog-wait', () => ({ catalogFile: () => '/x', waitForCatalog: async () => 'present' }))
 vi.mock('../process/disclaim', () => ({ withDisclaim: (command: string, args: string[]) => ({ command, args, disclaimed: false }) }))
 
@@ -128,6 +141,76 @@ describe('sidecar principal: variables de las funciones experimentales', () => {
     afterEach(() => {
       Object.defineProperty(process, 'platform', platform)
     })
+    it.each(['inicio', 'reinicio'])('recupera un proceso vivo que no confirmó la salud en el %s', async (fase) => {
+      const server = new OpencodeServer({ chatDirectory: '/tmp/lazunox-test/chat' })
+      if (fase === 'reinicio') {
+        await server.start()
+        const child = state.child!
+        Object.assign(child, { exitCode: 0 })
+      }
+      vi.useFakeTimers()
+      try {
+        health.mockRejectedValueOnce(new Error('salud sin respuesta'))
+        await expect(fase === 'inicio' ? server.start() : server.restart()).rejects.toThrow('salud sin respuesta')
+        const fallido = state.child!
+        expect(server.getStatus().state).toBe('starting')
+        const a = server.start()
+        const b = server.start()
+        fallido.emit('exit', 1, null)
+        await vi.advanceTimersByTimeAsync(999)
+        expect(state.child).toBe(fallido)
+        await vi.advanceTimersByTimeAsync(1)
+        expect(await a).toBe(await b)
+        expect(state.child).not.toBe(fallido)
+        expect(server.getStatus()).toMatchObject({ state: 'ready', restarts: 1 })
+      } finally {
+        server.killSync()
+        health.mockReset()
+        vi.useRealTimers()
+      }
+    })
+
+    it('al apagar la app cancela la recuperación de un primer arranque sin respuesta', async () => {
+      const server = new OpencodeServer({ chatDirectory: '/tmp/lazunox-test/chat' })
+      vi.useFakeTimers()
+      try {
+        health.mockRejectedValueOnce(new Error('salud sin respuesta'))
+        await expect(server.start()).rejects.toThrow('salud sin respuesta')
+        const fallido = state.child
+        expect(server.getStatus().state).toBe('starting')
+        const espera = expect(server.start()).rejects.toThrow()
+        await server.shutdown()
+        await espera
+        await vi.advanceTimersByTimeAsync(60_000)
+        expect(state.child).toBe(fallido)
+        expect(server.getStatus()).toMatchObject({ state: 'stopped', restarts: 0 })
+      } finally {
+        server.killSync()
+        health.mockReset()
+        vi.useRealTimers()
+      }
+    })
+
+    it('si nunca responde la salud agota cinco reintentos y comunica un único error final', async () => {
+      const server = new OpencodeServer({ chatDirectory: '/tmp/lazunox-test/chat' })
+      const errores: unknown[] = []
+      server.on('status', (s) => {
+        if (s.state === 'error') errores.push(s.error)
+      })
+      vi.useFakeTimers()
+      try {
+        health.mockRejectedValue(new Error('salud sin respuesta'))
+        await expect(server.start()).rejects.toThrow('salud sin respuesta')
+        await vi.advanceTimersByTimeAsync(65_000)
+        expect(server.getStatus()).toMatchObject({ state: 'error', restarts: 5 })
+        expect(errores).toHaveLength(1)
+      } finally {
+        server.killSync()
+        health.mockReset()
+        vi.useRealTimers()
+      }
+    })
+
     it('detener mientras se prepara cancela el lanzamiento sin crear un proceso huérfano', async () => {
       const server = new OpencodeServer({ chatDirectory: '/tmp/lazunox-test/chat' })
       const anterior = expect(server.start()).rejects.toThrow()
@@ -152,6 +235,127 @@ describe('sidecar principal: variables de las funciones experimentales', () => {
       await Promise.all([anterior, expect(nuevo).resolves.toHaveProperty('baseUrl')])
       expect(server.getStatus().state).toBe('ready')
       expect(state.child).not.toBeNull()
+    })
+  })
+
+  describe.each(['darwin', 'linux'])('confirmación de salida del motor en %s', (system) => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    let server: OpencodeServer
+    beforeEach(() => {
+      Object.defineProperty(process, 'platform', { configurable: true, value: system })
+      state.settings = { engineExperiments: ENGINE_EXPERIMENTS_DEFAULTS, language: 'es' }
+      state.child = null
+      tree.mockReset().mockReturnValue([5252])
+      descendants.mockClear()
+      server = new OpencodeServer({ chatDirectory: '/tmp/lazunox-test/chat' })
+      vi.useFakeTimers()
+    })
+    afterEach(() => {
+      server.killSync()
+      vi.useRealTimers()
+      tree.mockReset()
+      health.mockReset()
+      Object.defineProperty(process, 'platform', platform)
+    })
+
+    it('no cuenta la espera de recuperación hasta que sale el motor que no respondió', async () => {
+      health.mockRejectedValueOnce(new Error('salud sin respuesta'))
+      const failed = expect(server.start()).rejects.toThrow('salud sin respuesta')
+      await vi.advanceTimersByTimeAsync(0)
+      const first = state.child!
+      expect(tree).toHaveBeenCalledWith(first.pid, 'SIGKILL')
+      await vi.advanceTimersByTimeAsync(1100)
+      expect(state.child).toBe(first)
+      expect(server.getStatus().restarts).toBe(0)
+      first.emit('exit', null, 'SIGKILL')
+      await failed
+      await vi.advanceTimersByTimeAsync(999)
+      expect(state.child).toBe(first)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(state.child).not.toBe(first)
+      expect(server.getStatus()).toMatchObject({ state: 'ready', restarts: 1 })
+    })
+
+    it('un lanzamiento fallido sin PID no envía señales ni programa reintentos', async () => {
+      health.mockImplementationOnce(async () => {
+        Object.assign(state.child!, { pid: undefined })
+        throw new Error('no se pudo crear el proceso')
+      })
+      await expect(server.start()).rejects.toThrow('no se pudo crear el proceso')
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(tree).not.toHaveBeenCalled()
+      expect(server.getStatus()).toMatchObject({ state: 'error', restarts: 0 })
+    })
+
+    it('si no se confirma la salida, conserva el hijo y bloquea nuevas conexiones hasta lograr el cierre', async () => {
+      health.mockRejectedValueOnce(new Error('salud sin respuesta'))
+      const failed = server.start().catch((err: Error) => err.message)
+      await vi.advanceTimersByTimeAsync(0)
+      const first = state.child!
+      await vi.advanceTimersByTimeAsync(2500)
+      expect(server.getStatus()).toMatchObject({ state: 'error', restarts: 0 })
+      expect(await failed).toMatch(/cierre/)
+      expect(first.listenerCount('exit')).toBe(1)
+      await expect(server.start()).rejects.toThrow(/cierre/)
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(state.child).toBe(first)
+      const stop = server.stop()
+      await vi.advanceTimersByTimeAsync(0)
+      first.emit('exit', null, 'SIGTERM')
+      await stop
+      expect(server.getStatus().state).toBe('stopped')
+      await server.start()
+      expect(state.child).not.toBe(first)
+    })
+
+    it('la parada solicitada durante la limpieza comparte la salida y cancela cualquier reintento', async () => {
+      health.mockRejectedValueOnce(new Error('salud sin respuesta'))
+      const failed = expect(server.start()).rejects.toThrow('salud sin respuesta')
+      await vi.advanceTimersByTimeAsync(0)
+      const first = state.child!
+      const stop = server.stop()
+      await vi.advanceTimersByTimeAsync(100)
+      expect(tree).toHaveBeenCalledTimes(1)
+      expect(server.getStatus().state).not.toBe('stopped')
+      first.emit('exit', null, 'SIGKILL')
+      await Promise.all([stop, failed])
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(state.child).toBe(first)
+      expect(server.getStatus()).toMatchObject({ state: 'stopped', restarts: 0 })
+    })
+
+    it('reiniciar tras agotar la gracia espera la confirmación y remata los descendientes una vez', async () => {
+      await server.start()
+      const first = state.child!
+      const restart = server.restart()
+      await vi.advanceTimersByTimeAsync(3100)
+      expect(tree.mock.calls).toEqual([
+        [first.pid, 'SIGTERM'],
+        [first.pid, 'SIGKILL']
+      ])
+      expect(descendants).toHaveBeenCalledExactlyOnceWith([5252], 'SIGKILL')
+      expect(state.child).toBe(first)
+      first.emit('exit', null, 'SIGKILL')
+      await restart
+      expect(state.child).not.toBe(first)
+      expect(tree).toHaveBeenCalledTimes(2)
+      expect(descendants).toHaveBeenCalledTimes(1)
+    })
+
+    it('agota el plazo de cierre manual sin lanzar otro motor y admite una salida tardía', async () => {
+      await server.start()
+      const first = state.child!
+      const result = server.restart().catch((err: Error) => err.message)
+      await vi.advanceTimersByTimeAsync(5200)
+      expect(server.getStatus().state).toBe('error')
+      expect(await result).toMatch(/cierre/)
+      await expect(server.start()).rejects.toThrow(/cierre/)
+      expect(first.listenerCount('exit')).toBe(1)
+      first.emit('exit', null, 'SIGKILL')
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(state.child).toBe(first)
+      await server.start()
+      expect(state.child).not.toBe(first)
     })
   })
 
@@ -312,6 +516,42 @@ describe('sidecar principal: variables de las funciones experimentales', () => {
         expect(state.child).toBe(first)
         expect(server.getStatus()).toMatchObject({ state: 'stopped', restarts: 0 })
       } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it.each([true, false])('espera la salida de Windows tras vencer la primera comprobación de salud (confirmada %s)', async (ok) => {
+      const server = new OpencodeServer({ chatDirectory: '/tmp/lazunox-test/chat' })
+      const cierre = Promise.withResolvers<void>()
+      winStop.mockReturnValueOnce(cierre.promise)
+      health.mockRejectedValueOnce(new Error('salud sin respuesta'))
+      vi.useFakeTimers()
+      try {
+        const arranque = expect(server.start()).rejects.toThrow(ok ? 'salud sin respuesta' : 'sin salida')
+        await vi.advanceTimersByTimeAsync(5000)
+        expect(winStop).toHaveBeenCalledOnce()
+        const anterior = state.child!
+        if (ok) {
+          anterior.emit('exit', 0, null)
+          await vi.advanceTimersByTimeAsync(5000)
+          expect(state.child).toBe(anterior)
+          cierre.resolve()
+        } else cierre.reject(new Error('sin salida'))
+        await arranque
+        await vi.advanceTimersByTimeAsync(999)
+        expect(state.child).toBe(anterior)
+        await vi.advanceTimersByTimeAsync(10_000)
+        if (ok) {
+          expect(server.getStatus()).toMatchObject({ state: 'ready', restarts: 1 })
+          expect(state.child).not.toBe(anterior)
+        } else {
+          expect(server.getStatus()).toMatchObject({ state: 'error', restarts: 0 })
+          await expect(server.start()).rejects.toThrow(/cierre/)
+          expect(state.child).toBe(anterior)
+        }
+      } finally {
+        server.killSync()
+        health.mockReset()
         vi.useRealTimers()
       }
     })
@@ -645,7 +885,7 @@ describe('sidecar principal: bgshell (F8-B204)', () => {
     await server.stop()
     expect(state.wakes[1]!.stopped).toBeGreaterThan(0)
     expect(server.getShellBgEventsFile()).toBeNull()
-  }, 15_000) // el proceso falso no sale solo: cada `stop` espera la gracia de 3 s
+  }, 15_000)
 
   it('sin Node incluido: no hay bloque bgshell ni despertador ni carpetas, el motor arranca igual', async () => {
     state.script = '/abs/shell-bg-mcp.cjs'

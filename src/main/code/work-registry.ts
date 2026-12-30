@@ -6,11 +6,16 @@
  */
 export const WORK_TTL_MS = 15 * 60_000
 const last = new Map<string, number>()
+let revision = 0
 const key = (d: string): string => d.replace(/\\/g, '/').replace(/\/+$/, '')
+
+/** Un envío durante el sondeo invalida su resultado, incluso si coincide la carpeta y el milisegundo. */
+export const workRevision = (): number => revision
 
 /** Anota que se mandó trabajo a esa carpeta ahora. Nunca lanza. */
 export function noteWork(directory: string | undefined, now: () => number = Date.now): void {
   if (typeof directory !== 'string' || !directory) return
+  revision++
   last.set(key(directory), now())
   if (last.size > 200) for (const [k, t] of last) if (now() - t > WORK_TTL_MS) last.delete(k)
 }

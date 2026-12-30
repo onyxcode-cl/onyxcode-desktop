@@ -1,6 +1,6 @@
 import { registerVideoConversationWindow } from './video/consent'
 import { stopEveryBackground } from './host-exec/runner'
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme, net, Notification, powerMonitor, screen } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, net, Notification, powerMonitor, screen, session } from 'electron'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
@@ -424,6 +424,7 @@ function start(): void {
     // También relanza (con la misma espera) si cambia la config inline: permisos de conectores en Code y subagentes del Chat (F8-B203).
     const engineFlags = installEngineFlagsRestart({
       settings: settingsStore,
+      directRequests: session.defaultSession.webRequest,
       server,
       tasks: tasksMod?.tasks,
       chatDirectory,

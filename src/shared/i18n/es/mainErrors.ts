@@ -467,7 +467,7 @@ export const mainErrors = {
   'merr.task.sandboxNotReady': 'El entorno protegido de Overdrive todavía no está listo. Prepáralo desde Overdrive antes de empezar.',
   'merr.task.fullAccessUnavailable': 'El Control total no está disponible en Windows.',
   'merr.task.winNoUnsandboxed': 'En Windows las tareas nunca se ejecutan sin aislamiento.',
-  'merr.engine.previousStopUnconfirmed': 'Windows no confirmó el cierre del motor anterior.',
+  'merr.engine.previousStopUnconfirmed': 'No se confirmó el cierre del motor anterior.',
   'merr.engine.stoppedAtStart': 'El motor de la IA se detuvo al arrancar. Reinicia la app.',
   'merr.update.cleaning': 'La actualización anterior sigue cerrándose. Espera un momento y vuelve a intentarlo.',
   'merr.update.noneKnown': 'No hay una versión nueva conocida.',

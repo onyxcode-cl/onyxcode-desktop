@@ -5,12 +5,14 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { readPin } from './fetch-opencode.mjs'
 import { files, releaseSha256 } from './fork-motor/verificar-motor.mjs'
 
 // Ejecuta la CLI real contra una copia de los textos públicos. Sin modificar el árbol ni invocar el empaquetador.
 const root = fileURLToPath(new URL('..', import.meta.url))
 const source = readFileSync(join(root, 'src/shared/brand.ts'), 'utf8')
 const appId = 'cl.bentec.lazunox'
+const origen = readPin().assets
 
 // Todos los paquetes y la aprobación del ejemplo son sintéticos y se escriben únicamente en el temporal.
 const motor = (n) => ({
@@ -19,7 +21,7 @@ const motor = (n) => ({
     Object.entries(files).map(([platform, file], index) => [
       platform,
       {
-        url: `https://github.com/onyxcode-cl/lazunox-motor/releases/download/v1.19.0-lazunox.${n}/${file}`,
+        url: new URL(`../v1.19.0-lazunox.${n}/${file}`, origen[platform].url).href,
         size: 1,
         sha256: String(index + 1).repeat(64)
       }

@@ -63,6 +63,44 @@ const MAX_RESTARTS = 5
 /** Si el proceso vivió más que esto, el contador de reinicios se resetea. */
 const STABLE_AFTER_MS = 60_000
 const KILL_GRACE_MS = 3_000
+const KILL_CONFIRM_MS = 2_000
+
+/** Enviar una señal no confirma que el proceso terminó. Solo su salida permite lanzar el siguiente. */
+async function stopPosixChild(child: ChildProcess, graceful: boolean): Promise<void> {
+  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return
+  await new Promise<void>((resolve, reject) => {
+    let timer: NodeJS.Timeout
+    let seen: number[] = []
+    let forced = false
+    function killRemaining(): void {
+      if (forced) return
+      forced = true
+      // Al morir el líder, los descendientes que salieron del grupo pueden quedar huérfanos.
+      killTree(child.pid, 'SIGKILL')
+      killPids(seen, 'SIGKILL')
+    }
+    function exited(): void {
+      clearTimeout(timer)
+      killRemaining()
+      resolve()
+    }
+    function force(): void {
+      timer = setTimeout(() => {
+        child.off('exit', exited)
+        reject(new Error(t('merr.engine.previousStopUnconfirmed')))
+      }, KILL_CONFIRM_MS)
+      killRemaining()
+    }
+    child.once('exit', exited)
+    if (graceful) {
+      timer = setTimeout(force, KILL_GRACE_MS)
+      seen = killTree(child.pid, 'SIGTERM')
+    } else {
+      // Si ya falló el arranque, mantener el cierre inmediato pero esperar también su confirmación.
+      force()
+    }
+  })
+}
 
 export interface OpencodeServerOptions {
   /** cwd del proceso y directorio del modo Chat. */
@@ -242,7 +280,7 @@ export class OpencodeServer extends EventEmitter<ServerEvents> {
         const version = this.stopVersion
         return pending.then(() => this.startIfCurrent(version))
       }
-      if (process.platform === 'win32' && this.child) return Promise.reject(new Error(t('merr.engine.previousStopUnconfirmed')))
+      if (this.child) return Promise.reject(new Error(t('merr.engine.previousStopUnconfirmed')))
     }
     if (this.status.state === 'ready' && this.connection) return Promise.resolve(this.connection)
     if (this.startPromise) return this.startPromise
@@ -292,9 +330,10 @@ export class OpencodeServer extends EventEmitter<ServerEvents> {
     this.revokeDocumentsToken()
     const child = this.child
     this.connection = null
-    if (process.platform === 'win32' && child) {
+    if (child) {
       // Mantener el hijo para killSync y para un reintento si no conseguimos confirmar su salida.
-      this.closing = stopWindowsChild(child)
+      const stop = process.platform === 'win32' ? stopWindowsChild(child) : stopPosixChild(child, this.stopping)
+      this.closing = stop
         .then(() => {
           if (this.child === child) this.child = null
           if (this.stopping) this.setStatus({ state: 'stopped' })
@@ -307,32 +346,6 @@ export class OpencodeServer extends EventEmitter<ServerEvents> {
           this.setStatus({ state: 'error', error })
           throw err
         })
-        .finally(() => {
-          this.closing = null
-        })
-      return this.closing
-    }
-    this.child = null
-    if (child && child.exitCode === null && child.signalCode === null) {
-      this.closing = new Promise<void>((resolve) => {
-        // Descendientes vistos al pedir el cierre: al morir el líder (p. ej. un `sleep` que lanzó un subagente) pasan a
-        // ser huérfanos y `killTree` ya no los encuentra por parentesco; hay que rematarlos por PID.
-        let seen: number[] = []
-        const timer = setTimeout(() => {
-          killTree(child.pid, 'SIGKILL')
-          killPids(seen, 'SIGKILL')
-          resolve()
-        }, KILL_GRACE_MS)
-        child.once('exit', () => {
-          clearTimeout(timer)
-          // El líder terminó: rematar el resto del grupo (MCP, bash…) y lo que ya no cuelga de él.
-          killTree(child.pid, 'SIGKILL')
-          killPids(seen, 'SIGKILL')
-          resolve()
-        })
-        seen = killTree(child.pid, 'SIGTERM') ?? []
-      })
-        .then(() => this.setStatus({ state: 'stopped' }))
         .finally(() => {
           this.closing = null
         })
@@ -359,6 +372,7 @@ export class OpencodeServer extends EventEmitter<ServerEvents> {
 
   private async spawnAndWait(): Promise<OpencodeConnection> {
     this.setStatus({ state: 'starting', error: undefined })
+    let awaitingHealth = false
     try {
       const engine = await resolveOpencodeAsync()
       if (this.stopping) throw new Error(t('merr.engine.stoppedAtStart'))
@@ -470,12 +484,14 @@ export class OpencodeServer extends EventEmitter<ServerEvents> {
       })
 
       let capabilities: string[] = []
+      awaitingHealth = true
       const version = await waitForHealth(baseUrl, authorization, child, {
         label: 'opencode serve',
         timeoutMs: HEALTH_TIMEOUT_MS,
         intervalMs: HEALTH_INTERVAL_MS,
         onCapabilities: (list) => (capabilities = list)
       })
+      awaitingHealth = false
       if (this.child !== child || this.stopping) throw new Error(t('merr.engine.stoppedAtStart'))
 
       // Sin caché del catálogo de modelos el motor lo baja al arrancar. Uno anterior se queda con su lista de respaldo si se la piden antes
@@ -523,17 +539,16 @@ export class OpencodeServer extends EventEmitter<ServerEvents> {
       const error = tail ? `${message}\n${tail}` : message
       console.error('[Lazunox Motor] fallo al arrancar:', error)
       const child = this.child
-      if (process.platform === 'win32' && child) {
+      if (child) {
         // También al vencer el arranque hay que confirmar la salida antes de permitir otro motor.
         await this.closeCurrent()
         if (this.stopping) throw err
-      } else {
-        this.child = null
-        if (child) killTree(child.pid, 'SIGKILL')
       }
       this.revokeDocumentsToken()
-      // Si el hijo ya avisó su salida, onExit dejó una recuperación pendiente.
-      if (!this.recovery && this.status.state !== 'error') this.setStatus({ state: 'error', error })
+      // Si aún vivía al vencer la salud, la limpieza anterior no genera una caída en onExit.
+      // Aplica la misma espera y el mismo límite, también en el primer arranque y tras un reinicio manual.
+      if (awaitingHealth && child?.pid) this.scheduleRestart(message)
+      else if (!this.recovery && this.status.state !== 'error') this.setStatus({ state: 'error', error })
       throw new Error(error)
     }
   }
