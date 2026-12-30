@@ -567,8 +567,12 @@ describe.each(['chat', 'code', 'tasks'] as const)('%s: permisos tras Detener en 
 
     if (mode !== 'chat')
       it('lo que sale solo (cola de Code, recordatorio de Overdrive) no se acredita', async () => {
+        const start = vi.spyOn(main, 'start')
         await sender.automatic!()
-        expect(sent).toEqual(['msg_motor0'])
+        expect(start).not.toHaveBeenCalled()
+        // El id local de la cola solo identifica la entrega. Nunca acredita un envío posterior a Detener.
+        expect(sent).toEqual(mode === 'code' ? [expect.stringMatching(/^msg_[0-9a-f]{12}[0-9A-Za-z]{14}$/)] : ['msg_motor0'])
+        expect(main.has('s', sent[0])).toBe(false)
         turn(sent[0], 'msg_r1')
         stopper.deliver(request('solo', 'msg_r1'))
         await settle()

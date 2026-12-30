@@ -368,6 +368,227 @@ describe('motor que decide por turno', () => {
     wake = boot()
   })
 
+  describe('cambio de gestor de avisos', () => {
+    const pair = (): void => {
+      const turn = engine.ask('A')
+      const one = launch('uno', 'A', turn)
+      const two = launch('dos', 'A', turn)
+      engine.finish('A')
+      one()
+      two()
+    }
+
+    it('si el resto de un envío parcial es rechazado, solo queda nota de lo que faltaba', async () => {
+      pair()
+      const send = vi
+        .spyOn(engine, 'deliver')
+        .mockImplementationOnce(async (a) => ({ state: 'wait', repeated: [a.ids[0]!] }))
+        .mockRejectedValue(new WakeEngineError('rejected', '400'))
+      await polls()
+      expect(send).toHaveBeenCalledTimes(2)
+      expect(engine.notes.map((n) => n.keys)).toEqual([['exit:bg_dos']])
+      expect(engine.turns).toEqual([])
+    })
+
+    it('un acuse parcial después de parar no dispara el resto desde la cola antigua', async () => {
+      pair()
+      const send = vi.spyOn(engine, 'deliver').mockImplementationOnce(async (a) => {
+        wake.stop()
+        return { state: 'wait', repeated: [a.ids[0]!] }
+      })
+      await wake.poll()
+      expect(send).toHaveBeenCalledTimes(1)
+      expect(engine.turns).toEqual([])
+    })
+
+    it('un acuse tardío no puede compactar encima de la nueva bandeja', async () => {
+      wake.stop()
+      const inbox = file + '.pendientes'
+      writeFileSync(inbox, '{"entregado":"anterior"}\n'.repeat(4999))
+      wake = boot()
+      const end = launch('uno', 'A', engine.ask('A'))
+      engine.finish('A')
+      end()
+      let latest = ''
+      vi.spyOn(engine, 'deliver').mockImplementationOnce(async () => {
+        restart()
+        const second = launch('dos', 'A', engine.ask('A'))
+        engine.finish('A')
+        engine.edit('A')
+        second()
+        await wake.poll()
+        latest = readFileSync(inbox, 'utf8')
+        return { state: 'turn' }
+      })
+      await wake.poll()
+      expect(latest).toContain('exit:bg_dos')
+      expect(readFileSync(inbox, 'utf8')).toBe(latest)
+    })
+
+    it.each(['turno', 'nota'])('parar al consultar el contexto impide emitir %s hasta el reinicio', async (mode) => {
+      wake.stop()
+      engine = new Engine(false)
+      wake = boot()
+      const end = launch('uno', 'A', engine.ask('A'))
+      pass(1000)
+      if (mode === 'turno') engine.finish('A')
+      else engine.halt('A')
+      end()
+      const context = vi.spyOn(engine, 'lastContext').mockImplementationOnce(async () => {
+        wake.stop()
+        return null
+      })
+      await polls()
+      expect(context).toHaveBeenCalledTimes(1)
+      expect(engine.turns).toEqual([])
+      expect(engine.notes).toEqual([])
+      restart()
+      await polls()
+      expect(engine.turns.length).toBe(mode === 'turno' ? 1 : 0)
+      expect(engine.notes.length).toBe(mode === 'nota' ? 1 : 0)
+    })
+  })
+
+  describe('avisos de silencio que dejan de estar vigentes', () => {
+    const quietJob = (name: string, turno: string) => {
+      launch(name, 'A', turno)
+      const job = live.at(-1)!
+      const base = { id: job.id, command: job.command, sessionID: 'A', turno, startedAt: job.startedAt }
+      return (event: 'possibly-stuck' | 'resumed' | 'stopped' | 'exited', episode?: number): void => {
+        const done = event === 'stopped' || event === 'exited'
+        const exitCode = event === 'exited' ? 0 : null
+        const state: PanelJob['state'] = event === 'resumed' ? 'running' : event
+        live = live.map((j) => (j.id === job.id ? { ...j, state, endedAt: done ? Date.now() : null, exitCode } : j))
+        publish()
+        const detail = done
+          ? { type: 'exit', state, exitCode, signal: null, durationMs: Date.now() - job.startedAt, lastLines: [] }
+          : event === 'resumed'
+            ? { type: 'resumed' }
+            : { type: 'possibly-stuck', repeat: 1, episode, idleMs: 900_000, quietMs: 900_000, lastLines: [] }
+        appendFileSync(file, JSON.stringify({ ...base, ...detail, at: Date.now() }) + '\n')
+      }
+    }
+
+    it.each(['stopped', 'exited', 'resumed'] as const)('tras espera y %s no se reenvía el atasco antiguo', async (event) => {
+      const emit = quietJob('uno', engine.ask('A'))
+      engine.finish('A')
+      engine.edit('A')
+      pass(900_000)
+      emit('possibly-stuck')
+      const send = vi.spyOn(engine, 'deliver')
+      await wake.poll()
+      expect(wake.stats.waiting).toBe(1)
+      expect(send.mock.calls[0]![0].metadata.notices).toEqual(['possibly-stuck:bg_uno:1'])
+      send.mockClear()
+      pass(1000)
+      emit(event)
+      engine.sessions.A!.reverted = null
+      await polls()
+      const expected = event === 'exited' ? [['exit:bg_uno']] : []
+      expect(send.mock.calls.map(([a]) => a.metadata.notices)).toEqual(expected)
+      expect(engine.turns.map((t) => t.keys)).toEqual(expected)
+      expect(engine.notes).toEqual([])
+      expect(wake.stats).toMatchObject({ waiting: 0, retrying: 0, parked: 0, held: 0 })
+    })
+
+    it('tras reanudarse distingue otro silencio del mismo trabajo sin duplicar sus reintentos', async () => {
+      const emit = quietJob('uno', engine.ask('A'))
+      engine.finish('A')
+      pass(900_000)
+      emit('possibly-stuck')
+      await wake.poll()
+      engine.finish('A')
+      emit('resumed')
+      pass(900_000)
+      emit('possibly-stuck', 2)
+      emit('possibly-stuck', 2)
+      engine.loseReply = 1
+      await polls()
+      expect(engine.turns.map((t) => t.keys)).toEqual([['possibly-stuck:bg_uno:1'], ['possibly-stuck:bg_uno:1:2']])
+      expect(wake.stats.duplicates).toBe(2)
+    })
+
+    it('una lectura con reanudación y otro silencio conserva solo el nuevo', async () => {
+      const emit = quietJob('uno', engine.ask('A'))
+      engine.finish('A')
+      pass(900_000)
+      emit('possibly-stuck')
+      emit('resumed')
+      pass(900_000)
+      emit('possibly-stuck', 2)
+      await polls()
+      expect(engine.turns.map((t) => t.keys)).toEqual([['possibly-stuck:bg_uno:1:2']])
+    })
+
+    it('si se reanuda antes de escribir la nota, esta ya no corresponde', async () => {
+      const emit = quietJob('uno', engine.ask('A'))
+      pass(900_000)
+      emit('possibly-stuck')
+      vi.spyOn(engine, 'deliver').mockRejectedValueOnce(new WakeEngineError('rejected', '400'))
+      await wake.poll()
+      expect(wake.stats.held).toBe(1)
+      emit('resumed')
+      engine.finish('A')
+      await polls()
+      expect(engine.notes).toEqual([])
+      expect(wake.stats.held).toBe(0)
+    })
+
+    it('en una sola lectura la reanudación de uno conserva el atasco de otro del mismo turno', async () => {
+      const turn = engine.ask('A')
+      const one = quietJob('uno', turn)
+      const two = quietJob('dos', turn)
+      engine.finish('A')
+      pass(900_000)
+      one('possibly-stuck')
+      two('possibly-stuck')
+      pass(1000)
+      one('resumed')
+      await polls()
+      expect(engine.turns.map((t) => t.keys)).toEqual([['possibly-stuck:bg_dos:1']])
+      expect(engine.notes).toEqual([])
+    })
+
+    it('si se detiene el trabajo durante un envío fallido no se reintenta el atasco al volver la red', async () => {
+      wake.stop()
+      wake = boot({ batchWindowMs: 60_000 })
+      const emit = quietJob('uno', engine.ask('A'))
+      engine.finish('A')
+      pass(900_000)
+      emit('possibly-stuck')
+      await wake.poll()
+      let entered!: () => void
+      let resume!: () => void
+      const started = new Promise<void>((resolve) => {
+        entered = resolve
+      })
+      const pending = new Promise<void>((resolve) => {
+        resume = resolve
+      })
+      const send = vi.spyOn(engine, 'deliver').mockImplementationOnce(async () => {
+        entered()
+        await pending
+        throw new WakeEngineError('failed', 'conexión cortada antes de guardar')
+      })
+      // El temporizador puede enviar mientras el sondeo lee un nuevo evento.
+      const flight = wake.flushDue(true)
+      await started
+      try {
+        pass(1000)
+        emit('stopped')
+        await wake.poll()
+      } finally {
+        resume()
+        await flight
+      }
+      await wake.flushDue(true)
+      expect(send).toHaveBeenCalledTimes(1)
+      expect(engine.turns).toEqual([])
+      expect(engine.notes).toEqual([])
+      expect(wake.stats).toMatchObject({ waiting: 0, retrying: 0, parked: 0, held: 0 })
+    })
+  })
+
   it('no lee el historial, y con el turno en marcha el aviso entra en él sin esperar', async () => {
     const end = launch('uno', 'A', engine.ask('A'))
     end()
@@ -565,6 +786,21 @@ describe('createSdkWakeEngine con un motor por HTTP', () => {
       parts: [{ type: 'text', text: 'despierta', metadata: { a: 1 } }],
       aviso: { ids: ['k', 'l'], sessionID: 'H', turno: 'msg_1', nota: { text: 'nota', metadata: { note: true } } }
     })
+  })
+
+  it.each([{ estado: ['turno'] }, { estado: 'constructor' }])('un estado de entrega desconocido no confirma el aviso %j', async (data) => {
+    handler = (_req, res) => json(res, data)
+    const send = sdk.deliver!({
+      sessionID: 'A',
+      directory: '/p',
+      ids: ['k'],
+      origin: { sessionID: 'A', turn: 'm' },
+      text: 'despierta',
+      metadata: {},
+      note: { text: 'nota', metadata: {} },
+      synthetic: false
+    })
+    await expect(send).rejects.toMatchObject({ reason: 'failed' })
   })
 
   it('el motor publicado no anuncia nada: sin soporte. Un error no se toma por «no»', async () => {

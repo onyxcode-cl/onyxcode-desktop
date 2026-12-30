@@ -10,7 +10,7 @@ import { openExternalUrl } from '../../../lib/open-external'
 import { checkFailedText, checkResultText, lastCheckText, updateView } from '../../../lib/update-notice'
 import { platformCaps } from '../../../lib/platform'
 import { PlatformNote } from '../../../components/PlatformNote'
-import { runUpdateAction, useUpdateState } from '../../../lib/use-update-state'
+import { useUpdateState } from '../../../lib/use-update-state'
 import { ProgressBar } from '../../../components/ProgressBar'
 import { useSettings } from '../../../stores/settings'
 import { errorMessage } from '../../../lib/opencode'
@@ -27,8 +27,7 @@ export function AboutSection(): React.JSX.Element {
   const [info, setInfo] = useState<AppInfo | null>(null)
   const [server, setServer] = useState<{ version: string; healthy: boolean } | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [update, setUpdate] = useUpdateState()
-  const [updateError, setUpdateError] = useState('')
+  const { state: update, actionError: updateError, act, checkNow } = useUpdateState()
   const checkUpdates = useSettings((s) => s.settings.checkUpdates)
   const [checkResult, setCheckResult] = useState<string | null>(null)
 
@@ -58,12 +57,7 @@ export function AboutSection(): React.JSX.Element {
   const searchNow = (): void => {
     const startedAt = Date.now()
     setCheckResult(null)
-    void api.invoke('app:checkUpdates').then((r) => {
-      if (r.ok) {
-        setUpdate(r.data)
-        setCheckResult(checkResultText(r.data, startedAt))
-      } else setCheckResult(checkFailedText())
-    })
+    void checkNow().then((result) => setCheckResult(result ? checkResultText(result, startedAt) : checkFailedText()))
   }
   const configured = update?.configured ?? false
   const view = updateView(update, { later: false })
@@ -210,12 +204,7 @@ export function AboutSection(): React.JSX.Element {
               >
                 <div data-testid="update-actions" className="flex gap-2">
                   {view.actions.map((a) => (
-                    <Button
-                      key={a.id}
-                      size="sm"
-                      variant={a.primary ? 'primary' : 'secondary'}
-                      onClick={() => runUpdateAction(a.id, update, setUpdate, setUpdateError)}
-                    >
+                    <Button key={a.id} size="sm" variant={a.primary ? 'primary' : 'secondary'} onClick={() => act(a.id)}>
                       {a.label}
                     </Button>
                   ))}

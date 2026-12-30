@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { acuseMensaje } from './acuse-mensaje'
+import { acuseMensaje, idTransporte } from './acuse-mensaje'
 import type { OpencodeClient } from './opencode'
 
 const pedido = { directory: '/proyecto', sessionID: 'ses_1', messageID: 'msg_1' }
@@ -96,4 +96,53 @@ describe('acuse de promptAsync', () => {
     expect(incierto).toHaveBeenCalledOnce()
     expect(vi.getTimerCount()).toBe(0)
   })
+})
+
+describe('reintento al recuperar el historial', () => {
+  const msg = (id: string, sessionID = 's', role = 'user') => ({ info: { id, sessionID, role } })
+  it('un acuse tardío no sustituye el último, aunque B tenga un id menor', async () => {
+    const { alAceptar, reintentoVigente } = await import('./reintento-vigente')
+    const client = {}
+    const a = alAceptar(client, 's', 'z')
+    const b = alAceptar(client, 's', 'b')
+    expect(reintentoVigente(client, 's', [msg('z')], 'z')).toBe(false)
+    b()
+    a()
+    expect(reintentoVigente(client, 's', [msg('z')], 'z')).toBe(false)
+    expect(reintentoVigente(client, 's', [msg('z'), msg('b')], 'b')).toBe(true)
+    expect(reintentoVigente(client, 's', [msg('z'), msg('b')], 'z')).toBe(false)
+    expect(reintentoVigente(client, 's', [msg('z')], 'z', false, null, [msg('b')])).toBe(true)
+    expect(reintentoVigente(client, 's', [msg('b'), msg('c')], 'c')).toBe(true)
+    expect(reintentoVigente({}, 's', [msg('z')], 'z')).toBe(true)
+    expect(reintentoVigente(client, 'otra', [msg('z', 'otra')], 'z')).toBe(true)
+    expect(reintentoVigente(client, 's', [msg('b', 'otra'), msg('z')], 'z')).toBe(false)
+    expect(reintentoVigente(client, 's', [msg('b', 's', 'assistant'), msg('z')], 'z')).toBe(false)
+  })
+  it('bloquea el destino anterior al perder el historial después de un 204 y lo libera cuando ve el nuevo', async () => {
+    const { reintentoVigente, ErrorDeHistorial } = await import('./reintento-vigente')
+    const client = {} as Parameters<typeof acuseMensaje>[1]['client']
+    const destino = { client, sessionID: 's', directory: '/d', vigente: () => true, messageID: 'b' }
+    await acuseMensaje(Promise.resolve({ response: new Response(null, { status: 204 }) }), destino)
+    expect(reintentoVigente(client, 's', [msg('a')], 'a')).toBe(false)
+    expect(reintentoVigente(client, 's', [msg('a'), msg('b')], 'b', true)).toBe(false)
+    expect(reintentoVigente(client, 's', [msg('a'), msg('b')], 'b', false, new ErrorDeHistorial())).toBe(false)
+    expect(reintentoVigente(client, 's', [msg('a'), msg('b')], 'b', false, new Error('Fallo de B'))).toBe(true)
+    await acuseMensaje(Promise.resolve({ error: 'no guardado', response: new Response(null, { status: 503 }) }), {
+      ...destino,
+      messageID: 'c'
+    })
+    expect(reintentoVigente(client, 's', [msg('a'), msg('b')], 'b')).toBe(true)
+  })
+})
+
+it('el identificador de transporte es único y creciente en el mismo instante', () => {
+  const reloj = vi.spyOn(Date, 'now').mockReturnValue(123)
+  try {
+    const a = idTransporte()
+    const b = idTransporte()
+    expect(a).toMatch(/^msg_[0-9a-f]{12}[A-Za-z0-9]{14}$/)
+    expect(b > a).toBe(true)
+  } finally {
+    reloj.mockRestore()
+  }
 })

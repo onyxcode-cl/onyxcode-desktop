@@ -2,6 +2,10 @@
 
 En Windows, al recuperar procesos tras un reinicio, una consulta de identidad denegada conserva la referencia al proceso vivo y aplaza su cierre. Antes de reintentar se vuelven a validar los datos del proceso, incluidas las referencias de creación disponibles. Se comprueba la salida del proceso antes de contabilizar el cierre.
 
+El constructor elimina `OPENCODE_RELEASE` del entorno antes de invocar a Bun. El motor trata cualquier cadena no vacía como permiso para subir archivos, incluido el valor `0`. La compilación desactiva la carga automática de archivos de entorno y la instalación implícita de dependencias. Se verifica la identidad de versión embebida y se cotejan las bibliotecas nativas de cada plataforma antes de crear el recibo. El paso separado de publicación conserva sus propios controles.
+
+La construcción del motor en el servidor usa una exportación del commit solicitado y un directorio privado por lote. El recibo final registra el commit, las huellas del catálogo y del archivo de dependencias, y las dos salidas de cada plataforma. Quien empaqueta contrasta el identificador de lote y la revisión esperada antes de comprobar los pares y el contenido recibido. Este recibo previene mezclas accidentales. El cotejo independiente de la entrega y su aprobación siguen siendo necesarios.
+
 Al empaquetar, el marcador del motor permite localizar la caché. La descarga pública y su copia en caché requieren el tamaño y SHA-256 del ZIP fijados en el proyecto. Se consulta la versión del ejecutable extraído en un directorio temporal privado. Solo se reutiliza un ejecutable instalado si su contenido coincide con esa extracción. La candidata local verifica la huella del ejecutable del manifiesto de revisión y no recurre a la descarga pública.
 
 En Windows, al verificar una escritura por accesibilidad, solo se acepta el cambio de posición de un campo si su identificador es único en la misma ventana y contenedor y coinciden su rol, nombre y descripción. La comprobación es de solo lectura, no concede permisos y no vuelve a escribir. La marca de avance es opaca y no incluye el texto introducido.
@@ -66,7 +70,9 @@ Se retiraron la ventana de observación continua, el acceso a sus fuentes multim
 
 El proceso principal determina la lista a partir de las lecturas de Electron y del ayudante. Antes de cada operación vuelve a consultar el acceso y valida el foco y el emisor. Si detecta permisos incompatibles entre procesos, fallo del ayudante o un estado de pantalla desconocido o restringido que habría que modificar, se detiene. No amplía la lista que la persona confirmó. Usa `execFile` con `/usr/bin/tccutil`, argumentos fijos para `Accessibility` o `ScreenCapture` y el identificador de Lazunox, con un plazo de cinco segundos. La operación elimina una decisión anterior. Solo la persona puede volver a autorizar el acceso desde macOS.
 
-Pruebas con órdenes simuladas en `src/main/computer/repair-perms.test.ts` y `src/renderer/src/features/onboarding/FirstRunGate.test.tsx`.
+Si el ayudante confirma ambos permisos, el resultado es `ready` aunque la lectura de Electron esté atrasada. Si aún falta Accesibilidad, se consulta de nuevo al cliente de macOS sin pedir acceso. Una concesión reciente o la imposibilidad de verificarla impiden el restablecimiento. Esta consulta reduce el intervalo entre la comprobación y el cambio, pero macOS no ofrece aquí una operación atómica. Solo un restablecimiento correcto de Accesibilidad permite volver a mostrar el aviso en la misma sesión, y hace falta otra acción explícita del usuario.
+
+Pruebas con órdenes simuladas en `src/main/computer/repair-perms.test.ts`, `src/main/computer/repair-request.test.ts` y `src/renderer/src/features/onboarding/FirstRunGate.test.tsx`.
 
 ### F8-B344 — Permisos estables al descubrir conectores
 
@@ -631,8 +637,19 @@ hasta 90 s el archivo `boot-ok-<ver>`; si no aparece mata el PID que la nueva es
 proceso de ese `.app`), mueve la nueva a `.Lazunox.app.failed-<ver>`, restaura la copia, abre la vieja y escribe
 `result.json {rolledBack: true}` (la vieja lo muestra como error). La app nueva escribe `booting-<ver>` (su PID) al
 arrancar (solo si obtuvo el lock de instancia única) y `boot-ok-<ver>` tras `did-finish-load` **y** la confirmación del
-renderer (`app:bootConfirm`). La copia de seguridad la borra la app nueva en el **siguiente** inicio tras un arranque ya
-confirmado. Durante la sustitución, `second-instance` se ignora (`isUpdating`); `before-quit` ya detiene sidecar, Tareas y
+renderer (`app:bootConfirm`). La app puede retirar la copia en el **siguiente** inicio tras un arranque confirmado, siempre que el
+registro del reemplazo permita la limpieza.
+
+Desde F8-B645 los dos scripts escriben `swap-pending` y su propio PID en `result.json` antes de mover la app.
+Si este paso falla no comienza el reemplazo. El resultado definitivo sustituye la marca. Mientras esté pendiente,
+sea ilegible, resulte contradictorio o indique `restore-failed`, ni siquiera una marca `boot-ok` antigua autoriza la limpieza.
+La señal 0 solo comprueba existencia. Si el proceso ya terminó, se relee el archivo antes de decidir. Con un
+respaldo todavía presente o imposible de descartar se bloquea otro intento. Tras el primer pintado la comprobación
+automática dura hasta dos minutos. Agotar el plazo no autoriza otro intento. Una búsqueda manual vuelve a consultar
+un resultado pendiente. Los actualizadores antiguos pueden dejar el registro ausente, igual que una actualización
+ya consumida. El nuevo protocolo de escritura rige desde la primera actualización iniciada por una versión que lo incluya.
+
+Durante la sustitución, `second-instance` se ignora (`isUpdating`); `before-quit` ya detiene sidecar, Tareas y
 navegador embebido y ni rutinas ni Quick Entry lo cancelan (revisado: el único `preventDefault` de cierre es el propio).
 
 ### Amenazas
@@ -851,7 +868,7 @@ Canal nuevo, solo ventana principal (no está en `CHANNEL_ROLES`), esquema estri
 
 - **Entorno de los procesos hijos.** En Windows `minimalEnv` hereda una lista blanca propia (sin distinguir mayúsculas) y conserva `Path` ampliado; siguen fuera `ELECTRON_*`, `NODE_OPTIONS` y cualquier token del usuario. Se hereda `USERPROFILE`/`APPDATA`/`LOCALAPPDATA`/`TEMP`/`ProgramData` porque sin ellas OpenCode (Bun) no arranca; `ProgramFiles*` se hereda solo para localizar Git.
 - **Sin modos POSIX.** `0600`/`0700` no se aplican en NTFS (`chmod` no tiene efecto): los archivos de `userData` (datos cifrados con DPAPI/`safeStorage` como `remote.bin`, `opencode.json`, almacén de OpenCode) dependen de la ACL heredada de `%APPDATA%`, que por defecto solo da acceso al usuario, a SYSTEM y a los administradores. Pendiente evaluar una ACL explícita en una tanda posterior.
-- **Procesos.** Sin grupos de procesos: `taskkill /PID n /T /F` mata el árbol, y la limpieza de huérfanos (`killStaleServers`) verifica por PowerShell/CIM que el PID siga siendo un `opencode.exe serve` antes de matarlo (PID reutilizado). `opencode.exe` se lanza con `windowsHide` y sin `detached` (no abre consola).
+- **Procesos.** Windows usa `taskkill /PID n /T /F` para cerrar un árbol. Al arrancar, `killStaleServers` conserva los registros de otra instancia que puede seguir viva. Si el sondeo con señal cero devuelve `ESRCH`, descarta el registro del proceso que ya terminó. Un error de acceso u otro resultado incierto mantiene la comprobación mediante PowerShell y CIM. Antes del cierre se valida el comando del proceso y, cuando están registrados, el padre y los datos de creación para detectar identificadores reutilizados. `opencode.exe` se lanza con `windowsHide` y sin `detached` para no abrir una consola.
 - **Superficie reducida.** Fuera de macOS no se carga el código de Tareas (Seatbelt, proxy de credenciales), Control del PC ni el actualizador; sus canales IPC responden `PLATFORM_UNSUPPORTED`. Las rutinas en modo Tareas se rechazan al guardar y al ejecutar.
 - **Política gestionada.** `%ProgramData%\Lazunox\managed.json` (escribible solo por administradores en una instalación por defecto), mismo criterio _fail-closed_.
 - **Binario embebido.** `pin.json` fija URL, tamaño y SHA-256 por plataforma; el ZIP se verifica antes de extraer con `tar.exe` de System32.

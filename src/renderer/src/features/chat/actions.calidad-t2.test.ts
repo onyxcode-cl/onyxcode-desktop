@@ -598,3 +598,59 @@ describe('compactChat', () => {
     expect(useSessions.getState().errors['c1']).toBeTruthy()
   })
 })
+
+it.each([500, 503, 504])('distingue el envío rechazado del último turno del historial (%i)', async (statusCode) => {
+  const result = { error: { name: 'UnknownError', data: { message: 'Sin guardar' } }, response: new Response(null, { status: statusCode }) }
+  const { useSessions, session, sendChatMessage } = await setup({ promptAsync: async () => result })
+  const { ErrorDeEnvio } = await import('../../lib/conversation/errors')
+  expect(await sendChatMessage('segundo')).toBe(false)
+  expect(useSessions.getState().errors.c1).toBeInstanceOf(ErrorDeEnvio)
+  expect(session.promptAsync).toHaveBeenCalledOnce()
+  expect(session.revert).not.toHaveBeenCalled()
+})
+
+it('una excepción al editar no permite que el aviso vuelva a ejecutar el pedido restaurado', async () => {
+  const causa = new TypeError('Failed to fetch')
+  const { session, resendFromMessage } = await setup({
+    promptAsync: async () => {
+      throw causa
+    }
+  })
+  const { ErrorDeEnvio } = await import('../../lib/conversation/errors')
+  const editar = resendFromMessage('c1', 'm3', 'texto nuevo')
+  await expect(editar).rejects.toBeInstanceOf(ErrorDeEnvio)
+  await expect(editar).rejects.toHaveProperty('cause', causa)
+  expect(session.unrevert).toHaveBeenCalledTimes(1)
+  expect(session.promptAsync).toHaveBeenCalledTimes(1)
+})
+
+it.each(['excepción', 'rechazo'])('el lector de pantalla no recibe un fin sin error mientras se deshace la edición (%s)', async (tipo) => {
+  const causa = new TypeError('Failed to fetch')
+  const { session, useSessions, resendFromMessage } = await setup({
+    promptAsync: async () => {
+      if (tipo === 'excepción') throw causa
+      return { error: causa, response: new Response(null, { status: 503 }) }
+    }
+  })
+  const { ErrorDeEnvio } = await import('../../lib/conversation/errors')
+  const gate = Promise.withResolvers<Awaited<ReturnType<typeof session.unrevert>>>()
+  session.unrevert.mockReturnValueOnce(gate.promise)
+  // ConversationAnnouncer anuncia «Respuesta terminada» si la transición a reposo llega sin error.
+  const finales: unknown[] = []
+  const unsubscribe = useSessions.subscribe((s, anterior) => {
+    if (anterior.status.c1 === 'busy' && s.status.c1 === 'idle') finales.push(s.errors.c1)
+  })
+  const editar = resendFromMessage('c1', 'm3', 'texto nuevo').catch((err: unknown) => err)
+  try {
+    await vi.waitFor(() => expect(session.unrevert).toHaveBeenCalledOnce())
+    expect(finales).toEqual([expect.any(ErrorDeEnvio)])
+    expect(finales[0]).toHaveProperty('cause', causa)
+    expect(useSessions.getState().errors.c1).toBe(finales[0])
+  } finally {
+    unsubscribe()
+    gate.resolve({ data: makeChatSession('c1', CHAT) })
+    await editar
+  }
+  // La vista vuelve a recibir el mismo error al terminar la restauración y lo anuncia una sola vez.
+  expect(await editar).toBe(tipo === 'excepción' ? finales[0] : false)
+})

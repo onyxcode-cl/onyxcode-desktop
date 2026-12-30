@@ -65,7 +65,8 @@ export interface ManagerOptions {
   lastLines?: number
   maxFinishedRetained?: number
   maxCommandLength?: number
-  onEvent?: (e: ShellBgEvent) => void
+  /** El segundo argumento distingue silencios posteriores de un mismo trabajo solo para la bandeja local. */
+  onEvent?: (e: ShellBgEvent, episode?: number) => void
   deps?: Partial<ManagerDeps>
 }
 
@@ -85,6 +86,7 @@ interface Job {
   watch: Map<string, number>
   lastCpu: CpuSample | null
   stuckRepeat: number
+  quietEpisode: number
   lastNotifyAt: number
   exitCode: number | null
   signal: string | null
@@ -117,7 +119,7 @@ function realDeps(): ManagerDeps {
 export class BackgroundShellManager {
   private readonly o: Required<Omit<ManagerOptions, 'onEvent' | 'deps' | 'maxRuntimeMs'>> & {
     maxRuntimeMs: number | null
-    onEvent?: (e: ShellBgEvent) => void
+    onEvent?: ManagerOptions['onEvent']
   }
   private readonly d: ManagerDeps
   private readonly jobs = new Map<string, Job>()
@@ -225,6 +227,7 @@ export class BackgroundShellManager {
       watch: new Map(watchPaths.map((p) => [p, this.d.fs.stat(p)?.size ?? -1])),
       lastCpu: null,
       stuckRepeat: 0,
+      quietEpisode: 0,
       lastNotifyAt: 0,
       exitCode: null,
       signal: null,
@@ -404,9 +407,9 @@ export class BackgroundShellManager {
     return job.groupMayLive && this.d.port.groupAlive(job.pid)
   }
 
-  private emit(e: ShellBgEvent): void {
+  private emit(e: ShellBgEvent, episode?: number): void {
     try {
-      this.o.onEvent?.(e)
+      this.o.onEvent?.(e, episode)
     } catch {
       /* un oyente defectuoso no puede romper la supervisión */
     }
@@ -442,6 +445,7 @@ export class BackgroundShellManager {
     const idle = now - job.lastSignalAt
     if (job.state === 'running' && idle >= job.quietMs) {
       job.state = 'possibly-stuck'
+      job.quietEpisode++
       job.stuckRepeat = 1
       job.lastNotifyAt = now
       this.emitStuck(job, idle)
@@ -453,15 +457,18 @@ export class BackgroundShellManager {
   }
 
   private emitStuck(job: Job, idleMs: number): void {
-    this.emit({
-      type: 'possibly-stuck',
-      id: job.id,
-      command: job.command,
-      idleMs,
-      quietMs: job.quietMs,
-      repeat: job.stuckRepeat,
-      lastLines: job.store.lastLines(this.o.lastLines)
-    })
+    this.emit(
+      {
+        type: 'possibly-stuck',
+        id: job.id,
+        command: job.command,
+        idleMs,
+        quietMs: job.quietMs,
+        repeat: job.stuckRepeat,
+        lastLines: job.store.lastLines(this.o.lastLines)
+      },
+      job.quietEpisode > 1 ? job.quietEpisode : undefined
+    )
   }
 
   /** SIGTERM al grupo y SIGKILL tras la gracia si el líder sigue; resuelve cuando el trabajo quedó finalizado. */

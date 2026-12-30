@@ -35,7 +35,13 @@ export function ComputerMacPermissions(): React.JSX.Element | null {
         // La ubicación se obtiene de la app aunque falle el ayudante. Conservar los permisos
         // ya comprobados sin perder el aviso de una copia montada o temporal.
         if (repeat || s?.helperOk) setStatus(s)
-        else if (s) setStatus((previous) => (previous?.helperOk ? { ...previous, location: s.location } : s))
+        else if (s) {
+          setStatus((previous) => {
+            if (!previous?.helperOk) return s
+            const macRepairUnavailable = s.macRepairUnavailable ?? previous.macRepairUnavailable
+            return { ...previous, location: s.location, macRepairUnavailable }
+          })
+        }
         setChecking(false)
         // Tras autorizar, el ayudante puede tardar en responder o en reflejar lo que ya ve la app.
         const issue = s && permissionIssue(s)
@@ -98,7 +104,14 @@ export function ComputerMacPermissions(): React.JSX.Element | null {
               {t('preflight.recheck')}
             </Button>
           </div>
-          {canAsk && <PermsHelp key={reason} allowRepair={canRepairPermission === true} recheck={refresh} />}
+          {status?.helperOk && !status.location && reason && (
+            <PermsHelp
+              reason={reason}
+              showHelp={!!canAsk}
+              allowRepair={canAsk === true && canRepairPermission === true}
+              recheck={refresh}
+            />
+          )}
         </div>
       </Card>
     </>

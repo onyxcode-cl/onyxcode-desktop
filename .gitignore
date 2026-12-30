@@ -23,6 +23,8 @@ docs/analisis-claude/
 # OpenCode oficial descargado por scripts/fetch-opencode.mjs (segun resources/opencode-bin/pin.json)
 resources/opencode-bin/bin/
 resources/opencode-bin/.motor-cache.zip
+resources/opencode-bin/.motor-cache.tar.gz
+resources/opencode-bin/.adoptar-*/
 # ripgrep descargado por scripts/fetch-ripgrep.mjs (segun resources/ripgrep-bin/pin.json)
 resources/ripgrep-bin/bin/
 resources/ripgrep-bin/.fetch-*/

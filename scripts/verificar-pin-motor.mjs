@@ -79,6 +79,8 @@ export function pinProblems({ appVersion, pin, aprobado, releaseSha, distribucio
     problems.push('todavía no hay un motor aprobado en scripts/fork-motor/motor-aprobado.json')
   else if (aprobado.releaseSha256 !== actual || !tags.has(aprobado.tag))
     problems.push(`el pin corresponde al manifiesto ${actual}, no al aprobado ${aprobado.releaseSha256} (${aprobado.tag})`)
+  else if (typeof aprobado.commit !== 'string' || !/^(?!0{40}$)[a-f0-9]{40}$/.test(aprobado.commit))
+    problems.push('falta el commit completo revisado en scripts/fork-motor/motor-aprobado.json')
   return problems
 }
 

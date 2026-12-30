@@ -83,7 +83,9 @@ fi
 FAILED="$(dirname "$TARGET")/.Lazunox.app.failed-$VER"
 
 write_result() { # ok rolledBack error
-  printf '{"version":"%s","ok":%s,"rolledBack":%s,"error":"%s"}\n' "$VER" "$1" "$2" "$3" > "$RESULT.tmp" && mv -f "$RESULT.tmp" "$RESULT"
+  writer=
+  if [ "$3" = "swap-pending" ]; then writer=',"swapPid":'$$; fi
+  printf '{"version":"%s","ok":%s,"rolledBack":%s,"error":"%s"%s}\n' "$VER" "$1" "$2" "$3" "$writer" > "$RESULT.tmp" && mv -f "$RESULT.tmp" "$RESULT"
 }
 
 launch() { # ruta de la .app; $2 = 1 si es la app NUEVA (solo cuenta en modo de prueba)
@@ -111,11 +113,26 @@ while kill -0 "$PID" 2>/dev/null; do
   sleep 0.25
 done
 
-# 2. Apartar la app actual (rename atómico en la misma carpeta; ditto solo si falla).
-rm -rf "$BAK"
+exists() { [ -e "$1" ] || [ -L "$1" ]; }
+
+restore_failed() {
+  # No abrir una copia parcial ni confundir un intento de recuperación con una restauración.
+  write_result false false "restore-failed"
+  exit 1
+}
+
+# 2. Apartar la app actual sin sobrescribir un respaldo anterior.
+if exists "$BAK"; then BAK="$BAK-$$"; fi
+if exists "$BAK" || [ ! -d "$TARGET" ] || [ -L "$TARGET" ]; then
+  write_result false false "backup-failed"
+  exit 1
+fi
+# La app puede arrancar con un boot-ok antiguo antes de que escribamos el resultado final.
+# Si no podemos registrar este intento, no mover la instalación.
+[ ! -d "$RESULT" ] && write_result false false "swap-pending" || exit 1
 if ! mv "$TARGET" "$BAK" 2>/dev/null; then
   if ditto "$TARGET" "$BAK" 2>/dev/null; then
-    rm -rf "$TARGET" 2>/dev/null || true
+    rm -rf "$TARGET" 2>/dev/null || restore_failed
   else
     rm -rf "$BAK"
     write_result false false "backup-failed"
@@ -123,20 +140,35 @@ if ! mv "$TARGET" "$BAK" 2>/dev/null; then
   fi
 fi
 
+# Un destino ocupado haría que mv anidase la copia dentro de la app fallida.
+set_aside() {
+  if exists "$TARGET"; then
+    if exists "$FAILED"; then FAILED="$FAILED-$$"; fi
+    if exists "$FAILED" || ! mv "$TARGET" "$FAILED" 2>/dev/null; then restore_failed; fi
+    if exists "$TARGET"; then restore_failed; fi
+  fi
+}
+
 restore_old() {
-  rm -rf "$TARGET" 2>/dev/null || true
-  mv "$BAK" "$TARGET" 2>/dev/null || ditto "$BAK" "$TARGET" 2>/dev/null || true
+  [ -d "$BAK" ] && [ ! -L "$BAK" ] || restore_failed
+  set_aside
+  if ! mv "$BAK" "$TARGET" 2>/dev/null; then
+    if exists "$TARGET"; then restore_failed; fi
+    if ! ditto "$BAK" "$TARGET" 2>/dev/null; then
+      set_aside
+      restore_failed
+    fi
+  fi
+  [ -d "$TARGET" ] && [ ! -L "$TARGET" ] || restore_failed
+  launch "$TARGET" || true
+  write_result false true "$1"
+  exit 1
 }
 
 # 3. Poner la nueva (si falla, se restaura la antigua).
 if ! mv "$STAGED" "$TARGET" 2>/dev/null; then
-  rm -rf "$TARGET" 2>/dev/null || true
-  if ! ditto "$STAGED" "$TARGET" 2>/dev/null; then
-    restore_old
-    launch "$TARGET" || true
-    write_result false true "replace-failed"
-    exit 1
-  fi
+  set_aside
+  ditto "$STAGED" "$TARGET" 2>/dev/null || restore_old "replace-failed"
 fi
 
 # 4. Abrir la nueva y esperar su confirmación de arranque.
@@ -185,9 +217,4 @@ if [ -f "$DIR/booting-$VER" ]; then
       ;;
   esac
 fi
-rm -rf "$FAILED"
-mv "$TARGET" "$FAILED" 2>/dev/null || rm -rf "$TARGET" 2>/dev/null || true
-restore_old
-launch "$TARGET" || true
-write_result false true "boot-timeout"
-exit 1
+restore_old "boot-timeout"

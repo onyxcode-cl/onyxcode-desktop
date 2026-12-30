@@ -404,7 +404,7 @@ export function ComputerPermissionsCard(): React.JSX.Element | null {
         <AppLocationNotice location={location} />
         {helperOk && !location && accessibility && !screenRecording && <ScreenRestartNotice />}
         {helperOk && !location && (
-          <PermsHelp key={perms.reason} allowRepair={perms.canRepairPermission === true} recheck={() => checkMac()} />
+          <PermsHelp connection={conn} reason={perms.reason} allowRepair={perms.canRepairPermission === true} recheck={() => checkMac()} />
         )}
         {error && <p className="mt-2 text-xs text-danger">{error}</p>}
         <div className="mt-3 flex flex-wrap gap-2">

@@ -167,7 +167,7 @@ export function permissionsComponent(state: MacPermissionState | null): Prefligh
       ? {
           reason,
           canRequestPermission: !!state && !!nextMacPermission(state),
-          canRepairPermission: state?.helperOk === true && !state.location && !state.macClient
+          canRepairPermission: state?.helperOk === true && !state.location && !state.macClient && !state.macRepairUnavailable
         }
       : {})
   }

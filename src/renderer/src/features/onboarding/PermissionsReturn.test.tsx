@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { ComputerStatus, TasksConnection } from '@shared/ipc-tasks'
 import { permissionsComponent, type PreflightReport } from '@shared/preflight'
+import { ComputerMacPermissions } from '../settings/impl/ComputerMacPermissions'
 import { ComputerPermissionsCard } from '../tasks/impl/ComputerAccess'
 import { useTasks } from '../tasks/impl/store'
 import { PreflightGate } from './PreflightGate'
@@ -181,4 +182,85 @@ it('Overdrive no hace una segunda petición si no hay acceso completo', async ()
   await back('focus')
   await advance(3000)
   expect(channels()).toEqual([])
+})
+
+const pending: ComputerStatus = { helperOk: true, accessibility: false, screenRecording: false, screens: [] }
+async function openRepair(view: string) {
+  let current = pending
+  const reply = Promise.withResolvers<'partial' | 'reset'>()
+  useTasks.setState({ computerStatus: pending })
+  invoke.mockImplementation(async (channel: string) => {
+    if (channel === 'computer:repairPermissions') return reply.promise
+    if (channel === 'preflight:run') return report(current)
+    if (channel === 'computer:status') return current
+    throw Error(channel)
+  })
+  if (view === 'Ajustes') await act(async () => root.render(<ComputerMacPermissions />))
+  else await mount(view)
+  await act(async () => button('Los permisos no se activan')!.click())
+  await act(async () => button('Reparar permisos…')!.click())
+  return {
+    finish: reply.resolve,
+    change: (next: ComputerStatus) => {
+      current = next
+    }
+  }
+}
+
+for (const view of ['inicio', 'Ajustes', 'Overdrive']) {
+  it(view + ' conserva la solicitud y oculta la reparación si esta copia no la admite', async () => {
+    const status: ComputerStatus = { ...pending, macRepairUnavailable: true }
+    useTasks.setState({ computerStatus: status })
+    invoke.mockImplementation(async (channel: string) => (channel === 'preflight:run' ? report(status) : status))
+    if (view === 'Ajustes') await act(async () => root.render(<ComputerMacPermissions />))
+    else await mount(view)
+    await act(async () => button('Los permisos no se activan')!.click())
+    expect(button('Dar permisos')?.disabled).toBe(false)
+    expect(button('Reparar permisos…')).toBeUndefined()
+    expect(channels()).not.toContain('computer:repairPermissions')
+  })
+
+  it.each(['reset', 'partial'] as const)(view + ' conserva el resultado %s cuando cambia el permiso pendiente', async (result) => {
+    const repair = await openRepair(view)
+    const next = { ...pending, screenRecording: true }
+    repair.change(next)
+    if (result === 'partial') await back('focus')
+    await act(async () => repair.finish(result))
+    const notice = result === 'reset' ? 'Se restablecieron' : 'Solo se restableció Accesibilidad'
+    expect([...host.querySelectorAll('[role=status]')].some((node) => node.textContent?.includes(notice))).toBe(true)
+    expect(button('Dar permisos')).toBeDefined()
+    expect(button('Reparar permisos…')).toBeUndefined()
+    repair.change(access(true))
+    await back('focus')
+    expect(host.textContent).not.toContain(notice)
+    repair.change(next)
+    await back('focus')
+    expect(host.textContent).not.toContain(notice)
+    expect(channels().filter((key) => key !== 'computer:status' && key !== 'preflight:run')).toEqual(['computer:repairPermissions'])
+  })
+
+  it(view + ' conserva el aviso parcial sin sugerir una acción que la discrepancia impide', async () => {
+    const repair = await openRepair(view)
+    repair.change({ ...pending, macClient: { accessibility: true, screenRecording: true } })
+    await act(async () => repair.finish('partial'))
+    expect(host.textContent).toContain('Solo se restableció Accesibilidad')
+    expect(host.textContent).not.toContain('Dar permisos')
+    expect(button('Reparar permisos…')).toBeUndefined()
+    expect(channels()).not.toContain('computer:requestPermissions')
+  })
+}
+
+it.each(['antes', 'después'])('Overdrive cambia de conexión %s de recibir el resultado y descarta el aviso anterior', async (when) => {
+  const repair = await openRepair('Overdrive')
+  if (when === 'después') {
+    await act(async () => repair.finish('partial'))
+    expect(host.textContent).toContain('Solo se restableció Accesibilidad')
+  }
+  const calls = channels()
+  await act(async () => useTasks.setState({ conn: { ...useTasks.getState().conn! } }))
+  if (when === 'antes') await act(async () => repair.finish('partial'))
+  await advance(3000)
+  expect(host.textContent).not.toContain('Solo se restableció Accesibilidad')
+  expect(button('Los permisos no se activan')?.getAttribute('aria-expanded')).toBe('false')
+  expect(channels()).toEqual(calls)
 })

@@ -49,6 +49,7 @@ import type { TasksDeliverable } from '@shared/ipc-tasks'
 import { TASKS_TERMS } from '@shared/tasks-glossary'
 import { t as tNow } from '@shared/i18n'
 import { doneWarning } from './done-warning'
+import { engineStartMessage } from '../../../lib/engine-start-message'
 import { useT } from '../../../lib/i18n'
 import { faseCompactacion, useFaseCompactacion } from '../../../lib/compactacion'
 import { Button } from '../../../components/Button'
@@ -377,7 +378,8 @@ function TasksWorkspaceContent(): React.JSX.Element {
   const folder = useTasks((s) => s.folder)
   const phase = useTasks((s) => s.phase)
   const conn = useTasks((s) => s.conn)
-  const error = useTasks((s) => s.error)
+  const rawError = useTasks((s) => s.error)
+  const error = engineStartMessage(rawError, t) ?? rawError
   const pending = useTasks((s) => s.pendingApproval)
   const activeId = useTasks((s) => s.activeTaskId)
   const chatStatus = useTasks((s) => s.chatStatus)

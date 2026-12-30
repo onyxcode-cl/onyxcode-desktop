@@ -50,6 +50,8 @@ export const notices = {
   'notices.updateError.space': 'No hay espacio libre suficiente para actualizar.',
   'notices.updateError.location': 'Esta copia de la app no se puede actualizar sola desde aquí.',
   'notices.updateError.rolledBack': 'La versión nueva no arrancó bien y se volvió a la anterior.',
+  'notices.updateError.restoreFailed':
+    'No se pudo confirmar que se restauró la versión anterior. Conserva las copias de la aplicación y pide ayuda antes de reintentar.',
   'notices.updateError.install': 'No se pudo instalar la actualización. La versión actual sigue intacta.',
   'notices.updateError.generic': 'No se pudo actualizar.',
   // Funciones solo de macOS: aviso en Ajustes y en rutinas guardadas (Windows)

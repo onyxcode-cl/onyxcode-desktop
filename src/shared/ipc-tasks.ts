@@ -318,6 +318,8 @@ export interface ComputerStatus {
   location?: 'translocated' | 'volume'
   /** Solo macOS. Los valores efectivos los comprueba el ayudante. Solo se envía el contraste si Electron discrepa. */
   macClient?: { accessibility: boolean; screenRecording: boolean }
+  /** Solo macOS. El paquete no admite reparación en esta ubicación. No incluye la ruta ni impide pedir permisos. */
+  macRepairUnavailable?: true
   /** Solo macOS. La firma ad hoc cambia con el contenido de la app y los permisos anteriores pueden dejar de ser válidos. */
   adhoc?: boolean
 }

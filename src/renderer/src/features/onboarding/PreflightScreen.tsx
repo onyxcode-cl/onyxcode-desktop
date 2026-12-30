@@ -122,7 +122,7 @@ export function PreflightScreen(p: PreflightScreenProps): React.JSX.Element {
     const st = rowState(c, runtime)
     const pct = runtime[c.id]?.pct
     if (st === 'pending' && ((c.id === 'perms' && !canRequest) || (c.id === 'files' && temporary))) return t('preflight.state.pending')
-    if (st === 'pending' && CLICK_IDS.includes(c.id)) return t('preflight.state.click')
+    if (st === 'pending' && CLICK_IDS.includes(c.id) && (c.id !== 'trust' || c.installable)) return t('preflight.state.click')
     return st === 'downloading' && pct !== undefined ? t('preflight.progress', { pct }) : t(STATE_LABELS[st])
   }
 
@@ -289,7 +289,7 @@ export function PreflightScreen(p: PreflightScreenProps): React.JSX.Element {
         {needsScreen && <ScreenRestartNotice />}
         {perms && !perms.ok && !temporary && perms.reason !== 'unknown' && (
           <PermsHelp
-            key={perms.reason}
+            reason={perms.reason}
             stalled={p.permsStalled}
             allowRepair={!!canRequest && perms.canRepairPermission === true && !perms.reason?.endsWith('-helper')}
             recheck={p.onRecheck}

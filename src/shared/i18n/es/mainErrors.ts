@@ -469,6 +469,7 @@ export const mainErrors = {
   'merr.task.winNoUnsandboxed': 'En Windows las tareas nunca se ejecutan sin aislamiento.',
   'merr.engine.previousStopUnconfirmed': 'Windows no confirmó el cierre del motor anterior.',
   'merr.engine.stoppedAtStart': 'El motor de la IA se detuvo al arrancar. Reinicia la app.',
+  'merr.update.cleaning': 'La actualización anterior sigue cerrándose. Espera un momento y vuelve a intentarlo.',
   'merr.update.noneKnown': 'No hay una versión nueva conocida.',
   'merr.compare.notDir': 'La ruta no es una carpeta: {path}',
   'merr.compare.unsafePath': 'Ruta no permitida para la comparación: {path}',

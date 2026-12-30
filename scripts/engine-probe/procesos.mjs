@@ -20,6 +20,30 @@ export function rssKiB(pid) {
   return Number(salida('ps', ['-o', 'rss=', '-p', String(pid)])) || 0
 }
 
+/** Las sondas de cierre distinguen «no está» de «no se pudo consultar». */
+export function comandoActivo(orden, { platform = process.platform, run = spawnSync } = {}) {
+  const win = platform === 'win32'
+  // Las únicas órdenes que se observan son los temporizadores del propio banco.
+  if (!/^sleep [0-9]+$/.test(orden)) throw new Error('Comando de prueba inesperado')
+  const args = win
+    ? [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        `$ErrorActionPreference = 'Stop'; @(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*${orden}*' -and $_.ProcessId -ne $PID }).Count`
+      ]
+    : ['-f', orden]
+  const programa = win ? 'powershell' : 'pgrep'
+  const r = run(programa, args, { encoding: 'utf8', timeout: 10_000, windowsHide: true })
+  const texto = r.stdout?.trim()
+  if (!r.error && !r.signal && !r.stderr?.trim()) {
+    if (win && r.status === 0 && /^\d+$/.test(texto)) return Number(texto) > 0
+    if (!win && r.status === 1 && texto === '') return false
+    if (!win && r.status === 0 && /^[1-9]\d*(?:\s+[1-9]\d*)*$/.test(texto)) return true
+  }
+  throw new Error(`No se pudo comprobar el proceso de prueba con ${programa} (${r.error?.code ?? r.signal ?? r.status})`)
+}
+
 /** Todos los procesos: `{ pid, padre, orden }`. */
 export function procesos() {
   if (process.platform === 'win32') {

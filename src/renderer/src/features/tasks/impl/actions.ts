@@ -1,3 +1,4 @@
+import { ErrorDeEnvio } from '../../../lib/conversation/errors'
 import { permissionClosed } from '../../../lib/permission-closed'
 import { verifyTaskFree } from './free-price'
 import { closeRequest, permissionCycle, rejectStopped, isStoppedRequest, stopTaskApprovals, knownTaskRoot } from './permission-cycle'
@@ -25,7 +26,7 @@ import type { ApprovalMode } from '@shared/approval-mode'
 import { confirmDialog } from '../../../components/ConfirmDialog'
 import { compactLimitBody, freeRequestParts } from '@shared/free-request'
 import { currentAiGate } from '../../../lib/ai-gate'
-import { acuseMensaje } from '../../../lib/acuse-mensaje'
+import { acuseMensaje, idTransporte } from '../../../lib/acuse-mensaje'
 import { deshacerReintento, revertirParaReintento } from '../../../lib/revertir-para-reintento'
 import { esperarReposo } from '../../../lib/esperar-reposo'
 import { latenciaAdmision, latenciaEnvio } from '../../../lib/latencia'
@@ -1318,9 +1319,10 @@ async function sendToTaskNow(
         stopped.delete(sid)
       }
     }
+    const messageID = origin.messageID ?? (reminder ? undefined : idTransporte())
     const envio = client.session.promptAsync({
       sessionID: id,
-      ...origin,
+      ...(messageID ? { messageID } : {}),
       directory,
       agent,
       model: { providerID: useModel.providerID, modelID: useModel.modelID },
@@ -1337,7 +1339,7 @@ async function sendToTaskNow(
       client,
       directory,
       sessionID: id,
-      messageID: origin.messageID,
+      messageID,
       vigente: () => current() && !stopped.has(id) && !(fullAccess && fullControlStopped()),
       incierto: () => {
         uncertain = true
@@ -1434,7 +1436,7 @@ async function sendToTaskNow(
       }
       if (created || !composer) throw new Error(errorMessage(error))
       sessions.setStatus(sessionID, 'idle')
-      sessions.setError(sessionID, typeof error === 'object' ? error : errorMessage(error))
+      sessions.setError(sessionID, new ErrorDeEnvio(error))
       return false
     }
     accepted = true
@@ -1465,7 +1467,7 @@ async function sendToTaskNow(
     }
     if ((!created || uncertain) && sessionID) {
       sessions.setStatus(sessionID, 'idle')
-      sessions.setError(sessionID, errorMessage(err))
+      sessions.setError(sessionID, accepted ? errorMessage(err) : new ErrorDeEnvio(err))
     }
     if (!accepted && composer && visible()) {
       // El texto no sale de la caja hasta que se acepta. Solo vuelve si en ella no hay nada nuevo con lo que mezclarlo.
@@ -2192,7 +2194,7 @@ async function stopForReplacement(taskId: string, target: ReturnType<typeof task
  * turno (si se guardó uno), deshace la conversación desde ese mensaje (`session.revert`), recarga y
  * envía el texto nuevo.
  */
-export async function editAndRetry(taskId: string, userMessageId: string, text: string): Promise<void> {
+export async function editAndRetry(taskId: string, userMessageId: string, text: string, vigente?: () => boolean): Promise<void> {
   const trimmed = text.trim()
   if (!trimmed || faseCompactacion(taskId)) return
   const state = useTasks.getState()
@@ -2221,11 +2223,16 @@ export async function editAndRetry(taskId: string, userMessageId: string, text: 
     if (needsTaskFallbackRefresh(target.connection) && !(await refreshTaskDestination(target))) return
     const { client, folder, directory } = target
     ensureConnected()
+    if (vigente && !vigente()) return
     const at = messageCreatedAt(taskId, userMessageId)
     const point = at === null ? null : pickPointForMessage(await listRestorePoints(folder, taskId).catch(() => []), at)
     ensureConnected()
-    const restored = point ? await applyRestorePoint(folder, point.id, undefined, ensureConnected) : null
-    ensureConnected()
+    const comprobarDestino = () => {
+      ensureConnected()
+      if (vigente && !vigente()) throw new ErrorDeEnvio(t('common.error.retryUnconfirmed'))
+    }
+    const restored = point ? await applyRestorePoint(folder, point.id, undefined, comprobarDestino) : null
+    comprobarDestino()
     const reverted = await revertirParaReintento({
       client,
       sessionID: taskId,

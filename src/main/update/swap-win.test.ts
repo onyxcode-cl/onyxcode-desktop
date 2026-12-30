@@ -220,7 +220,7 @@ describe('resources/updater/swap.ps1 (comprobación estática)', () => {
   const ps = readFileSync(resolve(__dirname, '../../../resources/updater/swap.ps1'), 'utf8')
 
   it('la recuperación solo termina procesos de la copia y no abre terminales por cada proceso', () => {
-    const stop = ps.slice(ps.indexOf('function Stop-ProcsUnder'), ps.indexOf('function Remove-Tree'))
+    const stop = ps.slice(ps.indexOf('function Stop-ProcsUnder'), ps.indexOf('function Move-Dir'))
     expect(stop).toContain('$p.Path.StartsWith(')
     expect(stop).toContain('$info.UseShellExecute = $false')
     expect(stop).toContain('$info.CreateNoWindow = $true')
@@ -265,6 +265,31 @@ describe('resources/updater/swap.ps1 (comprobación estática)', () => {
     expect(ps).toContain('C:\\onyx\\')
     expect(ps).toContain('if ($Test) { return $null }')
   })
+  it('aparta la nueva en otra carpeta si ya hay una fallida del mismo nombre', () => {
+    const rollback = ps.slice(ps.indexOf('# 6. Rollback'), ps.indexOf('if ($oldDisplay)'))
+    expect(rollback).toContain('[IO.Directory]::Exists($Failed) -or [IO.File]::Exists($Failed)')
+    expect(rollback).toContain("$Failed = $Failed + '-' + [Guid]::NewGuid().ToString('N')")
+    expect(rollback).toContain('Move-Dir $Target $Failed')
+  })
+
+  it('conserva los respaldos y no relanza un destino sin confirmar', () => {
+    const restore = ps.slice(ps.indexOf('function Restore-Old'), ps.indexOf('# 3. Poner'))
+    expect(restore).toContain('-not (Move-Dir $Bak $Target)')
+    expect(restore).toMatch(/Write-Result \$false \$false 'restore-failed'\s+exit 1/)
+    expect(ps).not.toMatch(/Remove-Tree|\[IO\.Directory\]::Delete/)
+    expect(ps).toContain("if (-not $restored) { $reason = 'restore-failed' }")
+    expect(ps).toContain('if (($restored -or -not $backedUp) -and [IO.Directory]::Exists($Target))')
+  })
+
+  it('registra el reemplazo antes del primer movimiento y publica el resultado sin borrar la señal previa', () => {
+    const inicio = ps.indexOf("Write-Result $false $false 'swap-pending'")
+    expect(inicio).toBeGreaterThan(ps.indexOf('while (Get-Process -Id $AppPid'))
+    expect(inicio).toBeLessThan(ps.indexOf('Move-Dir $Target $Bak'))
+    expect(ps).toContain('[IO.File]::Replace(')
+    expect(ps).toContain(`"swapPid":' + $PID`)
+    expect(ps).toContain("if ($err -eq 'swap-pending') { throw }")
+  })
+
   it('conserva los pasos de seguridad: esperar al PID, copia, boot-ok y rollback', () => {
     for (const s of [
       'Get-Process -Id $AppPid',

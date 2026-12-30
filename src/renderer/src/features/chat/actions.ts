@@ -1,3 +1,5 @@
+import { reintentoVigente, ErrorDeHistorial } from '../../lib/reintento-vigente'
+import { ErrorDeEnvio } from '../../lib/conversation/errors'
 /**
  * Acciones del modo Chat sobre el SDK de OpenCode (v2).
  * Patrón reutilizable para Code/Tareas: cambiar `directory` y `agent`.
@@ -57,7 +59,7 @@ import { onOpencodeEvent, onStreamReconnect, useServer } from '../../stores/serv
 import { registerVideoReminderMode } from '../../lib/video-reminder'
 import { sameModel } from '@shared/model-change'
 import { rootOf } from '../../lib/session-root'
-import { acuseMensaje } from '../../lib/acuse-mensaje'
+import { acuseMensaje, idTransporte } from '../../lib/acuse-mensaje'
 import { deshacerReintento, revertirParaReintento } from '../../lib/revertir-para-reintento'
 import { esperarReposo } from '../../lib/esperar-reposo'
 import { startTurn, stopMarker } from '../code/impl/turn-origin'
@@ -104,7 +106,7 @@ function pendingRead<T extends { id: string; sessionID: string }>(reads: typeof 
   }
 }
 
-class HistoryRefreshError extends Error {}
+class HistoryRefreshError extends ErrorDeHistorial {}
 
 // El historial activo también se actualiza al reconectar con Ajustes abierto.
 onStreamReconnect(() => {
@@ -512,7 +514,7 @@ async function sendChatPrompt(
   if (useChatApprovals.getState().saving === sessionID) throw new Error(t('code.mode.chat.failed'))
   const system = await chatSystemPrompt(sessionID, text, files)
   if (!vigente()) return false
-  const origin = await startTurn(sessionID)
+  const { messageID = idTransporte() } = await startTurn(sessionID)
   if (cut !== stopMarker(sessionID)) return false
   if (!sameChatConnection(target)) throw new Error(t('chat.server.notReady'))
   const effectiveApproval = chatApprovalMode(useSessions.getState().sessions[sessionID]?.permission)
@@ -541,10 +543,19 @@ async function sendChatPrompt(
   let error: unknown
   latenciaEnvio('chat', sessionID, model, effort, { client, directory })
   const resume = resumeChatApprovals(sessionID)
+  const fail = (cause: unknown): ErrorDeEnvio => {
+    if (resume && sameChatConnection(target)) void stopChatApprovals(sessionID)
+    forgetOriginals()
+    const failure = ErrorDeEnvio.desde(cause)
+    // Al deshacer una edición puede tardar la recarga. El lector de pantalla ya debe conocer el fallo al pasar a reposo.
+    sessions.setError(sessionID, failure)
+    sessions.setStatus(sessionID, 'idle')
+    return failure
+  }
   try {
     const envio = client.session.promptAsync({
       sessionID,
-      ...origin,
+      messageID,
       directory,
       agent: CHAT_AGENT,
       model: { providerID: model.providerID, modelID: model.modelID },
@@ -558,23 +569,13 @@ async function sendChatPrompt(
         !!effort && !variant && !isRemoteSurface()
       )
     })
-    const res = await latenciaAdmision(
-      sessionID,
-      acuseMensaje(envio, { client, directory, sessionID, messageID: origin.messageID, vigente })
-    )
+    const res = await latenciaAdmision(sessionID, acuseMensaje(envio, { client, directory, sessionID, messageID, vigente }))
     error = (res as { error?: unknown }).error
   } catch (err) {
-    if (resume && sameChatConnection(target)) void stopChatApprovals(sessionID)
-    forgetOriginals()
-    // H4: sin respuesta del motor (red caída, excepción) la sesión no puede quedarse «ocupada» para siempre.
-    sessions.setStatus(sessionID, 'idle')
-    throw err
+    throw fail(err)
   }
   if (error) {
-    if (resume && sameChatConnection(target)) void stopChatApprovals(sessionID)
-    forgetOriginals()
-    sessions.setStatus(sessionID, 'idle')
-    sessions.setError(sessionID, error)
+    fail(error)
     return false
   }
   // El motor aceptó el mensaje: paso «Haz tu primera pregunta» de los primeros pasos.
@@ -678,17 +679,21 @@ const resendsInFlight = new Set<string>()
  * en el historial queda UN solo mensaje de usuario y no se pierden los archivos. Si el envío falla, deshace el
  * `revert` y recarga para no dejar la conversación recortada. Devuelve `false` si no se envió.
  */
-export async function resendFromMessage(sessionID: string, messageID: string, newText?: string): Promise<boolean> {
+export async function resendFromMessage(sessionID: string, messageID: string, newText?: string, vigente?: () => boolean): Promise<boolean> {
   if (resendsInFlight.has(sessionID)) return false
   resendsInFlight.add(sessionID)
   try {
-    return await performResend(sessionID, messageID, newText)
+    return await performResend(sessionID, messageID, newText, vigente)
+  } catch (err) {
+    // Si se restauró el historial tras editar, el último pedido no contiene el texto nuevo.
+    if (newText !== undefined) throw ErrorDeEnvio.desde(err)
+    throw err
   } finally {
     resendsInFlight.delete(sessionID)
   }
 }
 
-async function performResend(sessionID: string, messageID: string, newText?: string): Promise<boolean> {
+async function performResend(sessionID: string, messageID: string, newText?: string, vigente?: () => boolean): Promise<boolean> {
   if (faseCompactacion(sessionID)) return false
   const previous = useSessions.getState().messages[sessionID] ?? []
   const entry = previous.find((e) => e.info.id === messageID)
@@ -705,6 +710,7 @@ async function performResend(sessionID: string, messageID: string, newText?: str
   if (!sameChatConnection(target)) throw new Error(t('chat.server.notReady'))
   if (cut !== stopMarker(sessionID) || faseCompactacion(sessionID)) return false
   const store = useSessions.getState()
+  if (vigente && !vigente()) return false
   const reverted = await revertirParaReintento({
     client,
     sessionID,
@@ -772,7 +778,18 @@ export function chatRetryRequest(entries: readonly MessageEntry[], sessionID: st
 /** «Reintentar» tras un error: reenvía el último mensaje del usuario sin duplicarlo. */
 export async function retryChat(sessionID: string): Promise<boolean> {
   const target = chatRetryRequest(useSessions.getState().messages[sessionID] ?? [], sessionID)
-  return target ? resendFromMessage(sessionID, target.info.id) : false
+  if (!target) return false
+  const client = useServer.getState().client
+  const vigente = () => {
+    const state = useSessions.getState()
+    const entries = state.messages[sessionID] ?? []
+    return (
+      client === useServer.getState().client &&
+      chatRetryRequest(entries, sessionID)?.info.id === target.info.id &&
+      reintentoVigente(client, sessionID, entries, target.info.id, state.loadingMessages[sessionID], state.errors[sessionID])
+    )
+  }
+  return vigente() ? resendFromMessage(sessionID, target.info.id, undefined, vigente) : false
 }
 
 const limitPlace = (id: string | null) => ({ id, messages: id ? useSessions.getState().messages[id] : undefined })

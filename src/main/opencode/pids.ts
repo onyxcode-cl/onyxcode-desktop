@@ -367,6 +367,8 @@ export function killStaleServers(): number {
       continue
     }
     if (isWin()) {
+      // Evita arrancar PowerShell si Windows ya confirmó que el proceso terminó (ESRCH).
+      if (!alive(e.pid)) continue
       const info = inspectWindows(e.pid)
       if (info === 'unknown' || info === 'absent') {
         // Si la consulta no identifica al proceso, no cerrar ni olvidar un PID que podría seguir vivo.

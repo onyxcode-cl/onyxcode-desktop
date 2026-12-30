@@ -59,7 +59,7 @@ function fixture(t, version = '2.0.0') {
   put(root, 'package.json', { name: 'lazunox', version })
   put(root, 'src/shared/brand.ts', readFileSync(join(repo, 'src/shared/brand.ts')))
   put(root, PIN, pin)
-  put(root, APROBADO, { tag: 'v1.19.0-lazunox.42', releaseSha256: releaseSha256(pin) })
+  put(root, APROBADO, { tag: 'v1.19.0-lazunox.42', releaseSha256: releaseSha256(pin), commit: 'ca'.repeat(20) })
   put(root, MOTOR_ZIP, zip)
   put(app, 'Lazunox.exe', 'app')
   put(app, 'resources/app.asar', asar(version))
@@ -128,6 +128,7 @@ test('rechaza una imagen de WSL distinta o ausente', (t) => {
 test('sin una referencia aprobada y verificable se detiene antes de leer la clave', async (t) => {
   for (const [change, reason] of [
     [(f) => copyFileSync(join(repo, APROBADO), join(f.root, APROBADO)), /todavía no hay un motor aprobado|no al aprobado/],
+    [(f) => put(f.root, APROBADO, { tag: 'v1.19.0-lazunox.42', releaseSha256: releaseSha256(f.pinOf(42)) }), /commit/],
     [(f) => put(f.root, APROBADO, { tag: null, releaseSha256: null }), /todavía no hay un motor aprobado/],
     [(f) => put(f.root, PIN, f.pinOf(41)), /motor antiguo/],
     [(f) => put(f.root, PIN, { ...f.pin, localCandidate: {} }), /ensayo local/],

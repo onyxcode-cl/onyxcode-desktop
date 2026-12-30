@@ -25,9 +25,10 @@ npm() { log "npm $*"; return 1; }
 sed() { case "$1" in -i) return 0 ;; *) command sed "$@" ;; esac; }
 `
 const STAGED = 'node scripts/verify-update.mjs --platform win32-x64 --dir dist/github --tag v2.0.0'
+const MAC = 'node scripts/verify-update.mjs --platform darwin-arm64 --dir dist/github --tag v2.0.0 --staged-mac'
 const MOTOR = 'node scripts/motor-empaquetado.mjs --app-version 2.0.0'
 
-function release(t, phase, { fail = 'nada-falla', nth = 1, net = 1, marks = [] } = {}) {
+function release(t, phase, { fail = 'nada-falla', nth = 1, net = 1, marks = [], version = '2.0.0' } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'lazunox-release-sh-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const put = (rel, data = '') => {
@@ -42,8 +43,8 @@ function release(t, phase, { fail = 'nada-falla', nth = 1, net = 1, marks = [] }
   put('no-es-una-clave')
   put('dist/github/archivo')
   put('dist/update-win/anterior')
-  for (const m of marks) put(`dist/release-state/2.0.0/${m}.ok`, 'commit')
-  const r = spawnSync('bash', ['scripts/release.sh', phase, '2.0.0'], {
+  for (const m of marks) put(`dist/release-state/${version}/${m}.ok`, 'commit')
+  const r = spawnSync('bash', ['scripts/release.sh', phase, version], {
     cwd: root,
     encoding: 'utf8',
     timeout: 10_000,
@@ -69,7 +70,11 @@ test('draft y publish comprueban dist/github aunque todo esté marcado, y antes 
     const ok = release(t, phase, { marks })
     const at = ok.log.indexOf(STAGED)
     const gh = ok.log.findIndex((l) => l.startsWith('gh '))
-    assert.ok(at >= 0 && gh > at, `${phase}: ${ok.log.join(' | ')}`)
+    assert.ok(at >= 0 && ok.log.indexOf(MAC) > at && gh > ok.log.indexOf(MAC), `${phase}: ${ok.log.join(' | ')}`)
+    const badMac = release(t, phase, { marks, fail: '--staged-mac' })
+    assert.equal(badMac.status, 1, badMac.stderr)
+    assert.equal(badMac.log.at(-1), MAC)
+    assert.ok(!badMac.log.some((l) => /^(gh|red|git) /.test(l)))
 
     const bad = release(t, phase, { marks, fail: 'verify-update.mjs' })
     assert.equal(bad.status, 1, bad.stderr)
@@ -79,6 +84,14 @@ test('draft y publish comprueban dist/github aunque todo esté marcado, y antes 
       false
     )
   }
+})
+
+test('las versiones anteriores a 2.x mantienen la comprobación previa de Windows', posix, (t) => {
+  const prev = release(t, 'publish', { version: '1.9.2' })
+  assert.deepEqual(
+    prev.log.filter((l) => l.includes('verify-update.mjs')),
+    [STAGED.replace('v2.0.0', 'v1.9.2')]
+  )
 })
 
 test('win comprueba el motor antes de contactar con el PC', posix, (t) => {

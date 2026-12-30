@@ -1,6 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { outputView } from '@shared/terminal-capture'
-import { makeSession, resetEventIds, sessionCreated, statusBusy, statusIdle } from '../../../../../test/fixtures/events'
+import {
+  assistantMessage,
+  makeSession,
+  resetEventIds,
+  sessionCreated,
+  statusBusy,
+  statusIdle,
+  userMessage
+} from '../../../../../test/fixtures/events'
 
 vi.mock('../../../lib/notify', () => ({ sendNotification: vi.fn(), setAttentionCount: vi.fn() }))
 vi.mock('./panels/terminalRegistry', () => ({}))
@@ -342,13 +350,212 @@ it('session.error conserva statusCode y detalle del proveedor después de idle',
   expect(state().errors.s1).toEqual(error)
 })
 
-it('tras un envío rechazado, un mensaje nuevo reintenta primero el pendiente conservado', async () => {
+describe('acuse del envío automático de la cola', () => {
+  const guardado = (messageID: string) => ({ data: { info: { id: messageID, sessionID: 's1', role: 'user' }, parts: [] } })
+
+  async function preparar() {
+    const { useServer } = await import('../../../stores/server')
+    const client = useServer.getState().client!
+    const message = vi.fn(async ({ messageID }: { messageID: string }) => guardado(messageID))
+    Object.assign(client.session, { message })
+    status('busy')
+    await state().submit('primero', [], [IMG])
+    return { message, useServer }
+  }
+
+  async function rechazoTardio(http: number) {
+    const { useServer } = await preparar()
+    const rechazo = Promise.withResolvers<{ error: Error; response: Response }>()
+    prompt.mockReturnValueOnce(rechazo.promise)
+    await state().submit('segundo')
+    status('idle')
+    await vi.waitFor(() => expect(sent()).toEqual(['primero']))
+    status('busy')
+    status('idle')
+    await vi.waitFor(() => expect(sent()).toEqual(['primero', 'segundo']))
+    status('busy')
+    rechazo.resolve({ error: new Error('primer pedido rechazado'), response: new Response(null, { status: http }) })
+    await vi.waitFor(() => expect(queued()).toEqual(['primero']))
+    return useServer.getState().client!
+  }
+
+  it.each([409, 503])('el HTTP %s tardío de A avisa sin dar por terminado B ni adelantar un reintento', async (http) => {
+    await rechazoTardio(http)
+    expect(state().errors.s1).toBeTruthy()
+    expect(state().runState.s1).toBe('busy')
+    await state().submit('tercero')
+    expect(queued()).toEqual(['primero', 'tercero'])
+    expect(sent()).toEqual(['primero', 'segundo'])
+    status('idle')
+    await vi.waitFor(() => expect(sent()).toEqual(['primero', 'segundo', 'primero']))
+    expect(prompt.mock.calls[2][0].messageID).toBe(prompt.mock.calls[0][0].messageID)
+    expect(queued()).toEqual(['tercero'])
+  })
+
+  it('al cortar la espera de B, el reposo de A se reconoce por su id aunque sea anterior al de B', async () => {
+    const client = await rechazoTardio(503)
+    const [a, b] = prompt.mock.calls.map(([p]) => p.messageID as string)
+    expect(a < b).toBe(true)
+    code.setState({ messages: { s1: [{ info: userMessage(b, 's1'), parts: [] }] } })
+    const respuesta = assistantMessage('msg_r', 's1', { parentID: a, time: { created: 3, completed: 4 } })
+    Object.assign(client.session, {
+      status: async () => ({ data: {} }),
+      messages: async () => ({ data: [{ info: respuesta, parts: [] }] })
+    })
+    status('retry')
+    await vi.waitFor(() => expect(sent()).toEqual(['primero', 'segundo', 'primero']))
+    expect(prompt.mock.calls[2][0].messageID).toBe(a)
+    status('idle')
+    try {
+      await vi.waitFor(() => expect(state().runState.s1).toBe('idle'))
+    } finally {
+      status('busy')
+      status('idle')
+    }
+  })
+
+  it.each(['excepción', 'sin respuesta'])('el motor guarda y se pierde el acuse (%s), otro reposo no duplica el pedido', async (tipo) => {
+    const { message } = await preparar()
+    const pedidos: string[] = []
+    message.mockImplementation(async ({ messageID }) => {
+      if (!pedidos.includes(messageID)) throw new Error('pedido no guardado')
+      return guardado(messageID)
+    })
+    prompt.mockImplementation(({ messageID }: { messageID: string }) => {
+      pedidos.push(messageID)
+      const error = new TypeError('sin red')
+      return tipo === 'excepción' ? Promise.reject(error) : Promise.resolve({ error })
+    })
+    status('idle')
+    await vi.waitFor(() => expect(prompt).toHaveBeenCalledOnce())
+    status('busy')
+    status('idle')
+    await new Promise((r) => setTimeout(r, 0))
+    expect(pedidos).toHaveLength(1)
+    expect(pedidos[0]).toMatch(/^msg_[0-9a-f]{12}[0-9A-Za-z]{14}$/)
+    expect(message).toHaveBeenCalledExactlyOnceWith(
+      { sessionID: 's1', directory: D, messageID: pedidos[0] },
+      { signal: expect.any(AbortSignal) }
+    )
+    expect(queued()).toEqual([])
+    expect(state().errors.s1).toBeFalsy()
+  })
+
+  it.each([true, false])(
+    'un reposo durante la lectura deja intacto el siguiente turno con el mismo texto (guardado: %s)',
+    async (saved) => {
+      const { message } = await preparar()
+      const lectura = Promise.withResolvers<ReturnType<typeof guardado>>()
+      message.mockReturnValueOnce(lectura.promise)
+      prompt.mockRejectedValueOnce(new TypeError('sin red'))
+      await state().submit('primero', [], [IMG])
+      status('idle')
+      await vi.waitFor(() => expect(message).toHaveBeenCalledOnce())
+      status('busy')
+      status('idle')
+      await vi.waitFor(() => expect(prompt).toHaveBeenCalledTimes(2))
+      const id = message.mock.calls[0]![0].messageID
+      expect(prompt.mock.calls[1][0].messageID).not.toBe(id)
+      if (saved) lectura.resolve(guardado(id))
+      else lectura.reject(new Error('sin lectura'))
+      await new Promise((r) => setTimeout(r, 0))
+      if (saved) expect(queued()).toEqual([])
+      else expect(state().queue.s1).toMatchObject([{ held: true, text: 'primero' }])
+      expect(state().errors.s1).toBeFalsy()
+      expect(state().runState.s1).toBe('busy')
+    }
+  )
+
+  it('si tampoco se puede leer, retiene el texto y el adjunto sin reenviar al siguiente reposo ni al escribir', async () => {
+    const { message } = await preparar()
+    message.mockRejectedValueOnce(new Error('sin lectura'))
+    prompt.mockRejectedValueOnce(new TypeError('sin red'))
+    status('idle')
+    await vi.waitFor(() => expect(queued()).toEqual(['primero']))
+    status('busy')
+    status('idle')
+    await state().submit('segundo')
+    await vi.waitFor(() => expect(sent()).toEqual(['primero', 'segundo']))
+    expect(state().queue.s1).toMatchObject([{ text: 'primero', held: true, dir: D, attachments: [IMG] }])
+  })
+
+  it.each(['Detener', 'reconexión'])('un acuse tardío tras %s no admite ni reenvía el pedido', async (caso) => {
+    const { message, useServer } = await preparar()
+    const lectura = Promise.withResolvers<ReturnType<typeof guardado>>()
+    message.mockReturnValueOnce(lectura.promise)
+    prompt.mockRejectedValueOnce(new TypeError('sin red'))
+    status('idle')
+    await vi.waitFor(() => expect(message).toHaveBeenCalledOnce())
+    const nuevo = vi.fn()
+    if (caso === 'Detener') await state().abort('s1')
+    else useServer.setState({ client: { session: { promptAsync: nuevo } } as never })
+    lectura.resolve(guardado(message.mock.calls[0]![0].messageID))
+    await vi.waitFor(() => expect(state().queue.s1).toMatchObject([{ held: true, text: 'primero' }]))
+    status('busy')
+    status('idle')
+    expect(prompt).toHaveBeenCalledOnce()
+    expect(nuevo).not.toHaveBeenCalled()
+    expect(state().errors.s1).toBeFalsy()
+  })
+})
+
+it('tras un rechazo HTTP, un mensaje nuevo reintenta primero el pendiente con el mismo identificador', async () => {
   status('retry')
-  prompt.mockRejectedValueOnce(new Error('sin red'))
+  prompt.mockResolvedValueOnce({ error: new Error('ocupado'), response: new Response(null, { status: 409 }) })
   await state().submit('primero', [], [IMG])
   await vi.waitFor(() => expect(state().runState.s1).toBe('idle'))
   await vi.waitFor(() => expect(queued()).toEqual(['primero']))
   await state().submit('segundo')
   await vi.waitFor(() => expect(sent()).toEqual(['primero', 'primero']))
+  const id = prompt.mock.calls[0][0].messageID
+  expect(id).toBeTruthy()
+  expect(prompt.mock.calls[1][0].messageID).toBe(id)
   expect(queued()).toEqual(['segundo'])
+  status('busy')
+  status('idle')
+  await vi.waitFor(() => expect(sent()).toEqual(['primero', 'primero', 'segundo']))
+  expect(prompt.mock.calls[2][0].messageID).not.toBe(id)
+})
+
+it.each([500, 503, 504])('distingue el envío rechazado del último turno del historial (%i)', async (statusCode) => {
+  const result = { error: { name: 'UnknownError', data: { message: 'Sin guardar' } }, response: new Response(null, { status: statusCode }) }
+  const { ErrorDeEnvio } = await import('../../../lib/conversation/errors')
+  prompt.mockResolvedValueOnce(result)
+  expect(await state().submit('segundo')).toBe(false)
+  expect(state().errors.s1).toBeInstanceOf(ErrorDeEnvio)
+  expect(sent()).toEqual(['segundo'])
+})
+
+it('conserva los datos de cuota del proveedor si no se admitió el pedido', async () => {
+  const error = { name: 'APIError', data: { message: 'Failure', statusCode: 429, responseBody: 'Allowance exhausted' } }
+  const { ErrorDeEnvio } = await import('../../../lib/conversation/errors')
+  prompt.mockResolvedValueOnce({ error, response: new Response(null, { status: 429 }) })
+  expect(await state().submit('segundo')).toBe(false)
+  const aviso = state().errors.s1
+  expect(aviso).toBeInstanceOf(ErrorDeEnvio)
+  expect((aviso as Error).cause).toBe(error)
+})
+
+it.each(['permisos', 'modelo gratuito'])('el aviso identifica la preparación fallida de %s como envío', async (paso) => {
+  const { ErrorDeEnvio } = await import('../../../lib/conversation/errors')
+  const { useServer } = await import('../../../stores/server')
+  const client = useServer.getState().client!
+  const fallo = new TypeError('Failed to fetch')
+  if (paso === 'permisos') Object.assign(client.session, { update: vi.fn().mockRejectedValue(fallo) })
+  else {
+    const modulo = await import('@shared/free-request')
+    vi.spyOn(modulo, 'verifyFreeRequest').mockRejectedValueOnce(fallo)
+    const gate = await import('../../../lib/ai-gate')
+    const modelo = { ...MODEL, freeOnly: true } as const
+    vi.spyOn(gate, 'currentAiGate').mockReturnValue({ ...gate.currentAiGate(MODEL), effective: modelo })
+    state().setModel(modelo)
+  }
+  try {
+    expect(await state().submit('mensaje nuevo')).toBe(false)
+    expect(sent()).toEqual([])
+    expect(state().errors.s1).toBeInstanceOf(ErrorDeEnvio)
+    expect((state().errors.s1 as Error).cause).toBe(fallo)
+  } finally {
+    vi.restoreAllMocks()
+  }
 })

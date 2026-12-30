@@ -122,11 +122,10 @@ export const wizard = {
     'This clears the macOS decision for {permissions} for {app} only. You will need to grant access again. Other permissions and apps stay unchanged.',
   'wizard.perms.confirm.reset': 'Reset',
   'wizard.perms.result.working': 'Checking pending permissions…',
-  'wizard.perms.result.reset':
-    'Pending permissions were reset. Use the permissions button and approve access in macOS. If another permission is missing, press the button again.',
-  'wizard.perms.result.partial':
-    'Only Accessibility was reset. Use the permissions button, then check Screen Recording in Privacy & Security.',
-  'wizard.perms.result.unavailable': 'Could not confirm which permissions to reset. Open {app} from Applications and check again.',
+  'wizard.perms.result.reset': 'The permissions that were still pending were reset. Check current access in Privacy & Security.',
+  'wizard.perms.result.partial': 'Only Accessibility was reset. Check which permissions are still needed in Privacy & Security.',
+  'wizard.perms.result.unavailable':
+    'No permissions were reset. Return to the {app} window and check permissions again. If needed, open the app from Applications.',
   'wizard.perms.result.failed':
     'macOS could not reset access. In Privacy & Security, remove {app} from the list for the missing permission and add it again from Applications.',
   'wizard.perms.result.ready': 'Access is already enabled.',
@@ -156,15 +155,18 @@ export const wizard = {
     'macOS permissions are turned on by hand, when you need them. You can leave them for later: they are asked for when you use “Full control” or from Settings › Diagnostics.',
   'preflight.c.trust': 'Trust the {app} signature',
   'preflight.hint.trust.missing':
-    'Makes macOS remember {app}’s permissions after it updates. It will ask for your password once. You can remove it in Settings whenever you want.',
-  'preflight.error.trust': 'macOS did not accept the change. Press “Retry” or do it later from Settings › Diagnostics.',
+    'Lets macOS trust this certificate for code signing. This may help preserve permissions when {app} updates. macOS may ask for your password.',
+  'preflight.hint.trust.denied': 'A macOS rule rejects this signature. You can review it in Keychain Access.',
+  'preflight.hint.trust.custom': 'This certificate has custom rules. Review them in Keychain Access to preserve them.',
+  'preflight.hint.trust.unknown': 'Could not read the signature trust settings. Check again in Settings › Diagnostics.',
+  'preflight.error.trust': 'Could not confirm the change. Check again in Settings › Diagnostics.',
   'preflight.size.zero': 'Nothing is downloaded: only the signature is registered, and macOS asks for your password once.',
   'settings.diag.trust.title': 'Trust in the {app} signature',
   'settings.diag.trust.desc':
-    'macOS trusts the {app} signature, so it remembers its permissions when it updates. If you remove it, things go back to how they were: you may have to grant the permissions again.',
+    'The {app} certificate is trusted for code signing. After an update, macOS may ask you to grant some permissions again.',
   'settings.diag.trust.remove': 'Remove trust in the {app} signature',
   'settings.diag.trust.removing': 'Removing…',
-  'settings.diag.trust.failed': 'macOS did not accept the change. Try again.',
+  'settings.diag.trust.failed': 'Could not confirm the change. Check the signature again.',
   'preflight.title': 'Getting {app} ready',
   'preflight.subtitle.blocking': 'Something essential is missing for {app} to work. You can fix it here.',
   'preflight.subtitle.optional':

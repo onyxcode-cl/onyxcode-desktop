@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { OpencodeConnection } from '@shared/types'
 import { useServer } from './server'
+import { alAceptar, reintentoVigente } from '../lib/reintento-vigente'
 
 const bridge = vi.hoisted(() => ({ call: vi.fn(), invoke: vi.fn(), on: vi.fn() }))
 const motor = vi.hoisted(() => ({ createClient: vi.fn(), startEventStream: vi.fn() }))
@@ -28,6 +29,34 @@ afterEach(() => dispose?.())
 function emit(channel: string, data: unknown): void {
   bridge.on.mock.calls.find(([key]) => key === channel)![1](data)
 }
+
+it('al reiniciar conserva el envío pendiente y su acuse tardío para Chat y Code', async () => {
+  motor.createClient.mockImplementation(() => ({}))
+  dispose = useServer.getState().init()
+  await Promise.resolve()
+  const anterior = useServer.getState().client!
+  const resolver = alAceptar(anterior, 's', 'B')
+  bridge.call.mockResolvedValue(second)
+  await useServer.getState().restart()
+  const nuevo = useServer.getState().client!
+  expect(nuevo).not.toBe(anterior)
+  const a = { info: { sessionID: 's', role: 'user', id: 'A' } }
+  const b = { info: { ...a.info, id: 'B' } }
+  expect(reintentoVigente(nuevo, 's', [a], 'A')).toBe(false)
+  resolver()
+  expect(reintentoVigente(nuevo, 's', [a], 'A')).toBe(false)
+  expect(reintentoVigente(nuevo, 's', [a, b], 'B')).toBe(true)
+})
+
+it.each([{ chatDirectory: '/otro' }, { username: 'otro' }])('no comparte acuses con otro perfil %j', async (cambio) => {
+  motor.createClient.mockImplementation(() => ({}))
+  dispose = useServer.getState().init()
+  await Promise.resolve()
+  alAceptar(useServer.getState().client!, 's', 'B')()
+  emit('opencode:connection', { ...second, ...cambio })
+  const a = { info: { sessionID: 's', role: 'user', id: 'A' } }
+  expect(reintentoVigente(useServer.getState().client, 's', [a], 'A')).toBe(true)
+})
 
 it('la foto inicial de IPC no sustituye una conexión o estado ya notificados', async () => {
   dispose = useServer.getState().init()

@@ -8,6 +8,7 @@ import type { PreflightComponent, PreflightReport } from '@shared/preflight'
 import { SANDBOX_APPROX_BYTES, DISK_FACTOR, permissionsComponent } from '@shared/preflight'
 import type { MacPermissionState } from '@shared/mac-permissions'
 import type { CraftPart } from '../office/craft/craft-install'
+import type { TrustState } from './trust'
 
 export const CHECK_TIMEOUT_MS = 1500
 /** El ejecutable embebido de Windows pesa más de 150 MB y puede tardar varios segundos en cargar. */
@@ -48,7 +49,7 @@ export interface PreflightDeps {
   /** Node.js y uv de la app; ausente = no aplica. */
   runtimes?: () => RuntimesCheck
   /** Solo macOS: «Confiar en la firma de la app». `hidden` = la pieza no corresponde (no macOS, build sin la firma fijada). */
-  trust?: () => Promise<'hidden' | 'trusted' | 'untrusted'>
+  trust?: () => Promise<TrustState>
   /** Entorno aislado de Tareas (solo Windows con WSL); `null` = no aplica. */
   sandbox?: () => Promise<{ state: string; detail?: string } | null>
   /** Ayudante de control (`cu-helper`): solo si esta plataforma ofrece Control del PC. */
@@ -200,14 +201,15 @@ export async function runPreflightChecks(
   if (sc) out.push(sc)
 
   // Confiar en la firma (solo macOS con la firma fijada): no descarga nada; pide la contraseña del usuario una vez.
-  if (trust && trust !== 'hidden')
+  if (trust && trust !== 'hidden') {
     out.push({
       id: 'trust',
       essential: false,
-      ok: trust === 'trusted',
-      installable: true,
-      ...(trust === 'trusted' ? {} : { reason: 'missing' })
+      ok: trust === 'trusted' || trust === 'external',
+      installable: trust === 'untrusted',
+      ...(trust === 'trusted' ? {} : { reason: trust === 'untrusted' ? 'missing' : trust })
     })
+  }
 
   // Disco: avisa si no alcanza para lo que falte instalar (ArtCraft ×4, Node.js y uv ×6, entorno aislado ×1); no bloquea la app, solo la instalación.
   const need = out.reduce((n, c) => (!c.ok && c.installable ? n + (c.sizeBytes ?? 0) * (DISK_FACTOR[c.id] ?? 1) : n), 0)

@@ -5,7 +5,7 @@
  * corrió 76 s al 100 % de un núcleo y 1500 llamadas MCP pasaron). Aquí `main` observa el flujo de eventos del motor
  * (`/global/event`, un flujo por motor, solo mientras Modo código esté encendido en algún modo) y, si una parte de la
  * herramienta `execute` sigue `running` pasados los topes, aborta SU sesión (`session.abort`, que corta el bucle al instante)
- * y avisa a la persona. Solo mira `execute`: ninguna otra herramienta se toca.
+ * solo si el pedido que la inició sigue en curso, y avisa a la persona. Solo mira `execute`.
  *
  * Una vigilancia por motor (el sidecar principal y los servidores vivos de Overdrive), con reconexión y reintentos con espera
  * creciente. Cada ejecución en curso lleva un temporizador propio que se limpia al terminar la parte, al quedar ociosa la
@@ -96,6 +96,7 @@ export interface ExecuteWatchdog {
 interface Running {
   engine: WatchdogEngine
   sessionID: string
+  partID: string
   directory?: string
   messageID?: string
   startedAt: number
@@ -103,6 +104,7 @@ interface Running {
   calls: number
   outputBytes: number
   tripped: boolean
+  retries: number
 }
 
 interface Stream {
@@ -116,13 +118,39 @@ const clientFor = (e: WatchdogEngine): ReturnType<typeof createOpencodeClient> =
 const defaultOpen = async (e: WatchdogEngine, signal: AbortSignal): Promise<AsyncIterable<unknown>> =>
   (await clientFor(e).global.event({ signal, sseMaxRetryAttempts: 0 })).stream as AsyncIterable<unknown>
 
-const defaultAbort = async (e: WatchdogEngine, sessionID: string, directory?: string): Promise<boolean> => {
-  const res = await clientFor(e).session.abort({ sessionID, directory, ...AUTOMATIC_ABORT })
-  return !res.error
+// La parte identifica la respuesta del asistente. El motor .42 protege la cancelación
+// con el ID de su pedido padre, incluso si se perdió el evento que daba por terminado el turno.
+const defaultAbort = async (r: Running, current: () => boolean): Promise<boolean> => {
+  const { engine, sessionID, directory, messageID } = r
+  if (!messageID) return false
+  const client = clientFor(engine)
+  const message = await client.session.message({ sessionID, messageID, directory }, { signal: AbortSignal.timeout(3000) })
+  if (!current()) return false
+  const info = message.data?.info
+  if (message.error || !info) throw new Error('No se pudo consultar el turno de execute')
+  if (info.role !== 'assistant' || info.sessionID !== sessionID || info.id !== messageID || !info.parentID?.trim()) return false
+  // El mismo pedido puede continuar con otra herramienta si se perdió su evento de fin.
+  if (
+    !message.data?.parts.some(
+      (p) =>
+        p.type === 'tool' &&
+        p.id === r.partID &&
+        p.tool === EXECUTE_TOOL &&
+        p.sessionID === sessionID &&
+        p.messageID === messageID &&
+        p.state.status === 'running'
+    )
+  )
+    return false
+  const params = { sessionID, directory, ...AUTOMATIC_ABORT, $query_turno: info.parentID }
+  const res = await client.session.abort(params, { signal: AbortSignal.timeout(3000) })
+  if (res.error || typeof res.data !== 'boolean') throw new Error('El motor no confirmó la detención del turno')
+  return res.data === true
 }
 
 const defaultIsBusy = async (e: WatchdogEngine, sessionID: string, directory?: string): Promise<boolean> => {
-  const res = await clientFor(e).session.status({ directory })
+  const res = await clientFor(e).session.status({ directory }, { signal: AbortSignal.timeout(3000) })
+  if (res.error || !res.data) throw new Error('No se pudo consultar el estado de la sesión')
   const type = (res.data as Record<string, { type?: string }> | undefined)?.[sessionID]?.type
   return type === 'busy' || type === 'retry'
 }
@@ -205,7 +233,6 @@ export function installExecuteWatchdog(deps: ExecuteWatchdogDeps): ExecuteWatchd
   const maxCallsNow = (): number => lim(deps.maxCalls, EXECUTE_MAX_CALLS)
   const maxOutputNow = (): number => lim(deps.maxOutputBytes, EXECUTE_MAX_OUTPUT_BYTES)
   const openStream = deps.openStream ?? defaultOpen
-  const abortSession = deps.abort ?? defaultAbort
   const isBusy = deps.isBusy ?? defaultIsBusy
   const markAborted = deps.mark ?? defaultMark
   const backoffBase = deps.backoffMs ?? 500
@@ -229,6 +256,7 @@ export function installExecuteWatchdog(deps: ExecuteWatchdogDeps): ExecuteWatchd
   async function trip(key: string, limit: WatchdogLimit): Promise<void> {
     const r = running.get(key)
     if (!r || r.tripped || disposed) return
+    const current = (): boolean => !disposed && running.get(key) === r
     r.tripped = true
     const info: WatchdogTrip = {
       limit,
@@ -240,11 +268,16 @@ export function installExecuteWatchdog(deps: ExecuteWatchdogDeps): ExecuteWatchd
     }
     try {
       // Por tiempo: si el flujo estuvo cortado puede haberse perdido el fin; no se aborta una sesión que ya terminó.
-      if (limit === 'time' && !(await isBusy(r.engine, r.sessionID, r.directory))) {
-        drop(key)
-        return
+      if (limit === 'time') {
+        const busy = await isBusy(r.engine, r.sessionID, r.directory)
+        // Una respuesta tardía tampoco debe borrar otra ejecución que reutilizó la clave.
+        if (!current()) return
+        if (!busy) {
+          drop(key)
+          return
+        }
       }
-      const ok = await abortSession(r.engine, r.sessionID, r.directory)
+      const ok = deps.abort ? await deps.abort(r.engine, r.sessionID, r.directory) : await defaultAbort(r, current)
       if (disposed) return
       if (ok && r.messageID) {
         // Deja la causa real en la conversación (si no, diría «Detenido por el usuario»). Un fallo no impide el aviso.
@@ -265,7 +298,22 @@ export function installExecuteWatchdog(deps: ExecuteWatchdogDeps): ExecuteWatchd
       }
       deps.onTrip(info)
     } catch (err) {
+      if (!current()) return
       console.error('[execute-watchdog] no se pudo abortar la sesión:', err)
+      // Un fallo transitorio no debe inutilizar el único temporizador de una parte silenciosa.
+      if (r.retries < 2) {
+        clearTimeout(r.timer)
+        r.timer = setTimeout(
+          () => {
+            if (!current()) return
+            r.tripped = false
+            void trip(key, limit)
+          },
+          500 * 2 ** r.retries++
+        )
+        r.timer.unref?.()
+        return
+      }
       r.tripped = false
     }
   }
@@ -288,13 +336,15 @@ export function installExecuteWatchdog(deps: ExecuteWatchdogDeps): ExecuteWatchd
       r = {
         engine,
         sessionID,
+        partID,
         directory,
         messageID: typeof part.messageID === 'string' ? part.messageID : undefined,
         startedAt: Date.now(),
         timer,
         calls: 0,
         outputBytes: 0,
-        tripped: false
+        tripped: false,
+        retries: 0
       }
       running.set(key, r)
     }

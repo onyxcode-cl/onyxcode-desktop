@@ -42,7 +42,12 @@ const HINTS: Partial<Record<PreflightId, Record<string, MsgKey>>> = {
     needsWsl2: 'tasks.sandbox.needsWsl2.body',
     needsVirtualization: 'tasks.sandbox.needsVirtualization.body'
   },
-  trust: { missing: 'preflight.hint.trust.missing' },
+  trust: {
+    missing: 'preflight.hint.trust.missing',
+    denied: 'preflight.hint.trust.denied',
+    custom: 'preflight.hint.trust.custom',
+    unknown: 'preflight.hint.trust.unknown'
+  },
   helper: { 'not-found': 'preflight.hint.helper.not-found' },
   perms: {
     both: 'preflight.hint.perms.both',

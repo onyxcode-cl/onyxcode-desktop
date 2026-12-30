@@ -489,6 +489,7 @@ export class ComputerService extends EventEmitter<ServiceEvents> {
     try {
       // stdout y stderr son siempre 'pipe': el tipo de `spawn` no lo infiere con la expresión condicional de stdin.
       const child = spawn(bin, ['watch-esc'], {
+        windowsHide: true,
         // Windows: stdin ABIERTA y sin escribir (se cierra sola si la app muere y el vigía sale); macOS: sin cambios.
         stdio: [process.platform === 'win32' ? 'pipe' : 'ignore', 'pipe', 'pipe'],
         env: { ...process.env, COMPUTER_INPUT_FILE: this.inputFile }
@@ -1247,7 +1248,7 @@ export class ComputerService extends EventEmitter<ServiceEvents> {
         .then(
           () =>
             new Promise<void>((resolve) => {
-              execFile(step.cmd, step.args, { timeout: 3_000 }, () => resolve())
+              execFile(step.cmd, step.args, { timeout: 3_000, windowsHide: true }, () => resolve())
             })
         )
         .then(() => (step.delayAfterMs ? new Promise<void>((r) => setTimeout(r, step.delayAfterMs)) : undefined))
@@ -1308,7 +1309,12 @@ export class ComputerService extends EventEmitter<ServiceEvents> {
       ),
       app.isPackaged ? signatureHint() : false
     ])
-    return { ...status, ...locationField(), ...(adhoc ? { adhoc: true } : {}) }
+    return {
+      ...status,
+      ...locationField(),
+      ...(adhoc ? { adhoc: true } : {}),
+      ...(this.canRepairMacPermissions() ? {} : { macRepairUnavailable: true as const })
+    }
   }
 
   /**
@@ -1362,16 +1368,26 @@ export class ComputerService extends EventEmitter<ServiceEvents> {
   private repairingPermissions = false
   private promptedAccessibility = false
 
-  async repairPermissions(active: () => boolean, confirm: (scope: RepairScope) => Promise<boolean>): Promise<MacRepairResult> {
-    if (this.platform.ownConsent || process.platform !== 'darwin' || !app.isPackaged) return 'unavailable'
+  /** La interfaz solo recibe la restricción. La operación siempre comprueba de nuevo dónde corre la app. */
+  private canRepairMacPermissions(): boolean {
+    if (this.platform.ownConsent || process.platform !== 'darwin' || !app.isPackaged) return false
     const bundle = bundleOf(process.execPath)
     const name = DISPLAY_NAME + '.app'
-    if (bundle !== join('/Applications', name) && bundle !== join(homedir(), 'Applications', name)) return 'unavailable'
+    return bundle === join('/Applications', name) || bundle === join(homedir(), 'Applications', name)
+  }
+
+  async repairPermissions(active: () => boolean, confirm: (scope: RepairScope) => Promise<boolean>): Promise<MacRepairResult> {
+    if (!this.canRepairMacPermissions()) return 'unavailable'
     if (this.repairingPermissions || this.macPermissionRequest) return 'busy'
     this.repairingPermissions = true
     try {
       return await repairMacPermissions({
         status: () => this.status({ includeScreens: false }),
+        accessibilityGranted: () => systemPreferences.isTrustedAccessibilityClient(false),
+        onAccessibilityReset: () => {
+          // Solo se rearma tras restablecer Accesibilidad. El próximo aviso requiere otro clic.
+          this.promptedAccessibility = false
+        },
         screenDecision: () => systemPreferences.getMediaAccessStatus('screen'),
         active,
         confirm,

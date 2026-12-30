@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
 
-const h = vi.hoisted(() => ({ adhoc: true as boolean | Promise<boolean>, run: vi.fn() }))
+const h = vi.hoisted(() => ({
+  adhoc: true as boolean | Promise<boolean>,
+  bundle: vi.fn((): string | null => '/Applications/Lazunox.app'),
+  run: vi.fn()
+}))
+vi.mock('node:os', async (orig) => ({ ...(await orig<typeof import('node:os')>()), homedir: () => '/Users/fixture' }))
 vi.mock('../util/exec', () => ({ runHelper: h.run }))
 vi.mock('electron', () => ({
   app: { getPath: () => '/tmp', getAppPath: () => '/tmp', isPackaged: true },
@@ -9,12 +14,38 @@ vi.mock('electron', () => ({
   shell: { openExternal: async () => undefined },
   systemPreferences: { isTrustedAccessibilityClient: () => false, getMediaAccessStatus: () => 'denied' }
 }))
-vi.mock('./adhoc', () => ({ isAdhocSigned: async () => h.adhoc }))
+vi.mock('./adhoc', () => ({ bundleOf: h.bundle, isAdhocSigned: async () => h.adhoc }))
 
 import { t } from '@shared/i18n'
 import { ComputerService } from './service'
 
 describe('ComputerService.status con la app empaquetada', () => {
+  it.skipIf(process.platform !== 'darwin').each([
+    ['/Applications/Lazunox.app', true],
+    ['/Users/fixture/Applications/Lazunox.app', true],
+    ['/Users/fixture/Downloads/Lazunox.app', false],
+    ['/Applications/Pruebas/Lazunox.app', false],
+    ['/Applications/Lazunox 2.app', false],
+    [null, false]
+  ] as const)('anuncia y aplica la misma restricción de reparación sin revelar la ruta (%s)', async (bundle, eligible) => {
+    const svc = new ComputerService()
+    vi.spyOn(svc, 'helperPath').mockReturnValue('/fake/cu-helper')
+    const cancel = vi.fn(async () => false)
+    h.bundle.mockReturnValue(bundle)
+    h.run.mockResolvedValue('{"accessibility":false,"screenRecording":false}')
+    try {
+      const status = await svc.status({ includeScreens: false })
+      expect(status.helperOk).toBe(true)
+      expect(status.macRepairUnavailable).toBe(eligible ? undefined : true)
+      if (bundle) expect(JSON.stringify(status)).not.toContain(bundle)
+      expect(await svc.repairPermissions(() => true, cancel)).toBe(eligible ? 'cancelled' : 'unavailable')
+      expect(cancel).toHaveBeenCalledTimes(eligible ? 1 : 0)
+    } finally {
+      h.bundle.mockReset()
+      h.run.mockReset()
+    }
+  })
+
   it.skipIf(process.platform !== 'darwin')('muestra el estado del proceso que actúa y conserva las diferencias con la app', async () => {
     const svc = new ComputerService()
     vi.spyOn(svc, 'helperPath').mockReturnValue('/fake/cu-helper')

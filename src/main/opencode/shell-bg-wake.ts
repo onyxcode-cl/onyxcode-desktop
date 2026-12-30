@@ -116,6 +116,7 @@ export interface ShellBgNotice {
   durationMs: number
   idleMs: number
   repeat: number
+  episode?: number
   lastLines: string[]
   /** Cuándo se lanzó, o `null` si la línea no lo trae (se estima al leerla). */
   startedAt: number | null
@@ -186,6 +187,9 @@ export function parseShellBgEventLine(line: string): ShellBgNotice | null {
     durationMs: num(o.durationMs, 1e12),
     idleMs: num(o.idleMs, 1e12),
     repeat: num(o.repeat, 1e6),
+    ...(o.type === 'possibly-stuck' && typeof o.episode === 'number' && Number.isSafeInteger(o.episode) && o.episode > 1
+      ? { episode: o.episode }
+      : {}),
     lastLines: lines.map((l) => clean(l, MAX_TAIL_LINE_CHARS)),
     startedAt: num(o.startedAt, 1e14) || null,
     ...(turnOf(o) ? { turn: turnOf(o)! } : {})
@@ -199,9 +203,11 @@ export function shouldWake(n: ShellBgNotice): boolean {
   return false
 }
 
-/** Clave de deduplicación: un `exit` por trabajo; un atasco por (trabajo, repetición). */
+/** Clave de deduplicación: un `exit` por trabajo; el primer silencio conserva la clave histórica. */
 export function noticeKey(n: ShellBgNotice): string {
-  return n.type === 'exit' ? `exit:${n.id}` : `${n.type}:${n.id}:${n.repeat}`
+  if (n.type === 'exit') return `exit:${n.id}`
+  const key = `${n.type}:${n.id}:${n.repeat}`
+  return n.type === 'possibly-stuck' && n.episode && n.episode > 1 ? `${key}:${n.episode}` : key
 }
 
 const secs = (ms: number): string => `${Math.round(ms / 1000)} s`
@@ -628,6 +634,10 @@ export class ShellBgWake {
   private readonly inbox: NoticeInbox
   private readonly seen = new Set<string>()
   private retry: Pending[] = []
+  /** Durante el envío el lote ya no está en batches. Sus copias pueden seguir esperando una respuesta. */
+  private sending: Batch | undefined
+  private readonly obsolete = new WeakSet<ShellBgNotice>()
+  private readonly current = (it: Item): boolean => !this.obsolete.has(it.n)
   private batches = new Map<string, Batch>()
   /** Avisos que serán nota, por sesión raíz. No vuelven a decidirse: solo esperan a poder guardarse. */
   private held = new Map<string, Batch>()
@@ -689,8 +699,12 @@ export class ShellBgWake {
     void this.o.engine
       .watch?.(
         {
-          connected: () => this.inbox.doubt('hueco', '*', this.liveJobs()),
-          removed: (id) => this.inbox.doubt('borrado', id, this.liveJobs())
+          connected: () => {
+            if (!this.stopped) this.inbox.doubt('hueco', '*', this.liveJobs())
+          },
+          removed: (id) => {
+            if (!this.stopped) this.inbox.doubt('borrado', id, this.liveJobs())
+          }
         },
         this.watching.signal
       )
@@ -703,7 +717,10 @@ export class ShellBgWake {
     return [...new Set([...readPanelJobs(this.o.eventsFile).map((j) => j.id), ...waiting])]
   }
 
-  /** Para todo. Lo que estaba esperando ya está en disco y lo retoma el próximo arranque. */
+  /**
+   * Al parar, otra instancia puede abrir la misma bandeja de inmediato. Tras una espera se comprueba la parada
+   * antes de enviar, confirmar o compactar. Si el motor ya guardó el aviso reconocerá la clave al retomar.
+   */
   stop(): void {
     if (this.stopped) return
     this.stopped = true
@@ -727,7 +744,8 @@ export class ShellBgWake {
     this.polling = true
     try {
       if (!this.ready()) return
-      const queue = [...this.retry, ...(this.mixed ? [] : this.take(this.tail.read()))]
+      const fresh = this.mixed ? [] : this.take(this.tail.read())
+      const queue = [...this.retry, ...fresh]
       this.retry = []
       const roots = new Map<string, Promise<RootResolution>>()
       for (const p of queue) {
@@ -735,7 +753,9 @@ export class ShellBgWake {
         await this.ingest(p, roots)
       }
       await this.flushDue()
+      if (this.stopped) return
       await this.flushHeld()
+      if (this.stopped) return
       // Mientras algo no esté en la bandeja, su única copia en disco es ese archivo.
       if (this.inbox.saved && this.canCompact) this.tail.compact()
     } catch (e) {
@@ -791,7 +811,8 @@ export class ShellBgWake {
    * `false` si no se pudieron conservar: el archivo del que salen se queda.
    */
   private adopt(path: string, lines: readonly string[]): boolean {
-    this.retry.push(...this.take(lines.filter((l) => isResumable(l) && parseShellBgEventLine(l)?.type !== 'possibly-stuck')))
+    const previous = this.take(lines.filter((l) => isResumable(l) && parseShellBgEventLine(l)?.type !== 'possibly-stuck'))
+    this.retry.push(...previous)
     const left = lines.filter((l) => !isResumable(l))
     for (const l of left) {
       const n = parseShellBgEventLine(l)
@@ -811,8 +832,12 @@ export class ShellBgWake {
   /** Líneas nuevas → avisos que hay que atender. Quedan en disco antes de volver, así que un cierre a partir de aquí no los pierde. */
   private take(lines: readonly string[]): Pending[] {
     const out: Pending[] = []
+    const ended = new Map<string, number>()
+    const job = (n: ShellBgNotice): string => `${n.sessionID ?? ''} ${n.id} ${n.startedAt}`
     for (const line of lines) {
       const n = parseShellBgEventLine(line)
+      // También cuentan los finales pedidos por la persona y las reanudaciones, aunque no despierten.
+      if (n && n.type !== 'possibly-stuck') ended.set(job(n), out.length)
       if (!n || !shouldWake(n)) {
         this.stats.ignored++
         continue
@@ -833,7 +858,31 @@ export class ShellBgWake {
       out.push({ n, key, owner, launchedAt, attempts: 0, parkedAt: null })
     }
     this.inbox.receive(out.map((p) => ({ key: p.key, data: { notice: p.n, owner: p.owner, launchedAt: p.launchedAt } })))
-    return out
+    if (ended.size === 0) return out
+
+    // Una pasada por lectura. El índice evita retirar avisos que se leyeron después de la reanudación.
+    const done: string[] = []
+    const keep = (it: Item, index: number): boolean => {
+      if (it.n.type !== 'possibly-stuck' || index >= (ended.get(job(it.n)) ?? -1)) return true
+      this.obsolete.add(it.n)
+      done.push(it.key)
+      return false
+    }
+    const pending = (it: Item): boolean => keep(it, -1)
+    const prune = (b: Batch): boolean => {
+      b.items = b.items.filter(pending)
+      b.lost = b.lost.filter(pending)
+      return b.items.length + b.lost.length === 0
+    }
+    const fresh = out.filter(keep)
+    this.retry = this.retry.filter(pending)
+    if (this.sending) prune(this.sending)
+    for (const [root, b] of this.batches) if (prune(b)) this.batches.delete(root)
+    const before = done.length
+    for (const [root, h] of this.held) if (prune(h)) this.held.delete(root)
+    this.inbox.delivered(done)
+    if (done.length > before) this.saveHeld()
+    return fresh
   }
 
   /**
@@ -862,10 +911,13 @@ export class ShellBgWake {
       for (const b of due) {
         if (this.stopped) return
         // Se saca del mapa mientras se envía: lo que llegue de esa sesión forma un lote nuevo (y no se pierde si esto falla).
+        if (this.batches.get(b.root) !== b) continue
         this.batches.delete(b.root)
+        this.sending = b
         await this.send(b)
       }
     } finally {
+      this.sending = undefined
       this.flushing = false
       this.refreshCounts()
       this.armFlushTimer()
@@ -919,6 +971,7 @@ export class ShellBgWake {
       roots.set(p.owner, res)
     }
     const root = await res
+    if (this.stopped) return
     if (root.kind === 'gone') {
       this.stats.dropped.gone++
       this.inbox.delivered([p.key])
@@ -982,6 +1035,7 @@ export class ShellBgWake {
     }
     await attempt(async () => {
       const s = await this.o.engine.getSession(b.root)
+      if (this.stopped) return
       if (s === 'error') throw new WakeEngineError('failed', 'no se pudo leer la sesión')
       if (s === null) throw new WakeEngineError('not-found', 'la sesión ya no existe')
       b.directory = s.directory
@@ -999,10 +1053,18 @@ export class ShellBgWake {
           await this.sendToTurn(b, items).catch((e) => {
             // No se puede acreditar de qué turno es: nota, sin despertar.
             if (!(e instanceof WakeEngineError) || e.reason !== 'rejected') throw e
-            return this.noteAll(b, items, 'duda')
+            if (this.stopped) return
+            // Una entrega parcial pudo confirmar una parte del grupo antes del rechazo.
+            const pending = new Set([...b.lost, ...b.items])
+            return this.noteAll(
+              b,
+              items.filter((it) => pending.has(it)),
+              'duda'
+            )
           })
         })
     })
+    if (this.stopped) return
     for (const e of failures) this.o.onError?.(e)
     if (b.items.length + b.lost.length === 0) return
     if (failures.some((e) => e instanceof WakeEngineError && e.reason === 'not-found')) {
@@ -1022,6 +1084,8 @@ export class ShellBgWake {
     let items = group
     // Más de una vuelta solo si el motor ya tenía parte de los avisos (se cortó la respuesta de un intento anterior).
     for (let round = 0; round < 3 && items.length > 0; round++) {
+      items = items.filter(this.current)
+      if (items.length === 0) return
       const { notices, overflow } = listed(b, items)
       const r = await this.o.engine.deliver!({
         sessionID: b.root,
@@ -1033,6 +1097,7 @@ export class ShellBgWake {
         note: { text: stoppedNoteMessage(notices, overflow), metadata: { ...wakeMetadata(notices, overflow), note: true } },
         synthetic: this.o.synthetic === true
       })
+      if (this.stopped) return
       if (r.state !== 'wait') {
         if (r.state === 'turn') {
           this.stats.delivered += items.length
@@ -1056,13 +1121,17 @@ export class ShellBgWake {
 
   private async sendByHistory(b: Batch, items: Item[]): Promise<void> {
     const v = await this.judge(b, items)
+    if (this.stopped) return
     this.settle(b, v.written)
     this.stats.duplicates += v.written.length
     if (v.note.length > 0) await this.noteAll(b, v.note)
     if (v.wait.length > 0) b.waiting = true
     if (v.wake.length === 0 || this.stopped) return
-    const { notices, overflow } = listed(b, v.wake)
     const ctx = (await this.o.engine.lastContext(b.root, b.directory)) ?? {}
+    if (this.stopped) return
+    v.wake = v.wake.filter(this.current)
+    if (v.wake.length === 0) return
+    const { notices, overflow } = listed(b, v.wake)
     await this.o.engine.prompt({
       sessionID: b.root,
       directory: b.directory,
@@ -1073,6 +1142,7 @@ export class ShellBgWake {
       ...(ctx.model ? { model: ctx.model } : {}),
       ...(ctx.freeOnly ? { freeOnly: true as const } : {})
     })
+    if (this.stopped) return
     this.stats.delivered += v.wake.length
     this.stats.prompts++
     this.settle(b, v.wake)
@@ -1126,6 +1196,8 @@ export class ShellBgWake {
 
   /** Pasa avisos del lote a la espera de ser nota e intenta guardarla ya. Siguen en la bandeja hasta que esté en la conversación. */
   private async noteAll(b: Batch, items: readonly Item[], reason?: NoteReason): Promise<void> {
+    items = items.filter(this.current)
+    if (items.length === 0) return
     this.hold(
       b.root,
       b.directory,
@@ -1147,7 +1219,7 @@ export class ShellBgWake {
       if (it.n.type === 'possibly-stuck' && it.n.repeat > 1) this.inbox.delivered([it.key])
       else this.addToBatch(h, it)
     }
-    if (h.items.length === 0) this.held.delete(root)
+    if (h.items.length + h.lost.length === 0) this.held.delete(root)
     this.saveHeld()
   }
 
@@ -1161,23 +1233,31 @@ export class ShellBgWake {
       // Lo que llegue mientras la nota viaja se queda para la siguiente.
       const settle = (): void => {
         this.settle(h, taken)
-        if (h.items.length === 0) this.held.delete(h.root)
+        if (h.items.length + h.lost.length === 0 && this.held.get(h.root) === h) this.held.delete(h.root)
         this.saveHeld()
       }
       try {
         if ((await this.o.engine.busy(h.root, h.directory)) !== false) continue
+        if (this.stopped) return
         const since = Math.min(...taken.map((it) => it.launchedAt || this.now()))
         const hist = await this.o.engine.history(h.root, h.directory, since)
+        if (this.stopped) return
         if (!hist || hist.busy || hist.reverted || elapsed(this.now(), lastActivity(hist)) < NOTE_SETTLE_MS) continue
         // Una sola vez: si la app se cerró entre guardar la nota y apuntarlo aquí, ya está en la conversación.
         const written = new Set(hist.messages.flatMap((m) => m.notices))
-        const left = taken.filter((it) => !written.has(it.key))
+        let left = taken.filter((it) => this.current(it) && !written.has(it.key))
+        if (left.length === 0) {
+          settle()
+          continue
+        }
+        const ctx = (await this.o.engine.lastContext(h.root, h.directory)) ?? {}
+        if (this.stopped) return
+        left = left.filter(this.current)
         if (left.length === 0) {
           settle()
           continue
         }
         const { notices, overflow } = listed(h, left)
-        const ctx = (await this.o.engine.lastContext(h.root, h.directory)) ?? {}
         const reasons = new Set(left.map((it) => it.reason ?? 'detenida'))
         await this.o.engine.note({
           sessionID: h.root,
@@ -1186,9 +1266,11 @@ export class ShellBgWake {
           metadata: { ...wakeMetadata(notices, overflow), note: true },
           ...ctx
         })
+        if (this.stopped) return
         this.stats.noted += left.length
         settle()
       } catch (e) {
+        if (this.stopped) return
         if (e instanceof WakeEngineError && e.reason === 'not-found') {
           this.stats.dropped.gone += taken.length
           settle()
@@ -1378,9 +1460,10 @@ export function createSdkWakeEngine(conn: { baseUrl: string; authorization: stri
       const data = rec(res.data)
       if (data?.estado === 'espera')
         return { state: 'wait', repeated: Array.isArray(data.repetidos) ? data.repetidos.filter((k) => typeof k === 'string') : [] }
-      const state = ({ turno: 'turn', nota: 'note', repetido: 'repeated' } as const)[String(data?.estado) as 'turno']
-      if (!state) throw new WakeEngineError('failed', 'respuesta desconocida del motor')
-      return { state }
+      if (data?.estado === 'turno') return { state: 'turn' }
+      if (data?.estado === 'nota') return { state: 'note' }
+      if (data?.estado === 'repetido') return { state: 'repeated' }
+      throw new WakeEngineError('failed', 'respuesta desconocida del motor')
     },
     async watch(on, signal) {
       let pause = WATCH_RETRY_MS.first

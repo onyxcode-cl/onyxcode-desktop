@@ -1,8 +1,15 @@
-import { spawn } from 'node:child_process'
 import { dirname, join, win32 } from 'node:path'
 import { checkZipEntriesWin, UPDATE_PLATFORMS, type UpdateManifest, type UpdatePlatformSpec } from '@shared/update-install'
 import { UPDATE_WIN_CERT_THUMBPRINT } from './config'
-import { InstallError, MAX_ENTRIES, UNCOMPRESSED_FACTOR_LIMIT, UpdateInstaller, type InstallerDeps, type RunFn } from './installer'
+import {
+  InstallError,
+  MAX_ENTRIES,
+  UNCOMPRESSED_FACTOR_LIMIT,
+  UpdateInstaller,
+  runUpdateTool,
+  type InstallerDeps,
+  type RunFn
+} from './installer'
 import { readAsarPackageInfo } from './asar-version'
 import { fileSource, readZipIndex, ZipIndexError, type ByteSource } from './zip-index'
 
@@ -173,22 +180,15 @@ export class WinUpdateInstaller extends UpdateInstaller {
 
 /** `run` real de Windows: sin shell, sin ventana, entorno mínimo con System32 en el PATH. */
 export function nodeRunWin(systemRoot: string): RunFn {
-  return (cmd, args, opts) =>
-    new Promise((ok) => {
-      const env: Record<string, string> = {
-        SystemRoot: systemRoot,
-        windir: systemRoot,
-        PATH: `${systemRoot}\\System32;${systemRoot}`,
-        TEMP: process.env.TEMP ?? '',
-        TMP: process.env.TMP ?? process.env.TEMP ?? '',
-        ...opts?.env
-      }
-      const child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env })
-      let stdout = ''
-      let stderr = ''
-      child.stdout.on('data', (b: Buffer) => (stdout = (stdout + b.toString('utf8')).slice(-8 * 1024 * 1024)))
-      child.stderr.on('data', (b: Buffer) => (stderr = (stderr + b.toString('utf8')).slice(-64 * 1024)))
-      child.once('error', (e) => ok({ code: 127, stdout, stderr: `${stderr}${e.message}` }))
-      child.once('close', (code) => ok({ code: code ?? 1, stdout, stderr }))
-    })
+  return (cmd, args, opts) => {
+    const env: Record<string, string> = {
+      SystemRoot: systemRoot,
+      windir: systemRoot,
+      PATH: `${systemRoot}\\System32;${systemRoot}`,
+      TEMP: process.env.TEMP ?? '',
+      TMP: process.env.TMP ?? process.env.TEMP ?? '',
+      ...opts?.env
+    }
+    return runUpdateTool(cmd, args, env, true, opts)
+  }
 }

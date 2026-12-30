@@ -137,13 +137,34 @@ test('rechaza un motor con rutas personales en cualquiera de las tres plataforma
 test('publicar-motor se detiene antes de gh y desconfía de sumas remotas alteradas', { skip: process.platform === 'win32' }, (t) => {
   const { root, opts, pin, release, sums, approved } = fixture(t)
   const scripts = join(root, 'scripts')
+  // En máquinas no incluidas en la entrega se ensaya el ZIP de Mac sin ejecutarlo.
+  const platform = process.platform === 'linux' && process.arch === 'x64' ? 'linux-x64' : 'darwin-arm64'
   mkdirSync(join(scripts, 'fork-motor'), { recursive: true })
-  for (const file of ['publicar-motor.sh', 'verificar-motor.mjs'])
+  for (const file of ['publicar-motor.sh', 'verificar-motor.mjs', 'instalar-publicado.mjs'])
     copyFileSync(new URL('./fork-motor/' + file, import.meta.url), join(scripts, 'fork-motor', file))
   // Aunque el flujo avanzara por error, ni la CLI de descarga ni la de GitHub tienen acceso a la red.
   copyFileSync(new URL('./fetch-opencode.mjs', import.meta.url), join(scripts, 'helpers.mjs'))
   copyFileSync(new URL('./update-lib.mjs', import.meta.url), join(scripts, 'update-lib.mjs'))
-  writeFileSync(join(scripts, 'fetch-opencode.mjs'), "export * from './helpers.mjs'\n")
+  writeFileSync(
+    join(scripts, 'fetch-opencode.mjs'),
+    `export * from './helpers.mjs'
+import fs from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
+export const platformKey = () => process.env.PLATFORM
+export const binaryVersion = async () => {
+  // Solo dentro de este subproceso. Simula un respaldo que Windows aún considera en uso.
+  if (process.env.MODE.includes('ocupado')) {
+    const remove = fs.rmSync
+    fs.rmSync = (path, opts) => {
+      if (String(path).includes('.adoptar-')) throw Object.assign(new Error('en uso'), { code: 'EBUSY' })
+      remove(path, opts)
+    }
+    syncBuiltinESMExports()
+  }
+  return process.env.MODE.startsWith('version') ? '0.0.0' : '1.19.0'
+}
+`
+  )
   copyFileSync(new URL('./verificar-pin-motor.mjs', import.meta.url), join(scripts, 'verificar-pin-motor.mjs'))
   writeFileSync(join(root, 'package.json'), JSON.stringify({ version: '2.0.0' }))
   const log = join(root, 'gh.log')
@@ -166,38 +187,55 @@ case "$1:$2" in
     if [ "$MODE" = ocupada ] || { [ "$MODE" = carrera ] && [ -f "$HOME/download" ]; }; then echo "refs/tags/$TAG"; fi ;;
   release:create)
     [ "$3" = "$TAG" ] && [ "$6" = --draft ] && [ "$7" = --target ] && [ "$8" = "$COMMIT" ] || exit 4 ;;
-  release:view) printf '%s\\n' "$DRAFT" ;;
+  release:view)
+    if [ -f "$HOME/publicado" ]; then
+      printf '%s\\n' "$PUBLICADA"
+      exit 0
+    fi
+    printf '%s\\n' "$DRAFT" ;;
   release:download)
     [ "$6" = --dir ] && [ -d "$7" ] && [ "$7" != / ] || exit 2
+    case "$7" in "$HOME"/lazunox-motor.*/*) ;; *) exit 6 ;; esac
     touch "$HOME/download"
     cp "$FROM"/*.zip "$FROM"/*.tar.gz "$7/"
     cp "$FROM/SHA256SUMS" "$7/"
     if [ "$MODE" = sumas ]; then cp "$FROM/alteradas" "$7/SHA256SUMS"; fi
-    if [ "$MODE" = archivo ]; then printf 'cambio' > "$7/${mac}"; fi ;;
+    if [ "$MODE" = etiqueta-final ] && [ -f "$HOME/publicado" ]; then touch "$HOME/movida"; fi
+    if [ "$MODE" = red-final ] && [ -f "$HOME/publicado" ]; then exit 8; fi
+    if [ "$MODE" = archivo ] || { [ "$MODE" = cambio-final ] && [ -f "$HOME/publicado" ]; }; then printf 'cambio' > "$7/${mac}"; fi ;;
   api:--method)
     [ "$3" = PATCH ] && [ "$4" = repos/onyxcode-cl/lazunox-motor/releases/17 ] &&
-      [ "$6" = draft=false ] && [ "$8" = "target_commitish=$COMMIT" ] || exit 5 ;;
-  api:*/git/ref/tags/*) printf '%s\\n' "$REF" ;;
+      [ "$6" = draft=false ] && [ "$8" = "target_commitish=$COMMIT" ] || exit 5
+    touch "$HOME/publicado" ;;
+  api:*/git/ref/tags/*)
+    if [ "$MODE" = etiqueta-final ] && [ -f "$HOME/movida" ]; then echo otro; exit 0; fi
+    printf '%s\\n' "$REF" ;;
   *) exit 3 ;;
 esac
 `,
     { mode: 0o755 }
   )
-  function run({ label = tag, hash = approved, mode = '', remote = commit, ref = commit, view = draft } = {}) {
+  function run({ label = tag, hash = approved, mode = '', remote = commit, ref = commit, view = draft, recovery, extra = [] } = {}) {
     writeFileSync(log, '')
     rmSync(join(root, 'download'), { force: true })
-    const result = spawnSync('bash', ['scripts/fork-motor/publicar-motor.sh', label, opts.dir, hash], {
+    if (recovery == null) rmSync(join(root, 'publicado'), { force: true })
+    const flags = recovery == null ? [] : ['--recuperar', recovery]
+    const result = spawnSync('bash', ['scripts/fork-motor/publicar-motor.sh', ...flags, label, opts.dir, hash, ...extra], {
       cwd: root,
       env: {
         HOME: root,
+        // La descarga de ensayo debe quedarse dentro de este directorio, también en macOS.
+        TMPDIR: root,
         PATH: root + ':' + process.env.PATH,
         FROM: opts.dir,
+        PLATFORM: platform,
         MODE: mode,
         TAG: tag,
         REMOTE: remote,
         COMMIT: commit,
         REF: ref,
-        DRAFT: JSON.stringify(view)
+        DRAFT: JSON.stringify(view),
+        PUBLICADA: JSON.stringify({ ...draft, isDraft: false, databaseId: mode === 'cambio-id' ? 18 : draft.databaseId })
       },
       timeout: 10000,
       encoding: 'utf8'
@@ -220,6 +258,10 @@ esac
     assert.equal(failure.calls, '')
   }
   approve(expected)
+  blocked({ extra: ['--recuperar'] }, 'repos')
+  for (const recovery of ['0', ' 17', '-17', 'main', '']) blocked({ recovery }, 'repos')
+  // Ni publicar ni instalar si el ID indicado todavía corresponde a un borrador.
+  assert.doesNotMatch(blocked({ recovery: '17' }).calls, /create|download/)
   blocked({ remote: 'ab'.repeat(20) }, 'create')
   blocked({ mode: 'ocupada' }, 'create')
   blocked({ mode: 'error' }, 'create')
@@ -227,13 +269,57 @@ esac
   for (const wrong of [{ isDraft: false }, { targetCommitish: 'main' }, { tagName: 'otro' }, { assets: [] }, { databaseId: 0 }])
     blocked({ view: { ...draft, ...wrong } }, 'download')
   writeFileSync(join(opts.dir, 'alteradas'), sums.join('').replace(release.assets['darwin-arm64'].sha256, sha('cambio')))
-  assert.match(blocked({ mode: 'sumas' }).calls, /download/)
-  assert.match(blocked({ mode: 'archivo' }).stdout, /lazunox-motor-darwin-arm64\.zip: FAILED/)
+  const alteradas = blocked({ mode: 'sumas' })
+  assert.match(alteradas.calls, /download/, alteradas.stderr)
+  assert.match(blocked({ mode: 'archivo' }).stderr, /lazunox-motor-darwin-arm64\.zip: FAILED/)
   const moved = blocked({ ref: 'ab'.repeat(20) }, null)
   assert.match(moved.calls, /--method/)
   assert.match(moved.stderr, /etiqueta publicada/)
+  const resources = join(root, 'resources/opencode-bin')
+  const bin = join(resources, 'bin/opencode')
+  const marker = join(resources, 'bin/.pin-sha256')
+  const cache = join(resources, platform === 'linux-x64' ? '.motor-cache.tar.gz' : '.motor-cache.zip')
+  mkdirSync(join(resources, 'bin'))
+  for (const f of [bin, marker, cache]) writeFileSync(f, 'previo')
+  for (const mode of ['version', 'cambio-id', 'etiqueta-final', 'cambio-final', 'red-final']) {
+    assert.match(blocked({ mode }, null).calls, /--method/)
+    for (const f of [bin, marker, cache]) assert.equal(readFileSync(f, 'utf8'), 'previo')
+  }
+  // El último caso dejó una entrega pública sin instalar. Recuperar solo puede consultar y descargar.
+  for (const options of [
+    { recovery: '18' },
+    { ref: 'ab'.repeat(20) },
+    { mode: 'cambio-final' },
+    { mode: 'red-final' },
+    { mode: 'version' }
+  ]) {
+    assert.doesNotMatch(blocked({ recovery: '17', ...options }).calls, /create/)
+    for (const f of [bin, marker, cache]) assert.equal(readFileSync(f, 'utf8'), 'previo')
+  }
+  // El marcador defectuoso se descubre después de mover la caché y el binario. Se deben recuperar ambos.
+  rmSync(marker)
+  mkdirSync(marker)
+  assert.match(blocked({}, null).stderr, /Destino no regular/)
+  for (const f of [bin, cache]) assert.equal(readFileSync(f, 'utf8'), 'previo')
+  rmSync(marker, { recursive: true })
   const success = run()
   assert.equal(success.status, 0, success.stderr)
   assert.match(success.calls, /create\nview\ndownload\n.*\n--method\n.*git\/ref\/tags\//)
   assert.equal(releaseSha256(readPin(opts.pinPath)), approved)
+  assert.match(success.calls, /--method\n.*git\/ref\/tags\/.*\nview\ndownload/)
+  assert.equal(sha(readFileSync(cache)), readFileSync(marker, 'utf8').trim())
+  assert.equal(readFileSync(bin, 'utf8'), platform)
+  writeFileSync(opts.pinPath, JSON.stringify(pin))
+  for (const f of [bin, marker, cache]) writeFileSync(f, 'previo')
+  const badVersion = blocked({ recovery: '17', mode: 'version-ocupado' })
+  assert.match(badVersion.stderr, /versión local difiere/)
+  assert.match(badVersion.stderr, /Limpieza pendiente.*EBUSY/)
+  const recovered = run({ recovery: '17', mode: 'ocupado' })
+  assert.match(recovered.stderr, /Limpieza pendiente.*EBUSY/)
+  assert.equal(recovered.status, 0, recovered.stderr)
+  assert.doesNotMatch(recovered.calls, /create|--method|matching-refs/)
+  assert.match(recovered.calls, /git\/ref\/tags\/.*\nview\ndownload/)
+  assert.equal(releaseSha256(readPin(opts.pinPath)), approved)
+  assert.equal(sha(readFileSync(cache)), readFileSync(marker, 'utf8').trim())
+  assert.equal(readFileSync(bin, 'utf8'), platform)
 })

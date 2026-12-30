@@ -6,15 +6,17 @@ terceros que se distribuyen dentro del instalador. También se copia a `Lazunox.
 **Licencia de Lazunox: MIT.** El código propio de Lazunox se distribuye bajo la licencia del fichero `LICENSE`. Este documento solo cubre
 componentes de terceros; si `LICENSE` cambia, esta línea debe cambiar a la vez (lo comprueba `npm run verify:release`).
 
-<!-- TODO D10: la licencia MIT del fichero LICENSE y su titular («onyxcode-cl») están pendientes de la confirmación final del dueño
-     (docs/RELEASE.md §14); LICENSE y el titular no se han tocado en el renombre. Este texto solo alinea el aviso con LICENSE; no es una decisión legal nueva. -->
+## 1. Lazunox Motor
 
-## 1. OpenCode (motor incluido)
+Lazunox compila y distribuye una versión modificada de OpenCode. El código de partida corresponde a OpenCode 1.19.0.
+Las modificaciones se mantienen en el [repositorio de Lazunox Motor](https://github.com/onyxcode-cl/lazunox-motor).
+La etiqueta y las huellas de los archivos de cada plataforma se consultan en `resources/opencode-bin/pin.json`
+del código fuente de la versión publicada del escritorio.
 
-- Componente: «Lazunox Motor», copia **modificada** de OpenCode 1.19.0 (commit 733b2c62, etiqueta `upstream-v1.19.0` en nuestro repositorio), compilada por Lazunox. Cambios: sin conexiones a servicios de OpenCode, límites de Code Mode y otros descritos en `LAZUNOX.md` del repositorio.
-- Origen del código modificado: <https://github.com/onyxcode-cl/lazunox-motor> (release `v1.19.0-lazunox.13`); código original: <https://github.com/anomalyco/opencode/releases/tag/v1.19.0>
-- Ubicación en la app: `Contents/Resources/opencode/opencode` (en macOS, dentro de «Lazunox Motor.app»).
-- Licencia: MIT.
+- [Código original de OpenCode 1.19.0](https://github.com/anomalyco/opencode/releases/tag/v1.19.0)
+- En macOS, el ejecutable está en `Lazunox.app/Contents/Resources/opencode/Lazunox Motor.app/Contents/MacOS/opencode`.
+- En Windows, está en `resources/opencode/opencode.exe` dentro de la carpeta de instalación.
+- Se conserva a continuación el aviso de licencia MIT del proyecto original.
 
 ```
 MIT License
@@ -40,9 +42,9 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## 2. Bun y JavaScriptCore/WebKit (dentro del ejecutable de OpenCode)
+## 2. Bun y JavaScriptCore/WebKit en Lazunox Motor
 
-El ejecutable de OpenCode es un programa compilado con Bun. Bun enlaza estáticamente JavaScriptCore, el motor de JavaScript de WebKit, que
+Lazunox Motor se compila con Bun. Bun enlaza estáticamente JavaScriptCore, el motor de JavaScript de WebKit, que
 está licenciado bajo LGPL-2. Según la documentación de Bun, quien redistribuye el ejecutable debe ofrecer la posibilidad de volver a
 enlazar esa parte.
 
@@ -50,8 +52,8 @@ enlazar esa parte.
 - Código fuente de Bun: <https://github.com/oven-sh/bun>
 - Código fuente de WebKit (incluye JavaScriptCore): <https://github.com/WebKit/WebKit> y <https://webkit.org/>
 
-El binario incluido en Lazunox es el publicado oficialmente por OpenCode, **sin modificar** por Lazunox. Se incluye este aviso y el enlace
-a las fuentes; este texto no pretende ser una valoración jurídica del cumplimiento de la LGPL.
+Los enlaces anteriores identifican las fuentes de los componentes que utiliza Lazunox Motor.
+Este aviso no constituye una valoración jurídica del cumplimiento de la LGPL.
 
 ## 3. Electron y Chromium
 

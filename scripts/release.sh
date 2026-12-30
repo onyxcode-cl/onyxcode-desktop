@@ -325,16 +325,20 @@ verify_before_upload() {
 }
 
 # Lo que se sube es dist/github, quizá preparado en otra ejecución: se comprueba siempre, sin marca, y antes de contactar con GitHub.
-verify_staged_win() {
+verify_staged_updates() {
   say "Comprobar el ZIP de Windows de dist/github: firma, versión $VERSION y motor aprobado"
   run node scripts/verify-update.mjs --platform win32-x64 --dir dist/github --tag "$TAG"
+  # Las versiones anteriores a 2.x no distribuían los seis componentes actuales.
+  case "$VERSION" in 0.*|1.*) return 0 ;; esac
+  say "Comprobar los archivos de Mac de dist/github, identidad histórica y paridad entre ZIP y DMG"
+  run node scripts/verify-update.mjs --platform darwin-arm64 --dir dist/github --tag "$TAG" --staged-mac
 }
 
 phase_draft() {
   verify_before_upload
   draft_files
   step draft-stage "Borrador 1/3: carpeta dist/github con SHA256SUMS" draft_stage
-  verify_staged_win
+  verify_staged_updates
   step draft-notes "Borrador 2/3: notas de release (release-notes.mjs)" draft_notes
   say "Borrador 3/3: crear el BORRADOR en GitHub (--draft --target main)"
   draft_create
@@ -346,7 +350,7 @@ phase_draft() {
 phase_publish() {
   verify_before_upload
   draft_files
-  verify_staged_win
+  verify_staged_updates
   say "Publicar $TAG (IRREVERSIBLE para quien actualice: las apps empiezan a ofrecer la versión)"
   local state
   if [ "$DRY" -eq 1 ]; then state="(no se consulta en --dry-run)"; else

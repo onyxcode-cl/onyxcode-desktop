@@ -460,6 +460,7 @@ export const mainErrors = {
   'merr.task.winNoUnsandboxed': 'On Windows, tasks never run without isolation.',
   'merr.engine.previousStopUnconfirmed': 'Windows could not confirm that the previous engine stopped.',
   'merr.engine.stoppedAtStart': 'The AI engine stopped while starting. Restart the app.',
+  'merr.update.cleaning': 'The previous update is still closing. Wait a moment and try again.',
   'merr.update.noneKnown': 'There’s no known new version.',
   'merr.compare.notDir': 'The path is not a folder: {path}',
   'merr.compare.unsafePath': 'Path not allowed for the comparison: {path}',

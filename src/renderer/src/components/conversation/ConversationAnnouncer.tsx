@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { Message } from '@opencode-ai/sdk/v2/client'
 import { friendlyError } from '@shared/ai-errors'
 import { useT } from '../../lib/i18n'
-import { lastAssistantFailed } from '../../lib/conversation/errors'
+import { ErrorDeEnvio, lastAssistantFailed } from '../../lib/conversation/errors'
 
 /**
  * Región `role="log"` solo para lectores de pantalla, ACOTADA: anuncia «Respuesta terminada» cuando una respuesta
@@ -21,12 +21,17 @@ export function ConversationAnnouncer({
   const t = useT()
   const [message, setMessage] = useState('')
   const sessionID = entries[0]?.info.sessionID ?? ''
-  const prev = useRef({ busy, sessionID, errorKey: '' })
+  const prev = useRef({ busy, sessionID, errorKey: '' as string | ErrorDeEnvio })
 
   const last = entries[entries.length - 1]
   const failed = lastAssistantFailed(entries)
   const errSource: unknown = error ?? (failed && last && last.info.role === 'assistant' ? last.info.error : null)
-  const errorKey = errSource ? `${last?.info.id ?? ''}|${typeof errSource === 'string' ? errSource : JSON.stringify(errSource)}` : ''
+  const errorKey =
+    errSource instanceof ErrorDeEnvio
+      ? errSource
+      : errSource
+        ? `${last?.info.id ?? ''}|${typeof errSource === 'string' ? errSource : JSON.stringify(errSource)}`
+        : ''
 
   useEffect(() => {
     const p = prev.current
@@ -37,7 +42,9 @@ export function ConversationAnnouncer({
       return
     }
     if (errorKey && errorKey !== p.errorKey) {
-      setMessage(t('a11y.responseError', { message: friendlyError(errSource).message }))
+      setMessage(
+        t('a11y.responseError', { message: friendlyError(errSource instanceof ErrorDeEnvio ? errSource.cause : errSource).message })
+      )
     } else if (p.busy && !busy && !errorKey) {
       setMessage(t('a11y.responseDone'))
     }

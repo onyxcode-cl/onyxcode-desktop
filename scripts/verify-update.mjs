@@ -7,6 +7,7 @@
 // Windows: en vez de ditto/codesign/plutil revisa el ZIP en JS puro (nombres, imprescindibles, versión del app.asar), igual que el cliente. Desde 2.x
 // comprueba además el motor aprobado (`--motor`, por defecto dist/motor/; ver scripts/motor-empaquetado.mjs), que el cliente no mira.
 // `--tag` exige esa versión; sin él se acepta la que declare el manifiesto.
+// `--staged-mac` exige --tag, el DMG y SHA256SUMS. Comprueba el pin y la misma app en ambos canales.
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -28,6 +29,7 @@ import {
   verifyBytes
 } from './update-lib.mjs'
 import { winMotorReference } from './motor-empaquetado.mjs'
+import { checkMacStage, needsMacIdentity, verifyMacZip } from './verify-mac-release.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -75,10 +77,24 @@ export async function verifyManifestAndZip({ dir, current, pubkey, appId, keyId,
 
 /** Devuelve las líneas de la comprobación; lanza Error con el motivo si el cliente rechazaría la actualización. */
 export async function verifyUpdate(opts) {
+  if (opts.stagedMac && (!opts.tag || opts.platform === 'win32-x64'))
+    throw new Error('La comprobación de distribución de Mac necesita su plataforma y --tag.')
   const { log, manifest: m, zip } = await verifyManifestAndZip(opts)
   if (m.platform === 'win32-x64') {
     const motor = winMotorReference({ root: opts.root ?? root, version: m.version, motorZip: opts.motorZip })
     log.push(...checkWinZip(zip, { version: m.version, motor }))
+    return log
+  }
+  if (opts.stagedMac || needsMacIdentity(m.version)) {
+    const stage = opts.stagedMac ? await checkMacStage(opts.dir, m.version, m.zip.sha256) : null
+    log.push(...(await verifyMacZip({ zip, version: m.version, sha256: m.zip.sha256, dmg: stage?.dmg })))
+    if (stage) {
+      const after = await verifyManifestAndZip(opts)
+      const checked = await checkMacStage(opts.dir, m.version, m.zip.sha256)
+      if (after.manifest.zip.sha256 !== m.zip.sha256 || checked.hash !== stage.hash)
+        throw new Error('Los artefactos de Mac cambiaron durante la verificación.')
+      log.push('Huella de publicación del DMG: ' + checked.hash)
+    }
     return log
   }
   const entries = listZip(zip)
@@ -105,6 +121,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const dir = resolve(arg('--dir') ?? join(root, 'dist/update'))
   verifyUpdate({
     dir,
+    stagedMac: process.argv.includes('--staged-mac'),
     current: arg('--current') ?? '0.0.0',
     pubkey: arg('--pubkey') ?? brand.publicKey,
     appId: brand.appId,

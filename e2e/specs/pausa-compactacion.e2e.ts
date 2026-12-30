@@ -1,18 +1,31 @@
 import { describe, expect, it } from 'vitest'
 import { join } from 'node:path'
-import { chatDirectory, newChatAndSend } from '../lib/fase6'
 import { useApp } from '../lib/harness'
-import { MODE } from '../lib/launch'
+import type { E2EApp } from '../lib/launch'
 import { expectVisible } from '../lib/wait'
 
-describe.skipIf(MODE === 'prod')('Compactación en el editor de Chat', () => {
+// La revisión empaquetada no expone stores. La petición recibida identifica sesión y carpeta en los dos modos.
+async function abrirChat(a: E2EApp, texto: string) {
+  const { page, fake } = a
+  await page.locator('nav[aria-label="Modo"]').getByRole('button', { name: 'Chat' }).click()
+  await page.getByRole('button', { name: 'Nueva conversación' }).first().click()
+  await page.getByPlaceholder('Escribe un mensaje…').fill(texto)
+  await page.getByRole('button', { name: 'Enviar', exact: true }).click()
+  const req = await fake.waitForRequest(
+    (r) => r.method === 'POST' && /\/session\/[^/]+\/prompt_async$/.test(r.path) && JSON.stringify(r.body).includes(texto)
+  )
+  const sessionID = req.path.split('/').at(-2)
+  if (!sessionID || !req.directory) throw new Error('El envío de prueba no indicó sesión o carpeta')
+  return { sessionID, directory: req.directory }
+}
+
+describe('Compactación en el editor de Chat', () => {
   const app = useApp()
   it('preserva el borrador, permite pausar y espera la confirmación antes de enviar exactamente una vez', async () => {
     const a = app()
     const { page, fake } = a
-    const sessionID = await newChatAndSend(a, 'Revisa el informe de ventas')
+    const { sessionID, directory } = await abrirChat(a, 'Revisa el informe de ventas')
     await expectVisible(page.getByText('Respuesta simulada: Revisa el informe de ventas'), 30_000)
-    const directory = await chatDirectory(a)
     const messageID = 'msg_pausa'
     const confirmacion = Promise.withResolvers<void>()
     const acciones: string[] = []
@@ -90,9 +103,8 @@ describe.skipIf(MODE === 'prod')('Compactación en el editor de Chat', () => {
   it('si el resumen falla, conserva el mensaje y no hace ninguna petición de envío', async () => {
     const a = app()
     const { page, fake } = a
-    const sessionID = await newChatAndSend(a, 'Prepara otra tabla')
+    const { sessionID, directory } = await abrirChat(a, 'Prepara otra tabla')
     await expectVisible(page.getByText('Respuesta simulada: Prepara otra tabla'), 30_000)
-    const directory = await chatDirectory(a)
     const messageID = 'msg_fallo'
     const ruta = '**/experimental/session/' + sessionID + '/compactacion*'
     await page.route(ruta, async (route) => {

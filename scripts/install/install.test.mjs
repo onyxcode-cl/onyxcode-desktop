@@ -53,7 +53,9 @@ if [ "$1" = "attach" ]; then
   mkdir -p "$mp/Lazunox.app/Contents"; echo bin > "$mp/Lazunox.app/Contents/marker"
 fi`,
   ditto: `echo "ditto $*" >> "$LOG"; mkdir -p "$2"; cp -R "$1/." "$2/"`,
-  codesign: `echo "codesign $*" >> "$LOG"; echo "Executable=x" >&2; echo "$MOCK_SIG"`,
+  codesign: `echo "codesign $*" >> "$LOG"
+case "$*" in *"$MOCK_REJECT"*) [ -z "$MOCK_REJECT" ] || exit 1 ;; esac
+echo "Executable=x" >&2; echo "$MOCK_SIG"`,
   xattr: `echo "xattr $*" >> "$LOG"; [ "$1" = "-p" ] && [ -n "\${MOCK_QUARANTINE:-}" ] && exit 0; [ "$1" = "-p" ] && exit 1; exit 0`,
   open: `echo "open $*" >> "$LOG"`
 }
@@ -105,6 +107,8 @@ test('caso feliz: descarga, verifica, instala y limpia', () => {
   assert.match(r.calls, /curl -fsSL -o \S+\/SHA256SUMS https:\/\/github\.com\/dueno\/repo\/releases\/latest\/download\/SHA256SUMS/)
   assert.match(r.calls, /hdiutil attach -readonly/)
   assert.match(r.calls, /codesign -d -r-/)
+  assert.match(r.calls, /codesign --verify --deep --strict /)
+  assert.match(r.calls, /codesign --verify --strict -R=identifier "cl.bentec.lazunox" and certificate leaf = H"[0-9a-f]{40}"/)
   assert.match(r.calls, /hdiutil detach/)
   assert.ok(!r.calls.includes('sudo'))
   assert.deepEqual(readdirSync(t.tmp), [])
@@ -145,6 +149,17 @@ test('firma distinta aborta, desmonta y limpia', () => {
   assert.ok(!existsSync(join(t.apps, 'Lazunox.app')))
   assert.match(r.calls, /hdiutil detach/)
   assert.deepEqual(readdirSync(t.tmp), [])
+})
+
+test('una descripción correcta no sustituye comprobar la firma y el certificado efectivo', () => {
+  for (const reject of ['--deep --strict', '-R=identifier']) {
+    const t = setup({ MOCK_REJECT: reject })
+    const r = t.run('--no-open')
+    assert.notEqual(r.status, 0)
+    assert.match(r.stderr, /firma/)
+    assert.ok(!existsSync(join(t.apps, 'Lazunox.app')))
+    assert.match(r.calls, /hdiutil detach/)
+  }
 })
 
 test('Intel es rechazado antes de descargar nada', () => {

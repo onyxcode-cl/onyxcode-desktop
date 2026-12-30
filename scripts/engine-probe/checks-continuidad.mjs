@@ -9,6 +9,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { esResumen } from './checks-ola2.mjs'
 import { rssKiB } from './procesos.mjs'
+import { comprobarHistorial, numeroDePedido, pedido } from './pedidos-continuidad.mjs'
 
 export const FAMILIAS = ['continuidad']
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -46,7 +47,7 @@ const resumenFiel = (body) => {
 }
 const presentes = (body) => Object.fromEntries(Object.entries(MARCAS).map(([k, m]) => [k, textoDe(body).includes(m)]))
 /** Número del pedido más reciente que aparece en la petición (marca `PEDIDO_07_`). */
-const pedidoDe = (body) => Math.max(0, ...[...textoDe(body).matchAll(/PEDIDO_(\d\d)_/g)].map((m) => Number(m[1])))
+const pedidoDe = (body) => numeroDePedido(textoDe(body))
 /** Resultados de herramienta posteriores al último mensaje de la persona. */
 const pasoDe = (body) => {
   const ms = body.messages ?? []
@@ -54,7 +55,6 @@ const pasoDe = (body) => {
   while (i >= 0 && ms[i].role !== 'user') i--
   return ms.slice(i + 1).filter((m) => m.role === 'tool').length
 }
-const pedido = (k, texto = '') => `PEDIDO_${String(k).padStart(2, '0')}_ ${texto}`.trim()
 
 export function registrarContinuidad({ bin, checkRun: registrar, runEngine }) {
   const checkRun = (name, run) => registrar(name, run, 'continuidad')
@@ -114,7 +114,7 @@ export function registrarContinuidad({ bin, checkRun: registrar, runEngine }) {
     const datos = `ventas: norte 10; sur 20. ${MARCAS.herramienta}`
     // El último paso de cada turno informa un contexto por encima de lo usable: el SIGUIENTE pedido compacta antes de responder.
     est.uso = (body) => (pasoDe(body) >= (pedidoDe(body) === 1 ? 3 : 1) ? ALTO : 8000)
-    const plan = (k, paso, body) => {
+    const plan = (k, paso) => {
       if (k === 1) {
         const p = [
           {
@@ -511,6 +511,7 @@ export function registrarContinuidad({ bin, checkRun: registrar, runEngine }) {
   // ═══ (g) eficiencia y memoria con un historial largo ═════════════════════════════════════════════════════════════════
   checkRun('continuidad (g): historial largo (N pedidos con salidas de ~17 KB): llamadas por pedido, tamaño de las peticiones, tiempo de compactación y memoria del proceso', async () => {
     const N = Number(process.env.PROBE_CONTINUIDAD_TURNOS ?? 40)
+    exige(Number.isSafeInteger(N) && N > 0, 'PROBE_CONTINUIDAD_TURNOS debe ser un entero positivo')
     const est = { reg: [], uso: () => 0 }
     // El proveedor informa el tamaño real aproximado; la compactación se dispara por tamaño, como con un modelo real.
     est.uso = (body) => tokensAprox(body) + 6000
@@ -534,7 +535,7 @@ export function registrarContinuidad({ bin, checkRun: registrar, runEngine }) {
         const turnos = []
         for (let k = 1; k <= N; k++) {
           const t0 = Date.now()
-          turnos.push({ k, status: await prompt(pedido(k % 100, 'sigue')), ms: Date.now() - t0 })
+          turnos.push({ k, status: await prompt(pedido(k, 'sigue')), ms: Date.now() - t0 })
           if (k === 1 || k % 10 === 0) memoria.push({ k, rssKiB: rssKiB(pid()) })
         }
         const msgs = (await J(await q(`/session/${sessionID}/message`))).body
@@ -566,7 +567,7 @@ export function registrarContinuidad({ bin, checkRun: registrar, runEngine }) {
     exige(finales === N, 'respuestas finales ≠ pedidos (duplicadas o perdidas)', { finales, N })
     exige(resumenes.length >= 2, 'el historial largo no compactó', resumenes.length)
     exige(m.maxTokensPeticion < 48_000, 'una petición superó la ventana del modelo', m.maxTokensPeticion)
-    exige(llamadasPorPedido <= 2.05, 'más llamadas de trabajo por pedido que las del guion (2)', llamadasPorPedido)
+    comprobarHistorial(N, trabajo, h.msgs)
     return true
   })
 }

@@ -76,6 +76,7 @@ export type InstallErrorCode =
   | 'space'
   | 'location'
   | 'rolled-back'
+  | 'restore-failed'
   | 'install'
   | 'unknown'
 
@@ -386,6 +387,8 @@ export function installErrorText(code: InstallErrorCode | null): string {
       return t('notices.updateError.location')
     case 'rolled-back':
       return t('notices.updateError.rolledBack')
+    case 'restore-failed':
+      return t('notices.updateError.restoreFailed')
     case 'install':
       return t('notices.updateError.install')
     default:

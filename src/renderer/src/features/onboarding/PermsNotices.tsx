@@ -2,11 +2,11 @@
  * Avisos de los permisos de macOS que comparten la bienvenida, el asistente y la tarjeta de Ajustes: reiniciar para Grabación de
  * pantalla, app fuera de Aplicaciones y la ayuda «Los permisos no se activan». La reparación requiere una confirmación local.
  */
-import { useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { AlertTriangle, RotateCw, Wrench } from 'lucide-react'
 import { DISPLAY_NAME } from '@shared/brand'
 import type { AppLocation } from '@shared/mac-permissions'
-import type { MacRepairResult } from '@shared/ipc-tasks'
+import type { MacRepairResult, TasksConnection } from '@shared/ipc-tasks'
 import { cw } from '../tasks/bridge'
 import { Button } from '../../components/Button'
 import { call } from '../../lib/api'
@@ -57,25 +57,57 @@ type RepairFeedback = Exclude<MacRepairResult, 'cancelled'> | 'working'
 /** La confirmación, la elección de permisos y la verificación se hacen en main. */
 export function PermsHelp({
   stalled = false,
-  allowRepair = true,
+  allowRepair,
+  reason,
+  connection,
+  showHelp = true,
   recheck
 }: {
   stalled?: boolean
-  allowRepair?: boolean
+  allowRepair: boolean
+  reason?: string
+  connection?: TasksConnection
+  showHelp?: boolean
   recheck: () => void
-}): React.JSX.Element {
+}): React.JSX.Element | null {
   const t = useT()
   const [open, setOpen] = useState(false)
   const [result, setResult] = useState<RepairFeedback | null>(null)
+  const generation = useRef(0)
+  // La ayuda pertenece a esta vista y conexión. Una respuesta tardía no debe volver a consultar otra.
+  useLayoutEffect(() => {
+    const current = generation.current
+    setOpen(false)
+    setResult(null)
+    return () => {
+      generation.current = current + 1
+    }
+  }, [connection])
+  // El permiso pendiente puede cambiar antes o después de que responda el diálogo.
+  useLayoutEffect(() => {
+    setOpen(false)
+    setResult((value) => (value === 'working' || value === 'partial' || value === 'reset' ? value : null))
+  }, [reason])
+  const completed = result === 'partial' || result === 'reset'
   const repair = async (): Promise<void> => {
-    if (result === 'working') return
+    if (!allowRepair || result === 'working' || completed || result === 'ready') return
+    const current = generation.current
     setResult('working')
     const response = await cw('computer:repairPermissions').catch(() => 'failed' as const)
+    if (current !== generation.current) return
     setResult(response === 'cancelled' ? null : response)
     if (response !== 'cancelled') recheck()
   }
+  const notice = result ? (
+    <p role="status" className="font-medium text-fg">
+      {t(`wizard.perms.result.${result}`, { app: DISPLAY_NAME })}
+    </p>
+  ) : null
+  if (!showHelp) return completed ? notice : null
+  const canRepair = allowRepair && !completed && result !== 'ready'
   return (
     <div className="mt-3 text-left text-[13px] leading-[18px]">
+      {completed && notice}
       <button
         type="button"
         className={stalled ? 'font-medium text-accent underline underline-offset-2' : 'text-accent underline-offset-2 hover:underline'}
@@ -87,14 +119,10 @@ export function PermsHelp({
       {open && (
         <div className="mt-2 space-y-2 rounded-ctl bg-inset px-3.5 py-3 text-muted">
           <p>{t('wizard.perms.help.intro', { app: DISPLAY_NAME })}</p>
-          {allowRepair && <p>{t('wizard.perms.help.repair', { app: DISPLAY_NAME })}</p>}
-          {result && (
-            <p role="status" className="font-medium text-fg">
-              {t(`wizard.perms.result.${result}`, { app: DISPLAY_NAME })}
-            </p>
-          )}
+          {canRepair && <p>{t('wizard.perms.help.repair', { app: DISPLAY_NAME })}</p>}
+          {!completed && notice}
           <div className="flex flex-wrap gap-2">
-            {allowRepair && result !== 'reset' && result !== 'partial' && result !== 'ready' && (
+            {canRepair && (
               <Button variant="secondary" disabled={result === 'working'} onClick={() => void repair()}>
                 <Wrench size={14} /> {t('wizard.perms.help.review')}
               </Button>

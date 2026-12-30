@@ -156,6 +156,20 @@ describe('qué pieza se ofrece (decisión de mostrar/ocultar)', () => {
       'hidden'
     )
   })
+  it('una declaración correcta no basta si falla la verificación de la firma de la app', async () => {
+    const f = fake()
+    const base = f.deps.run
+    f.deps.run = async (file, args) => {
+      if (file === CODESIGN_BIN && args[0] === '--verify') {
+        expect(args).toEqual(['--verify', '--strict', `-R=certificate leaf = H"${PINNED_CERT_SHA1}"`, APP])
+        return { code: 1, stdout: '', stderr: 'rejected' }
+      }
+      return base(file, args)
+    }
+    expect(await trustState(f.deps)).toBe('hidden')
+    expect(await trustCertificate(f.deps)).toEqual({ ok: false, error: 'unavailable' })
+    expect(f.calls.some(([file]) => file === SECURITY_BIN)).toBe(false)
+  })
   it('sin certificado empaquetado, ilegible o con otra huella → oculta', async () => {
     expect(await trustState(fake({ certText: null }).deps)).toBe('hidden')
     expect(await trustState(fake({ certText: 'basura' }).deps)).toBe('hidden')
@@ -175,12 +189,46 @@ describe('ajustes de confianza: plist REAL de macOS (con <data> y <date>)', () =
   it('el export real se lee y la pieza queda confiada (sin resultado = confiar por omisión)', () => {
     expect(trust(trustedPlist)).toBe(true)
   })
-  it('resultado 1 y 3 confían; 4 (denegar) y otra política no', () => {
+  it('el certificado fijado es una raíz autofirmada. Solo TrustRoot o el valor por omisión le dan confianza', () => {
     const r = (n: number): string => `\n\t\t\t\t\t<key>kSecTrustSettingsResult</key>\n\t\t\t\t\t<integer>${n}</integer>`
     expect(trust(plistXml(entryXml(r(1))))).toBe(true)
-    expect(trust(plistXml(entryXml(r(3))))).toBe(true)
-    expect(trust(plistXml(entryXml(r(4))))).toBe(false)
+    for (const result of [0, 2, 3, 4, 5]) expect(trust(plistXml(entryXml(r(result))))).toBe(false)
     expect(trust(plistXml(entryXml()).replace('CodeSigning', 'SSL'))).toBe(false)
+  })
+  it('el array vacío de una raíz indica confianza global, distinto de una entrada ausente o inválida', () => {
+    expect(trust(trustedPlist.replace(/<array>[\s\S]*?<\/array>/, '<array/>'))).toBe(true)
+    expect(isTrustedIn({ trustList: { [HASH]: {} } })).toBe(false)
+    expect(isTrustedIn({ trustList: { [HASH]: { trustSettings: [null] } } })).toBe(false)
+  })
+  it('una denegación global o de firma impide dar por buena una concesión contradictoria en cualquier orden', () => {
+    const code = { kSecTrustSettingsPolicyName: 'CodeSigning' }
+    const deny = { kSecTrustSettingsResult: 3 }
+    const check = (...trustSettings: unknown[]) => isTrustedIn({ trustList: { [HASH]: { trustSettings } } })
+    expect(check(code, deny)).toBe(false)
+    expect(check({ ...code, ...deny }, code)).toBe(false)
+    expect(check(code, { ...deny, kSecTrustSettingsPolicyName: 'SSL' })).toBe(true)
+    expect(check({ ...code, kSecTrustSettingsApplication: null })).toBe(false)
+    expect(check({ kSecTrustSettingsPolicy: null })).toBe(false)
+    expect(check({})).toBe(true)
+  })
+  it('no ofrece modificar una denegación ni afirma que ya se hizo un cambio cuando no se pudo leer', async () => {
+    for (const [plutilOut, estado] of [
+      [plistXml(entryXml('<key>kSecTrustSettingsResult</key><integer>3</integer>')), 'denied'],
+      ['basura', 'unknown'],
+      [trustedPlist.replace('CodeSigning', 'SSL'), 'custom']
+    ] as const) {
+      const f = fake({ plutilOut })
+      expect(await trustState(f.deps)).toBe(estado)
+      expect((await trustCertificate(f.deps)).ok).toBe(false)
+      expect((await untrustCertificate(f.deps)).ok).toBe(false)
+      expect(f.calls.some(([, args]) => ['add-trusted-cert', 'remove-trusted-cert'].includes(args[0]))).toBe(false)
+    }
+  })
+  it('nunca elimina otras reglas de confianza al quitar la autorización de firma', async () => {
+    const f = fake({ plutilOut: trustedPlist.replace(/<array>[\s\S]*?<\/array>/, '<array/>') })
+    expect(await trustState(f.deps)).toBe('external')
+    expect((await untrustCertificate(f.deps)).ok).toBe(false)
+    expect(f.calls.some(([, args]) => args[0] === 'remove-trusted-cert')).toBe(false)
   })
   it('sin entrada para la huella fijada, plist vacío o con otra huella → no confiado', () => {
     expect(trust(emptyPlist)).toBe(false)
@@ -252,7 +300,7 @@ describe('confiar: argumentos exactos, sin shell', () => {
     })
     expect((await trustCertificate(f.deps)).error).toBe('failed')
   })
-  it('security sale con 0 pero el plist no se puede leer: ok «sin verificar», no «No se pudo»', async () => {
+  it('security sale con 0 pero el plist no se puede leer: no se confirma el cambio', async () => {
     const f = fake({ addResult: { code: 0, stdout: '', stderr: '' } })
     const base = f.deps.run
     let added = false
@@ -261,7 +309,7 @@ describe('confiar: argumentos exactos, sin shell', () => {
       if (file === '/usr/bin/plutil' && added) return { code: 0, stdout: 'basura', stderr: '' }
       return base(file, args)
     })
-    expect(await trustCertificate(f.deps)).toMatchObject({ ok: true, unverified: true })
+    expect(await trustCertificate(f.deps)).toMatchObject({ ok: false, unverified: true })
   })
   it('macOS tarda en reflejarlo: se relee hasta 2 veces más antes de declarar fallo', async () => {
     const f = fake({ addResult: { code: 0, stdout: '', stderr: '' } })

@@ -1,3 +1,4 @@
+import { ErrorDeEnvio } from '../../../lib/conversation/errors'
 import { describe, expect, it, vi } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { MessageStream } from './MessageStream'
@@ -11,6 +12,16 @@ vi.mock('../../../lib/notify', () => ({ sendNotification: vi.fn(), setAttentionC
 const base = { busy: false, error: null, root: '/proj', permissions: [], questions: [], onUnrevert: () => undefined, loading: false }
 
 describe('MessageStream (render estático)', () => {
+  it('un envío sin confirmar no ofrece repetir el pedido anterior desde el aviso', () => {
+    const render = (error: string | Error) =>
+      renderToStaticMarkup(<MessageStream {...base} entries={[userWithFile, assistantFull]} error={error} />)
+    const fallo = 'No se pudo guardar el pedido nuevo'
+    expect(render(fallo)).toContain('>Reintentar<')
+    const html = render(new ErrorDeEnvio(fallo))
+    expect(html).toContain(fallo)
+    expect(html).not.toContain('>Reintentar<')
+  })
+
   it.each([true, false])('F8-B629 ofrece Reintentar solo si el aviso de fondo era una nota pasiva (%s)', (note) => {
     const id = userWithFile.info.sessionID
     const wake = {

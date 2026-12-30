@@ -1,11 +1,10 @@
-import { useState } from 'react'
 import { Download, Loader2, RefreshCw, TriangleAlert, X } from 'lucide-react'
 import { Button } from '../components/Button'
 import { ProgressBar } from '../components/ProgressBar'
 import { useT } from '../lib/i18n'
 import { updateView } from '../lib/update-notice'
 import { platformCaps } from '../lib/platform'
-import { runUpdateAction, useUpdateState } from '../lib/use-update-state'
+import { useUpdateState } from '../lib/use-update-state'
 
 /**
  * Aviso NO bloqueante de versión nueva. «Actualizar» (si esta copia puede instalar sola) descarga, verifica y
@@ -13,11 +12,9 @@ import { runUpdateAction, useUpdateState } from '../lib/use-update-state'
  */
 export function UpdateNotice(): React.JSX.Element | null {
   const t = useT()
-  const [state, setState] = useUpdateState()
+  const { state, act, actionError } = useUpdateState()
   const view = updateView(state)
-  const [actionError, setActionError] = useState('')
   if (!platformCaps().updater || !view || !state) return null
-  const act = (id: Parameters<typeof runUpdateAction>[0]): void => runUpdateAction(id, state, setState, setActionError)
   const busy = view.phase === 'installing' || view.phase === 'restarting'
   const Icon = view.progress ? Loader2 : view.phase === 'ready' ? RefreshCw : view.phase === 'error' ? TriangleAlert : Download
 

@@ -1,3 +1,4 @@
+import { ErrorDeEnvio } from '../../lib/conversation/errors'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { displayTitle } from '@shared/session-title'
 import { BookOpen, Languages, Lightbulb, ListChecks, PenLine, type LucideIcon } from 'lucide-react'
@@ -176,7 +177,7 @@ export function ChatView(): React.JSX.Element {
     try {
       return await sendChatMessage(text, chatSendFiles(files))
     } catch (err) {
-      if (id) useSessions.getState().setError(id, typeof err === 'object' && err ? err : String(err))
+      if (id) useSessions.getState().setError(id, ErrorDeEnvio.desde(err))
       else if (!useChat.getState().activeSessionId) setSendError(err)
       return false
     }

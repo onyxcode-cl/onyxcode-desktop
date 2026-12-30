@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
+import type { InstallErrorCode } from '@shared/update-install'
 import { compareSemver, parseSemver } from '@shared/update-check'
 
 /** Carpeta de trabajo del actualizador dentro de userData. */
@@ -62,21 +63,94 @@ export interface SwapResult {
   error: string
 }
 
-/** Lee (y valida) el resultado que dejó swap.sh; null si no hay o no es válido. */
-export function readSwapResult(dir: string): SwapResult | null {
+export function swapErrorCode(result: SwapResult): InstallErrorCode | null {
+  if (result.ok) return null
+  if (result.error === 'restore-failed') return 'restore-failed'
+  return result.rolledBack ? 'rolled-back' : 'install'
+}
+
+// La ausencia de archivo es normal tras consumir el resultado. Un fallo de lectura no lo es.
+type SwapRecord = SwapResult | 'unreadable' | 'pending' | 'abandoned' | null
+
+// La señal 0 solo consulta si existe el proceso. Un permiso insuficiente o un PID reutilizado
+// no autorizan a quitar la marca. Si acaba entre la lectura y la consulta, manda el resultado nuevo.
+function checkWriter(dir: string, text: string, pid: unknown): SwapRecord {
+  if (typeof pid !== 'number' || !Number.isInteger(pid) || pid < 2 || pid > 0x7fffffff) return 'unreadable'
   try {
-    const raw = JSON.parse(readFileSync(join(dir, 'result.json'), 'utf8')) as Record<string, unknown>
-    if (typeof raw.version !== 'string' || raw.version.length > 64 || typeof raw.ok !== 'boolean' || typeof raw.rolledBack !== 'boolean')
-      return null
-    const error = typeof raw.error === 'string' ? raw.error.slice(0, 64) : ''
-    return { version: raw.version, ok: raw.ok, rolledBack: raw.rolledBack, error }
+    process.kill(pid, 0)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ESRCH') {
+      const latest = readFileSync(join(dir, 'result.json'), 'utf8')
+      return latest === text ? 'abandoned' : parseRecord(latest)
+    }
+  }
+  return 'pending'
+}
+
+export function readSwapRecord(dir: string): SwapRecord {
+  let text: string
+  try {
+    text = readFileSync(join(dir, 'result.json'), 'utf8')
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'ENOENT' ? null : 'unreadable'
+  }
+  return parseRecord(text, dir)
+}
+
+function parseRecord(text: string, dir?: string): SwapRecord {
+  try {
+    const raw = JSON.parse(text) as Record<string, unknown>
+    const { version, ok, rolledBack, error } = raw
+    if (
+      typeof version !== 'string' ||
+      version.length > 64 ||
+      !parseSemver(version) ||
+      typeof ok !== 'boolean' ||
+      typeof rolledBack !== 'boolean' ||
+      typeof error !== 'string' ||
+      error.length > 64
+    )
+      return 'unreadable'
+    if (ok && (rolledBack || error !== '')) return 'unreadable'
+    if (
+      !ok &&
+      !['swap-pending', 'restore-failed', 'pid-timeout', 'backup-failed', 'boot-timeout', 'replace-failed', 'swap-error'].includes(error)
+    )
+      return 'unreadable'
+    if (error === 'swap-pending') {
+      if (rolledBack) return 'unreadable'
+      return dir ? checkWriter(dir, text, raw.swapPid) : 'pending'
+    }
+    return { version, ok, rolledBack, error }
   } catch {
-    return null
+    return 'unreadable'
   }
 }
 
+/** Solo resultados definitivos. Para decidir si se puede limpiar o reemplazar, usar readSwapRecord. */
+export function readSwapResult(dir: string): SwapResult | null {
+  const record = readSwapRecord(dir)
+  return typeof record === 'string' ? null : record
+}
+
 export function clearSwapResult(dir: string): void {
-  rmSync(join(dir, 'result.json'), { force: true })
+  try {
+    rmSync(join(dir, 'result.json'), { force: true })
+  } catch {
+    // En Windows puede seguir abierto brevemente. Se vuelve a leer al iniciar.
+  }
+}
+
+/** Tras un fallo de restauración, otro intento podría sobrescribir result.json y desproteger el único respaldo. */
+export function hasRecoveryBackup(appPath: string | null, win: boolean): boolean {
+  if (!appPath) return true
+  const prefix = win ? '.lazunox.bak-' : '.lazunox.app.bak-'
+  try {
+    return readdirSync(dirname(appPath)).some((name) => name.toLowerCase().startsWith(prefix))
+  } catch {
+    // Si no podemos descartar que siga ahí, la recuperación requiere intervención manual.
+    return true
+  }
 }
 
 /**
@@ -103,6 +177,9 @@ export function cleanupAfterBoot(o: {
   }
   try {
     if (!existsSync(join(o.dir, `boot-ok-${o.version}`))) return { removed }
+    // Una marca histórica no acredita que el último intento haya recuperado la app.
+    const pending = readSwapRecord(o.dir)
+    if (typeof pending === 'string' || (pending && swapErrorCode(pending) === 'restore-failed')) return { removed }
     if (o.platform === 'win32') {
       // Solo corre en Windows, donde las funciones de `node:path` ya son las de win32 (en las pruebas, las del sistema).
       if (o.appPath && basename(o.appPath).toLowerCase() === 'lazunox') {

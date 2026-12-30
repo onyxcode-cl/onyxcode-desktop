@@ -354,6 +354,45 @@ describe('UpdateChecker: de 1.9.2 a 2.0.0-rc.1', () => {
   })
 })
 
+describe('UpdateChecker: versiones que admite el instalador', () => {
+  const installer = { installable: () => true, install: () => IDLE_INSTALL }
+  const preliminares = [
+    ['v2.0.0-rc.3', true],
+    ['v2.0.0-rc.3', false],
+    ['v2.0.0', true]
+  ] as const
+  it.each(preliminares)('desde RC2, /latest descarta %s con prerelease=%s', async (tag, prerelease) => {
+    fetchMock.mockResolvedValueOnce(release(tag, { prerelease }))
+    const c = make({ currentVersion: '2.0.0-rc.2', installer })
+    expect(await c.check(true)).toMatchObject({ available: false, latest: null })
+    expect(c.latestTag()).toBeNull()
+  })
+  it.each(preliminares)('beta ofrece solo descarga manual para %s con prerelease=%s', async (tag, prerelease) => {
+    fetchMock.mockResolvedValueOnce(Response.json([{ tag_name: tag, prerelease }]))
+    const c = make({ currentVersion: '1.9.2', channel: () => 'beta', installer })
+    expect(await c.check(true)).toMatchObject({ available: true, installable: false, latest: { version: tag.slice(1) } })
+    expect(c.latestTag()).toBe(tag)
+    fetchMock.mockResolvedValueOnce(Response.json([{ tag_name: 'v2.0.0', prerelease: false }]))
+    expect(await c.check(true)).toMatchObject({ available: true, installable: true, latest: { version: '2.0.0' } })
+  })
+  it('al volver al canal estable oculta la beta anterior aunque falle la conexión', async () => {
+    let beta = true
+    const c = make({ currentVersion: '1.9.2', channel: () => (beta ? 'beta' : 'stable'), installer })
+    fetchMock.mockResolvedValueOnce(Response.json([{ tag_name: 'v2.0.0-rc.3', prerelease: true }]))
+    expect((await c.check(true)).available).toBe(true)
+    beta = false
+    expect(c.getState()).toMatchObject({ available: false, latest: null })
+    fetchMock.mockRejectedValueOnce(new Error('sin red'))
+    expect(await c.check(true)).toMatchObject({ available: false, latest: null })
+    expect(c.latestTag()).toBeNull()
+  })
+  it.each(['1.9.2', '2.0.0-rc.3'])('el canal estable ofrece instalar 2.0.0 desde %s', async (currentVersion) => {
+    fetchMock.mockResolvedValueOnce(release('v2.0.0'))
+    const c = make({ currentVersion, installer })
+    expect(await c.check(true)).toMatchObject({ available: true, installable: true, latest: { version: '2.0.0' } })
+  })
+})
+
 describe('UpdateChecker: canal beta', () => {
   const list = (...tags: string[]): Response =>
     new Response(

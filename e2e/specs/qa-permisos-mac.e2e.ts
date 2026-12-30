@@ -87,3 +87,49 @@ describe.skipIf(process.platform !== 'darwin')('Acceso de macOS al volver de Aju
     expect(await electronApp.evaluate(() => (globalThis as MacTestGlobal).macGrantTest.requests)).toBe(0)
   })
 })
+
+describe.skipIf(process.platform !== 'darwin')('Resultado de reparación al cambiar el permiso pendiente', () => {
+  const app = useApp()
+  it('mantiene el resultado parcial después de releer el acceso y lo quita al quedar listo', async () => {
+    const { electronApp, page } = app()
+    await electronApp.evaluate(({ ipcMain }) => {
+      const ctx = { repairs: 0, requests: 0, ready: false }
+      Object.assign(globalThis, { testPartialGrant: ctx })
+      for (const name of ['computer:status', 'computer:requestPermissions', 'computer:repairPermissions']) ipcMain.removeHandler(name)
+      ipcMain.handle('computer:status', () => ({
+        ok: true,
+        data: { helperOk: true, accessibility: ctx.repairs > 0, screenRecording: ctx.ready, screens: [] }
+      }))
+      ipcMain.handle('computer:requestPermissions', () => {
+        ctx.requests++
+        return { ok: false, error: 'Solicitud inesperada' }
+      })
+      ipcMain.handle('computer:repairPermissions', () => {
+        ctx.repairs++
+        return { ok: true, data: 'partial' }
+      })
+    })
+    await page.keyboard.press('Meta+,')
+    const nav = page.locator('nav[aria-label="Secciones de ajustes"]')
+    await expectVisible(nav)
+    await nav.getByRole('button', { name: 'Control del Mac', exact: true }).click({ timeout: 5000 })
+    const revisar = page.getByRole('button', { name: 'Reparar permisos…', exact: true })
+    const estado = page.getByText(/Solo se restableció Accesibilidad/)
+    const listo = page.getByText('Listo', { exact: true })
+    await page.getByRole('button', { name: 'Los permisos no se activan', exact: true }).click({ timeout: 5000 })
+    await revisar.click({ timeout: 5000 })
+    await expectCount(listo, 1, 5000)
+    await expectVisible(estado, 4000)
+    await expectCount(revisar, 0)
+    const cuenta = await electronApp.evaluate(() => {
+      const ctx = (globalThis as typeof globalThis & { testPartialGrant: { ready: boolean; requests: number; repairs: number } })
+        .testPartialGrant
+      ctx.ready = true
+      return { requests: ctx.requests, repairs: ctx.repairs }
+    })
+    expect(cuenta).toEqual({ requests: 0, repairs: 1 })
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await expectCount(listo, 2, 5000)
+    await expectCount(estado, 0)
+  })
+})

@@ -9,6 +9,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
+import { comprobarCorte } from './compactacion-parcial.mjs'
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const exige = (cond, msg, extra) => {
@@ -712,18 +713,21 @@ export function registrarOla2({ bin, checkRun, runEngine }) {
     })
   /** Mensaje de la petición que contiene el bloque `<contexto-vigente>` (texto) o undefined. */
   const bloqueDe = (body) => (body?.messages ?? []).map((m) => str(m.content)).find((t) => t.includes('<contexto-vigente>'))
-  const haciaAtras = (bodies) => bodies.filter((b) => !esResumen(b))
 
   checkRun('compactar C-1: upTo = 3.er mensaje → el resumen cubre solo los 2 primeros turnos y la siguiente petición lleva el resto íntegro', () =>
     conRaiz(async (root, proj) => {
       const r = await compactarEngine(root, proj, async (a) => {
         for (const n of [1, 2, 3, 4]) await a.turno(`MARCA_T${n}${PADDING}`)
         const us = await a.usuarios() // [hola, T1, T2, T3, T4]
+        const esperados = ['hola', ...[1, 2, 3, 4].map((n) => `MARCA_T${n}${PADDING}`)]
+        exige(us.length === esperados.length && us.every((u, i) => u.texto === esperados[i] && u.id) && new Set(us.map((u) => u.id)).size === us.length, 'los turnos originales están incompletos o duplicados')
         const upTo = us[2].id
         const res = await a.compactar({ providerID: 'fake', modelID: 'm', upTo })
         const nRes = a.resumenes().length
         await a.turno('MARCA_FIN')
-        return { us: us.map((u) => u.texto.slice(0, 12)), res, nRes, ultimo: a.ultimaPeticion(), resumen: a.resumenes().at(-1) }
+        const historial = await J(await a.q(`/session/${a.sessionID}/message`))
+        exige(historial.status === 200 && Array.isArray(historial.body), 'no se pudo consultar el historial tras compactar')
+        return { us, res, nRes, historial: historial.body, ultimo: a.ultimaPeticion(), resumen: a.resumenes().at(-1) }
       })
       const h = r.http
       exige(h.res.status === 200, 'summarize con upTo no devolvió 200', h.res)
@@ -731,10 +735,7 @@ export function registrarOla2({ bin, checkRun, runEngine }) {
       const cuerpoResumen = JSON.stringify(h.resumen.messages)
       exige(cuerpoResumen.includes('hola') && cuerpoResumen.includes('MARCA_T1'), 'el resumen no incluye los 2 primeros turnos', h.us)
       exige(!cuerpoResumen.includes('MARCA_T2') && !cuerpoResumen.includes('MARCA_T3') && !cuerpoResumen.includes('MARCA_T4'), 'el resumen incluye turnos que debían conservarse', cuerpoResumen.slice(0, 300))
-      const sig = JSON.stringify(h.ultimo.messages)
-      for (const n of [2, 3, 4]) exige(sig.includes(`MARCA_T${n}`), `la petición siguiente no lleva íntegro MARCA_T${n}`)
-      exige(sig.includes('RESUMEN_FALSO_77'), 'la petición siguiente no lleva el resumen')
-      exige(!sig.includes('MARCA_T1'), 'la petición siguiente aún lleva el turno resumido MARCA_T1')
+      comprobarCorte({ usuarios: h.us, historial: h.historial, mensajes: h.ultimo.messages, resumen: RESUMEN })
       return true
     })
   )
@@ -803,7 +804,7 @@ export function registrarOla2({ bin, checkRun, runEngine }) {
           inline: { permission: { bash: 'ask' } },
           decide: guion({}, {
             resumen: RESUMEN,
-            extra: ({ messages, toolTexts }) => {
+            extra: ({ messages }) => {
               const ult = str(messages.findLast((m) => m.role === 'user')?.content ?? '')
               if (ult.includes('AYUDANTE_PIDE')) return ultimoTurno(messages).n === 0 ? bashPaso('echo desde-la-hija') : { hang: true }
               if (ult.includes('LANZAR_AYUDANTE')) return ultimoTurno(messages).n === 0 ? task('general', 'AYUDANTE_PIDE trabajo', { background: true }) : null

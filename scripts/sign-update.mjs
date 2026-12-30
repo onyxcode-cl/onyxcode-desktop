@@ -8,6 +8,8 @@
 // de su app.asar. El `platform` queda dentro de los bytes firmados, así que ese manifiesto no vale para el Mac.
 //
 // Desde 2.x, Windows exige también el motor aprobado (`--motor`, por defecto dist/motor/; ver scripts/motor-empaquetado.mjs).
+// En Mac 2.x también se verifica el certificado real de la app extraída y sus auxiliares. El borrador
+// del CI con Developer ID sigue siendo de ensayo hasta migrar juntos el instalador y la identidad de distribución.
 //
 // Antes de firmar comprueba que lo descargado es lo que dice el manifiesto (tamaño y SHA-256 del ZIP, appId y keyId de brand.ts,
 // versión = tag, nombre del ZIP) y que la clave privada corresponde a UPDATE_PUBLIC_KEY; escribe `update.json.sig` junto al manifiesto.
@@ -31,6 +33,7 @@ import {
   verifyBytes
 } from './update-lib.mjs'
 import { winMotorReference } from './motor-empaquetado.mjs'
+import { needsMacIdentity, verifyMacZip } from './verify-mac-release.mjs'
 
 const defaultRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -68,6 +71,9 @@ export async function signUpdate({ dir, zipPath, keyFile, platform = 'darwin-arm
   if (platform === 'win32-x64') {
     const { version } = manifest
     checkWinZip(zip, { version, motor: winMotorReference({ root, version, motorZip }) })
+  } else if (needsMacIdentity(manifest.version)) {
+    await verifyMacZip({ zip, version: manifest.version, sha256 })
+    if (!readFileSync(manifestPath).equals(bytes)) throw new Error('El manifiesto de Mac cambió durante la verificación.')
   }
 
   const priv = readPrivateKey(keyFile, root)

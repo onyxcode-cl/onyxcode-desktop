@@ -16,7 +16,8 @@
 // La clave privada se lee del archivo indicado (fuera del repo, permisos 0600) y nunca se imprime.
 //
 // Dos pasos (la clave privada NUNCA va al CI): `--manifest-only` genera el ZIP y `update.json` SIN firmar y no necesita
-// ninguna clave (es lo que corre el CI); la firma se hace después en el Mac del dueño con `scripts/sign-update.mjs`.
+// ninguna clave (es lo que corre el CI). En Mac 2.x, la firma posterior requiere el certificado histórico
+// incluso cuando el borrador ya se notarizó con Developer ID. Ver scripts/verify-mac-release.mjs.
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -41,6 +42,7 @@ import {
   verifyBytes
 } from './update-lib.mjs'
 import { winMotorReference } from './motor-empaquetado.mjs'
+import { needsMacIdentity, verifyMacApp, verifyMacZip } from './verify-mac-release.mjs'
 
 const defaultRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -64,6 +66,9 @@ export async function publish({
   if (!pub) throw new Error('UPDATE_PUBLIC_KEY de brand.ts no es una clave Ed25519 válida.')
 
   const motor = isWin ? winMotorReference({ root, version: pkg.version, motorZip }) : undefined
+  // El CI puede preparar una copia privada sin firma. Ninguna vía de firma de 2.x admite esa copia.
+  const officialMac = !isWin && !manifestOnly && needsMacIdentity(pkg.version)
+  const checked = officialMac ? verifyMacApp(appPath, pkg.version) : null
   const priv = manifestOnly ? null : readPrivateKey(keyFile, root)
   // Que la privada corresponda a la pública que lleva la app: si no, nadie podría verificar la actualización.
   if (priv && spkiBase64(publicKeyOf(priv)) !== spkiBase64(pub))
@@ -75,7 +80,7 @@ export async function publish({
     )
   const version = pkg.version
   const tag = `v${version}`
-  const info = isWin ? checkWinApp(appPath, { version, motor }) : checkBundle(appPath, { appId: brand.appId, version })
+  const info = isWin ? checkWinApp(appPath, { version, motor }) : (checked ?? checkBundle(appPath, { appId: brand.appId, version }))
 
   mkdirSync(outDir, { recursive: true })
   const zipName = spec.zipName(version)
@@ -90,11 +95,12 @@ export async function publish({
   } else {
     const z = run('/usr/bin/ditto', ['-c', '-k', '--sequesterRsrc', '--keepParent', appPath, zipPath])
     if (z.status !== 0) throw new Error(`ditto -c -k falló: ${(z.stderr || '').trim()}`)
-    listZip(zipPath)
+    if (!officialMac) listZip(zipPath)
   }
   const size = statSync(zipPath).size
   if (size > ZIP_MAX_BYTES) throw new Error(`El ZIP pesa ${size} bytes: supera el tope de ${ZIP_MAX_BYTES}.`)
   const sha256 = await sha256File(zipPath)
+  if (officialMac) info.push(...(await verifyMacZip({ zip: zipPath, version, sha256 })))
 
   const manifest = buildManifest({
     appId: brand.appId,
@@ -151,6 +157,10 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       console.log(`  Manifest: ${join(r.outDir, r.manifestName)}${r.signed ? ` + ${r.sigName}` : ' (SIN firmar)'}`)
       for (const l of r.info) console.log(`  ${l}`)
       if (!r.signed) {
+        if (r.platform === 'darwin-arm64' && needsMacIdentity(r.version))
+          console.log(
+            'Borrador de Mac sin verificar para distribución. La firma final exige el certificado histórico, incluso si el CI usó Developer ID.'
+          )
         console.log(
           `Falta la firma: en tu Mac, con la clave privada, ejecuta \`node scripts/sign-update.mjs --platform ${r.platform} --dir <carpeta con ${r.manifestName} y el ZIP>\` y sube ${r.sigName} a la release.`
         )

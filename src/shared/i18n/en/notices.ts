@@ -53,6 +53,8 @@ export const notices = {
   'notices.updateError.space': 'There isn’t enough free space to update.',
   'notices.updateError.location': 'This copy of the app can’t update itself from here.',
   'notices.updateError.rolledBack': 'The new version didn’t start properly, so the previous one was restored.',
+  'notices.updateError.restoreFailed':
+    'Couldn’t confirm that the previous version was restored. Keep any app backups and get help before trying again.',
   'notices.updateError.install': 'Couldn’t install the update. Your current version is untouched.',
   'notices.updateError.generic': 'Couldn’t update.',
   // macOS-only features: notice in Settings and on saved routines (Windows)

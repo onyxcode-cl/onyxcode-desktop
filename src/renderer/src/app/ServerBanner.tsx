@@ -1,4 +1,5 @@
 import { AlertTriangle, Loader2, RotateCw } from 'lucide-react'
+import { engineStartMessage } from '../lib/engine-start-message'
 import { useT } from '../lib/i18n'
 import { useServer } from '../stores/server'
 
@@ -8,6 +9,8 @@ export function ServerBanner(): React.JSX.Element | null {
   const { status, error, restart } = useServer()
   if (status.state === 'ready' && !error) return null
   const failed = status.state === 'error' || !!error
+  const detail = status.error ?? error ?? ''
+  const summary = engineStartMessage(detail, t)
   return (
     <div
       role={failed ? 'alert' : 'status'}
@@ -25,10 +28,8 @@ export function ServerBanner(): React.JSX.Element | null {
       ) : (
         <Loader2 size={14} className="shrink-0 animate-spin text-accent" />
       )}
-      <span className="flex-1 truncate desk:line-clamp-2 desk:whitespace-normal" title={status.error ?? error ?? ''}>
-        {failed
-          ? t('app.banner.failed', { error: (status.error ?? error ?? '').split('\n')[0] })
-          : (status.error ?? t('app.banner.starting'))}
+      <span className="flex-1 truncate desk:line-clamp-2 desk:whitespace-normal" title={summary ?? detail}>
+        {summary ?? (failed ? t('app.banner.failed', { error: detail.split('\n')[0] }) : (status.error ?? t('app.banner.starting')))}
       </span>
       {failed && (
         <button

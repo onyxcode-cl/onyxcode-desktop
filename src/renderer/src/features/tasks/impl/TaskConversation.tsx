@@ -1,3 +1,5 @@
+import { ErrorDeEnvio } from '../../../lib/conversation/errors'
+import { useReintentoVigente, reintentoVigente } from '../../../lib/reintento-vigente'
 import { modelChangeNotes } from '../../../lib/model-change-notes'
 import { ModelChangeNote } from '../../../components/conversation/ModelChangeNote'
 import { useTasks } from './store'
@@ -550,11 +552,24 @@ export function TaskConversation({
   const onCompact = useMemo(() => (taskId ? () => compactTask(taskId) : undefined), [taskId])
   // «Reintentar»: el mismo camino que «Editar y reintentar» con el texto original, así que pide la misma confirmación.
   const retryId = taskId && lastRetryRequest(entries, taskId, isElementContextText)?.info.id
+  const cliente = useTasks.getState().client
+  const cargando = useSessions((s) => !!taskId && !!s.loadingMessages[taskId])
+  const alDia = useReintentoVigente(cliente, taskId, entries, retryId, cargando, error)
   const lastAsk =
-    retryId && allBlocks.findLast((b): b is Extract<Block, { kind: 'user' }> => b.kind === 'user' && b.id === retryId && !!b.text)
+    retryId && alDia && allBlocks.findLast((b): b is Extract<Block, { kind: 'user' }> => b.kind === 'user' && b.id === retryId && !!b.text)
   const onRetry =
     taskId && lastAsk && !busy && !compacting
       ? async (): Promise<void> => {
+          const vigente = () => {
+            const state = useSessions.getState()
+            const actual = state.messages[taskId] ?? []
+            return (
+              useTasks.getState().client === cliente &&
+              lastRetryRequest(actual, taskId, isElementContextText)?.info.id === lastAsk.id &&
+              reintentoVigente(cliente, taskId, actual, lastAsk.id, state.loadingMessages[taskId], state.errors[taskId])
+            )
+          }
+          if (!vigente()) return
           const ok = await confirmDialog({
             title: t('tasks.conv.editRetry'),
             message: (
@@ -568,8 +583,10 @@ export function TaskConversation({
             confirmLabel: t('tasks.conv.undoRetry'),
             danger: true
           })
-          if (!ok) return
-          await editAndRetry(taskId, lastAsk.id, lastAsk.text).catch((err) => useSessions.getState().setError(taskId, errorMessage(err)))
+          if (!ok || !vigente()) return
+          await editAndRetry(taskId, lastAsk.id, lastAsk.text, vigente).catch((err) =>
+            useSessions.getState().setError(taskId, ErrorDeEnvio.desde(err))
+          )
         }
       : undefined
 

@@ -183,7 +183,7 @@ describe('primera vez: Bienvenida → Aceptar todo → Permisos → Conectar IA'
     await start()
     const row = q('preflight-row-trust')!
     expect(row.textContent).toContain('Confiar en la firma de Lazunox')
-    expect(row.textContent).toContain('Te pedirá tu contraseña una vez')
+    expect(row.textContent).toContain('macOS puede pedirte la contraseña')
     expect(row.textContent).toContain('Falta tu clic')
     expect(calls).not.toContain('preflight:trust')
     await act(async () => btn('Aceptar todo e instalar')!.click())
@@ -202,7 +202,7 @@ describe('primera vez: Bienvenida → Aceptar todo → Permisos → Conectar IA'
     const row = q('preflight-row-trust')!
     expect(row.getAttribute('data-state')).toBe('pending')
     expect(row.textContent).toContain('Falta tu clic')
-    expect(host.textContent).not.toContain('macOS no aceptó el cambio')
+    expect(host.textContent).not.toContain('No pudimos confirmar el cambio')
     expect(btn('Más tarde')).toBeDefined()
   })
 
@@ -214,8 +214,23 @@ describe('primera vez: Bienvenida → Aceptar todo → Permisos → Conectar IA'
     await flush()
     const row = q('preflight-row-trust')!
     expect(row.getAttribute('data-state')).toBe('failed')
-    expect(row.textContent).toContain('macOS no aceptó el cambio')
+    expect(row.textContent).toContain('No pudimos confirmar el cambio')
     expect(row.textContent).toContain('Reintentar')
+  })
+
+  it('Mac: con la firma rechazada no ofrece «Aceptar todo» ni solicita cambiar la regla', async () => {
+    reportRun = async () => {
+      const r = report()
+      return {
+        ...r,
+        components: r.components.map((item) => (item.id === 'trust' ? { ...item, installable: false, reason: 'denied' } : item))
+      }
+    }
+    await start()
+    expect(q('preflight-row-trust')?.textContent).toContain('rechaza esta firma')
+    expect(btn('Aceptar todo e instalar')).toBeUndefined()
+    expect(q('preflight-row-trust')?.textContent).not.toContain('Falta tu clic')
+    expect(calls).not.toContain('preflight:trust')
   })
 
   it('Windows: no hay pieza de firma', async () => {

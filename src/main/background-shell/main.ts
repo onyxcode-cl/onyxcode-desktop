@@ -52,7 +52,7 @@ async function main(): Promise<void> {
     quietMs: envInt('LAZUNOX_SHELL_BG_QUIET_MS'),
     maxRuntimeMs: envInt('LAZUNOX_SHELL_BG_MAX_RUNTIME_MS') ?? null,
     maxConcurrent: envInt('LAZUNOX_SHELL_BG_MAX_JOBS'),
-    onEvent: (e) => {
+    onEvent: (e, episode) => {
       sink.server?.notifyEvent(e)
       if (eventsFile) {
         try {
@@ -61,6 +61,7 @@ async function main(): Promise<void> {
             eventsFile,
             JSON.stringify({
               ...e,
+              episode,
               formato: EVENT_FORMAT,
               sessionID: sink.server?.ownerOf(e.id),
               turno: sink.server?.turnOf(e.id),

@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process'
 import { EventEmitter, once } from 'node:events'
 import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
-import { cerrarArbol, descendientes, kibDeTasklist, procesos, rssKiB } from './engine-probe/procesos.mjs'
+import { cerrarArbol, comandoActivo, descendientes, kibDeTasklist, procesos, rssKiB } from './engine-probe/procesos.mjs'
 
 test('kibDeTasklist: entiende el separador de miles de cada idioma', () => {
   assert.equal(kibDeTasklist('"node.exe","12","Services","0","123.456 KB"'), 123456)
@@ -48,16 +48,21 @@ test('cerrarArbol: cierra al hijo lanzado y a sus descendientes, y vuelve cuando
     "require('node:child_process').spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});setInterval(()=>{},1000)"
   const hijo = spawn(process.execPath, ['-e', nieto], { stdio: 'ignore', detached: true })
   await once(hijo, 'spawn')
-  let nietos = []
-  for (let i = 0; i < 100 && !nietos.length; i++) {
-    await new Promise((r) => setTimeout(r, 50))
-    nietos = descendientes(hijo.pid)
+  try {
+    let nietos = []
+    for (let i = 0; i < 100 && !nietos.length; i++) {
+      await new Promise((r) => setTimeout(r, 50))
+      nietos = descendientes(hijo.pid)
+    }
+    assert.ok(nietos.length, 'el nieto no llegó a arrancar')
+    assert.equal(await cerrarArbol(hijo), true)
+    assert.ok(hijo.exitCode !== null || hijo.signalCode !== null)
+    for (let i = 0; i < 100 && nietos.some((p) => procesos().some((x) => x.pid === p)); i++) await new Promise((r) => setTimeout(r, 50))
+    assert.ok(!procesos().some((x) => nietos.includes(x.pid)))
+  } finally {
+    // Si falla ps o la comprobación previa, los dos intervalos de la prueba también deben salir.
+    if (hijo.exitCode === null && hijo.signalCode === null) await cerrarArbol(hijo)
   }
-  assert.ok(nietos.length, 'el nieto no llegó a arrancar')
-  assert.equal(await cerrarArbol(hijo), true)
-  assert.ok(hijo.exitCode !== null || hijo.signalCode !== null)
-  for (let i = 0; i < 100 && nietos.some((p) => procesos().some((x) => x.pid === p)); i++) await new Promise((r) => setTimeout(r, 50))
-  assert.ok(!procesos().some((x) => nietos.includes(x.pid)))
 })
 
 test('cerrarArbol en Windows: taskkill del árbol propio, nunca de un PID que ya salió', async () => {
@@ -85,3 +90,26 @@ test('las sondas no cierran grupos de procesos por su cuenta', async () => {
     assert.doesNotMatch(codigo, /process\.kill\(-child/, nombre)
   }
 })
+
+test('comandoActivo: solo una consulta válida distingue vivo de terminado en Mac y Windows', () => {
+  const estado = (platform, status, stdout) => comandoActivo('sleep 298', { platform, run: () => ({ status, stdout, stderr: '' }) })
+  assert.equal(estado('darwin', 0, '12\n51\n'), true)
+  assert.equal(estado('darwin', 1, ''), false)
+  assert.equal(estado('win32', 0, '3\r\n'), true)
+  assert.equal(estado('win32', 0, '0\r\n'), false)
+})
+
+for (const platform of ['darwin', 'win32']) {
+  test('comandoActivo: un error de consulta no prueba el cierre en ' + platform, () => {
+    for (const resultado of [
+      { status: null, error: { code: 'EPERM' } },
+      { status: null, signal: 'SIGTERM' },
+      { status: 2, stdout: '' },
+      { status: 0, stdout: '' },
+      { status: 0, stdout: 'sin datos' },
+      { status: 1, stdout: '', stderr: 'acceso denegado' }
+    ]) {
+      assert.throws(() => comandoActivo('sleep 297', { platform, run: () => resultado }), /No se pudo comprobar/)
+    }
+  })
+}

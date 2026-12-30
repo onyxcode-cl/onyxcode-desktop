@@ -1,3 +1,5 @@
+import { useReintentoVigente } from '../../../lib/reintento-vigente'
+import { getClient } from './client'
 import { modelChangeNotes } from '../../../lib/model-change-notes'
 import { ModelChangeNote } from '../../../components/conversation/ModelChangeNote'
 import { Fragment, memo, useEffect, useMemo, useRef, useState } from 'react'
@@ -840,8 +842,17 @@ export function MessageStream(props: Props): React.JSX.Element {
 
   // Una nota de `bgshell` guardada tras Detener no quita las acciones del último turno de la persona.
   const lastTurnAt = turns.findLastIndex((x) => !x.user || !isShellBgNote(x.user.parts))
-  const onRetry =
-    !busy && !compacting && streamSessionID && lastRetryRequest(visible, streamSessionID, isElementContextText) ? retryLast : undefined
+  const retryId = streamSessionID && lastRetryRequest(visible, streamSessionID, isElementContextText)?.info.id
+  const alDia = useReintentoVigente(
+    getClient(),
+    streamSessionID,
+    visible,
+    retryId,
+    loading,
+    error,
+    revertMessageID ? entries.slice(visible.length) : undefined
+  )
+  const onRetry = !busy && !compacting && streamSessionID && retryId && alDia ? () => retryLast(retryId, streamSessionID) : undefined
   const lastTurn = turns[lastTurnAt]
   const lastAssistant = lastTurn?.assistant[lastTurn.assistant.length - 1]
   const lastHasOutput = !!lastAssistant?.parts.some((p) => (p.type === 'text' && p.text) || p.type === 'tool' || p.type === 'reasoning')

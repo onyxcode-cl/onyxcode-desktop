@@ -93,10 +93,19 @@ function Save-MoveError {
 
 function Write-Result([bool]$ok, [bool]$rolledBack, [string]$err) {
   $json = '{"version":"' + $Version + '","ok":' + $ok.ToString().ToLowerInvariant() + ',"rolledBack":' + $rolledBack.ToString().ToLowerInvariant() + ',"error":"' + $err + '"}'
+  if ($err -eq 'swap-pending') { $json = $json.TrimEnd('}') + ',"swapPid":' + $PID + '}' }
   try {
     [IO.File]::WriteAllText("$Result.tmp", $json, (New-Object Text.UTF8Encoding($false)))
-    Move-Item -LiteralPath "$Result.tmp" -Destination $Result -Force
-  } catch { }
+    if ([IO.File]::Exists($Result)) {
+      # Reemplazar sin una ventana en que falte la marca. NullString evita una ruta vacia en PowerShell 5.1.
+      [IO.File]::Replace("$Result.tmp", $Result, [System.Management.Automation.Language.NullString]::Value)
+    } else {
+      [IO.File]::Move("$Result.tmp", $Result)
+    }
+  } catch {
+    # Si falla la escritura final se conserva la marca. Si falla la inicial no se debe mover la app.
+    if ($err -eq 'swap-pending') { throw }
+  }
 }
 
 # Procesos cuyo ejecutable vive bajo la carpeta dada (opencode.exe, OpenConsole.exe, la propia app).
@@ -129,15 +138,13 @@ function Stop-ProcsUnder([string]$dir) {
   }
 }
 
-function Remove-Tree([string]$path) {
-  if (-not [IO.Directory]::Exists($path)) { return }
-  for ($i = 0; $i -lt 10; $i++) {
-    try { [IO.Directory]::Delete($path, $true); return } catch { Start-Sleep -Milliseconds 500 }
-  }
-}
-
 $script:LastMoveError = ''
 function Move-Dir([string]$from, [string]$to) {
+  # No sustituir una copia anterior ni otro elemento que ocupe el destino.
+  if ([IO.Directory]::Exists($to) -or [IO.File]::Exists($to)) {
+    $script:LastMoveError = "$from -> $to : destino ocupado"
+    return $false
+  }
   for ($i = 0; $i -lt 40; $i++) {
     try { [IO.Directory]::Move($from, $to); return $true } catch { $script:LastMoveError = "$from -> $to : $($_.Exception.Message)"; Start-Sleep -Milliseconds 500 }
   }
@@ -196,6 +203,8 @@ function Launch([string]$dir, [bool]$isNew) {
   } catch { return $false }
 }
 
+$backedUp = $false
+$restored = $false
 try {
   # 1. Esperar a que la app antigua termine (nunca tocar nada con ella viva).
   $i = 0
@@ -211,17 +220,22 @@ try {
   if (@(Get-ProcsUnder $Target).Count -gt 0) { Stop-ProcsUnder $Target; Start-Sleep -Seconds 1 }
 
   # 2. Apartar la carpeta actual (renombrado atómico en el mismo volumen; reintentos por Defender o el Explorador).
-  Remove-Tree $Bak
+  Write-Result $false $false 'swap-pending'
   if (-not (Move-Dir $Target $Bak)) { Save-MoveError; Write-Result $false $false 'backup-failed'; Launch $Target $false | Out-Null; exit 1 }
 
+  $backedUp = $true
   function Restore-Old {
-    if ([IO.Directory]::Exists($Target)) { Remove-Tree $Target }
-    [void](Move-Dir $Bak $Target)
+    if (-not [IO.Directory]::Exists($Bak) -or -not (Move-Dir $Bak $Target)) {
+      Save-MoveError
+      Write-Result $false $false 'restore-failed'
+      exit 1
+    }
+    return $true
   }
 
   # 3. Poner la nueva (si falla, se restaura la antigua).
   if (-not (Move-Dir $Staged $Target)) {
-    Restore-Old
+    $restored = Restore-Old
     Launch $Target $false | Out-Null
     Save-MoveError; Write-Result $false $true 'replace-failed'
     exit 1
@@ -263,22 +277,34 @@ try {
   # 6. Rollback: parar la nueva (solo procesos bajo Target), apartarla y restaurar la antigua.
   Stop-ProcsUnder $Target
   Start-Sleep -Seconds 1
-  Remove-Tree $Failed
-  if (-not (Move-Dir $Target $Failed)) { Remove-Tree $Target }
-  Restore-Old
+  # Conservar cualquier intento fallido anterior y apartar la nueva en otro nombre hermano.
+  if ([IO.Directory]::Exists($Failed) -or [IO.File]::Exists($Failed)) {
+    $Failed = $Failed + '-' + [Guid]::NewGuid().ToString('N')
+  }
+  if ([IO.Directory]::Exists($Target) -and -not (Move-Dir $Target $Failed)) {
+    Save-MoveError
+    Write-Result $false $false 'restore-failed'
+    exit 1
+  }
+  $restored = Restore-Old
   if ($oldDisplay) { Set-DisplayVersion $key $oldDisplay }
   Launch $Target $false | Out-Null
   Write-Result $false $true 'boot-timeout'
   exit 1
 } catch {
-  # Fallo inesperado: si la carpeta de destino no existe pero la copia sí, restaurarla antes de salir.
-  $restored = $false
-  try {
-    if (-not [IO.Directory]::Exists($Target) -and [IO.Directory]::Exists($Bak)) { $restored = Move-Dir $Bak $Target }
-    if ([IO.Directory]::Exists($Target)) { Launch $Target $false | Out-Null }
-  } catch { }
+  # Recuperar solo el respaldo de este intento. No abrir un destino incierto.
+  $reason = 'swap-error'
+  if ($backedUp -and -not $restored) {
+    try {
+      if (-not [IO.Directory]::Exists($Target) -and [IO.Directory]::Exists($Bak)) { $restored = Move-Dir $Bak $Target }
+    } catch { }
+    if (-not $restored) { $reason = 'restore-failed' }
+  }
+  if (($restored -or -not $backedUp) -and [IO.Directory]::Exists($Target)) {
+    try { Launch $Target $false | Out-Null } catch { }
+  }
   # Detalle para diagnostico (solo texto plano, fuera del JSON que lee la app).
   try { [IO.File]::WriteAllText((Join-Path $MarkerDir 'swap-error.txt'), ($_ | Out-String), (New-Object Text.UTF8Encoding($false))) } catch { }
-  Write-Result $false $restored 'swap-error'
+  Write-Result $false $restored $reason
   exit 1
 }

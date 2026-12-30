@@ -11,9 +11,11 @@
 // Los archivos son lo que producen `scripts/publish-update.mjs` (manifiesto + .sig + ZIP, ya firmados con scripts/sign-update.mjs)
 // y `npm run package` / `npm run package:win` (el .dmg y el instalador .exe).
 import { createHash } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { needsMacIdentity } from './verify-mac-release.mjs'
 
 const defaultRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const TAG_RE = /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/
@@ -56,6 +58,14 @@ export function publishGithub({ tag, outDir, files, prerelease = false, root = d
   const sumFiles = names.filter((n) => /\.(dmg|exe|zip)$/i.test(n))
   writeFileSync(join(stage, 'SHA256SUMS'), sumFiles.map((n) => `${sha256(join(stage, n))}  ${n}`).join('\n') + '\n')
   names.push('SHA256SUMS')
+  // La vía manual también debe comprobar la copia final antes de ofrecer el comando de subida.
+  if (needsMacIdentity(tag.slice(1)) && names.some((n) => /(?:\.dmg$|-arm64\.zip$|^update\.json(?:\.sig)?$)/i.test(n))) {
+    execFileSync(
+      process.execPath,
+      [join(defaultRoot, 'scripts/verify-update.mjs'), '--platform', 'darwin-arm64', '--dir', stage, '--tag', tag, '--staged-mac'],
+      { stdio: ['ignore', 'ignore', 'pipe'] }
+    )
+  }
   const assets = names.map((n) => `"${join(stage, n)}"`).join(' ')
   const command = `gh release create ${tag} ${assets} --repo ${repo} --draft --title "Lazunox ${tag.slice(1)}" --notes-file CHANGELOG.md${pre ? ' --prerelease' : ''}`
   return { stage, names, command }

@@ -1,7 +1,11 @@
+// @vitest-environment jsdom
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { NO_AI_ERROR } from '@shared/ai-errors'
+import { NO_AI_ERROR, friendlyError } from '@shared/ai-errors'
+import { mount } from '../../../../test/dom-render'
+import { ErrorDeEnvio } from '../../lib/conversation/errors'
+import { ConversationAnnouncer } from './ConversationAnnouncer'
 import { ErrorNotice } from './ErrorNotice'
 
 const CAPTURE =
@@ -40,4 +44,17 @@ it('límite gratuito sin statusCode: el detalle se abre y mantiene la redacción
   expect(html).toMatch(/<details open=""/)
   expect(html).toContain('Free usage limit reached.')
   expect(html).not.toContain('sk-abcdefghijklmnopqrstuvwxyz1234567890')
+})
+
+it('la región de avisos anuncia la cuota del proveedor e ignora el cuerpo técnico', () => {
+  const causa = { name: 'APIError', data: { statusCode: 429, message: 'Failure', responseBody: 'private diagnostic' } }
+  const render = (error?: unknown) => createElement(ConversationAnnouncer, { busy: false, entries: [], error })
+  const mounted = mount(render())
+  try {
+    mounted.rerender(render(new ErrorDeEnvio(causa)))
+    expect(mounted.host.textContent).toContain(friendlyError(causa).message)
+    expect(mounted.host.textContent).not.toContain('private diagnostic')
+  } finally {
+    mounted.unmount()
+  }
 })

@@ -34,7 +34,11 @@ export interface RunResult {
   stderr: string
 }
 /** Ejecuta un binario con argumentos (NUNCA por una shell). */
-export type RunFn = (cmd: string, args: string[], opts?: { env?: Record<string, string> }) => Promise<RunResult>
+export type RunFn = (
+  cmd: string,
+  args: string[],
+  opts?: { env?: Record<string, string>; signal?: AbortSignal; timeoutMs?: number }
+) => Promise<RunResult>
 
 export interface FileKind {
   isFile: boolean
@@ -202,6 +206,21 @@ export class UpdateInstaller {
   /** Termina cuando lo cancelado o descartado ya está recogido: una descarga nueva usa las mismas carpetas. */
   settled(): Promise<void> {
     return this.discarding
+  }
+
+  /** Un reintento puede avisar que sigue ocupado. Nunca se libera la carpeta mientras el extractor pueda escribir en ella. */
+  async waitForCleanup(): Promise<boolean> {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      return await Promise.race([
+        this.settled().then(() => true),
+        new Promise<boolean>((resolve) => {
+          timer = setTimeout(() => resolve(false), 15_000)
+        })
+      ])
+    } finally {
+      if (timer) clearTimeout(timer)
+    }
   }
 
   /** Descarta una actualización ya lista o con error (vuelve a «idle»). */
@@ -429,7 +448,7 @@ export class UpdateInstaller {
 
   protected async extractZip(cmd: string, args: string[], volume: string): Promise<void> {
     if (this.cancelled) throw new InstallError('unknown', 'cancelado')
-    const ex = await this.d.run(cmd, args)
+    const ex = await this.d.run(cmd, args, { signal: this.abort?.signal, timeoutMs: 10 * 60_000 })
     if (this.cancelled) throw new InstallError('unknown', 'cancelado')
     if (ex.code === 0) return
     // Tras una extracción parcial ya se han consumido bytes. Ni comparar con el total original ni interpretar stderr es fiable.
@@ -565,13 +584,65 @@ export async function canWrite(p: string): Promise<boolean> {
   }
 }
 
-export const nodeRun: RunFn = (cmd, args) =>
-  new Promise((ok) => {
-    const child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'], env: { PATH: '/usr/bin:/bin', LC_ALL: 'C' } })
+/**
+ * Los extractores son procesos directos. Tras cancelar se espera el cierre de sus tuberías antes de reutilizar
+ * el directorio. Una señal fallida también puede emitir error mientras el proceso sigue escribiendo.
+ */
+export function runUpdateTool(
+  cmd: string,
+  args: string[],
+  env: Record<string, string>,
+  windowsHide: boolean,
+  opts?: Parameters<RunFn>[2]
+): Promise<RunResult> {
+  return new Promise((ok) => {
+    const child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide, env })
     let stdout = ''
     let stderr = ''
+    let stopped = false
+    let exited = false
+    let failed = false
+    let deadline: ReturnType<typeof setTimeout> | undefined
+    let force: ReturnType<typeof setTimeout> | undefined
+    const kill = (signal: NodeJS.Signals): void => {
+      if (exited) return
+      try {
+        child.kill(signal)
+      } catch {
+        // El cierre sigue siendo la única confirmación de que el proceso ya no escribe.
+      }
+    }
+    const stop = (): void => {
+      if (stopped || exited) return
+      stopped = true
+      force = setTimeout(() => kill('SIGKILL'), 2000)
+      kill('SIGTERM')
+    }
+    const cleanup = (): void => {
+      exited = true
+      if (deadline) clearTimeout(deadline)
+      if (force) clearTimeout(force)
+      opts?.signal?.removeEventListener('abort', stop)
+    }
     child.stdout.on('data', (b: Buffer) => (stdout = (stdout + b.toString('utf8')).slice(-8 * 1024 * 1024)))
     child.stderr.on('data', (b: Buffer) => (stderr = (stderr + b.toString('utf8')).slice(-64 * 1024)))
-    child.once('error', (e) => ok({ code: 127, stdout, stderr: `${stderr}${e.message}` }))
-    child.once('close', (code) => ok({ code: code ?? 1, stdout, stderr }))
+    child.on('error', (e) => {
+      failed = true
+      stderr = (stderr + e.message).slice(-64 * 1024)
+      if (child.pid === undefined) {
+        cleanup()
+        ok({ code: 127, stdout, stderr })
+      }
+    })
+    child.once('exit', cleanup)
+    child.once('close', (code) => {
+      cleanup()
+      ok({ code: failed ? 127 : stopped ? 1 : (code ?? 1), stdout, stderr })
+    })
+    if (opts?.timeoutMs !== undefined) deadline = setTimeout(stop, opts.timeoutMs)
+    if (opts?.signal?.aborted) stop()
+    else opts?.signal?.addEventListener('abort', stop, { once: true })
   })
+}
+
+export const nodeRun: RunFn = (cmd, args, opts) => runUpdateTool(cmd, args, { PATH: '/usr/bin:/bin', LC_ALL: 'C' }, false, opts)

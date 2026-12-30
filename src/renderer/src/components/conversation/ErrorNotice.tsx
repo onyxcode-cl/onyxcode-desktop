@@ -1,3 +1,4 @@
+import { ErrorDeEnvio } from '../../lib/conversation/errors'
 import { providerLabel } from '../../lib/provider-label'
 import { useMemo, useState } from 'react'
 import { AlertCircle } from 'lucide-react'
@@ -32,7 +33,7 @@ export function ErrorNotice({
   const f = useMemo(() => {
     const providerNames: Record<string, string> = {}
     for (const p of providers) providerNames[p.id] = providerLabel(p.id, p.name)
-    return friendlyError(error, { providerNames })
+    return friendlyError(error instanceof ErrorDeEnvio ? error.cause : error, { providerNames })
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `lang` fuerza el recálculo al cambiar de idioma
   }, [error, providers, lang])
   // La cuota debe explicar el rechazo del proveedor sin exigir abrir «Ver detalle».
@@ -52,7 +53,9 @@ export function ErrorNotice({
       setPending(false)
     }
   }
-  const handler = f.action === 'retry' ? onRetry : f.action === 'compact' ? onCompact : undefined
+  // Reintentar aquí usa el historial. Si falló el envío nuevo, ese destino podría ser otro pedido.
+  const retry = error instanceof ErrorDeEnvio ? undefined : onRetry
+  const handler = f.action === 'retry' ? retry : f.action === 'compact' ? onCompact : undefined
 
   const copy = async (): Promise<void> => {
     try {

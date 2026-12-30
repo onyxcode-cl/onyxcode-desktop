@@ -19,6 +19,16 @@ export const LEGACY_NAME_ALLOWLIST: readonly LegacyException[] = [
     token: /onyxcode-cl\\?\/lazunox-motor/i,
     reason: 'Repositorio del motor propio (release con los binarios fijados en pin.json)'
   },
+  {
+    path: /^scripts\/license-check(?:\.test)?\.mjs$/,
+    token: /github\.com\/onyxcode-cl\/lazunox-motor(?=\/|['"]|\.(?:\\n|$))/,
+    reason: 'El aviso de terceros y su prueba comprueban la dirección real del repositorio del motor'
+  },
+  {
+    path: 'scripts/verificar-motor.test.mjs',
+    token: /repos\/onyxcode-cl\/lazunox-motor\/releases\/\d+\b/,
+    reason: 'La prueba de publicación verifica la ruta de GitHub para modificar la entrega del motor'
+  },
 
   // --- Historial: no se reescribe ---
   { path: 'CHANGELOG.md', reason: 'Historial (secciones anteriores a 0.5.0 y la nota del renombre)' },

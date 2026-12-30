@@ -300,6 +300,17 @@ describe('pantalla «Preparando»: Acceso a tus archivos (opcional, F8-B210)', (
 describe('texto de arriba según el modo (C1)', () => {
   const base = (): PreflightComponent[] => [c('storage'), c('disk'), c('engine')]
   const firma = (): PreflightComponent[] => [...base(), c('trust', { ok: false, reason: 'untrusted', installable: true })]
+  it('si hay una denegación o confianza no comprobable, explica el motivo sin pedir clics', () => {
+    for (const [reason, hint] of [
+      ['denied', 'rechaza esta firma'],
+      ['custom', 'reglas propias'],
+      ['unknown', 'No pudimos leer la confianza']
+    ]) {
+      const view = render(report([...base(), c('trust', { ok: false, installable: false, reason })]))
+      expect(view).toContain(hint)
+      expect(view).not.toContain('Falta tu clic')
+    }
+  })
   const ayudante = (): PreflightComponent[] => [...base(), c('helper', { ok: false, reason: 'missing', installable: false })]
   const guiado = { stage: 'install' as const, onAcceptAll: noop }
 

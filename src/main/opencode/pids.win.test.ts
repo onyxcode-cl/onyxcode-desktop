@@ -33,6 +33,16 @@ describe('selección de PowerShell para recuperar servidores de Windows', () => 
   })
 })
 
+const gone = (): never => {
+  throw Object.assign(new Error('ausente'), { code: 'ESRCH' })
+}
+
+// El sondeo por PID solo da por terminado al hijo tras su propia orden de cierre simulada.
+const intentosDeCierre = (pid: number): number =>
+  exec.mock.calls.filter(([cmd, args]) => cmd === 'taskkill.exe' && args[1] === String(pid)).length
+
+const vivoHastaCierre = (pid: number): true => (intentosDeCierre(pid) ? gone() : true)
+
 const realPlatform = process.platform
 const setPlatform = (p: string): void => {
   Object.defineProperty(process, 'platform', { value: p, configurable: true })
@@ -41,9 +51,7 @@ const setPlatform = (p: string): void => {
 beforeEach(() => {
   userData = mkdtempSync(join(tmpdir(), 'lazunox-pids-win-'))
   exec.mockReset()
-  vi.spyOn(process, 'kill').mockImplementation(() => {
-    throw Object.assign(new Error('PID ausente'), { code: 'ESRCH' })
-  })
+  vi.spyOn(process, 'kill').mockImplementation(vivoHastaCierre)
   setPlatform('win32')
 })
 afterEach(() => {
@@ -132,6 +140,12 @@ describe('killStaleServers en win32', () => {
     expect(killStaleServers()).toBe(1)
     const killed = exec.mock.calls.filter((c) => c[0] === 'taskkill.exe').map((c) => c[1][1])
     expect(killed).toEqual(['4001'])
+    expect(exec.mock.calls.filter(([cmd]) => esPowerShell(cmd))).toHaveLength(2)
+    expect(vi.mocked(process.kill).mock.calls).toEqual([
+      [4001, 0],
+      [4001, 0],
+      [4002, 0]
+    ])
     const ps = exec.mock.calls.find((c) => esPowerShell(c[0]))
     expect(ps?.[1]).toEqual(expect.arrayContaining(['-NoProfile', '-NonInteractive']))
     expect(ps?.[2]).toMatchObject({ timeout: 5000, windowsHide: true })
@@ -150,13 +164,9 @@ describe('recuperación de identidad y cierre verificado en Windows', () => {
   const save = (...rows: object[]): void => writeFileSync(join(userData, 'pids.json'), JSON.stringify(rows))
   const saved = (): unknown => JSON.parse(readFileSync(join(userData, 'pids.json'), 'utf8'))
   const closures = (): string[] => exec.mock.calls.filter(([cmd]) => cmd === 'taskkill.exe').map(([, args]) => args[1])
-  const gone = (): never => {
-    throw Object.assign(new Error('ausente'), { code: 'ESRCH' })
-  }
 
   beforeEach(() => {
     save(entry)
-    vi.mocked(process.kill).mockReturnValue(true)
     vi.spyOn(console, 'log').mockImplementation(() => {})
   })
 
@@ -185,12 +195,60 @@ describe('recuperación de identidad y cierre verificado en Windows', () => {
     expect(vi.mocked(process.kill).mock.calls.every(([, signal]) => signal === 0)).toBe(true)
   })
 
-  it('confirma la ausencia y descarta una entrada ya terminada sin contar un cierre', () => {
-    exec.mockReturnValue('[]')
+  it('con ESRCH descarta el PID sin lanzar PowerShell ni contar un cierre', () => {
     vi.mocked(process.kill).mockImplementation(gone)
     expect(killStaleServers()).toBe(0)
+    expect(process.kill).toHaveBeenCalledExactlyOnceWith(entry.pid, 0)
+    expect(exec).not.toHaveBeenCalled()
     expect(closures()).toEqual([])
     expect(saved()).toEqual([])
+    expect(console.log).not.toHaveBeenCalled()
+  })
+
+  it('si termina mientras CIM busca la fila, confirma de nuevo la ausencia sin contar un cierre', () => {
+    exec.mockReturnValue('[]')
+    vi.mocked(process.kill).mockImplementation(() => (exec.mock.calls.length ? gone() : true))
+    expect(killStaleServers()).toBe(0)
+    expect(vi.mocked(process.kill).mock.calls).toEqual([
+      [entry.pid, 0],
+      [entry.pid, 0]
+    ])
+    expect(exec).toHaveBeenCalledOnce()
+    expect(esPowerShell(exec.mock.calls[0][0])).toBe(true)
+    expect(closures()).toEqual([])
+    expect(saved()).toEqual([])
+    expect(console.log).not.toHaveBeenCalled()
+  })
+
+  it.each(['EPERM', 'EACCES', 'EIO', undefined])('el error %s del sondeo exige CIM y preserva el PID sin identificar', (code) => {
+    vi.mocked(process.kill).mockImplementation(() => {
+      throw Object.assign(new Error('sondeo indeterminado'), { code })
+    })
+    exec.mockReturnValue('[]')
+    expect(killStaleServers()).toBe(0)
+    expect(vi.mocked(process.kill).mock.calls).toEqual([
+      [entry.pid, 0],
+      [entry.pid, 0]
+    ])
+    expect(vi.mocked(process.kill).mock.invocationCallOrder[0]).toBeLessThan(exec.mock.invocationCallOrder[0])
+    expect(exec).toHaveBeenCalledOnce()
+    expect(esPowerShell(exec.mock.calls[0][0])).toBe(true)
+    expect(exec.mock.calls[0][1].at(-1)).toContain(`ProcessId=${entry.pid}'`)
+    expect(closures()).toEqual([])
+    expect(saved()).toEqual([{ ...entry, retryBefore: expect.any(Number) }])
+    expect(console.log).not.toHaveBeenCalled()
+  })
+
+  it.each(['EPERM', 'EIO'])('el error %s al consultar al propietario protege la entrada de otra instancia', (code) => {
+    const other = { ...entry, owner: entry.pid + 1 }
+    save(other)
+    vi.mocked(process.kill).mockImplementation(() => {
+      throw Object.assign(new Error('propietario indeterminado'), { code })
+    })
+    expect(killStaleServers()).toBe(0)
+    expect(process.kill).toHaveBeenCalledExactlyOnceWith(other.owner, 0)
+    expect(exec).not.toHaveBeenCalled()
+    expect(saved()).toEqual([other])
   })
 
   it.each(['fallo', 'vivo', 'EPERM', 'EACCES'])('taskkill con resultado %s no acredita salida y se revalida al reintentar', (estado) => {
@@ -198,8 +256,10 @@ describe('recuperación de identidad y cierre verificado en Windows', () => {
       if (estado === 'fallo') throw new Error('timeout')
       return ''
     })
-    vi.mocked(process.kill).mockImplementation(() => {
-      if (estado.startsWith('E')) throw Object.assign(new Error('acceso'), { code: estado })
+    vi.mocked(process.kill).mockImplementation((pid) => {
+      const intentos = intentosDeCierre(pid)
+      if (intentos === 2) return gone()
+      if (intentos === 1 && estado.startsWith('E')) throw Object.assign(new Error('acceso'), { code: estado })
       return true
     })
     expect(killStaleServers()).toBe(0)
@@ -209,7 +269,6 @@ describe('recuperación de identidad y cierre verificado en Windows', () => {
     expect(exec.mock.calls[0][1].at(-1)).toContain('-ErrorAction Stop')
     expect(exec.mock.calls[0][1].at(-1)).toContain('CreationDate')
     exec.mockReturnValueOnce(JSON.stringify([row])).mockReturnValueOnce('')
-    vi.mocked(process.kill).mockImplementation(gone)
     expect(killStaleServers()).toBe(1)
     expect(closures()).toEqual([String(entry.pid), String(entry.pid)])
     expect(saved()).toEqual([])
@@ -220,7 +279,6 @@ describe('recuperación de identidad y cierre verificado en Windows', () => {
     exec.mockReturnValueOnce(JSON.stringify(row)).mockImplementationOnce(() => {
       throw new Error('timeout')
     })
-    vi.mocked(process.kill).mockImplementation(gone)
     expect(killStaleServers()).toBe(0)
     expect(closures()).toEqual([String(entry.pid)])
     expect(saved()).toEqual([])
@@ -243,7 +301,6 @@ describe('recuperación de identidad y cierre verificado en Windows', () => {
     const other = { ...entry, pid: entry.pid + 1, owner: entry.pid + 2 }
     const next = { ...entry, pid: entry.pid + 3 }
     save(entry, other, next)
-    vi.mocked(process.kill).mockImplementation((pid) => (pid === next.pid ? gone() : true))
     exec
       .mockReturnValueOnce('{')
       .mockReturnValueOnce(JSON.stringify({ ...row, ProcessId: next.pid }))
@@ -275,9 +332,10 @@ describe('recuperación de identidad y cierre verificado en Windows', () => {
   ])('confirma padre y fecha de la entrada de trackPid (%j)', ({ ParentProcessId, Created, expected }) => {
     const tracked = { ...entry, owner: 74, startedAt: 1700000000000 }
     save(tracked)
-    vi.mocked(process.kill).mockImplementation(gone)
+    vi.mocked(process.kill).mockImplementation((pid) => (pid === tracked.owner ? gone() : vivoHastaCierre(pid)))
     exec.mockReturnValueOnce(JSON.stringify({ ...row, ParentProcessId, Created })).mockReturnValueOnce('')
     expect(killStaleServers()).toBe(expected)
+    expect(exec.mock.calls.filter(([cmd]) => esPowerShell(cmd))).toHaveLength(1)
     expect(closures()).toHaveLength(expected)
     expect(saved()).toEqual([])
   })

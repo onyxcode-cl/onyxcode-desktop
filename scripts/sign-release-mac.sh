@@ -25,8 +25,15 @@ case "$DR" in
   *"certificate leaf = H\"$PIN\""*) echo "OK: la firma coincide con el certificado fijado ($PIN)." ;;
   *) echo "ERROR: la firma NO coincide con el certificado que exige install.sh ($PIN). Requisito: $DR" >&2; exit 1 ;;
 esac
+VERSION="$(node -p 'require("./package.json").version')"
+verify_release() {
+  case "$VERSION" in 0.*|1.*) return 0 ;; esac
+  node scripts/verify-mac-release.mjs "$@" --version "$VERSION"
+}
+verify_release --app "$APP"
 
 echo "Armando el .dmg con la app firmada…"
 CSC_IDENTITY_AUTO_DISCOVERY=false npx electron-builder --mac dmg --arm64 --prepackaged "$APP" -c.mac.identity=null
+verify_release --dmg "dist/lazunox-$VERSION-arm64.dmg"
 ls -la dist/*.dmg
 echo "Listo. Siguiente: node scripts/publish-update.mjs (ZIP + manifiesto), firmar el manifiesto y node scripts/publish-github.mjs."

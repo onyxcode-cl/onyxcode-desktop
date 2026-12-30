@@ -1,8 +1,9 @@
+import { ErrorDeHistorial } from './reintento-vigente'
 import { t } from '@shared/i18n'
 import type { OpencodeClient } from './opencode'
 import { createLoadTracker, mergeSnapshot, type MessageEntry, type Buffers, type LoadTracker } from './session-reducer'
 
-export class HistoryTimeoutError extends Error {}
+export class HistoryTimeoutError extends ErrorDeHistorial {}
 
 /**
  * Solo para recuperar el historial completo. El motor puede seguir generando.

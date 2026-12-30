@@ -26,7 +26,11 @@ const pinOf = (n, sha = (i) => String(i + 1).repeat(64)) => ({
   )
 })
 
-const approve = (pin) => ({ tag: /download\/([^/]+)/.exec(pin.assets['darwin-arm64'].url)[1], releaseSha256: releaseSha256(pin) })
+const approve = (pin) => ({
+  commit: 'f1'.repeat(20),
+  tag: /download\/([^/]+)/.exec(pin.assets['darwin-arm64'].url)[1],
+  releaseSha256: releaseSha256(pin)
+})
 const local = (pin, manifestSha256 = releaseSha256(pin)) => ({ ...pin, localCandidate: { platform: 'darwin-arm64', manifestSha256 } })
 
 test('Lazunox 2 rechaza el motor .41 y uno anterior; acepta el siguiente', () => {
@@ -54,6 +58,14 @@ test('el número de etiqueta no basta: el pin debe ser el manifiesto aprobado', 
     const altered = structuredClone(pin)
     altered.assets[key].sha256 = '9'.repeat(64)
     assert.match(pinProblems({ appVersion: RC, pin: altered, aprobado: approve(pin) }).join('\n'), /no al aprobado/, key)
+  }
+})
+
+test('para distribuir se exige el commit completo junto con la etiqueta y el manifiesto', () => {
+  const pin = pinOf(42)
+  for (const commit of [undefined, null, 'main', '0'.repeat(40), 'f'.repeat(39), 'Z'.repeat(40), ['a'.repeat(40)]]) {
+    const aprobado = { ...approve(pin), commit }
+    assert.match(pinProblems({ appVersion: '2.0.0', pin, aprobado, distribucion: true }).join('\n'), /commit/)
   }
 })
 

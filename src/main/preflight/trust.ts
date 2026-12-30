@@ -42,7 +42,8 @@ export interface TrustDeps {
   tempFile: () => Promise<{ path: string; cleanup: () => Promise<void> }>
 }
 
-export type TrustState = 'hidden' | 'trusted' | 'untrusted'
+export type TrustRead = 'trusted' | 'untrusted' | 'external' | 'custom' | 'denied' | 'unknown'
+export type TrustState = 'hidden' | TrustRead
 
 /** DER del certificado, o `null` si el archivo no es un único certificado público (p. ej. trae una llave privada). */
 export function certDer(pem: string): Buffer | null {
@@ -85,7 +86,12 @@ export async function runningAppSignedWithPinned(d: Pick<TrustDeps, 'execPath' |
   const bundle = appBundleOf(d.execPath)
   if (!bundle) return false
   const r = await d.run(CODESIGN_BIN, ['-dr', '-', bundle]).catch(() => null)
-  return r !== null && r.code === 0 && leafIsPinned(`${r.stdout}\n${r.stderr}`)
+  if (!r || r.code !== 0 || !leafIsPinned(`${r.stdout}\n${r.stderr}`)) return false
+  // El requisito declarado no demuestra que la firma real sea válida y corresponda a esa hoja.
+  const verified = await d
+    .run(CODESIGN_BIN, ['--verify', '--strict', `-R=certificate leaf = H"${PINNED_CERT_SHA1}"`, bundle])
+    .catch(() => null)
+  return verified?.code === 0
 }
 
 /** Valor de un plist en XML (solo lo que hace falta: sin `<data>` ni fechas útiles, que aquí no se leen). */
@@ -185,33 +191,52 @@ export function parsePlistXml(xml: string): PlistValue {
 const asObj = (v: PlistValue | undefined): { [key: string]: PlistValue } | null =>
   v !== null && typeof v === 'object' && !Array.isArray(v) ? v : null
 
-/** ¿Ya confía el usuario en el certificado fijado para firma de código? Recibe el plist ya leído (`parsePlistXml`). */
-export function isTrustedIn(plist: unknown): boolean {
-  const list = asObj(asObj(plist as PlistValue)?.trustList)
-  const entry = asObj(list?.[PINNED_CERT_SHA1.toUpperCase()] ?? list?.[PINNED_CERT_SHA1])
-  const settings = entry?.trustSettings
-  if (!Array.isArray(settings) || settings.length === 0) return false
-  // Resultado ausente = «confiar» por omisión; 1 = confiar (raíz); 3 = confiar como raíz; el resto (denegar, desconfiar) no cuenta.
-  return settings.some((x) => {
-    const st = asObj(x)
-    return (
-      st?.kSecTrustSettingsPolicyName === 'CodeSigning' &&
-      (st.kSecTrustSettingsResult === undefined || st.kSecTrustSettingsResult === 1 || st.kSecTrustSettingsResult === 3)
-    )
-  })
+// SecTrustSettings.h. El certificado fijado es autofirmado (TrustRoot). TrustAsRoot (2) es solo para certificados no raíz.
+const TRUST_ROOT = 1
+const DENY = 3
+const CODE_KEYS = new Set(['kSecTrustSettingsPolicyName', 'kSecTrustSettingsPolicy', 'kSecTrustSettingsResult'])
+
+/** Eliminar la confianza afecta a la entrada entera. Solo se puede retirar aquí una regla exclusiva de firma de código. */
+function classifyTrust(plist: PlistValue): TrustRead {
+  const list = asObj(asObj(plist)?.trustList)
+  if (!list) return 'unknown'
+  const matches = Object.keys(list).filter((key) => key.toLowerCase() === PINNED_CERT_SHA1)
+  if (!matches.length) return 'untrusted'
+  if (matches.length !== 1) return 'unknown'
+  const settings = asObj(list[matches[0]])?.trustSettings
+  if (!Array.isArray(settings)) return 'unknown'
+  // Un array vacío da confianza global a esta raíz. Es distinto de no tener entrada.
+  if (settings.length === 0) return 'external'
+  let grant: TrustRead = 'custom'
+  for (const item of settings) {
+    const st = asObj(item)
+    if (!st) return 'unknown'
+    const policy = st.kSecTrustSettingsPolicyName
+    if (typeof policy === 'string' && policy !== 'CodeSigning') continue
+    if (st.kSecTrustSettingsResult === DENY) return 'denied'
+    if (st.kSecTrustSettingsResult !== undefined && st.kSecTrustSettingsResult !== TRUST_ROOT) continue
+    // Una excepción por aplicación, uso o política opaca no acredita confianza general para la firma.
+    if (Object.keys(st).some((k) => !CODE_KEYS.has(k))) continue
+    if (policy === 'CodeSigning') grant = settings.length === 1 ? 'trusted' : 'external'
+    else if (!('kSecTrustSettingsPolicy' in st) && policy === undefined) grant = 'external'
+  }
+  return grant
 }
 
-/** `unknown` = no se pudo leer (macOS cambió el formato, el comando falló…): distinto de «no está». */
-export type TrustRead = 'trusted' | 'untrusted' | 'unknown'
+export function isTrustedIn(plist: unknown): boolean {
+  const state = classifyTrust(plist as PlistValue)
+  return state === 'trusted' || state === 'external'
+}
 
 export async function readTrust(d: Pick<TrustDeps, 'run' | 'tempFile'>): Promise<TrustRead> {
-  const tmp = await d.tempFile()
+  const tmp = await d.tempFile().catch(() => null)
+  if (!tmp) return 'unknown'
   try {
     const exp = await d.run(SECURITY_BIN, ['trust-settings-export', tmp.path])
     if (exp.code !== 0) return /no trust settings/i.test(`${exp.stderr}\n${exp.stdout}`) ? 'untrusted' : 'unknown'
     const conv = await d.run(PLUTIL_BIN, ['-convert', 'xml1', '-o', '-', '--', tmp.path])
     if (conv.code !== 0) return 'unknown'
-    return isTrustedIn(parsePlistXml(conv.stdout)) ? 'trusted' : 'untrusted'
+    return classifyTrust(parsePlistXml(conv.stdout))
   } catch {
     return 'unknown'
   } finally {
@@ -224,8 +249,7 @@ export async function trustState(d: TrustDeps): Promise<TrustState> {
   if (d.platform !== 'darwin') return 'hidden'
   if (!(await packagedCertOk(d))) return 'hidden'
   if (!(await runningAppSignedWithPinned(d))) return 'hidden'
-  // Si no se pudo leer, se ofrece la pieza (confiar es idempotente): es lo más seguro y nunca bloquea nada.
-  return (await readTrust(d)) === 'trusted' ? 'trusted' : 'untrusted'
+  return readTrust(d)
 }
 
 export interface TrustOutcome {
@@ -249,7 +273,8 @@ export function removeTrustArgs(certPath: string): string[] {
 
 async function changeTrust(d: TrustDeps, args: (cert: string) => string[], expect: TrustRead): Promise<TrustOutcome> {
   const state = await trustState(d)
-  if (state === 'hidden' || !d.certPath) return { ok: false, error: 'unavailable' }
+  if (state === expect || (state === 'external' && expect === 'trusted')) return { ok: true }
+  if ((state !== 'trusted' && state !== 'untrusted') || !d.certPath) return { ok: false, error: 'unavailable' }
   const r = await d
     .run(SECURITY_BIN, args(d.certPath), TRUST_PROMPT_TIMEOUT_MS)
     .catch((): RunResult => ({ code: 1, stdout: '', stderr: 'no se pudo ejecutar security' }))
@@ -257,8 +282,7 @@ async function changeTrust(d: TrustDeps, args: (cert: string) => string[], expec
     const text = `${r.stderr}\n${r.stdout}`.trim()
     return CANCELLED.test(text) ? { ok: false, error: 'cancelled' } : { ok: false, error: 'failed', message: text.slice(0, 500) }
   }
-  // Se vuelve a comprobar (2 reintentos de 300 ms: macOS tarda en reflejar el cambio). Con código 0 solo se declara fallo si la lectura
-  // funciona y dice que NO quedó así; si no se puede leer, se da por hecho con la nota «sin verificar».
+  // macOS puede tardar en reflejar el cambio. El código de salida no basta para mostrar «Listo».
   const sleep = d.sleep ?? ((ms: number) => new Promise<void>((res) => setTimeout(res, ms)))
   let read: TrustRead = 'unknown'
   for (let i = 0; i < 3; i++) {
@@ -267,18 +291,16 @@ async function changeTrust(d: TrustDeps, args: (cert: string) => string[], expec
     if (i < 2) await sleep(300)
   }
   return read === 'unknown'
-    ? { ok: true, unverified: true, message: 'macOS aceptó el cambio pero no se pudo comprobar' }
+    ? { ok: false, error: 'failed', unverified: true, message: 'macOS aceptó el cambio pero no se pudo comprobar' }
     : { ok: false, error: 'failed', message: 'macOS no aplicó el cambio' }
 }
 
 /** Confía en la firma (macOS pide su contraseña una vez). Si ya confía, no hace nada. */
 export async function trustCertificate(d: TrustDeps): Promise<TrustOutcome> {
-  if ((await trustState(d)) === 'trusted') return { ok: true }
   return changeTrust(d, addTrustArgs, 'trusted')
 }
 
 /** Quita la confianza (botón de Ajustes). */
 export async function untrustCertificate(d: TrustDeps): Promise<TrustOutcome> {
-  if ((await trustState(d)) === 'untrusted') return { ok: true }
   return changeTrust(d, removeTrustArgs, 'untrusted')
 }

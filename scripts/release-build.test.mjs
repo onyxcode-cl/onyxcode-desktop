@@ -326,7 +326,7 @@ test('A4 parseCodesignInfo y --dry-run', () => {
 
 // Dos paquetes simulados. Las firmas y los requisitos son independientes, como cuando codesign enseña una
 // autoridad sin cadena de confianza o cuando una versión acepta más de un hash de arquitectura.
-function compare(previous, current, { app = APP, baseline = PREVIOUS, expect = 'adhoc' } = {}) {
+function compare(previous, current, { app = APP, baseline = PREVIOUS, expect = 'adhoc', pinnedLeaf } = {}) {
   const calls = []
   const run = (cmd, args) => {
     assert.equal(cmd, '/usr/bin/codesign')
@@ -361,7 +361,7 @@ function compare(previous, current, { app = APP, baseline = PREVIOUS, expect = '
     const stderr = detail + `CDHash=${cd}\n` + (dr && `${old ? '# ' : ''}designated => ${dr}\n`)
     return { code: shape.unreadable ? 1 : 0, stdout: '', stderr }
   }
-  const results = verifySigned({ app, baseline, expect, ids: IDS, run })
+  const results = verifySigned({ app, baseline, expect, ids: IDS, pinnedLeaf, run })
   return { failures: failed(results), calls }
 }
 
@@ -416,6 +416,31 @@ test('A4 self permite certificado local sin Authority solo si codesign comprueba
   }
   assert.ok(compare(undefined, () => ({ dr: 'always' }), opts).failures.length)
   assert.ok(compare(undefined, () => ({ adhoc: true }), opts).failures.length)
+})
+
+test('la distribución comprueba la huella externa en cada componente, incluso con un requisito anunciado correcto', () => {
+  const opts = { expect: 'self', pinnedLeaf: LEAF }
+  const ok = compare(undefined, undefined, opts)
+  assert.deepEqual(ok.failures, [])
+  const parts = ['app', 'cu-helper', 'cu-keys', 'lazunox-disclaim', 'Lazunox Motor.app', 'lazunox-keybox']
+  assert.deepEqual(
+    ok.calls
+      .filter((c) => !c.old && c.req === `certificate leaf = H"${LEAF}"`)
+      .map((c) => c.part)
+      .sort(),
+    parts.sort()
+  )
+  for (const part of parts) {
+    const different = (k) => (k === part ? { leaf: 'b'.repeat(40) } : {})
+    const falseRequirement = (k) => (k === part ? { dr: 'always' } : {})
+    const failedLeaf = compare(undefined, different, opts)
+    assert.ok(failedLeaf.failures.some((name) => name.includes('certificado local')))
+    assert.ok(compare(undefined, falseRequirement, opts).failures.some((name) => name.includes('requisito de firma histórico')))
+  }
+  const other = () => ({ leaf: 'b'.repeat(40) })
+  assert.deepEqual(compare(other, other, { expect: 'self' }).failures, [])
+  assert.ok(compare(other, other, opts).failures.length)
+  assert.throws(() => compare(undefined, undefined, { ...opts, pinnedLeaf: '' }), /Huella/)
 })
 
 test('A4 --baseline requiere una ruta y --dry-run enumera ambos sentidos sin ejecutar códigos de firma', () => {

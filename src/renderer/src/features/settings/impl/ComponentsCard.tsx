@@ -39,7 +39,7 @@ export function ComponentsCard(): React.JSX.Element {
   }, [run])
 
   const rows = report && !report.skipped ? visibleRows(report) : []
-  const trustOn = report?.components.some((c) => c.id === 'trust' && c.ok) === true
+  const trustOn = report?.components.some((c) => c.id === 'trust' && c.ok && c.reason !== 'external') === true
   const [removing, setRemoving] = useState(false)
   const [removeFailed, setRemoveFailed] = useState(false)
   const removeTrust = async (): Promise<void> => {

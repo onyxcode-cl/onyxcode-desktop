@@ -23,6 +23,7 @@ export interface MacPermissionState {
   location?: AppLocation
   adhoc?: boolean
   macClient?: { accessibility: boolean; screenRecording: boolean }
+  macRepairUnavailable?: true
 }
 
 /** No se puede deducir que hace falta reiniciar solo porque el permiso de pantalla todavía no consta. */

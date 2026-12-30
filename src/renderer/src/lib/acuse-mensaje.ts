@@ -1,4 +1,15 @@
+import { alAceptar } from './reintento-vigente'
 import type { OpencodeClient } from './opencode'
+
+// Solo identifica un mensaje. No se registra como autorización de la persona ante main.
+let relojTransporte = 0n
+export function idTransporte(): string {
+  const now = BigInt(Date.now()) * 0x1000n
+  relojTransporte = (now > relojTransporte ? now : relojTransporte) + 1n
+  const alphabet = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'
+  const tail = Array.from(crypto.getRandomValues(new Uint8Array(14)), (b) => alphabet[b % alphabet.length]).join('')
+  return `msg_${BigInt.asUintN(48, relojTransporte).toString(16).padStart(12, '0')}${tail}`
+}
 
 interface Destino {
   client: OpencodeClient
@@ -47,16 +58,32 @@ async function guardado({ client, directory, sessionID, messageID, vigente }: De
 /** Ante un fallo de transporte de promptAsync, comprueba una vez el historial sin repetir el envío.
  * Devuelve el resultado original salvo cuando recupera el acuse, con la misma data vacía que el SDK para 204. */
 export async function acuseMensaje(envio: Promise<Respuesta>, destino: Destino): Promise<Respuesta> {
+  const resolver = alAceptar(destino.client, destino.sessionID, destino.messageID)
   let fallo: { respuesta: Respuesta } | { causa: unknown }
   try {
     const respuesta = await envio
-    if (respuesta.error == null || respuesta.response) return respuesta
+    if (respuesta.error == null) {
+      resolver(respuesta.response?.ok !== false)
+      return respuesta
+    }
+    if (respuesta.response) {
+      resolver(false)
+      return respuesta
+    }
     fallo = { respuesta }
   } catch (causa) {
-    if (causa instanceof Response || (causa && typeof causa === 'object' && 'response' in causa && causa.response)) throw causa
+    if (causa instanceof Response || (causa && typeof causa === 'object' && 'response' in causa && causa.response)) {
+      resolver(false)
+      throw causa
+    }
     fallo = { causa }
   }
-  if (await guardado(destino).catch(() => false)) return { data: {} }
+  if (await guardado(destino).catch(() => false)) {
+    resolver()
+    return { data: {} }
+  }
+  // Si no hay una respuesta HTTP, tampoco sabemos que el pedido anterior sea el último.
+  resolver()
   destino.incierto?.()
   if ('causa' in fallo) throw fallo.causa
   return fallo.respuesta

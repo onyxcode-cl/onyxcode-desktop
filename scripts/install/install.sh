@@ -9,8 +9,8 @@
 #   2. Descarga de la release de GitHub el SHA256SUMS y el .dmg (con curl) a una carpeta temporal.
 #   3. Comprueba el SHA-256 del .dmg contra SHA256SUMS. Si no coincide, aborta sin instalar nada.
 #   4. Monta el .dmg en solo lectura y copia Lazunox.app a una carpeta temporal.
-#   5. Verifica con `codesign -d -r-` que la firma designada de la app contiene el hash fijado del
-#      certificado «Lazunox Local Signing» (PINNED_CERT_SHA1). Si no, aborta sin instalar nada.
+#   5. Comprueba el requisito designado y verifica la firma con el certificado fijado del instalador.
+#      Si falla la integridad o la identidad, aborta sin instalar nada.
 #   6. Copia la app a /Applications (o a ~/Applications si /Applications no es escribible).
 #   7. Quita la marca de cuarentena si existe, desmonta el .dmg y borra los temporales.
 #   8. Ofrece abrir la app (solo si hay una terminal para preguntarte).
@@ -139,6 +139,7 @@ if [ "$DRY_RUN" = 1 ]; then
   say "[dry-run] hdiutil attach -readonly -nobrowse (montar el .dmg)"
   say "[dry-run] ditto $APP_NAME a una carpeta temporal"
   say "[dry-run] codesign -d -r- : la firma debe contener certificate leaf = H\"$PINNED_CERT_SHA1\""
+  say "[dry-run] codesign --verify : comprobar la integridad de la app y su certificado efectivo"
   say "[dry-run] copiar a /Applications (o ~/Applications si no es escribible); nunca sudo"
   say "[dry-run] xattr -dr com.apple.quarantine (solo si la marca existe)"
   say "[dry-run] hdiutil detach (desmontar)"
@@ -201,6 +202,9 @@ case "$DESIGNATED" in
   *"identifier \"$BUNDLE_ID\""*"certificate leaf = h\"$PINNED_CERT_SHA1\""*) ;;
   *) die "la firma de la app NO corresponde al certificado esperado (Lazunox Local Signing). No se instaló nada." ;;
 esac
+codesign --verify --deep --strict "$TMP/stage/$APP_NAME" || die "La firma de la app está dañada. No se instaló nada."
+codesign --verify --strict -R="identifier \"$BUNDLE_ID\" and certificate leaf = H\"$PINNED_CERT_SHA1\"" "$TMP/stage/$APP_NAME" ||
+  die "La firma de la app no es válida para el certificado fijado. No se instaló nada."
 say "Firma verificada (certificado fijado $PINNED_CERT_SHA1)."
 
 # 6. Destino: sin sudo. /Applications si es escribible; si no, ~/Applications.

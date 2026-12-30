@@ -121,11 +121,10 @@ export const wizard = {
     'Se borrará la decisión de macOS sobre {permissions} solo para {app}. Tendrás que autorizar el acceso de nuevo. Los demás permisos y las otras aplicaciones se conservan.',
   'wizard.perms.confirm.reset': 'Restablecer',
   'wizard.perms.result.working': 'Comprobando los permisos pendientes…',
-  'wizard.perms.result.reset':
-    'Se restablecieron los permisos pendientes. Pulsa «Dar permisos» y confirma el acceso en macOS. Si falta otro permiso, vuelve a pulsar el botón.',
-  'wizard.perms.result.partial':
-    'Solo se restableció Accesibilidad. Usa «Dar permisos» y revisa después Grabación de pantalla en Privacidad y seguridad.',
-  'wizard.perms.result.unavailable': 'No se pudo confirmar qué permisos restablecer. Abre {app} desde Aplicaciones y vuelve a revisar.',
+  'wizard.perms.result.reset': 'Se restablecieron los permisos que seguían pendientes. Revisa el acceso actual en Privacidad y seguridad.',
+  'wizard.perms.result.partial': 'Solo se restableció Accesibilidad. Revisa qué permisos siguen pendientes en Privacidad y seguridad.',
+  'wizard.perms.result.unavailable':
+    'No se restableció ningún permiso. Vuelve a la ventana de {app} y revisa los permisos. Si hace falta, abre la app desde Aplicaciones.',
   'wizard.perms.result.failed':
     'macOS no pudo restablecer el permiso. En Privacidad y seguridad, quita {app} de la lista del permiso pendiente y vuelve a añadirla desde Aplicaciones.',
   'wizard.perms.result.ready': 'El acceso ya está activo.',
@@ -154,15 +153,18 @@ export const wizard = {
     'Los permisos de macOS se activan a mano, cuando los necesites. Puedes dejarlos para más tarde: se piden al usar «Control total» o desde Ajustes › Diagnóstico.',
   'preflight.c.trust': 'Confiar en la firma de {app}',
   'preflight.hint.trust.missing':
-    'Hace que macOS recuerde los permisos de {app} cuando se actualice. Te pedirá tu contraseña una vez. Puedes quitarlo en Ajustes cuando quieras.',
-  'preflight.error.trust': 'macOS no aceptó el cambio. Pulsa «Reintentar» o hazlo después desde Ajustes › Diagnóstico.',
+    'Permite que macOS confíe en este certificado para firmar código. Puede ayudar a conservar los permisos al actualizar {app}. macOS puede pedirte la contraseña.',
+  'preflight.hint.trust.denied': 'macOS tiene una regla que rechaza esta firma. Puedes revisarla en Acceso a Llaveros.',
+  'preflight.hint.trust.custom': 'Este certificado tiene reglas propias. Para conservarlas, revísalas en Acceso a Llaveros.',
+  'preflight.hint.trust.unknown': 'No pudimos leer la confianza de la firma. Vuelve a comprobarla desde Ajustes › Diagnóstico.',
+  'preflight.error.trust': 'No pudimos confirmar el cambio. Vuelve a comprobarlo desde Ajustes › Diagnóstico.',
   'preflight.size.zero': 'No se descarga nada: solo se registra la firma y macOS te pide tu contraseña una vez.',
   'settings.diag.trust.title': 'Confianza en la firma de {app}',
   'settings.diag.trust.desc':
-    'macOS confía en la firma de {app}, así que recuerda sus permisos al actualizar. Si lo quitas, vuelve a ser como antes: puede que tengas que dar los permisos de nuevo.',
+    'El certificado de {app} tiene permiso para firmar código. Al actualizar, macOS puede pedirte que vuelvas a conceder algunos permisos.',
   'settings.diag.trust.remove': 'Quitar confianza en la firma de {app}',
   'settings.diag.trust.removing': 'Quitando…',
-  'settings.diag.trust.failed': 'macOS no aceptó el cambio. Inténtalo de nuevo.',
+  'settings.diag.trust.failed': 'No pudimos confirmar el cambio. Vuelve a comprobar la firma.',
   'preflight.title': 'Preparando {app}',
   'preflight.subtitle.blocking': 'Falta algo imprescindible para que {app} funcione. Aquí puedes arreglarlo.',
   'preflight.subtitle.optional':

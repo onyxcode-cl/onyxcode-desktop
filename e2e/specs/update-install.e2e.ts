@@ -339,3 +339,150 @@ describe('actualizador propio', () => {
     await stopApp(app)
   })
 })
+
+describe('RC4 · continuidad del actualizador al cambiar de vista', () => {
+  it.each(['aviso', 'ajustes'])('cancela desde %s y reintenta desde la otra vista', async (origen) => {
+    const srv = await newServer()
+    const f = fixture({ padding: 4 * 1024 * 1024 })
+    publish(srv, f, { holdAfter: Math.floor(f.zip.length / 2) })
+    const app = await launch(srv)
+    const page = app.page
+    const status = page.getByTestId('update-status')
+    const actions = page.getByTestId('update-actions')
+    const settings = (name: string) => actions.getByRole('button', { name, exact: true })
+    const downloads = () => srv.assetRequests().filter((r) => r.url.endsWith('.zip')).length
+    await expectVisible(button(page, 'Actualizar'))
+    await button(page, 'Actualizar').click()
+    await waitPhase(page, 'downloading')
+    await expect.poll(downloads, { timeout: 15_000 }).toBe(1)
+    await expect
+      .poll(async () => parseInt(await page.getByTestId('update-percent').innerText(), 10), { timeout: 15_000 })
+      .toBeGreaterThan(0)
+    await openAbout(page)
+    await expect.poll(() => status.getAttribute('data-phase')).toBe('downloading')
+    await expectVisible(settings('Cancelar'))
+    if (origen === 'aviso') {
+      await closeSettings(page)
+      await button(page, 'Cancelar').click()
+      await expectVisible(button(page, 'Actualizar'))
+      await openAbout(page)
+    } else {
+      await settings('Cancelar').click()
+    }
+    await expectVisible(settings('Actualizar'))
+    await expect.poll(() => existsSync(stagingDir(app))).toBe(false)
+    expect(downloads()).toBe(1)
+    expect(installDirEmpty(app.installDir)).toBe(true)
+    publish(srv, f)
+    if (origen === 'aviso') {
+      await settings('Actualizar').click()
+    } else {
+      await closeSettings(page)
+      await expectVisible(button(page, 'Actualizar'))
+      await button(page, 'Actualizar').click()
+    }
+    await expect.poll(downloads, { timeout: 15_000 }).toBe(2)
+    srv.release()
+    if (origen === 'ajustes') await openAbout(page)
+    await expect.poll(() => status.getAttribute('data-phase'), { timeout: 30_000 }).toBe('ready')
+    await expectVisible(settings('Reiniciar ahora'))
+    await closeSettings(page)
+    await waitPhase(page, 'ready')
+    await expectVisible(button(page, 'Reiniciar ahora'))
+    expect(downloads()).toBe(2)
+    expect(installDirEmpty(app.installDir)).toBe(true)
+    await app.assertClean('cancelación y reintento desde otra vista')
+    await stopApp(app)
+  })
+})
+
+it('RC4 · un rechazo anterior no sustituye al reintento en Ajustes y solo se pide un reinicio', async () => {
+  const srv = await newServer()
+  const f = fixture()
+  publish(srv, f)
+  const app = await launch(srv)
+  const { page, electronApp } = app
+  await expectVisible(button(page, 'Actualizar'))
+  // Doble local de dos acciones dentro de este proceso de pruebas, sin descarga, instalación ni reinicio.
+  await electronApp.evaluate(({ ipcMain }, version) => {
+    const state = { attempts: 0, restarts: 0, fail: () => {}, ready: () => {} }
+    Object.assign(globalThis, { __rc4: state })
+    ipcMain.removeHandler('app:updateDownload')
+    ipcMain.removeHandler('app:updateInstall')
+    ipcMain.handle('app:updateDownload', (event) => {
+      const send = (phase: string, received: number) =>
+        event.sender.send('app:updateProgress', {
+          phase,
+          version,
+          received,
+          total: 100,
+          code: phase === 'error' ? 'network' : null
+        })
+      if (++state.attempts === 1) {
+        send('downloading', 15)
+        return new Promise((resolve) => {
+          state.fail = () => resolve({ ok: false, code: 'INTERNAL', error: 'RESPUESTA_ANTERIOR' })
+          Object.assign(globalThis, { __rc4error: () => send('error', 15) })
+        })
+      }
+      send('downloading', 70)
+      return new Promise((resolve) => {
+        state.ready = () => {
+          send('ready', 100)
+          resolve({ ok: false, code: 'INTERNAL', error: 'RESPUESTA_TRAS_LISTA' })
+        }
+      })
+    })
+    ipcMain.handle('app:updateInstall', (event) => {
+      state.restarts++
+      event.sender.send('app:updateProgress', { phase: 'restarting', version, received: 100, total: 100, code: null })
+      return { ok: false, code: 'INTERNAL', error: 'RESPUESTA_TRAS_REINICIO' }
+    })
+  }, FIXTURE_VERSION)
+  const status = page.getByTestId('update-status')
+  const actions = page.getByTestId('update-actions')
+  const settings = (name: string) => actions.getByRole('button', { name, exact: true })
+  await button(page, 'Actualizar').click()
+  await waitPhase(page, 'downloading')
+  await expect.poll(() => page.getByTestId('update-percent').innerText()).toBe('15 %')
+  await openAbout(page)
+  await expectVisible(status)
+  await electronApp.evaluate(() => (globalThis as unknown as { __rc4error: () => void }).__rc4error())
+  await expect.poll(() => status.getAttribute('data-phase')).toBe('error')
+  await waitPhase(page, 'error')
+  await settings('Reintentar').click()
+  await expect.poll(() => status.innerText()).toContain('70 %')
+  await expect.poll(() => page.getByTestId('update-percent').innerText()).toBe('70 %')
+  await electronApp.evaluate(() => (globalThis as unknown as { __rc4: { fail(): void } }).__rc4.fail())
+  const flush = async () => {
+    await page.evaluate(async () => {
+      await window.api.invoke('app:updateState')
+      await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+    })
+    expect(await page.getByTestId('update-action-error').count()).toBe(0)
+  }
+  await flush()
+  expect(await status.innerText()).toContain('70 %')
+  expect(await page.getByTestId('update-percent').innerText()).toBe('70 %')
+  await electronApp.evaluate(() => (globalThis as unknown as { __rc4: { ready(): void } }).__rc4.ready())
+  await expect.poll(() => status.getAttribute('data-phase')).toBe('ready')
+  await waitPhase(page, 'ready')
+  await flush()
+  expect(await status.getAttribute('data-phase')).toBe('ready')
+  expect(await phase(page)).toBe('ready')
+  await settings('Reiniciar ahora').click()
+  await expect.poll(() => status.getAttribute('data-phase')).toBe('restarting')
+  await waitPhase(page, 'restarting')
+  await flush()
+  expect(await status.getAttribute('data-phase')).toBe('restarting')
+  expect(await phase(page)).toBe('restarting')
+  const result = await electronApp.evaluate(() => {
+    const { attempts, restarts } = (globalThis as unknown as { __rc4: { attempts: number; restarts: number } }).__rc4
+    return { attempts, restarts }
+  })
+  expect(result).toEqual({ attempts: 2, restarts: 1 })
+  expect(srv.assetRequests()).toHaveLength(0)
+  expect(installDirEmpty(app.installDir)).toBe(true)
+  await app.assertClean('rechazo anterior tras reintento')
+  await stopApp(app)
+})

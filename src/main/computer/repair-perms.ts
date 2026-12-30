@@ -7,6 +7,8 @@ interface RepairDeps {
   status: () => Promise<ComputerStatus>
   confirm: (scope: RepairScope) => Promise<boolean>
   active: () => boolean
+  accessibilityGranted: () => boolean
+  onAccessibilityReset: () => void
   screenDecision: () => string
   run: (bin: string, args: string[], timeout: number) => Promise<string>
 }
@@ -14,10 +16,17 @@ interface RepairDeps {
 // El cliente de TCC es la app responsable. Un ayudante averiado o una discrepancia
 // entre procesos no justifican revocar un permiso que alguno de ellos ya tiene.
 function pending(s: ComputerStatus, d: RepairDeps): Service[] | null {
-  if (!s.helperOk || s.win || s.location || s.macClient || typeof s.accessibility !== 'boolean' || typeof s.screenRecording !== 'boolean')
-    return null
+  if (!s.helperOk || s.win || s.location || s.macRepairUnavailable) return null
+  if (typeof s.accessibility !== 'boolean' || typeof s.screenRecording !== 'boolean') return null
+  // El ayudante determina el acceso efectivo. Un desacuerdo nunca autoriza a retirar permisos.
+  if (s.accessibility && s.screenRecording) return []
+  if (s.macClient) return null
   const services: Service[] = []
-  if (s.accessibility === false) services.push('Accessibility')
+  if (!s.accessibility) {
+    // La lectura de estado puede haber esperado por la firma mientras el usuario concedía acceso.
+    if (d.accessibilityGranted() !== false) return null
+    services.push('Accessibility')
+  }
   if (s.screenRecording === false) {
     if (!['denied', 'not-determined'].includes(d.screenDecision())) return null
     services.push('ScreenCapture')
@@ -42,6 +51,7 @@ export async function repairMacPermissions(d: RepairDeps): Promise<MacRepairResu
       if (!current.includes(service)) continue
       await d.run('/usr/bin/tccutil', ['reset', service, APP_ID], 5000)
       completed++
+      if (service === 'Accessibility') d.onAccessibilityReset()
     }
     if (completed) return 'reset'
     return pending(await d.status(), d)?.length === 0 ? 'ready' : 'unavailable'

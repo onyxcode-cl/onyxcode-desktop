@@ -1,3 +1,4 @@
+import { compartirAcuses, ErrorDeHistorial } from '../../../lib/reintento-vigente'
 import { todoUpdate, type TodoUpdate } from './work-progress'
 import {
   bindPermissionCycle,
@@ -718,7 +719,10 @@ export function rememberFullAccess(folder: string, fullAccess: boolean): void {
 
 export function makeClient(conn: TasksConnection, replaces?: OpencodeClient | null): OpencodeClient {
   const client = createOpencodeClient({ baseUrl: conn.baseUrl, headers: { Authorization: conn.authorization } })
-  if (replaces) sharePermissionCycle(replaces, client)
+  if (replaces) {
+    sharePermissionCycle(replaces, client)
+    compartirAcuses(replaces, client)
+  }
   bindPermissionCycle(client, conn)
   return client
 }
@@ -1738,7 +1742,7 @@ export async function loadTask(
     )
       return
     if (!restoreModel && !useTasks.getState().taskModels[sessionID]) restore()
-    if (current() && useSessions.getState().errors[sessionID] instanceof HistoryTimeoutError) sessions.setError(sessionID, null)
+    if (current() && useSessions.getState().errors[sessionID] instanceof ErrorDeHistorial) sessions.setError(sessionID, null)
     // Exportar o continuar necesita los mensajes, nunca las consultas de tareas, estado ni entregables.
     if (scope === 'history' || !current()) return
     const previousTodos = useTasks.getState().todos[sessionID]
@@ -1760,7 +1764,9 @@ export async function loadTask(
   } catch (err) {
     if (!current()) return
     if (scope === 'history') throw err
-    sessions.setError(sessionID, err instanceof HistoryTimeoutError ? err : errorMessage(err))
+    const previous = useSessions.getState().errors[sessionID]
+    if (!previous || previous instanceof ErrorDeHistorial)
+      sessions.setError(sessionID, err instanceof HistoryTimeoutError ? err : new ErrorDeHistorial(errorMessage(err)))
   }
   if (current()) await refreshDeliverables(sessionID)
 }

@@ -77,6 +77,10 @@ module.exports = {
     // Higiene del paquete (F7-B34): config de lint/formato, changelogs y documentación no van en el .asar.
     '!{eslint.config.mjs,.prettierrc,.prettierignore,CHANGELOG-FASE*.md}',
     '!docs/**',
+    // Solo para desarrollar, construir o desplegar. La copia instalada de SheetJS permanece en node_modules.
+    '!{AGENTS.md,CLAUDE.md,electron-builder.js,tsconfig.viewer.json,vite.viewer.config.ts}',
+    '!{cloud,design,packaging,site}/**',
+    '!vendor/sheetjs/*.tgz',
     // Artefactos locales ignorados por git (notas de trabajo y cachés de tsc): nunca dentro del paquete.
     '!{.nd,.nd/**,*.tsbuildinfo}',
     '!electron.vite.config.{js,ts,mjs,cjs}',
@@ -209,8 +213,8 @@ module.exports = {
         to: 'updater',
         filter: ['swap.sh']
       },
-      // OpenCode oficial fijado en resources/opencode-bin/pin.json (lo descarga `npm run package` con
-      // scripts/fetch-opencode.mjs) → Contents/Resources/opencode/opencode. Dentro del .app (no en
+      // Lazunox Motor fijado en resources/opencode-bin/pin.json (lo descarga `npm run package` con
+      // scripts/fetch-opencode.mjs). Dentro del .app (no en
       // userData) para que el perfil Seatbelt de Tareas pueda ejecutarlo. electron-builder/osx-sign
       // recorre TODO el bundle y vuelve a firmar cada Mach-O que encuentra (aquí también este).
       // En macOS el motor viaja como ejecutable de la mini-app «Lazunox Motor.app» (scripts/stage-motor-app.mjs; identidad TCC
@@ -279,7 +283,7 @@ module.exports = {
   win: {
     icon: 'build/icon.ico',
     target: [{ target: 'nsis', arch: ['x64'] }],
-    // OpenCode oficial para Windows (scripts/fetch-opencode.mjs) → resources\\opencode\\opencode.exe, fuera del asar.
+    // Lazunox Motor para Windows (scripts/fetch-opencode.mjs) → resources\\opencode\\opencode.exe, fuera del asar.
     extraResources: [
       { from: 'resources/opencode-bin/bin', to: 'opencode', filter: ['opencode.exe'] },
       // El supervisor del motor acompaña a opencode.exe fuera del asar, incluso sin Control del PC.

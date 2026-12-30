@@ -58,8 +58,8 @@ const keysRel = 'Contents/Resources/computer-use/bin/cu-keys'
 const keyboxRel = 'Contents/Resources/keybox/lazunox-keybox'
 const motorRel = 'Contents/Resources/opencode/Lazunox Motor.app'
 
-function helpers(app, baseline, ids) {
-  const present = (rel) => existsSync(join(app, rel)) || (baseline && existsSync(join(baseline, rel)))
+function helpers(app, baseline, ids, required = false) {
+  const present = (rel) => required || existsSync(join(app, rel)) || (baseline && existsSync(join(baseline, rel)))
   return [
     ['Contents/Resources/computer-use/bin/cu-helper', ids.helperId],
     // cu-keys solo es opcional cuando falta en ambos paquetes (por ejemplo, sin Xcode).
@@ -104,8 +104,10 @@ function sameLocalSigner(run, target, leaf) {
 }
 
 /** Ejecuta las comprobaciones y devuelve [{name, ok, detail}] (ok === null: omitida). */
-export function verifySigned({ app, baseline, dmg, expect, team, ids, run = defaultRun }) {
+export function verifySigned({ app, baseline, dmg, expect, team, ids, pinnedLeaf, run = defaultRun }) {
   if (!MODES.includes(expect)) throw new Error(`--expect debe ser uno de ${MODES.join(', ')}`)
+  if (pinnedLeaf !== undefined && (expect !== 'self' || !/^[a-f0-9]{40}$/.test(pinnedLeaf)))
+    throw new Error('Huella del certificado local no válida para esta modalidad.')
   const out = []
   const add = (name, ok, detail = '') => out.push({ name, ok, detail })
   for (const path of baseline ? [app, baseline] : [app]) {
@@ -114,7 +116,9 @@ export function verifySigned({ app, baseline, dmg, expect, team, ids, run = defa
   }
   const extended = Boolean(baseline) || expect === 'self'
   const info = signature(run, app, extended)
-  const leaf = /\bcertificate leaf\s*=\s*H"([0-9a-fA-F]{40})"/.exec(info.requirement ?? '')?.[1]
+  // Distribución: la raíz de confianza procede del instalador, nunca de la candidata.
+  const declared = /\bcertificate leaf\s*=\s*H"([0-9a-fA-F]{40})"/.exec(info.requirement ?? '')?.[1]
+  const leaf = pinnedLeaf ?? declared
   add(`Identifier del .app = ${ids.appId}`, info.identifier === ids.appId, `es «${info.identifier}»`)
   const devAuthority = info.authorities[0]?.startsWith('Developer ID Application:') ?? false
   if (expect === 'adhoc') {
@@ -135,9 +139,14 @@ export function verifySigned({ app, baseline, dmg, expect, team, ids, run = defa
     add('hardened runtime (flags: runtime)', info.runtime, info.runtime ? '' : 'falta runtime')
   }
 
-  for (const [rel, id] of [['', ids.appId], ...helpers(app, baseline, ids)]) {
+  for (const [rel, id] of [['', ids.appId], ...helpers(app, baseline, ids, Boolean(pinnedLeaf))]) {
     const label = rel.split('/').pop() || 'Lazunox.app'
     const current = rel ? signature(run, join(app, rel), extended) : info
+    if (pinnedLeaf) {
+      // La identidad que guardará macOS también debe ser estable en la siguiente versión.
+      const expected = `identifier "${id}" and certificate leaf = H"${pinnedLeaf}"`
+      add(`${label} conserva el requisito de firma histórico`, current.requirement?.toLowerCase() === expected.toLowerCase())
+    }
     if (rel) {
       add(`Identifier de ${label} = ${id}`, current.identifier === id, `es «${current.identifier}»`)
       if (expect === 'devid') add(`${label} con hardened runtime`, current.runtime, current.runtime ? '' : 'falta runtime')

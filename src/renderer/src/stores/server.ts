@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type { OpencodeConnection, ServerStatus } from '@shared/types'
 import { api, call } from '../lib/api'
+import { compartirAcuses } from '../lib/reintento-vigente'
 import { createClient, errorMessage, startEventStream, type OcEvent, type OpencodeClient } from '../lib/opencode'
 
 type EventListener = (event: OcEvent, directory: string) => void
@@ -37,10 +38,12 @@ export const useServer = create<ServerState>((set, get) => {
   let request = 0
 
   const applyConnection = (conn: OpencodeConnection): void => {
-    const prev = get().connection
-    if (stopStream && prev && prev.baseUrl === conn.baseUrl && prev.authorization === conn.authorization && get().client) return
+    const { connection: prev, client: anterior } = get()
+    const mismoPerfil = prev && prev.chatDirectory === conn.chatDirectory && prev.username === conn.username
+    if (stopStream && mismoPerfil && prev.baseUrl === conn.baseUrl && prev.authorization === conn.authorization && anterior) return
     stopStream?.()
     const client = createClient(conn)
+    if (mismoPerfil && anterior) compartirAcuses(anterior, client)
     stopStream = startEventStream(
       client,
       (event, directory) => {

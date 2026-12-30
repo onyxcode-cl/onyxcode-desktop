@@ -117,6 +117,21 @@ function hookExit(): void {
     })
 }
 
+// En Mac, indicar executablePath omite el cargador de Playwright. La ventana puede terminar de
+// cargar antes de que el inspector la controle. Usar el cargador solo si resuelve el mismo Electron.
+function electronParaPruebas(): { executablePath?: string } {
+  const executablePath = require('electron') as string
+  if (process.platform === 'darwin') {
+    try {
+      const desdePlaywright = createRequire(require.resolve('playwright-core'))
+      if (realpathSync(desdePlaywright('electron/index.js')) === realpathSync(executablePath)) return {}
+    } catch {
+      // Si la instalación no permite resolverlo desde Playwright, conservar la ruta del proyecto.
+    }
+  }
+  return { executablePath }
+}
+
 export async function startApp(opts: LaunchOptions = {}): Promise<E2EApp> {
   hookExit()
   const allow = loadAllowlist()
@@ -161,6 +176,12 @@ export async function startApp(opts: LaunchOptions = {}): Promise<E2EApp> {
   for (const [k, v] of Object.entries(process.env)) if (typeof v === 'string') env[k] = v
   delete env.ELECTRON_RUN_AS_NODE
   delete env.ELECTRON_RENDERER_URL
+  // En macOS Chromium puede ignorar TMPDIR al crear el socket de instancia. Si el ensayo
+  // tiene un temporal corto, úsalo sin sustituir una ruta que haya elegido el laboratorio.
+  if (process.platform === 'darwin' && env.TMPDIR && !env.MAC_CHROMIUM_TMPDIR) {
+    const temporal = realpathSync(tmpdir())
+    if (Buffer.byteLength(temporal) <= 48) env.MAC_CHROMIUM_TMPDIR = temporal
+  }
   // En Windows la variable puede llamarse `Path`: se unifica para que no haya dos claves distintas.
   const pathKey = Object.keys(env).find((k) => k.toLowerCase() === 'path') ?? 'PATH'
   const pathVal = env[pathKey] ?? ''
@@ -195,7 +216,7 @@ export async function startApp(opts: LaunchOptions = {}): Promise<E2EApp> {
   for (let attempt = 1; attempt <= LAUNCH_ATTEMPTS && !electronApp; attempt++) {
     try {
       electronApp = await _electron.launch({
-        executablePath: require('electron') as string,
+        ...electronParaPruebas(),
         args: [
           // Windows (sesión SSH sin escritorio): sin esto Chromium da las ventanas por ocultas/tapadas y descarta la entrada de CDP
           // en las vistas incrustadas (WebContentsView). Solo pruebas: la app no cambia.

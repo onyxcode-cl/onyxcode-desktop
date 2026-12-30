@@ -1226,6 +1226,49 @@ describe('actualizador de Windows: instalación', () => {
 describe('actualizador de Windows: al volver a abrir', () => {
   const resultado = (o: object): void => escribir(`${DATOS}\\update\\result.json`, JSON.stringify({ version: NUEVA, error: '', ...o }))
 
+  it('una actualización a medias no se puede sobrescribir y el fallo posterior queda protegido', async () => {
+    const backup = T.path.win32.join(T.path.win32.dirname(INSTALADA), '.Lazunox.bak-' + ACTUAL)
+    T.fs.mkdirSync(T.real(backup))
+    resultado({ ok: false, rolledBack: false, error: 'swap-pending', swapPid: process.pid })
+    await arrancar()
+    expect(await llamar('app:checkUpdates')).toMatchObject({ installable: false, install: { phase: 'idle' } })
+    await expect(llamar('app:updateDownload')).rejects.toThrow()
+    expect(existe(`${DATOS}\\update\\result.json`)).toBe(true)
+    resultado({ ok: false, rolledBack: false, error: 'restore-failed' })
+    expect(await llamar('app:checkUpdates')).toMatchObject({ installable: false, install: { code: 'restore-failed' } })
+    expect(existe(backup)).toBe(true)
+    expect(reemplazos()).toEqual([])
+  })
+
+  it('ante un registro ilegible y un respaldo, la descarga sigue bloqueada', async () => {
+    const backup = T.path.win32.join(T.path.win32.dirname(INSTALADA), '.Lazunox.bak-' + ACTUAL)
+    T.fs.mkdirSync(T.real(backup))
+    escribir(`${DATOS}\\update\\result.json`, '{')
+    await arrancar()
+    expect(await llamar('app:checkUpdates')).toMatchObject({ installable: false, install: { code: 'restore-failed' } })
+    await expect(llamar('app:updateDownload')).rejects.toThrow()
+    expect(leer(`${DATOS}\\update\\result.json`)).toBe('{')
+  })
+
+  it('si no se recuperó la versión anterior, conserva el aviso y evita otro intento mientras exista el respaldo', async () => {
+    const backup = T.path.win32.join(T.path.win32.dirname(INSTALADA), '.Lazunox.bak-' + ACTUAL)
+    T.fs.mkdirSync(T.real(backup))
+    resultado({ ok: false, rolledBack: false, error: 'restore-failed' })
+    for (let n = 0; n < 2; n++) {
+      await arrancar()
+      expect(await llamar('app:checkUpdates')).toMatchObject({ installable: false, install: { code: 'restore-failed' } })
+      await llamar('app:updateCancel')
+      await expect(llamar('app:updateDownload')).rejects.toThrow()
+      expect(existe(`${DATOS}\\update\\result.json`)).toBe(true)
+      expect(existe(backup)).toBe(true)
+    }
+    T.fs.rmdirSync(T.real(backup))
+    await arrancar()
+    expect((await llamar('app:checkUpdates')).installable).toBe(true)
+    expect(existe(`${DATOS}\\update\\result.json`)).toBe(false)
+    expect(reemplazos()).toEqual([])
+  })
+
   it('si swap.ps1 volvió atrás, lo dice una sola vez y se puede reintentar', async () => {
     resultado({ ok: false, rolledBack: true, error: 'boot-timeout' })
     await arrancar()

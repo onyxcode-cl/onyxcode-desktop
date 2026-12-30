@@ -20,16 +20,32 @@ Este documento es la rutina. Marco general: `docs/PLAN-MOTOR-PROPIO.md` (paso 5)
 
 ## 3. Ciclo de una versión nueva del motor (probado el 2026-10-23)
 
-1. Compilar en el servidor, tres plataformas, dos veces cada una: `build-targets-vps.sh` (`/opt/lzx-fork/targets.sh darwin-arm64 win32-x64 linux-x64`, dentro de un contenedor `oven/bun:1.3.14`).
-2. `scripts/fork-motor/armar-release.sh vX.Y.Z-lazunox.N <carpeta>`: exige que las dos compilaciones sean idénticas, firma ad-hoc el de macOS y calcula huellas.
-3. `node scripts/engine-probe/run.mjs <carpeta>/d/opencode` (todas las comprobaciones deben pasar) y `node scripts/check-opencode.mjs --bin <carpeta>/d/opencode`.
+1. En el servidor, prepara el repositorio Git en `/opt/lzx-fork/src`, el catálogo `models.json` y una copia actual de `scripts/fork-motor/build-targets-vps.sh` como `targets.sh` en `/opt/lzx-fork`. Fija `MOTOR_COMMIT` al SHA completo esperado por el responsable de la entrega. El HEAD debe coincidir. Solo se usa el contenido versionado. Ejecuta en el contenedor las dos pasadas por plataforma.
+
+   ```sh
+   docker run --rm -e MOTOR_COMMIT -v /opt/lzx-fork:/w oven/bun:1.3.14 bash /w/targets.sh darwin-arm64 win32-x64 linux-x64
+   ```
+
+   El preparador comprueba la versión del motor y el contenido de las bibliotecas de terminal, búsqueda y vigilancia de archivos de cada par. Si falta una, comprueba que la instalación congelada incluye las dependencias opcionales del destino. Un arranque con `--version` puede funcionar incluso sin el módulo de vigilancia.
+
+   Para contrastar huellas de dos compilaciones conserva también la ruta del árbol de compilación. Bun puede incluirla en los ejecutables. Si las huellas difieren, investiga la causa y revisa de nuevo el manifiesto antes de cambiar cualquier referencia.
+
+   Conserva el identificador que imprime la ejecución correcta en `MOTOR_LOTE`. Si falla, revisa los registros y vuelve a compilar. Nunca se selecciona automáticamente el último directorio. El recibo `DONE-TARGETS` queda dentro de cada lote completo. Si se interrumpe el contenedor y queda ocupada la carpeta de trabajo, comprueba que ningún proceso la usa antes de apartarla.
+
+2. En Mac, con Python 3 y herramientas de desarrollo, exporta el mismo `MOTOR_COMMIT`, el identificador `MOTOR_LOTE` del paso 1 y el alias de conexión `MOTOR_SSH` de tu configuración local. Para un lote ya descargado, conserva su nombre y recibo e indica la carpeta en `LOCAL_BIN_DIR` en lugar del alias. Ejecuta `scripts/fork-motor/armar-release.sh vX.Y.Z-lazunox.N <carpeta-nueva>`. Se comprueban los pares contra el recibo antes de aplicar la firma ad hoc a la copia de Mac. El directorio de destino debe ser nuevo.
+
+   Existe una segunda vía para compilaciones locales independientes. Usa `LOCAL_BIN_DIR` con los pares `out-<plataforma>-1` y `out-<plataforma>-2` del constructor local y deja `MOTOR_LOTE` sin definir. En esa vía se exige igualdad de bytes entre archivos distintos y se coteja la procedencia con los informes del constructor. Conserva las versiones de Python y zlib junto a las evidencias para reproducir la compresión.
+
+3. La entrega contiene solo los cuatro paquetes, `SHA256SUMS` y `release.json`. Coteja las sumas. Extrae el ZIP de Mac a una carpeta de ensayo vacía y comprueba el ejecutable que se distribuirá con `node scripts/engine-probe/run.mjs <ensayo>/opencode` y `node scripts/check-opencode.mjs --bin <ensayo>/opencode`. Todas las comprobaciones deben pasar.
 4. Una segunda persona coteja el SHA-256 de `release.json` recibido por una vía independiente y verifica que las dos compilaciones reproducibles se hicieron desde el mismo commit limpio. Tras aprobar la entrega registra manualmente en `scripts/fork-motor/motor-aprobado.json` los campos `tag`, `releaseSha256` y `commit` (los 40 caracteres hexadecimales en minúsculas del repositorio del motor). Varios ensayos locales usaron la misma etiqueta. El commit identifica las fuentes y el manifiesto identifica los binarios.
 5. En el equipo y la cuenta que compilaron el motor, ejecutar `node scripts/fork-motor/verificar-motor.mjs vX.Y.Z-lazunox.N <carpeta> <huella aprobada>`. Comprueba localmente el manifiesto, los cuatro archivos, las sumas y la ausencia de rutas personales de esa cuenta. El commit debe estar disponible en GitHub antes de publicar.
-   - Con autorización de publicación, **una persona** ejecuta `scripts/fork-motor/publicar-motor.sh vX.Y.Z-lazunox.N <carpeta> <huella aprobada>`. El guion requiere la aprobación y una etiqueta libre. Crea un borrador dirigido al commit exacto, comprueba el destino y vuelve a descargar y cotejar los archivos antes de hacerlo público. Finalmente confirma el commit etiquetado antes de escribir `resources/opencode-bin/pin.json`.
-   - Ante un error, comprueba en GitHub si quedó un borrador o una publicación. Conserva la referencia anterior hasta cotejar el commit y los archivos. El guion se detiene ante una etiqueta ocupada y no intenta reemplazarla.
+   - Con autorización de publicación, **una persona** ejecuta `scripts/fork-motor/publicar-motor.sh vX.Y.Z-lazunox.N <carpeta> <huella aprobada>`. El guion requiere la aprobación y una etiqueta libre. Crea un borrador dirigido al commit exacto, comprueba el destino y vuelve a descargar y cotejar los archivos antes de hacerlo público. Anota el ID numérico del borrador. Tras publicar, vuelve a verificar el ID, el commit, la etiqueta, los nombres, las sumas y los cuatro archivos descargados. Comprueba la versión del ejecutable local y conserva el motor anterior mientras prepara su reemplazo. El último cambio es escribir `resources/opencode-bin/pin.json`.
+   - Si se corta la conexión, comprueba si el ID corresponde a un borrador o a una publicación. Para un borrador, revisa manualmente su estado antes de continuar. Si ya está publicado, usa `scripts/fork-motor/publicar-motor.sh --recuperar <ID> vX.Y.Z-lazunox.N <carpeta> <huella aprobada>` con los mismos datos. El modo de recuperación solo lee en GitHub. Verifica de nuevo el origen y los archivos y completa la instalación local.
+   - Ejecuta un solo publicador a la vez. Si hay un error al reemplazar archivos se restaura la copia anterior. Si se interrumpe el proceso por un apagón o falla la restauración, revisa los respaldos en `resources/opencode-bin/.adoptar-*` y comprueba la instalación antes de empaquetar.
 6. Actualizar `src/main/tasks/backends/wsl-real-pin.test.ts` (huella y tamaño de Linux), el staging de WSL (`npm run stage:wsl-bundle`; en el PC Windows copiar el `.tar.gz` a `C:\onyx\staging` y `C:\onyx\wt\resources\wsl-images` y borrar `C:\onyx\wt\resources\opencode-bin\bin`), subir la versión de la app y su `CHANGELOG.md`.
 7. Comprobar `node scripts/verificar-pin-motor.mjs --distribucion`. En Lazunox 2 reconstruye la huella desde `pin.json` y exige que sea la aprobada.
-8. Flujo normal de publicación de la app: `scripts/release.sh prepare|mac|win|draft|publish X.Y.Z` (`docs/RELEASE.md`), probando ANTES de publicar.
+8. Antes de regenerar el SDK, revisa la [compatibilidad de `prompt_async` del motor .42](COMPATIBILIDAD-MOTOR-42.md) y comprueba que los errores que recibe la app estén declarados en la operación.
+9. Flujo normal de publicación de la app: `scripts/release.sh prepare|mac|win|draft|publish X.Y.Z` (`docs/RELEASE.md`), probando ANTES de publicar.
 
 ### Ensayar la integración antes de publicar
 
@@ -87,10 +103,8 @@ Mide «el motor mejoró» antes/después con el modelo gratuito: 23 tareas peque
 - Cambiar un valor por defecto de los ajustes de la app exige una migración (el almacén guarda los valores por defecto en disco).
 - El smoke de macOS ensucia `dist/mac-arm64/Lazunox.app` con archivos `.pyc`: instalar desde el ZIP firmado.
 - Probar una actualización con una carpeta de datos propia confunde al actualizador (la app nueva abre con la carpeta normal).
-- El catálogo `models.json` se descarga sin huella al compilar: dos compilaciones el mismo día coinciden; si cambia el catálogo entre una y otra, no. Anotarlo si una compilación no sale idéntica.
-
-- Al sincronizar el código al servidor con `rsync --delete`, se borra `/opt/lzx-fork/src/.github/TEAM_MEMBERS` (archivo vacío que la compilación lee y el fork no versiona): la compilación falla con `ENOENT ... TEAM_MEMBERS`. Excluir `.github` del rsync o recrearlo con `: > .github/TEAM_MEMBERS`.
-- El `targets.sh` del servidor corre DENTRO de un contenedor: `docker run --rm -v /opt/lzx-fork:/w oven/bun:1.3.14 bash /w/targets.sh win32-x64` (lanzarlo directo en el servidor no hace nada).
+- El constructor toma una copia fija de `models.json` y comprueba su huella y la de `bun.lock` tras cada compilación. Usa el mismo catálogo para repetir el lote.
+- El constructor crea `.github/TEAM_MEMBERS` vacío dentro de la exportación si el fork omite ese archivo requerido. El repositorio de origen queda intacto.
 - En Windows, PowerShell 5 escribía la salida en cp850 y los acentos llegaban rotos; se corrige fijando UTF-8 antes del comando (`tool/shell/utf8-windows.ts`). `cmd` sigue sin arreglo (solo se usa si no hay PowerShell ni Git Bash). Comprobación: `PROBE_ONLY=acentos node scripts/engine-probe/run.mjs <motor>` en el PC Windows, con `PROBE_SHELL=<ruta del shell>`.
 
 ## 4 bis. Variables del motor que la app podría fijar (Ola 7) y su estado

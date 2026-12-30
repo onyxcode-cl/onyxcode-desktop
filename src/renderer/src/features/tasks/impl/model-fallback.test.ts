@@ -85,6 +85,18 @@ beforeEach(async () => {
 })
 
 describe('Overdrive: actualizar los respaldos de una tarea abierta', () => {
+  it('al rotar el transporte conserva el último pedido confirmado aunque aún falte en pantalla', async () => {
+    const { alAceptar, reintentoVigente } = await import('../../../lib/reintento-vigente')
+    const anterior = state().client!
+    alAceptar(anterior, 's1', 'B')()
+    await tasks.refreshTaskFallback(state().conn!)
+    const nuevo = state().client!
+    expect(nuevo).not.toBe(anterior)
+    const a = { info: { sessionID: 's1', id: 'A', role: 'user' } }
+    expect(reintentoVigente(nuevo, 's1', [a], 'A')).toBe(false)
+    expect(reintentoVigente(tasks.makeClient(conn()), 's1', [a], 'A')).toBe(true)
+  })
+
   it.each([true, false])('revalida tras revocar otro proveedor y envía una sola vez (Control total %s)', async (fullAccess) => {
     tasks.useTasks.setState({ fullAccess, conn: { ...conn(fullAccess), baseUrl: 'http://old' } })
     h.start.mockResolvedValue(conn(fullAccess))

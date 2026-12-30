@@ -6,7 +6,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { checkLicenseCoherence } from './license-check.mjs'
+import { checkLicenseCoherence, checkMotorNotice } from './license-check.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const errors = []
@@ -82,7 +82,10 @@ else {
   // LICENSE y THIRD_PARTY_NOTICES.md no deben contradecirse (no decide ninguna licencia: solo detecta incoherencias).
   const noticesPath = resolve(root, 'THIRD_PARTY_NOTICES.md')
   if (!existsSync(noticesPath)) errors.push('Falta THIRD_PARTY_NOTICES.md')
-  else errors.push(...checkLicenseCoherence(readFileSync(licensePath, 'utf8'), readFileSync(noticesPath, 'utf8')))
+  else {
+    const notices = readFileSync(noticesPath, 'utf8')
+    errors.push(...checkLicenseCoherence(readFileSync(licensePath, 'utf8'), notices), ...checkMotorNotice(notices, pin))
+  }
 }
 
 if (errors.length) {

@@ -344,6 +344,25 @@ GitHub sirve `releases/download/...` con una redirección a `release-assets.gith
 `objects.githubusercontent.com`: el instalador las sigue a mano (máx. 3 saltos, solo https, hosts `github.com` y
 `*.githubusercontent.com`, sin credenciales).
 
+### Si el actualizador no pudo restaurar la copia anterior
+
+Una recuperación confirmada permite volver a intentar la actualización. Si aparece el error
+`restore-failed`, conserva las copias de la aplicación hasta verificar cuál está completa. Si la
+aplicación ya no está en su ruta, no se verá el aviso dentro de Lazunox.
+
+1. Cierra Lazunox y revisa la carpeta que contiene la aplicación instalada. En Mac, Finder permite
+   ver los elementos ocultos con ⌘ + Mayús + punto. Los respaldos empiezan por `.Lazunox.app.bak-`
+   en Mac y por `.Lazunox.bak-` en Windows. Las carpetas con `.failed-` corresponden al intento fallido.
+2. Guarda las copias en otra carpeta antes de reinstalar desde una distribución verificada. No borres
+   el perfil de usuario ni el resultado de la actualización. Si no puedes identificar el respaldo,
+   solicita ayuda y conserva los archivos en su ubicación actual.
+3. Al volver a abrir, comprueba la versión y tus datos. Mientras quede un respaldo pendiente junto
+   a la aplicación, el actualizador evita otro reemplazo automático. Cuando se haya apartado ese respaldo,
+   vuelve a abrir Lazunox y usa «Buscar ahora».
+
+La versión instalada aporta su propio guion de reemplazo. El cambio protege las actualizaciones que
+se inician desde una versión que ya lo incluye.
+
 ### 10.3 Permisos de macOS y firma de desarrollo
 
 Dos versiones pueden llamarse Lazunox y tener el mismo identificador de paquete, pero llevar firmas ad hoc con requisitos distintos. En ese caso los interruptores visibles en Ajustes pueden corresponder a una compilación anterior. Apple describe el [requisito de firma y la compatibilidad entre versiones](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements). La coincidencia de las firmas permite verificar continuidad de identidad. Los permisos efectivos siguen dependiendo de la decisión de macOS y de la persona.

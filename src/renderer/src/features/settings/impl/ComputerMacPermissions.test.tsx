@@ -2,7 +2,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import type { ComputerStatus } from '@shared/ipc-tasks'
+import type { ComputerStatus, MacRepairResult } from '@shared/ipc-tasks'
 import { es } from '@shared/i18n/es'
 import { ComputerMacPermissions } from './ComputerMacPermissions'
 
@@ -201,4 +201,87 @@ it.each(['IPC', 'lectura válida'])('la confirmación conserva la ubicación inc
   expect(button('Los permisos no se activan')).toBeUndefined()
   expect(host.textContent?.includes('AccesibilidadListo')).toBe(first !== 'IPC')
   expect(channels()).toEqual(Array(first === 'IPC' ? 2 : 3).fill('computer:status'))
+})
+
+const bothPending = { ...ready, accessibility: false, screenRecording: false }
+
+it('conserva la lectura válida sin ofrecer una reparación descartada al reintentar', async () => {
+  vi.useFakeTimers()
+  invoke
+    .mockResolvedValueOnce(bothPending)
+    .mockResolvedValueOnce(bothPending)
+    .mockResolvedValueOnce({ ...bothPending, helperOk: false, macRepairUnavailable: true })
+  await mount()
+  await focus()
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(3000)
+  })
+  await act(async () => button('Los permisos no se activan')!.click())
+  expect(button('Dar permisos')?.disabled).toBe(false)
+  expect(button('Reparar permisos…')).toBeUndefined()
+  expect(channels()).toEqual(Array(3).fill('computer:status'))
+})
+
+async function startRepair() {
+  const reply = Promise.withResolvers<MacRepairResult>()
+  invoke.mockResolvedValueOnce(bothPending).mockReturnValueOnce(reply.promise)
+  await mount()
+  await act(async () => button('Los permisos no se activan')!.click())
+  await act(async () => button('Reparar permisos…')!.click())
+  expect(button('Reparar permisos…')?.disabled).toBe(true)
+  expect(host.textContent).toContain(es['wizard.perms.result.working'])
+  expect(invoke.mock.calls).toEqual([['computer:status'], ['computer:repairPermissions']])
+  return reply
+}
+
+it('al cancelar la confirmación permite otro intento sin hacer solicitudes', async () => {
+  const reply = await startRepair()
+  await act(async () => reply.resolve('cancelled'))
+  expect(host.textContent).not.toContain(es['wizard.perms.result.working'])
+  expect(host.textContent).not.toContain(es['wizard.perms.result.failed'])
+  expect(button('Reparar permisos…')?.disabled).toBe(false)
+  expect(channels()).toEqual(['computer:status', 'computer:repairPermissions'])
+})
+
+it.each(['unavailable', 'partial', 'reset'] as const)(
+  'muestra %s con ambos permisos todavía pendientes y solo vuelve a leer',
+  async (result) => {
+    const reply = await startRepair()
+    invoke.mockResolvedValueOnce(bothPending)
+    await act(async () => reply.resolve(result))
+    expect([...host.querySelectorAll('[role=status]')].map((p) => p.textContent)).toContain(es[`wizard.perms.result.${result}`])
+    expect(!!button('Reparar permisos…')).toBe(result === 'unavailable')
+    expect(button('Dar permisos')?.disabled).toBe(false)
+    expect(channels()).toEqual(['computer:status', 'computer:repairPermissions', 'computer:status'])
+  }
+)
+
+it('si el ayudante tarda en confirmar la concesión, explica la discrepancia y espera sin volver a intervenir', async () => {
+  vi.useFakeTimers()
+  const reply = await startRepair()
+  invoke.mockResolvedValueOnce({ ...bothPending, macClient: { accessibility: true, screenRecording: true } }).mockResolvedValueOnce(ready)
+  await act(async () => reply.resolve('unavailable'))
+  expect(host.textContent).toContain(es['preflight.hint.perms.both-helper'])
+  expect(button('Reparar permisos…')).toBeUndefined()
+  expect(button('Dar permisos')).toBeUndefined()
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(3000)
+  })
+  expect(host.textContent).toContain('AccesibilidadListo')
+  expect(host.textContent).toContain('Grabación de pantallaListo')
+  expect(button('Los permisos no se activan')).toBeUndefined()
+  expect(channels()).toEqual(['computer:status', 'computer:repairPermissions', 'computer:status', 'computer:status'])
+})
+
+it('la lectura al recuperar el foco ya ve ambos permisos mientras el diálogo sigue pendiente', async () => {
+  const reply = await startRepair()
+  invoke.mockResolvedValue(ready)
+  await focus()
+  expect(button('Dar permisos')).toBeUndefined()
+  await act(async () => reply.resolve('ready'))
+  expect(host.textContent).toContain('AccesibilidadListo')
+  expect(host.textContent).toContain('Grabación de pantallaListo')
+  expect(button('Los permisos no se activan')).toBeUndefined()
+  expect(channels().filter((key) => key !== 'computer:status')).toEqual(['computer:repairPermissions'])
+  expect(channels().length).toBeLessThanOrEqual(4)
 })

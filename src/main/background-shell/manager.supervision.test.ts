@@ -14,7 +14,7 @@ describe('BackgroundShellManager: supervisión con reloj falso', () => {
   let t: number
   let port: FakePort
   let timers: FakeTimers
-  let events: ShellBgEvent[]
+  let events: (ShellBgEvent & { episode?: number })[]
   let mgr: BackgroundShellManager
 
   const make = (extra: Partial<ConstructorParameters<typeof BackgroundShellManager>[0]> = {}): BackgroundShellManager =>
@@ -23,7 +23,7 @@ describe('BackgroundShellManager: supervisión con reloj falso', () => {
       tickMs: 0,
       graceMs: 100,
       quietMs: 60_000,
-      onEvent: (e) => events.push(e),
+      onEvent: (e, episode) => events.push(episode ? { ...e, episode } : e),
       deps: { port, now: () => t, schedule: timers.schedule, baseEnv: { PATH: '/usr/bin' } },
       ...extra
     })
@@ -75,6 +75,24 @@ describe('BackgroundShellManager: supervisión con reloj falso', () => {
     t += 30_000
     await mgr.tick()
     expect(mgr.status(id).state).toBe('running')
+  })
+
+  it('otro silencio reinicia la repetición pero distingue el episodio tras reanudarse', async () => {
+    await mgr.start('x', { cwd: base })
+    await mgr.tick()
+    t += 61_000
+    await mgr.tick()
+    port.children[0].emit('hay actividad')
+    t += 61_000
+    await mgr.tick()
+    t += 61_000
+    await mgr.tick()
+    const alerts = events.filter((e) => e.type === 'possibly-stuck')
+    expect(alerts[0]).not.toHaveProperty('episode')
+    expect(alerts.slice(1)).toMatchObject([
+      { episode: 2, repeat: 1 },
+      { episode: 2, repeat: 2 }
+    ])
   })
 
   it('la CPU del árbol cuenta como señal de vida; sin cambio no', async () => {

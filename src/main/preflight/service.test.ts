@@ -458,6 +458,18 @@ describe('«Confiar en la firma» (solo macOS con la firma fijada)', () => {
   it('ya confiado (Mac de Ben): Listo', async () => {
     expect(await get({ trust: async () => 'trusted' }, 'trust')).toMatchObject({ ok: true })
   })
+  it('conserva las reglas externas sin ofrecer cambiar una denegación ni una lectura fallida', async () => {
+    for (const state of ['denied', 'custom', 'unknown', 'external'] as const) {
+      const result = await runPreflightChecks(deps({ trust: async () => state }))
+      expect(result.components.find((c) => c.id === 'trust')).toMatchObject({
+        ok: state === 'external',
+        essential: false,
+        installable: false,
+        reason: state
+      })
+      expect(installPlan(result).some((c) => c.id === 'trust')).toBe(false)
+    }
+  })
   it('oculta (no macOS, build sin la firma fijada) o sin la comprobación: no hay fila', async () => {
     expect(await get({ trust: async () => 'hidden' }, 'trust')).toBeUndefined()
     expect(await get({}, 'trust')).toBeUndefined()

@@ -16,7 +16,7 @@
 //   PROBE_MCP_MANY=<n>  herramientas extra del conector de las comprobaciones `tool-search` (defecto 40).
 //   PROBE_FORCE_TOOL_SEARCH=1  corre las `tool-search` aunque el motor no traiga `LAZUNOX_TOOL_SEARCH` (para ver POR QUÉ fallan).
 // Reverificar al subir de versión del motor (docs/ACTUALIZAR-OPENCODE.md). Sale con código 1 si algo no se cumple.
-import { spawnSync } from 'node:child_process'
+import { comandoActivo as stillRunning } from './procesos.mjs'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -259,21 +259,6 @@ check(
 // ── Shell en segundo plano del motor propio (`bash` con background + `shell_wait`) ─────────────────────────────────
 const shellOf = (msgs) => /shell_id=(sh_\w+)/.exec(msgs.join('\n'))?.[1] ?? 'sh_no-encontrado'
 const bg = (command, yield_ms = 1000) => ({ name: 'bash', args: { command, background: true, yield_ms, description: 'prueba' } })
-// ¿Hay algún proceso cuya línea de comandos contiene `needle`? (pgrep en Unix; CIM en Windows, sin contarse a sí mismo)
-const stillRunning = (needle) =>
-  process.platform === 'win32'
-    ? Number(
-        spawnSync(
-          'powershell',
-          [
-            '-NoProfile',
-            '-Command',
-            `@(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*${needle}*' -and $_.ProcessId -ne $PID }).Count`
-          ],
-          { encoding: 'utf8' }
-        ).stdout.trim()
-      ) > 0
-    : spawnSync('pgrep', ['-f', needle]).status === 0
 check(
   'shell en segundo plano: un comando rápido termina dentro de yield_ms y devuelve su salida',
   { steps: [() => bg('echo hola', 5000)], call: { name: 'bash', args: {} } },
@@ -1170,7 +1155,13 @@ for (const c of selected) {
   }
   const r = await runEngine(bin, c.sc)
   // `expect` devuelve boolean; las de tool-search pueden devolver un texto (el motivo del fallo).
-  const res = r.error ? false : c.expect(r)
+  let res
+  try {
+    res = r.error ? false : c.expect(r)
+  } catch (error) {
+    // Una consulta del sistema fallida invalida este caso sin perder los resultados de los siguientes.
+    res = String(error?.message ?? error) || 'error al comprobar el resultado'
+  }
   const ok = !!res && typeof res !== 'string'
   if (!ok) failed++
   console.log(

@@ -15,6 +15,7 @@ const ZIP = Buffer.alloc(3000, 7)
 
 const H = vi.hoisted(() => ({
   datos: '',
+  appRecuperada: '',
   clave: '',
   enAplicaciones: true,
   escribible: true,
@@ -54,7 +55,7 @@ vi.mock('node:child_process', () => {
 })
 vi.mock('../update/swap', async (original) => ({
   ...(await original<typeof import('../update/swap')>()),
-  currentAppRealPath: () => '/Applications/Lazunox.app',
+  currentAppRealPath: () => H.appRecuperada || '/Applications/Lazunox.app',
   startSwap: (d: { ctx: { currentApp: string }; quit: () => void }, app: string, version: string) => {
     H.swaps.push({ app, version, currentApp: d.ctx.currentApp })
     d.quit()
@@ -134,6 +135,7 @@ beforeEach(() => {
   Object.defineProperty(process, 'arch', { ...previo.arch, value: 'arm64' })
   Object.defineProperty(process, 'resourcesPath', { configurable: true, value: `${APP}/Contents/Resources` })
   H.datos = realpathSync(mkdtempSync(join(tmpdir(), 'lazunox-mac-')))
+  H.appRecuperada = ''
   H.enAplicaciones = H.escribible = true
   H.quits = H.swaps.length = 0
   H.alComprobar = null
@@ -178,6 +180,118 @@ afterEach(() => {
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
   rmSync(H.datos, { recursive: true, force: true })
+})
+
+it('un resultado truncado protege el respaldo y no se borra al descartar el aviso', async () => {
+  H.appRecuperada = join(H.datos, 'Lazunox.app')
+  const result = join(H.datos, 'update', 'result.json')
+  const backup = join(H.datos, '.Lazunox.app.bak-1.9.2')
+  mkdirSync(join(H.datos, 'update'))
+  mkdirSync(backup)
+  writeFileSync(result, '{')
+  await conAviso()
+  expect(await llamar('app:checkUpdates')).toMatchObject({ installable: false, install: { code: 'restore-failed' } })
+  await llamar('app:updateCancel')
+  await expect(llamar('app:updateDownload')).rejects.toThrow()
+  expect(existsSync(result) && existsSync(backup)).toBe(true)
+  expect(pedidos.every((url) => url === AVISO)).toBe(true)
+})
+
+it('un reemplazo en curso no genera un error de recuperación y se desbloquea al confirmarse', async () => {
+  H.appRecuperada = join(H.datos, 'Lazunox.app')
+  const result = join(H.datos, 'update', 'result.json')
+  mkdirSync(join(H.datos, 'update'))
+  mkdirSync(join(H.datos, '.Lazunox.app.bak-1.9.2'))
+  writeFileSync(result, JSON.stringify({ version: '2.0.0', ok: false, rolledBack: false, error: 'swap-pending', swapPid: process.pid }))
+  await conAviso()
+  expect(await llamar('app:checkUpdates')).toMatchObject({ installable: false, install: { phase: 'idle' } })
+  await expect(llamar('app:updateDownload')).rejects.toThrow()
+  expect(existsSync(result)).toBe(true)
+  writeFileSync(result, JSON.stringify({ version: '2.0.0', ok: true, rolledBack: false, error: '' }))
+  H.appRecuperada = ''
+  expect((await llamar('app:checkUpdates')).installable).toBe(true)
+})
+
+it.each([true, false])('tras un corte con el script terminado, protección según exista respaldo (%s)', async (hayCopia) => {
+  H.appRecuperada = join(H.datos, 'Lazunox.app')
+  const result = join(H.datos, 'update', 'result.json')
+  mkdirSync(join(H.datos, 'update'))
+  if (hayCopia) mkdirSync(join(H.datos, '.Lazunox.app.bak-1.9.2'))
+  writeFileSync(result, JSON.stringify({ version: '2.0.0', ok: false, rolledBack: false, error: 'swap-pending', swapPid: 32767 }))
+  const kill = vi.spyOn(process, 'kill').mockImplementation(() => {
+    throw Object.assign(new Error(), { code: 'ESRCH' })
+  })
+  await conAviso()
+  expect(kill).toHaveBeenCalledWith(32767, 0)
+  H.appRecuperada = ''
+  expect((await llamar('app:checkUpdates')).installable).toBe(!hayCopia)
+  expect(existsSync(result)).toBe(hayCopia)
+  if (hayCopia) await expect(llamar('app:updateDownload')).rejects.toThrow()
+})
+
+it('si el escritor termina mientras se consulta su PID, se consume el resultado nuevo', async () => {
+  H.appRecuperada = join(H.datos, 'Lazunox.app')
+  const result = join(H.datos, 'update', 'result.json')
+  mkdirSync(join(H.datos, 'update'))
+  mkdirSync(join(H.datos, '.Lazunox.app.bak-1.9.2'))
+  writeFileSync(result, JSON.stringify({ version: '2.0.0', ok: false, rolledBack: false, error: 'swap-pending', swapPid: 32767 }))
+  vi.spyOn(process, 'kill').mockImplementation(() => {
+    writeFileSync(result, JSON.stringify({ version: '2.0.0', ok: true, rolledBack: false, error: '' }))
+    throw Object.assign(new Error(), { code: 'ESRCH' })
+  })
+  await conAviso()
+  expect(existsSync(result)).toBe(false)
+  expect((await install()).phase).toBe('idle')
+})
+
+it('sin permiso para comprobar el PID se espera y tras el arranque se confirma sin otra búsqueda', async () => {
+  const result = join(H.datos, 'update', 'result.json')
+  mkdirSync(join(H.datos, 'update'))
+  writeFileSync(result, JSON.stringify({ version: '2.0.0', ok: false, rolledBack: false, error: 'swap-pending', swapPid: 32767 }))
+  vi.spyOn(process, 'kill').mockImplementation(() => {
+    throw Object.assign(new Error(), { code: 'EPERM' })
+  })
+  await conAviso()
+  expect((await llamar('app:checkUpdates')).installable).toBe(false)
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+  try {
+    await llamar('app:bootConfirm')
+    await llamar('app:bootConfirm')
+    expect(vi.getTimerCount()).toBe(1)
+    writeFileSync(result, JSON.stringify({ version: '2.0.0', ok: true, rolledBack: false, error: '' }))
+    await vi.advanceTimersByTimeAsync(1100)
+    expect((await llamar('app:updateState')).installable).toBe(true)
+    expect(vi.getTimerCount()).toBe(0)
+    expect(existsSync(result)).toBe(false)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('otro intento no puede dejar sin protección la copia que no se logró restaurar', async () => {
+  H.appRecuperada = join(H.datos, 'Lazunox.app')
+  const result = join(H.datos, 'update', 'result.json')
+  const backup = join(H.datos, '.Lazunox.app.bak-2.0.0-447')
+  mkdirSync(join(H.datos, 'update'))
+  mkdirSync(backup)
+  writeFileSync(result, JSON.stringify({ version: NUEVA, ok: false, rolledBack: false, error: 'restore-failed' }))
+  for (let n = 0; n < 2; n++) {
+    await conAviso()
+    expect(await llamar('app:checkUpdates')).toMatchObject({ installable: false, install: { code: 'restore-failed' } })
+    await llamar('app:updateCancel')
+    await expect(llamar('app:updateDownload')).rejects.toThrow()
+    expect(existsSync(result) && existsSync(backup)).toBe(true)
+  }
+  expect(pedidos.every((url) => url === AVISO)).toBe(true)
+  expect([H.swaps.length, H.quits]).toEqual([0, 0])
+  // Tras apartar manualmente el respaldo ya se puede volver a actualizar en el próximo inicio.
+  rmSync(backup, { recursive: true })
+  H.appRecuperada = ''
+  await conAviso()
+  expect((await llamar('app:checkUpdates')).installable).toBe(true)
+  await llamar('app:updateDownload')
+  await vi.waitFor(async () => expect(await fase()).toBe('ready'))
+  expect(existsSync(result)).toBe(false)
 })
 
 it('camino normal: descarga una vez y «Reiniciar ahora» lanza un reemplazo y cierra', async () => {

@@ -1,3 +1,5 @@
+import { reintentoVigente, useReintentoVigente } from '../../lib/reintento-vigente'
+import { useServer } from '../../stores/server'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { DISPLAY_NAME } from '@shared/brand'
 import { degradedSummaryNote, engineNote } from '@shared/engine-notes'
@@ -7,7 +9,7 @@ import { friendlyError } from '@shared/ai-errors'
 import { useT } from '../../lib/i18n'
 import { useFaseCompactacion } from '../../lib/compactacion'
 import type { ConvError } from '../../lib/session-reducer'
-import type { MessageEntry } from '../../stores/sessions'
+import { useSessions, type MessageEntry } from '../../stores/sessions'
 import { CopyButton } from '../../components/Markdown'
 import { LogoMark } from '../../components/Logo'
 import { DeferredMarkdown } from '../../components/conversation/DeferredMarkdown'
@@ -594,7 +596,21 @@ export function ChatMessageList({
   // Mientras espera una respuesta tuya el agente sigue «ocupado», pero no está pensando: no se muestra el indicador.
   const showThinking = busy && !compacting && !lastHasOutput && questions.length === 0 && elicitations.length === 0
 
-  const canRetry = !compacting && !!entries.length && !!chatRetryRequest(entries, entries[0].info.sessionID)
+  const sid = entries[0]?.info.sessionID
+  const retryId = sid && chatRetryRequest(entries, sid)?.info.id
+  const cargando = useSessions((s) => !!sid && !!s.loadingMessages[sid])
+  const cliente = useServer.getState().client
+  const alDia = useReintentoVigente(cliente, sid, entries, retryId, cargando, error)
+  // El manejador puede seguir pendiente después de recibir otro mensaje o sustituir la conexión.
+  const retry =
+    !compacting && alDia && onRetry && sid && retryId
+      ? () => {
+          const state = useSessions.getState()
+          const actual = state.messages[sid] ?? []
+          if (useServer.getState().client !== cliente || chatRetryRequest(actual, sid)?.info.id !== retryId) return
+          if (reintentoVigente(cliente, sid, actual, retryId, state.loadingMessages[sid], state.errors[sid])) return onRetry()
+        }
+      : undefined
 
   // Una nota de `bgshell` guardada tras Detener no quita las acciones de la última respuesta.
   const lastRow = rows.findLastIndex((e) => e.info.role !== 'user' || !isShellBgNote(e.parts))
@@ -646,7 +662,7 @@ export function ChatMessageList({
                 live={busy && isLast}
                 isLast={isLast}
                 animate={i >= firstRows.current.count}
-                onRetry={isLast && canRetry ? onRetry : undefined}
+                onRetry={isLast ? retry : undefined}
                 onCompact={!compacting && isLast ? onCompact : undefined}
                 old={old}
                 source={rows[i - 1]?.info.role === 'user' ? rows[i - 1] : undefined}
@@ -669,7 +685,7 @@ export function ChatMessageList({
           ))}
           {showThinking && <ThinkingIndicator label={retrying ? (retryLabel ?? t('chat.msg.retrying')) : undefined} />}
           {error && !errorAlreadyShown(entries, error) && (
-            <ErrorNotice error={error} variant="chat" onRetry={canRetry ? onRetry : undefined} onCompact={onCompact} />
+            <ErrorNotice error={error} variant="chat" onRetry={retry} onCompact={onCompact} />
           )}
         </div>
       </div>

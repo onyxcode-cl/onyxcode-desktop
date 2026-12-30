@@ -8,7 +8,7 @@ import { UpdateChecker } from '../update/checker'
 import { canWrite, nodeInstallerFs, nodeRun, UpdateInstaller, type InstallerDeps } from '../update/installer'
 import { nodeRunWin, WinUpdateInstaller } from '../update/installer-win'
 import { markJustUpdated } from '../update/front'
-import { clearSwapResult, readSwapResult, updateDir } from '../update/markers'
+import { clearSwapResult, hasRecoveryBackup, readSwapRecord, swapErrorCode, updateDir } from '../update/markers'
 import { currentAppRealPath, startSwap } from '../update/swap'
 import { currentInstallDirWin, startSwapWin } from '../update/swap-win'
 import { evaluateLocationWin, probeWritable } from '../update/win-location'
@@ -91,6 +91,10 @@ export function registerUpdateHandlers(ipcMain: IpcMain): UpdateChecker {
     ? new WinUpdateInstaller({ ...installerDeps, installDir: installDirWin ?? '', systemRoot })
     : new UpdateInstaller(installerDeps)
 
+  const dir = updateDir(userData)
+  // La app nueva puede arrancar mientras el script todavía espera su confirmación.
+  let waitingForSwap = false
+  let recoveryPending = false
   const checker = new UpdateChecker({
     fetch: (url, init) => fetch(url, init),
     now: () => Date.now(),
@@ -104,7 +108,10 @@ export function registerUpdateHandlers(ipcMain: IpcMain): UpdateChecker {
     isEnabled: () => settingsStore.get().checkUpdates,
     stateFile: join(userData, 'update-check.json'),
     onState: (s) => broadcast('app:updateState', s),
-    installer: { installable: () => installConfig.enabled && locationOk, install: () => installer.getState() }
+    installer: {
+      installable: () => installConfig.enabled && locationOk && !waitingForSwap && !recoveryPending,
+      install: () => installer.getState()
+    }
   })
 
   /** Windows: solo la carpeta por usuario que registró el instalador NSIS (clave HKCU, fuera de Program Files/Store/Temp), con permiso de escritura. */
@@ -168,32 +175,74 @@ export function registerUpdateHandlers(ipcMain: IpcMain): UpdateChecker {
     return mine
   }
 
-  // Resultado de un reemplazo anterior (lo deja swap.sh): si falló o volvió atrás, se muestra como error.
-  const dir = updateDir(userData)
-  const last = readSwapResult(dir)
-  if (last) {
-    markJustUpdated(last, app.getVersion())
-    if (!last.ok) installer.preset(last.rolledBack ? 'rolled-back' : 'install', last.version)
-    clearSwapResult(dir)
+  function consumeSwapRecord(): void {
+    const record = readSwapRecord(dir)
+    if (record === 'pending') {
+      waitingForSwap = true
+      return
+    }
+    // Si desaparece el marcador mientras estábamos esperando, no equivale a éxito.
+    const uncertain = record === 'unreadable' || record === 'abandoned' || (waitingForSwap && !record)
+    waitingForSwap = false
+    const last = typeof record === 'object' ? record : null
+    const code = last && swapErrorCode(last)
+    if (uncertain || code === 'restore-failed') {
+      recoveryPending = hasRecoveryBackup(isWin ? installDirWin : currentAppRealPath(app.getPath('exe')), isWin)
+    }
+    if (last) {
+      markJustUpdated(last, app.getVersion())
+      if (code) installer.preset(code, last.version)
+      if (!recoveryPending) clearSwapResult(dir)
+    } else if (recoveryPending) {
+      installer.preset('restore-failed', app.getVersion())
+    } else if (record === 'abandoned') {
+      // El script terminó y se comprobó que no queda ningún respaldo pendiente.
+      clearSwapResult(dir)
+    }
+  }
+  consumeSwapRecord()
+
+  // Solo se relee si el primer arranque se adelantó al resultado definitivo.
+  function refreshSwap(): void {
+    if (!waitingForSwap) return
+    consumeSwapRecord()
+    if (!waitingForSwap) checker.refresh()
   }
 
   handle(ipcMain, 'app:updateState', () => checker.getState())
   // «Buscar ahora» también vuelve a comprobar la carpeta: si se arregló, se puede reintentar sin reiniciar la app. No descarga nada.
   handle(ipcMain, 'app:checkUpdates', async () => {
+    refreshSwap()
     await Promise.all([checker.check(true), refreshLocation()])
     return checker.getState()
   })
   handle(ipcMain, 'app:dismissUpdate', ({ version }) => checker.dismiss(version))
-  handle(ipcMain, 'app:bootConfirm', () => bootMarkers()?.confirmed())
+  let timer: NodeJS.Timeout | undefined
+  handle(ipcMain, 'app:bootConfirm', () => {
+    bootMarkers()?.confirmed()
+    // El script puede publicar el resultado justo después del primer pintado. Sin sondeo en arranques normales.
+    if (!waitingForSwap || timer) return
+    const end = Date.now() + 120_000
+    timer = setInterval(() => {
+      refreshSwap()
+      if (!waitingForSwap || Date.now() >= end) clearInterval(timer)
+    }, 1000)
+    timer.unref()
+  })
 
   handle(ipcMain, 'app:updateDownload', async () => {
+    refreshSwap()
+    if (waitingForSwap) throw new Error(t('merr.update.cleaning'))
+    if (recoveryPending) throw new Error(t('notices.updateError.restoreFailed'))
     const mine = turn
-    await installer.settled()
+    const clean = await installer.waitForCleanup()
+    if (mine !== turn) return checker.getState()
+    if (!clean) throw new Error(t('merr.update.cleaning'))
     const valid = await refreshLocation()
     if (mine !== turn) return checker.getState()
     const tag = checker.latestTag()
-    const latest = checker.getState().latest
-    if (!installConfig.enabled || !valid) throw new Error(t('merr.update.notSelf'))
+    const { latest, installable } = checker.getState()
+    if (!installConfig.enabled || !valid || !installable) throw new Error(t('merr.update.notSelf'))
     if (!tag || !latest) throw new Error(t('merr.update.noneKnown'))
     void installer.download({ version: latest.version, tag })
     return checker.getState()
@@ -251,6 +300,9 @@ export function registerUpdateHandlers(ipcMain: IpcMain): UpdateChecker {
 
   void refreshLocation()
   checker.start()
-  app.once('will-quit', () => checker.stop())
+  app.once('will-quit', () => {
+    clearInterval(timer)
+    checker.stop()
+  })
   return checker
 }

@@ -1,5 +1,99 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B650 — Comprobar los componentes nativos antes de empaquetar
+
+- El constructor del motor descarta el modo de publicación heredado y evita la carga automática de variables del proyecto al ejecutar el compilador. Rechaza los pares idénticos con versión incorrecta o sin las bibliotecas nativas del destino.
+- Pruebas en `scripts/build-targets.test.mjs` con un indicador de publicación heredado, dos ejecutables sin versión y dos copias de Linux sin el módulo de vigilancia de archivos.
+
+## F8-B649 — Evitar que una compilación fallida reutilice el motor anterior
+
+- El servidor exporta una revisión concreta a un directorio nuevo. Una salida incompleta, un error del compilador o una diferencia entre las pasadas impide emitir el recibo. El empaquetador comprueba el lote, la revisión y los seis ejecutables antes de firmar la copia de Mac.
+- Pruebas en `scripts/build-targets.test.mjs` y `scripts/armar-release.test.mjs`.
+
+## F8-B648 — Archivos reproducibles para el motor
+
+- Los ZIP y tar.gz usan metadatos fijos. Se verifican los ejecutables al descomprimir, se conservan las dos compilaciones por plataforma y la carpeta de salida solo aparece al completar los seis archivos.
+- Pruebas en `scripts/armar-release.test.mjs`.
+
+## F8-B647 — Reparación de permisos disponible según el lugar de instalación
+
+- El inicio y Ajustes consultan al proceso principal si se puede ofrecer la reparación de permisos. Se sigue pudiendo solicitar el acceso cuando corresponde. El proceso vuelve a comprobar la ubicación al reparar.
+- Pruebas en `service-adhoc-status.test.ts`, `repair-perms.test.ts`, `PermissionsReturn.test.tsx` y `ComputerMacPermissions.test.tsx`.
+
+## F8-B646 — Lectura de confianza de la firma local en Mac
+
+- Se valida la firma de la aplicación y se distingue una denegación de una concesión. Las reglas propias del usuario se conservan. Si falla la lectura, se informa sin confirmar cambios ni solicitar una nueva autorización.
+- Pruebas en `trust.test.ts`, `service.test.ts` y `PreflightScreen.render.test.tsx`.
+
+## F8-B645 — Respaldo tras una actualización interrumpida
+
+- Mac y Windows registran el intento antes de mover la app. El siguiente arranque conserva la copia anterior si el resultado es ilegible, contradictorio o sigue pendiente. Una marca de arranque antigua ya no basta para borrarla en esos casos.
+- Mientras el actualizador espera el primer arranque, la app comprueba el resultado sin mostrar un fallo de restauración prematuro. Si se interrumpe el intento y hay un respaldo, no empieza otra descarga hasta que se resuelva la recuperación.
+- Pruebas en `swap.test.ts`, `markers-win.test.ts`, `swap-win.test.ts`, `update.mac.test.ts`, `update.win.test.ts` y `scripts/swap-recuperacion.test.mjs`.
+
+## F8-B644 — Consolas auxiliares al controlar Windows
+
+- La app solicita que los procesos auxiliares se abran sin ventana de consola al consultar permisos, vigilar Esc y detener el control. Se mantienen las señales, los plazos y la liberación de los botones.
+- Pruebas con procesos simulados en `service-windows-hide.test.ts` y `exec-windows-hide.test.ts`.
+
+## F8-B643 — Recuperación de Accesibilidad en Mac
+
+- Tras reparar Accesibilidad, el siguiente clic permite solicitarla de nuevo sin cerrar Lazunox. Antes de reparar se comprueba si ya concediste el acceso en Ajustes. Se respeta el acceso efectivo cuando el ayudante confirma los dos permisos.
+- Las pruebas de `repair-perms.test.ts` y `repair-request.test.ts` cubren cambios durante la confirmación, fallos parciales, cancelación, clics simultáneos y reparaciones exclusivas de Grabación de pantalla.
+
+## F8-B642 — Arranque de Windows con registros de procesos antiguos
+
+- Si Windows confirma que el proceso registrado ya terminó, Lazunox descarta la entrada sin iniciar PowerShell. Un error de permisos o una respuesta incierta conserva las comprobaciones de identidad.
+- Pruebas en `src/main/opencode/pids.win.test.ts` para procesos ausentes, errores de acceso, cierre durante la consulta, propietarios activos y reutilización de identificadores.
+
+## F8-B641 — Recuperación al actualizar y avisos en el móvil
+
+- Si falla una actualización, Mac y Windows solo anuncian que volvió la versión anterior después de restaurarla. Si el respaldo sigue pendiente, Lazunox conserva las copias y evita que otro intento sobrescriba el resultado.
+- El control remoto incluye desde el primer arranque los mensajes de acceso a carpetas, reintentos de inicio del motor y desconexión del servidor.
+
+## F8-B640 — Reintentar desde Ajustes o desde el aviso
+
+- El aviso de una actualización anterior que sigue cerrándose se retira al avanzar la descarga desde cualquiera de las dos vistas. Las respuestas tardías de un intento anterior o de «Buscar ahora» ya no devuelven una descarga en curso al estado de cancelación.
+
+## F8-B639 — Cancelación de una actualización
+
+- En Mac y Windows, cancelar detiene también la extracción. Si el programa de extracción queda bloqueado, la app solicita su cierre a los diez minutos. Antes de reintentar, la app espera a que el proceso termine y se limpie la carpeta temporal. Si sigue ocupada, avisa al usuario.
+
+## F8-B638 — Avisos de trabajos en segundo plano
+
+- Al reconectar, la cola anterior deja de escribir en la bandeja y de iniciar envíos. Si el motor confirmó parte de un lote, solo se reintenta lo pendiente. Las respuestas desconocidas dejan el aviso pendiente.
+- Se retiran los avisos de inactividad pendientes cuando el trabajo se reanuda, termina o se detiene. Si vuelve a quedar sin actividad, se distingue el nuevo episodio de los reintentos del anterior.
+
+## F8-B637 — Avisos de inicio
+
+- Chat y Overdrive explican un fallo de arranque del motor en el idioma de la aplicación. En Mac, si la carpeta impide arrancar, el aviso indica que hace falta revisar el acceso.
+- Las trazas internas de arranque se reservan para diagnóstico. Se conserva la acción de reintentar.
+
+## F8-B636 — Reconexión y reintentos
+
+- Al recibir la confirmación de entrega antes de cargar el historial, se evita que el botón vuelva a ejecutar un pedido anterior. Cada envío manual tiene un identificador de transporte independiente de los permisos.
+- Al editar en Chat, el aviso de error se registra antes de declarar el turno terminado. Si falla la recarga, se conserva el error del turno.
+
+## F8-B635 — Reintentos en Chat, Code y Overdrive
+
+- Si el motor rechaza un envío nuevo, el aviso conserva el motivo y evita ofrecer un reintento del pedido anterior. El reintento de respuestas fallidas sigue disponible.
+- Se verifican el envío, el aviso y el tratamiento de errores iguales en dos pedidos consecutivos.
+
+## F8-B634 — Recepción de mensajes de la cola en Code
+
+- Si se pierde la confirmación de entrega, Code busca el mensaje por su identificador antes de continuar. Si no puede comprobarlo, queda retenido para revisión manual.
+- Un mensaje automático de la cola mantiene las restricciones posteriores a Detener, también al usar otra pantalla.
+
+## F8-B633 — Canales de actualización
+
+- El canal estable descarta versiones preliminares también al actualizar desde una candidata. En pruebas beta se ofrece descarga manual para las preliminares y se bloquea el intento de instalación interna.
+- Cubierto por `checker.test.ts` y las pruebas de actualización de Mac y Windows.
+
+## F8-B632 — Recuperar una entrega del motor
+
+- El publicador coteja el commit, la entrega y los paquetes después de publicar. Si se interrumpe, permite completar la instalación local con el ID de la entrega, sin repetir la publicación. Una copia de ensayo sigue fuera del canal estable.
+- Cubierto por `verificar-motor.test.mjs`, `verificar-pin-motor.test.mjs`, `motor-empaquetado.test.mjs` y `wsl-real-pin.test.ts`.
+
 ## F8-B631 — Confirmación de permisos al volver de Ajustes en Mac
 
 - Si macOS aún devuelve el estado anterior, se confirma la lectura sin abrir otra solicitud de permisos. Se descartan respuestas tardías de una consulta anterior y se conserva el aviso si la copia está en una ubicación temporal.

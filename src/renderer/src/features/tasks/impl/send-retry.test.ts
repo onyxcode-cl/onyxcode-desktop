@@ -164,7 +164,10 @@ describe('Overdrive: envío durante retry sin cola', () => {
     prompt.mockResolvedValueOnce({ error } as never)
     status('retry')
     await actions.sendToTask('uno', MODEL)
-    expect(sessions.getState().errors.s1).toEqual(error)
+    const { ErrorDeEnvio } = await import('../../../lib/conversation/errors')
+    const aviso = sessions.getState().errors.s1
+    expect(aviso).toBeInstanceOf(ErrorDeEnvio)
+    expect((aviso as Error).cause).toBe(error)
     expect(sessions.getState().status.s1).toBe('idle')
     expect(state().sending).toBe(false)
   })
@@ -470,4 +473,15 @@ describe('Overdrive: editar y reintentar conserva el destino', () => {
     )
     expect(state()).toMatchObject({ folder: '/tmp/otra', activeTaskId: 's2', draft: 'borrador de s2' })
   })
+})
+
+it.each([500, 503, 504])('distingue el envío rechazado del último turno del historial (%i)', async (statusCode) => {
+  const result = { error: { name: 'UnknownError', data: { message: 'Sin guardar' } }, response: new Response(null, { status: statusCode }) }
+  const { ErrorDeEnvio } = await import('../../../lib/conversation/errors')
+  prompt.mockResolvedValueOnce(result)
+  tasks.useTasks.setState({ draft: 'segundo' })
+  await actions.sendToTask('segundo', MODEL)
+  expect(sessions.getState().errors.s1).toBeInstanceOf(ErrorDeEnvio)
+  expect(state().draft).toBe('segundo')
+  expect(sent()).toEqual(['segundo'])
 })

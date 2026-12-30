@@ -3,8 +3,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { bundlePathFromExe, isUpdating, startSwap, validateSwapArgs, type SwapArgs, type SwapContext } from './swap'
-import { BootMarkers, cleanupAfterBoot, readSwapResult } from './markers'
+import { BootMarkers, cleanupAfterBoot, readSwapResult, swapErrorCode } from './markers'
 import { mkdirSync } from 'node:fs'
+import { getLang, setLang } from '@shared/i18n'
+import { installErrorText } from '@shared/update-install'
 import { macOnly } from '../../test/platform'
 
 let tmp: string
@@ -182,6 +184,59 @@ describe('cleanupAfterBoot', () => {
     writeFileSync(join(dir, 'boot-ok-0.3.0'), '1')
     return { dir, app, parent }
   }
+  it.each([
+    '{',
+    '{}',
+    'inaccesible',
+    'pendiente',
+    'contradictorio',
+    '{"version":"2.0.0","ok":false,"rolledBack":false,"error":"incierto"}'
+  ])('protege la copia si el resultado es %s', (caso) => {
+    const { dir, app, parent } = layout()
+    const result = join(dir, 'result.json')
+    writeFileSync(join(dir, 'boot-ok-0.3.0'), '1')
+    if (caso === 'inaccesible') mkdirSync(result)
+    else if (caso === 'pendiente')
+      writeFileSync(result, JSON.stringify({ version: '2.0.0', ok: false, rolledBack: false, error: 'swap-pending', swapPid: process.pid }))
+    else if (caso === 'contradictorio')
+      writeFileSync(result, JSON.stringify({ version: '2.0.0', ok: true, rolledBack: false, error: 'restore-failed' }))
+    else writeFileSync(result, caso)
+    for (let n = 0; n < 2; n++) {
+      expect(cleanupAfterBoot({ dir, appPath: app, version: '0.3.0' }).removed).toEqual([])
+      expect(existsSync(join(parent, '.Lazunox.app.bak-0.3.0'))).toBe(true)
+    }
+    expect(existsSync(result)).toBe(true)
+  })
+  it('una restauración sin confirmar conserva el respaldo incluso con un arranque anterior confirmado', () => {
+    const { dir, app, parent } = layout()
+    const result = { version: '0.4.0', ok: false, rolledBack: false, error: 'restore-failed' }
+    writeFileSync(join(dir, 'result.json'), JSON.stringify(result))
+    for (let n = 0; n < 2; n++) {
+      expect(cleanupAfterBoot({ dir, appPath: app, version: '0.3.0' }).removed).toEqual([])
+      expect(existsSync(join(parent, '.Lazunox.app.bak-0.3.0'))).toBe(true)
+      expect(existsSync(join(parent, '.Lazunox.app.failed-0.4.1'))).toBe(true)
+      expect(readSwapResult(dir)).toEqual(result)
+    }
+    writeFileSync(join(dir, 'result.json'), JSON.stringify({ ...result, ok: true, error: '' }))
+    expect(cleanupAfterBoot({ dir, appPath: app, version: '0.3.0' }).removed.length).toBeGreaterThan(0)
+  })
+  it('distingue la recuperación fallida de la confirmada y del error de instalación en ambos idiomas', () => {
+    const result = { version: '0.4.0', ok: false, rolledBack: false, error: 'restore-failed' }
+    const code = swapErrorCode(result)
+    expect(code).toBe('restore-failed')
+    expect(swapErrorCode({ ...result, error: 'boot-timeout', rolledBack: true })).toBe('rolled-back')
+    expect(swapErrorCode({ ...result, error: 'pid-timeout' })).toBe('install')
+    expect(swapErrorCode({ ...result, error: '', ok: true })).toBeNull()
+    const lang = getLang()
+    try {
+      setLang('es')
+      expect(installErrorText(code)).toMatch(/No se pudo confirmar.*Conserva las copias/)
+      setLang('en')
+      expect(installErrorText(code)).toMatch(/confirm.*Keep any app backups/)
+    } finally {
+      setLang(lang)
+    }
+  })
   it('primer arranque (sin boot-ok previo): conserva la copia de seguridad', () => {
     const { dir, app, parent } = layout()
     cleanupAfterBoot({ dir, appPath: app, version: '0.4.0' })

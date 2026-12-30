@@ -1,3 +1,5 @@
+import { reintentoVigente, ErrorDeHistorial } from '../../../lib/reintento-vigente'
+import { ErrorDeEnvio } from '../../../lib/conversation/errors'
 /**
  * Estado del modo Code (Zustand).
  *
@@ -12,7 +14,7 @@ import { lastUserID, unusedPick, withLimit } from '@shared/model-pick'
 import { lastRetryRequest } from '@shared/user-request'
 import { modelChangeAnchor, type ModelChangeNotice } from '../../../lib/model-change-notes'
 import { deferWorkingChange } from '../../../lib/working-change'
-import { acuseMensaje } from '../../../lib/acuse-mensaje'
+import { acuseMensaje, idTransporte } from '../../../lib/acuse-mensaje'
 import { deshacerReintento, revertirParaReintento } from '../../../lib/revertir-para-reintento'
 import { esperarReposo } from '../../../lib/esperar-reposo'
 import { latenciaAdmision, latenciaEnvio } from '../../../lib/latencia'
@@ -511,9 +513,9 @@ export interface CodeState {
    * «Editar y reintentar»: detiene si hace falta, revierte desde ese mensaje (archivos incluidos, como «Revertir»)
    * y reenvía el texto editado con los mismos adjuntos. `false` = no se envió (la sesión queda como estaba).
    */
-  editAndRetry: (messageID: string, text: string, sessionID?: string) => Promise<boolean>
+  editAndRetry: (messageID: string, text: string, sessionID?: string, current?: () => boolean) => Promise<boolean>
   /** «Reintentar» tras un error: igual que `editAndRetry` con el texto original del último mensaje del usuario. */
-  retryLast: () => Promise<boolean>
+  retryLast: (expected?: string, session?: string) => Promise<boolean>
 
   // -- Confianza de carpeta --
   isTrusted: (dir: string) => boolean
@@ -963,7 +965,7 @@ export const useCode = create<CodeState>((set, get) => {
           })
           if (!valid()) return
           applied()
-          if (get().errors[sessionID] instanceof HistoryTimeoutError) setError(sessionID, null)
+          if (get().errors[sessionID] instanceof ErrorDeHistorial) setError(sessionID, null)
           if (!valid()) return
           unread.delete(sessionID)
           retryPendingPermissions(dir, sessionID)
@@ -977,7 +979,9 @@ export const useCode = create<CodeState>((set, get) => {
             set((s) => ({ todos: { ...s.todos, [sessionID]: todos } }))
           }
         } catch (err) {
-          if (valid()) setError(sessionID, err instanceof HistoryTimeoutError ? err : errorMessage(err))
+          const previous = get().errors[sessionID]
+          if (valid() && (!previous || previous instanceof ErrorDeHistorial))
+            setError(sessionID, err instanceof HistoryTimeoutError ? err : new ErrorDeHistorial(errorMessage(err)))
         } finally {
           if (exclusions.get(sessionID) === omit) exclusions.delete(sessionID)
         }
@@ -1006,6 +1010,8 @@ export const useCode = create<CodeState>((set, get) => {
     dir: string
     /** Último mensaje de la persona antes de este pedido (`''`: ninguno). Sin él, la conversación no estaba cargada. */
     before: string | undefined
+    /** Un pendiente rechazado conserva su id aunque vuelva a salir después de otro con id mayor. */
+    queuedID?: string
     waiting: boolean
     accepted: boolean
     /** Llegó un reposo o un error que aún no se puede atribuir. */
@@ -1048,7 +1054,12 @@ export const useCode = create<CodeState>((set, get) => {
         if (run && run !== 'idle') return
         const last = history?.data?.map((m) => m.info).findLast((m) => m.role === 'assistant')
         const answered =
-          !!last?.time.completed && (turn.before !== undefined ? last.parentID > turn.before : last.error?.name !== 'MessageAbortedError')
+          !!last?.time.completed &&
+          (turn.queuedID !== undefined
+            ? last.parentID === turn.queuedID
+            : turn.before !== undefined
+              ? last.parentID > turn.before
+              : last.error?.name !== 'MessageAbortedError')
         if (status?.data && (answered || turn.failed)) {
           // Lo que quede por llegar de este turno no puede cerrar el siguiente.
           interrupted.add(sessionID)
@@ -1156,6 +1167,16 @@ export const useCode = create<CodeState>((set, get) => {
     return version
   }
   const terminalShares = new WeakMap<QueuedMessage, () => boolean>()
+  // Mismo formato que el motor. Se asigna al salir, no al escribir, y se reutiliza si el motor rechaza la entrega.
+  // Nunca pasa por turns:start: un envío automático no acredita un permiso tras Detener en otra superficie.
+  const queuedIDs = new WeakMap<QueuedMessage, string>()
+  const queuedID = (item: QueuedMessage): string => {
+    const previous = queuedIDs.get(item)
+    if (previous) return previous
+    const id = idTransporte()
+    queuedIDs.set(item, id)
+    return id
+  }
   const isStopped = (p: PendingPermission): boolean => {
     const sid = p.sessionID
     const state = get()
@@ -1473,7 +1494,7 @@ export const useCode = create<CodeState>((set, get) => {
     variant: string | null
     choice: ReturnType<typeof codeSendModel>
     /** Sale solo de la cola: no acredita un envío de la persona ante las demás superficies. */
-    queued?: boolean
+    queued?: { item: QueuedMessage; uncertain: boolean }
     /** Último mensaje de la persona antes de deshacer (editar y reintentar): lo deshecho no cuenta como respuesta al nuevo. */
     before?: string
   }
@@ -1513,7 +1534,7 @@ export const useCode = create<CodeState>((set, get) => {
       return false
     }
     if (known(x.sid)) {
-      setError(x.sid, t('code.client.notConnected'))
+      setError(x.sid, new ErrorDeEnvio(t('code.client.notConnected')))
       if (markedBusy) set((s) => ({ runState: { ...s.runState, [x.sid]: 'idle' } }))
     }
     return false
@@ -1760,7 +1781,7 @@ export const useCode = create<CodeState>((set, get) => {
       } catch (err) {
         if (!stillThere(target)) return gone(target)
         // Falla cerrado en TODOS los modos (D4): sin las reglas del modo y las `ask` de proyecto en la sesión no se envía.
-        setError(sid, errorMessage(err))
+        setError(sid, ErrorDeEnvio.desde(err))
         return false
       }
     }
@@ -1804,7 +1825,7 @@ export const useCode = create<CodeState>((set, get) => {
         await verifyFreeRequest(client, dir, sendModel)
       } catch (err) {
         dropTurn()
-        setError(sid, errorMessage(err))
+        setError(sid, ErrorDeEnvio.desde(err))
         set((s) => ({ runState: { ...s.runState, [sid]: 'idle' } }))
         return false
       }
@@ -1820,6 +1841,10 @@ export const useCode = create<CodeState>((set, get) => {
     const resume = !target.automatic && stopped.delete(sid)
     try {
       useRejectionNotices.getState().clearConversation({ mode: 'code', directory: dir, sessionID: sid })
+      if (target.queued) {
+        turn.queuedID = queuedID(target.queued.item)
+        origin.messageID = turn.queuedID
+      } else if (!target.automatic) origin.messageID ??= idTransporte()
       latenciaEnvio('code', sid, sendModel, effort, { client, directory: dir })
       const envio = client.session.promptAsync({
         sessionID: sid,
@@ -1853,18 +1878,23 @@ export const useCode = create<CodeState>((set, get) => {
           !!effort && !chosenVariant && !remote
         )
       })
-      sdkData(
-        await latenciaAdmision(
-          sid,
-          acuseMensaje(envio, {
-            client,
-            directory: dir,
-            sessionID: sid,
-            messageID: origin.messageID,
-            vigente: () => stillThere(target) && turns.get(sid) === turn && !stopped.has(sid)
-          })
-        )
+      const response = await latenciaAdmision(
+        sid,
+        acuseMensaje(envio, {
+          client,
+          directory: dir,
+          sessionID: sid,
+          messageID: origin.messageID,
+          // El reposo puede haber sacado otro pendiente. El id de la cola sigue siendo propio hasta Detener o cambiar de conexión.
+          vigente: () => stillThere(target) && !stopped.has(sid) && (!!target.queued || turns.get(sid) === turn),
+          incierto: () => {
+            if (target.queued) target.queued.uncertain = true
+          }
+        })
       )
+      // sdkData aplana el error a texto. Para el aviso se necesita también la cuota y el proveedor.
+      if (response.error != null) throw new ErrorDeEnvio(response.error)
+      sdkData(response)
       turn.accepted = true
       if (turn.waiting && turn.doubt) void checkTurn(sid, turn)
       if (trimmed) {
@@ -1878,12 +1908,15 @@ export const useCode = create<CodeState>((set, get) => {
         if (turns.get(sid) === turn) turns.delete(sid)
         return false
       }
-      if (resume && turns.get(sid) === turn) stopped.set(sid, Date.now())
+      // El rechazo HTTP del pendiente anterior puede avisar, pero no cerrar el turno siguiente ni tapar su error.
+      const ownTurn = turns.get(sid) === turn
+      if (target.queued && !ownTurn && (target.queued.uncertain || get().errors[sid])) return false
+      if (resume && ownTurn) stopped.set(sid, Date.now())
       dropTurn()
       // La conversación pudo cerrarse mientras el motor contestaba: no se le recrea estado.
       if (target.registered && !known(sid)) return false
-      setError(sid, errorMessage(err))
-      set((s) => ({ runState: { ...s.runState, [sid]: 'idle' } }))
+      setError(sid, ErrorDeEnvio.desde(err))
+      if (!target.queued || ownTurn) set((s) => ({ runState: { ...s.runState, [sid]: 'idle' } }))
       return false
     }
   }
@@ -2007,19 +2040,22 @@ export const useCode = create<CodeState>((set, get) => {
     const target = from ?? captureSend(sessionID)
     if (!target) return Promise.resolve()
     const next = q[at]
+    const queued = { item: next, uncertain: false }
     set((st) => ({ queue: { ...st.queue, [sessionID]: q.filter((m) => m !== next) } }))
     const restore = (): void => {
       // Su proyecto se cerró mientras salía: espera aparte, como el resto de esa cola.
       if (!stillThere(target) || terminalShares.get(next)?.() === false) return get().holdUnsent(sessionID, target.dir, next)
       const list = get().queue[sessionID] ?? []
-      set((st) => ({ queue: { ...st.queue, [sessionID]: [...list.slice(0, at), next, ...list.slice(at)] } }))
+      // Si tampoco se pudo verificar el guardado, otro reposo no debe repetir el pedido.
+      const item = queued.uncertain ? { ...next, held: true as const, dir: target.dir } : next
+      set((st) => ({ queue: { ...st.queue, [sessionID]: [...list.slice(0, at), item, ...list.slice(at)] } }))
     }
-    return doSend({ ...target, automatic: terminalShares.has(next), queued: true }, next.text, next.files, next.attachments).then(
+    return doSend({ ...target, automatic: terminalShares.has(next), queued }, next.text, next.files, next.attachments).then(
       (ok) => {
         if (!ok) restore()
       },
       (err: unknown) => {
-        setError(sessionID, errorMessage(err))
+        setError(sessionID, ErrorDeEnvio.desde(err))
         restore()
       }
     )
@@ -2042,7 +2078,7 @@ export const useCode = create<CodeState>((set, get) => {
       if (stillThere(target)) await maybeAutoSend(sessionID, target)
     } catch (err) {
       // No sacar nada de la cola si no se pudo interrumpir la espera.
-      setError(sessionID, errorMessage(err))
+      setError(sessionID, ErrorDeEnvio.desde(err))
       return
     } finally {
       restartingQueue.delete(sessionID)
@@ -2693,7 +2729,7 @@ export const useCode = create<CodeState>((set, get) => {
       }
     },
 
-    editAndRetry: async (messageID, text, sessionID) => {
+    editAndRetry: async (messageID, text, sessionID, verificarDestino) => {
       try {
         const { client, dir, sid } = activeDir(sessionID)
         // No encadenar dos reversiones del mismo historial si se vuelve a pulsar mientras se prepara el reintento.
@@ -2717,6 +2753,7 @@ export const useCode = create<CodeState>((set, get) => {
           })
         if (!trimmed && attachments.length === 0 && elementTexts.length === 0 && subtasks.length === 0) return false
         return await jumpQueue(target, async (_joined, cut) => {
+          if (verificarDestino && !verificarDestino()) return false
           if (get().runState[sid] && get().runState[sid] !== 'idle') {
             interrupted.add(sid)
             // El evento de reposo puede adelantarse al acuse o llegar aunque este se pierda.
@@ -2742,6 +2779,7 @@ export const useCode = create<CodeState>((set, get) => {
           }
           if (!stillThere(target)) return gone(target)
           if (faseCompactacion(sid)) return false
+          if (verificarDestino && !verificarDestino()) return false
           const before = lastRequest(sid)
           const reverted = await revertirParaReintento({
             client,
@@ -2859,17 +2897,35 @@ export const useCode = create<CodeState>((set, get) => {
       }
     },
 
-    retryLast: async () => {
+    retryLast: async (expected, session) => {
       const sid = get().activeSessionID
       if (!sid) return false
       const visible = beforeMessage(get().messages[sid] ?? [], get().sessions[sid]?.revert?.messageID)
       const target = lastRetryRequest(visible, sid, isElementContextText)
-      if (!target) return false
+      if (!target || (session && sid !== session) || (expected && target.info.id !== expected)) return false
+      const current = () => {
+        const s = get()
+        const entries = beforeMessage(s.messages[sid] ?? [], s.sessions[sid]?.revert?.messageID)
+        return (
+          s.activeSessionID === sid &&
+          lastRetryRequest(entries, sid, isElementContextText)?.info.id === target.info.id &&
+          reintentoVigente(
+            getClient(),
+            sid,
+            entries,
+            target.info.id,
+            s.loadingMessages[sid],
+            s.errors[sid],
+            s.sessions[sid]?.revert?.messageID ? s.messages[sid]?.slice(entries.length) : undefined
+          )
+        )
+      }
+      if (!current()) return false
       const text = target.parts
         .filter((p): p is TextPart => p.type === 'text' && !p.synthetic)
         .map((p) => p.text)
         .join('\n')
-      return get().editAndRetry(target.info.id, text, sid)
+      return get().editAndRetry(target.info.id, text, sid, current)
     },
 
     unrevert: async () => {
@@ -3309,7 +3365,7 @@ export const useCode = create<CodeState>((set, get) => {
       const ok = await get()
         .sendNow(item.text, item.files, item.attachments, isNew ? null : sessionID)
         .catch((err: unknown) => {
-          if (known(sessionID)) setError(sessionID, errorMessage(err))
+          if (known(sessionID)) setError(sessionID, ErrorDeEnvio.desde(err))
           return false
         })
       if (ok) return true

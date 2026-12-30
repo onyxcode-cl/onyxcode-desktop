@@ -1,3 +1,4 @@
+import { ErrorDeEnvio } from '../../lib/conversation/errors'
 import { describe, expect, it } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { ChatMessageList } from './ChatMessageList'
@@ -7,6 +8,16 @@ import { allEntries, assistantFull, userWithFile } from '../../../../test/fixtur
 import { stripDesk } from '../../../../test/strip-desk'
 
 describe('ChatMessageList (render estático)', () => {
+  it('un envío sin confirmar no ofrece repetir el pedido anterior desde el aviso', () => {
+    const render = (error: string | Error) =>
+      renderToStaticMarkup(<ChatMessageList entries={[userWithFile, assistantFull]} busy={false} error={error} onRetry={() => undefined} />)
+    const fallo = 'No se pudo guardar el pedido nuevo'
+    expect(render(fallo)).toContain('>Reintentar<')
+    const html = render(new ErrorDeEnvio(fallo))
+    expect(html).toContain(fallo)
+    expect(html).not.toContain('>Reintentar<')
+  })
+
   it('F8-B629 no ofrece reenviar el pedido anterior cuando falla una compactación manual', () => {
     const sessionID = userWithFile.info.sessionID
     const compact = {

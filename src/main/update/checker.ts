@@ -88,8 +88,7 @@ async function readLimited(res: Response): Promise<string | null> {
  */
 export class UpdateChecker {
   private saved: Persisted
-  private latest: { version: string; url: string } | null = null
-  private tag: string | null = null
+  private latest: { version: string; url: string; tag: string; prerelease: boolean } | null = null
   private inflight: Promise<UpdateState> | null = null
 
   constructor(private readonly d: UpdateCheckerDeps) {
@@ -119,10 +118,15 @@ export class UpdateChecker {
     this.poll = null
   }
 
+  // Al cambiar de canal puede quedar una consulta beta en vuelo o fallar la nueva consulta.
+  private forChannel(): typeof this.latest {
+    return this.latest?.prerelease && this.d.channel?.() !== 'beta' ? null : this.latest
+  }
+
   getState(): UpdateState {
     const enabled = this.d.isEnabled()
     const configured = this.d.config.configured
-    const latest = configured && enabled ? this.latest : null
+    const latest = configured && enabled ? this.forChannel() : null
     let hidden = false
     if (latest && this.saved.dismissed) {
       const l = parseSemver(latest.version)
@@ -134,18 +138,18 @@ export class UpdateChecker {
       configured,
       enabled,
       current: this.d.currentVersion,
-      latest,
+      latest: latest && { version: latest.version, url: latest.url },
       dismissed: this.saved.dismissed,
       lastCheck: this.saved.lastCheck,
       checking: this.inflight !== null,
-      installable: this.d.installer?.installable() ?? false,
+      installable: !latest?.prerelease && (this.d.installer?.installable() ?? false),
       install: this.d.installer?.install() ?? IDLE_INSTALL
     }
   }
 
   /** Tag de la release más nueva conocida (p.ej. «v0.4.0»), o null. */
   latestTag(): string | null {
-    return this.latest ? this.tag : null
+    return this.forChannel()?.tag ?? null
   }
 
   /** Reemite el estado actual (p.ej. al cambiar el ajuste). */
@@ -222,8 +226,12 @@ export class UpdateChecker {
           return this.getState()
         }
         const parsed = parseSemver(rel.tag)
-        this.latest = newer && parsed ? { version: fmt(parsed), url: safeReleaseUrl(rel.url, config.repo, rel.tag) } : null
-        this.tag = this.latest ? rel.tag : null
+        // /latest solo anuncia estables, incluso desde una RC. En beta las preliminares admiten solo descarga manual.
+        const prerelease = rel.prerelease || !!parsed?.pre
+        this.latest =
+          newer && parsed && (beta || !prerelease)
+            ? { version: fmt(parsed), url: safeReleaseUrl(rel.url, config.repo, rel.tag), tag: rel.tag, prerelease }
+            : null
         this.saved = { ...this.saved, lastCheck: now, retryAfter: null }
         this.persist()
       } else if (res.status === 404) {
