@@ -1,4 +1,5 @@
 {
-  "tag": null,
-  "releaseSha256": null
+  "tag": "v1.19.0-lazunox.42",
+  "commit": "02e2df0cb67afa29387de433283b787911387fb2",
+  "releaseSha256": "3747d5668b00452ab3cee36631fbb8d61c0b729377c3df26347aaa71611c0d3e"
 }
