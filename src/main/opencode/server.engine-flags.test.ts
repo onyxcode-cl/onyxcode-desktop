@@ -167,6 +167,155 @@ describe('sidecar principal: variables de las funciones experimentales', () => {
       Object.defineProperty(process, 'platform', platform)
       winStop.mockReset()
     })
+    it('al salir de la app rechaza conexiones tardías incluso antes de que termine el cierre', async () => {
+      const server = new OpencodeServer({ chatDirectory: '/tmp/lazunox-test/chat' })
+      await server.start()
+      const previo = state.child!
+      const salida = server.shutdown()
+      const solicitud = server.start()
+      await salida
+      await expect(solicitud).rejects.toThrow()
+      await expect(server.restart()).rejects.toThrow()
+      expect(state.child).toBe(previo)
+      expect(server.getStatus().state).toBe('stopped')
+    })
+
+    it('una petición de conexión durante la espera comparte el reintento y su contador', async () => {
+      const server = new OpencodeServer({ chatDirectory: '/tmp/lazunox-test/chat' })
+      await server.start()
+      const previo = state.child!
+      vi.useFakeTimers()
+      try {
+        const avisos: number[] = []
+        server.on('connection', () => avisos.push(server.getStatus().restarts))
+        previo.emit('exit', 1, null)
+        const a = server.start()
+        const b = server.start()
+        await vi.advanceTimersByTimeAsync(999)
+        expect(state.child).toBe(previo)
+        await vi.advanceTimersByTimeAsync(1)
+        expect(await a).toBe(await b)
+        expect(avisos).toEqual([1])
+        expect(state.child).not.toBe(previo)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('una caída durante salud no duplica el reintento al rechazar la misma preparación', async () => {
+      const server = new OpencodeServer({ chatDirectory: '/tmp/lazunox-test/chat' })
+      await server.start()
+      vi.useFakeTimers()
+      try {
+        health.mockImplementationOnce(async () => {
+          state.child!.emit('exit', 2, null)
+          throw new Error('salida durante la preparación')
+        })
+        state.child!.emit('exit', 1, null)
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(server.getStatus().state).toBe('starting')
+        await vi.advanceTimersByTimeAsync(1999)
+        expect(server.getStatus().restarts).toBe(1)
+        await vi.advanceTimersByTimeAsync(1)
+        expect(server.getStatus()).toMatchObject({ state: 'ready', restarts: 2 })
+        await vi.advanceTimersByTimeAsync(6000)
+        expect(server.getStatus().restarts).toBe(2)
+      } finally {
+        vi.useRealTimers()
+        health.mockReset()
+      }
+    })
+
+    it('una caída repetida durante la preparación respeta el límite y notifica el fallo final una sola vez', async () => {
+      const server = new OpencodeServer({ chatDirectory: '/tmp/lazunox-test/chat' })
+      await server.start()
+      vi.useFakeTimers()
+      try {
+        const errores: unknown[] = []
+        server.on('status', (status) => {
+          if (status.state === 'error') errores.push(status.error)
+        })
+        health.mockImplementation(async () => {
+          state.child!.emit('exit', 2, null)
+          throw new Error('mismo intento')
+        })
+        state.child!.emit('exit', 1, null)
+        await vi.advanceTimersByTimeAsync(65000)
+        expect(server.getStatus()).toMatchObject({ state: 'error', restarts: 5 })
+        expect(errores).toHaveLength(1)
+      } finally {
+        vi.useRealTimers()
+        health.mockReset()
+      }
+    })
+
+    it('parar durante una preparación lenta libera las conexiones en espera al instante', async () => {
+      const server = new OpencodeServer({ chatDirectory: '/tmp/lazunox-test/chat' })
+      const salud = Promise.withResolvers<string>()
+      const lanzado = Promise.withResolvers<void>()
+      health.mockImplementationOnce(() => {
+        lanzado.resolve()
+        return salud.promise
+      })
+      const anterior = expect(server.start()).rejects.toThrow()
+      await lanzado.promise
+      vi.useFakeTimers()
+      try {
+        state.child!.emit('exit', 1, null)
+        const cancelada = vi.fn()
+        const conexion = server.start().catch(cancelada)
+        await vi.advanceTimersByTimeAsync(1100)
+        expect(cancelada).not.toHaveBeenCalled()
+        await server.shutdown()
+        await vi.advanceTimersByTimeAsync(0)
+        expect(cancelada).toHaveBeenCalledOnce()
+        await conexion
+        expect(server.getStatus().restarts).toBe(0)
+      } finally {
+        salud.resolve('1.19.0')
+        await anterior
+        vi.useRealTimers()
+        health.mockReset()
+      }
+    })
+
+    it('guarda la configuración del proceso activo sin exponer marcadores internos en su entorno', async () => {
+      const server = new OpencodeServer({ chatDirectory: '/tmp/lazunox-test/chat' })
+      state.settings = {
+        ...state.settings,
+        engineExperiments: exp({ backgroundSubagents: { chat: true, code: false, tasks: false } }),
+        webSearchAnyProvider: true
+      }
+      await server.start()
+      const snapshot = server.appliedMainFlags()
+      expect(snapshot).toMatchObject({ OPENCODE_ENABLE_EXA: '1', 'chat:subagents': 'on' })
+      expect(state.spawnEnv).not.toHaveProperty('chat:subagents')
+      state.settings = { ...state.settings, webSearchAnyProvider: false }
+      expect(server.appliedMainFlags()).toEqual(snapshot)
+      await server.restart()
+      expect(server.appliedMainFlags()).not.toEqual(snapshot)
+      await server.shutdown()
+      expect(server.appliedMainFlags()).toBeNull()
+    })
+
+    it('parar cancela las conexiones en espera y no deja temporizadores que resuciten el motor', async () => {
+      const server = new OpencodeServer({ chatDirectory: '/tmp/lazunox-test/chat' })
+      await server.start()
+      vi.useFakeTimers()
+      try {
+        const first = state.child!
+        first.emit('exit', 1, null)
+        const espera = expect(server.start()).rejects.toThrow()
+        await server.stop()
+        await espera
+        await vi.advanceTimersByTimeAsync(5000)
+        expect(state.child).toBe(first)
+        expect(server.getStatus()).toMatchObject({ state: 'stopped', restarts: 0 })
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
     it.each([false, true])('conserva los reintentos tras fallar la salud, salvo si se pidió parar (%s)', async (manual) => {
       const server = new OpencodeServer({ chatDirectory: '/tmp/lazunox-test/chat' })
       await server.start()
@@ -337,6 +486,30 @@ describe('sidecar principal: permisos de los conectores en Code (F8-B203)', () =
     expect(cfg.permission).toMatchObject({ 'crm_*': 'ask', 'ext_*': 'ask', 'gmail_*': 'allow', 'browser_*': 'allow' })
     expect(server.appliedInlineKey()).toBe(server.wantedInlineKey())
     expect(server.inlineStale()).toBe(false)
+  })
+
+  it('descarta conectores de una conexión sustituida mientras se leía la configuración', async () => {
+    const { server } = await inline({})
+    const fetch = vi.spyOn(globalThis, 'fetch')
+    let responder!: (r: Response) => void
+    try {
+      fetch
+        .mockReturnValueOnce(
+          new Promise<Response>((resolve) => {
+            responder = resolve
+          })
+        )
+        .mockResolvedValueOnce(Response.json({}))
+      const pending = server.refreshEngineMcpServers()
+      state.child!.emit('exit', 1, null)
+      await server.restart()
+      responder(Response.json({ antiguo: { status: 'connected' } }))
+      expect(await pending).toBe(false)
+      expect(server.inlineStale()).toBe(false)
+      expect(server.codeMcpPermission()['antiguo_*']).toBeUndefined()
+    } finally {
+      fetch.mockRestore()
+    }
   })
 
   it('descubrir chat_fotos conserva la denegación y no obliga a reiniciar el motor recién arrancado', async () => {

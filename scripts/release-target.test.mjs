@@ -1,10 +1,22 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import { createHash } from 'node:crypto'
-import { mkdirSync, copyFileSync, existsSync, mkdtempSync, rmSync, writeFileSync, symlinkSync, readFileSync } from 'node:fs'
+import { mkdirSync, copyFileSync, cpSync, existsSync, mkdtempSync, rmSync, writeFileSync, symlinkSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { verifyFetchedWin, packageStep, verifyProofs, artifacts, checkTarget, draftReceipt, inventory } from './release-target.mjs'
+import {
+  verifyFetchedWin,
+  packageStep,
+  verifyProofs,
+  artifacts,
+  checkTarget,
+  draftReceipt,
+  inventory,
+  desktopRelease,
+  uniqueRelease
+} from './release-target.mjs'
 
 const version = '2.0.0'
 const tag = 'v' + version
@@ -279,3 +291,302 @@ for (const step of ['packcheck', 'parity']) {
     )
   })
 }
+
+const repo = 'prueba/simulacion'
+const root = 'repos/' + repo + '/releases'
+const repoInfo = { full_name: repo, visibility: 'public', private: false, permissions: { push: true } }
+const emptyRelease = { id: 73, tag_name: tag, target_commitish: head, draft: true, prerelease: false, assets: [] }
+
+async function delivery(t) {
+  const src = stage(t)
+  const dir = join(src, 'github')
+  mkdirSync(dir)
+  for (const name of artifacts(version)) copyFileSync(join(src, name), join(dir, name))
+  writeFileSync(join(src, 'notas-' + version + '.md'), 'Notas')
+  const files = await inventory(dir, version)
+  const assets = Object.entries(files).map(([name, digest], index) => ({
+    id: index + 1,
+    name,
+    digest,
+    state: 'uploaded',
+    size: readFileSync(join(dir, name)).length
+  }))
+  const invoke = (mode, api) => desktopRelease({ mode, repo, tag, head, files, dir, api })
+  return { dir, assets, invoke }
+}
+
+test('solo una respuesta completa y sin coincidencias permite crear un borrador', async (t) => {
+  assert.equal(uniqueRelease([[], [emptyRelease]], tag), 73)
+  assert.equal(uniqueRelease([[]], tag), null)
+  const { invoke } = await delivery(t)
+  for (const pages of [
+    null,
+    [],
+    {},
+    [null],
+    [[{}]],
+    [[{ ...emptyRelease, id: 0 }]],
+    [[emptyRelease], [emptyRelease]],
+    [[emptyRelease, { ...emptyRelease, id: 81 }]],
+    new Error('HTTP 403')
+  ]) {
+    const called = []
+    await assert.rejects(
+      invoke('create', (path, ...args) => {
+        called.push([path, ...args])
+        if (path === 'repos/' + repo) return repoInfo
+        if (pages instanceof Error) throw pages
+        return pages
+      })
+    )
+    assert.deepEqual(called, [['repos/' + repo], [root + '?per_page=100', '--paginate', '--slurp']])
+  }
+  for (const override of [{ full_name: 'otro/repo' }, { private: true }, { visibility: 'private' }, { permissions: { push: false } }]) {
+    const calls = []
+    await assert.rejects(
+      invoke('create', (path) => {
+        calls.push(path)
+        return { ...repoInfo, ...override }
+      }),
+      /repositorio público/
+    )
+    assert.deepEqual(calls, ['repos/' + repo])
+  }
+})
+
+test('crear, verificar y confirmar usan el mismo ID y nueve adjuntos, sin reescribir al repetir', async (t) => {
+  const { invoke, dir, assets } = await delivery(t)
+  let current
+  const writes = []
+  const api = (path, ...args) => {
+    if (path === 'repos/' + repo) return repoInfo
+    if (path === root + '?per_page=100') return current ? [[], [current]] : [[]]
+    if (path === root + '/73' || path === root + '/latest') return current
+    if (path === 'repos/' + repo + '/git/ref/tags/' + tag) return { ref: 'refs/tags/' + tag, object: { type: 'commit', sha: head } }
+    writes.push(path)
+    assert.deepEqual(args.slice(0, 2), ['--method', 'POST'])
+    if (path === root) {
+      assert.ok(args.includes('draft=true') && args.includes('prerelease=false'))
+      assert.ok(args.includes('tag_name=' + tag) && args.includes('target_commitish=' + head))
+      assert.ok(args.includes('body=@' + join(dir, '..', 'notas-' + version + '.md')))
+      current = { ...emptyRelease, assets: [] }
+      return current
+    }
+    const next = assets[current.assets.length]
+    assert.equal(path, 'https://uploads.github.com/' + root + '/73/assets?name=' + encodeURIComponent(next.name))
+    assert.deepEqual(args.slice(-2), ['--input', join(dir, next.name)])
+    current.assets.push(next)
+    return next
+  }
+  assert.equal(await invoke('prepare', api), 'ausente')
+  const first = await invoke('create', api)
+  assert.equal(await invoke('prepare', api), 'borrador 73')
+  assert.match(first, /^73 [0-9a-f]{64}$/)
+  assert.equal(await invoke('create', api), first)
+  current.assets.reverse()
+  assert.equal(await invoke('draft', api), first)
+  current.draft = false
+  assert.equal(await invoke('published', api), first)
+  await assert.rejects(invoke('create', api), /identidad/)
+  assert.equal(writes.length, 10)
+})
+
+test('un cambio de ID, destino, estado o adjuntos impide confirmar el mismo lote', async (t) => {
+  const { invoke, assets } = await delivery(t)
+  const check = (changes) =>
+    invoke('draft', (path) => {
+      if (path === 'repos/' + repo) return repoInfo
+      if (path === root + '?per_page=100') return [[emptyRelease]]
+      assert.equal(path, root + '/73')
+      return { ...emptyRelease, assets, ...changes }
+    })
+  const stable = await check({})
+  for (const change of [
+    { id: 5 },
+    { draft: false },
+    { tag_name: 'v1.9.2' },
+    { target_commitish: 'main' },
+    { prerelease: true },
+    { assets: assets.slice(1) },
+    { assets: [...assets, assets[0]] }
+  ]) {
+    await assert.rejects(check(change))
+  }
+  const modified = (change) => [{ ...assets[0], ...change }, ...assets.slice(1)]
+  for (const change of [{ id: 0 }, { id: assets[1].id }, { size: 9000 }, { digest: 'otro' }, { state: 'starter' }]) {
+    await assert.rejects(check({ assets: modified(change) }))
+  }
+  assert.notEqual(await check({ assets: modified({ id: 100 }) }), stable)
+})
+
+test('la validación tras publicar exige la etiqueta y Latest por el mismo ID', async (t) => {
+  const { invoke, assets } = await delivery(t)
+  const published = { ...emptyRelease, assets, draft: false }
+  const check = (sha, change) =>
+    invoke('published', (path) => {
+      if (path === 'repos/' + repo) return repoInfo
+      if (path === root + '?per_page=100') return [[published]]
+      if (path === root + '/73') return published
+      if (path === root + '/latest') return { ...published, ...change }
+      assert.equal(path, 'repos/' + repo + '/git/ref/tags/' + tag)
+      return { ref: 'refs/tags/' + tag, object: { type: 'commit', sha } }
+    })
+  await assert.rejects(check('b'.repeat(40), {}))
+  for (const change of [{ draft: true }, { id: 16 }, { prerelease: true }, { assets: [] }, { tag_name: 'v1.9.2' }])
+    await assert.rejects(check(head, change))
+})
+
+test('un ID distinto al crear o un error al subir detienen las cargas sin reintento', async (t) => {
+  const { invoke } = await delivery(t)
+  for (const moved of [true, false]) {
+    let created = false,
+      uploads = 0
+    await assert.rejects(
+      invoke('create', (path) => {
+        if (path === 'repos/' + repo) return repoInfo
+        if (path === root + '?per_page=100') return created ? [[{ ...emptyRelease, id: moved ? 80 : 73 }]] : [[]]
+        if (path === root) {
+          created = true
+          return emptyRelease
+        }
+        uploads++
+        throw new Error('HTTP 503')
+      }),
+      moved ? /único/ : /HTTP 503/
+    )
+    assert.equal(uploads, moved ? 0 : 1)
+  }
+})
+
+test(
+  'la CLI fija github.com y bloquea una etiqueta desviada antes de crear o publicar',
+  { skip: process.platform === 'win32' },
+  async (t) => {
+    const { root: dist, dir, prepare } = pack(t)
+    await prepare('mac')
+    await prepare('win')
+    const folder = mkdtempSync(join(tmpdir(), 'cli-release-'))
+    t.after(() => rmSync(folder, { recursive: true, force: true }))
+    cpSync(dist, join(folder, 'dist'), { recursive: true })
+    cpSync(dir, join(folder, 'dist', 'github'), { recursive: true })
+    writeFileSync(join(folder, 'package.json'), JSON.stringify({ version }))
+    writeFileSync(
+      join(folder, 'git'),
+      `#!/bin/sh
+case "$1" in rev-parse) echo ${head} ;; branch) echo main ;; status) exit 0 ;; *) exit 7 ;; esac
+`,
+      { mode: 0o700 }
+    )
+    writeFileSync(
+      join(folder, 'gh'),
+      `#!/bin/sh
+echo "$*" >> llamadas
+case "$4" in
+  */git/ref/heads/main) echo '{"ref":"refs/heads/main","object":{"type":"commit","sha":"${head}"}}' ;;
+  */git/matching-refs/tags/${tag}) echo '[{"ref":"refs/tags/${tag}","object":{"type":"commit","sha":"${'d'.repeat(40)}"}}]' ;;
+  *) exit 8 ;;
+esac
+`,
+      { mode: 0o700 }
+    )
+    for (const mode of ['prepare', 'before', 'create', 'draft']) {
+      writeFileSync(join(folder, 'llamadas'), '')
+      const r = spawnSync(process.execPath, [fileURLToPath(new URL('./release-target.mjs', import.meta.url)), mode, tag, head], {
+        cwd: folder,
+        encoding: 'utf8',
+        env: { HOME: folder, GH_HOST: 'otro.example', PATH: folder },
+        timeout: 10000
+      })
+      assert.equal(r.status, 1, r.stderr)
+      assert.match(r.stderr, /La etiqueta existente/)
+      const calls = readFileSync(join(folder, 'llamadas'), 'utf8').trim().split('\n')
+      assert.equal(calls.length, 2)
+      for (const line of calls) assert.match(line, /^api --hostname github\.com repos\/[^ ]+\/git\//)
+    }
+  }
+)
+
+test(
+  'solo prepare permite ensayar en una rama nombrada que contiene el commit remoto de main',
+  { skip: process.platform === 'win32' },
+  (t) => {
+    const folder = mkdtempSync(join(tmpdir(), 'prepare-rama-'))
+    t.after(() => rmSync(folder, { recursive: true, force: true }))
+    const sha = 'e'.repeat(40)
+    writeFileSync(join(folder, 'package.json'), JSON.stringify({ version }))
+    writeFileSync(
+      join(folder, 'git'),
+      `#!/bin/sh
+case "$1" in
+  branch) echo "$BRANCH" ;;
+  rev-parse) echo ${head} ;;
+  status) exit 0 ;;
+  merge-base) echo "$*" >> llamadas; exit "$ANCESTOR" ;;
+  *) exit 7 ;;
+esac
+`,
+      { mode: 0o700 }
+    )
+    writeFileSync(
+      join(folder, 'gh'),
+      `#!/bin/sh
+echo "$*" >> llamadas
+case "$4" in
+  */git/ref/heads/main) printf '{"ref":"refs/heads/main","object":{"type":"commit","sha":%s}}' "$MAIN_SHA" ;;
+  */git/matching-refs/tags/${tag}) echo "$MATCHES" ;;
+  */releases?per_page=100) echo '[[]]' ;;
+  repos/*/*) printf '{"full_name":"%s","visibility":"public","private":false,"permissions":{"push":true}}' "\${4#repos/}" ;;
+  *) exit 8 ;;
+esac
+`,
+      { mode: 0o700 }
+    )
+    function run({ mode = 'prepare', branch = 'prueba/nueva', allow = '1', main = sha, ancestor = 0, match } = {}) {
+      writeFileSync(join(folder, 'llamadas'), '')
+      const matches = match ? [{ ref: 'refs/tags/' + tag, object: { type: 'commit', sha: match } }] : []
+      const r = spawnSync(process.execPath, [fileURLToPath(new URL('./release-target.mjs', import.meta.url)), mode, tag, head], {
+        cwd: folder,
+        encoding: 'utf8',
+        timeout: 10000,
+        env: {
+          HOME: folder,
+          PATH: folder,
+          RELEASE_ALLOW_BRANCH: allow,
+          BRANCH: branch,
+          MAIN_SHA: JSON.stringify(main),
+          ANCESTOR: String(ancestor),
+          MATCHES: JSON.stringify(matches)
+        }
+      })
+      const calls = readFileSync(join(folder, 'llamadas'), 'utf8')
+      assert.doesNotMatch(calls, /--method|--input/)
+      return { ...r, calls }
+    }
+    const ok = run({ match: head })
+    assert.equal(ok.status, 0, ok.stderr)
+    assert.equal(ok.stdout.trim(), 'ausente')
+    assert.ok(ok.calls.includes('merge-base --is-ancestor ' + sha + ' ' + head + '\n'))
+    assert.equal(run({ ancestor: 1 }).status, 1)
+    assert.equal(run({ ancestor: 128 }).status, 1)
+    assert.match(run({ match: sha }).stderr, /La etiqueta existente/)
+    for (const main of ['main', sha.slice(0, 7), null, [sha], '-'.repeat(40)]) {
+      const r = run({ main })
+      assert.equal(r.status, 1)
+      assert.doesNotMatch(r.calls, /merge-base/)
+    }
+    for (const opts of [
+      { branch: '' },
+      { allow: '0' },
+      ...['before', 'create', 'draft', 'published', 'start-mac', 'finish-win', 'repeat-win'].map((mode) => ({ mode }))
+    ]) {
+      const r = run(opts)
+      assert.equal(r.status, 1)
+      assert.match(r.stderr, /main limpia/)
+      assert.equal(r.calls, '')
+    }
+    const outOfDate = run({ branch: 'main' })
+    assert.equal(outOfDate.status, 1)
+    assert.doesNotMatch(outOfDate.calls, /merge-base/)
+    assert.equal(run({ branch: 'main', main: head }).status, 0)
+  }
+)

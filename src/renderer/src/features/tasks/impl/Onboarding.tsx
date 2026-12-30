@@ -10,14 +10,20 @@ import { platformCaps } from '../../../lib/platform'
 import { chooseFolder } from './actions'
 import { useTasks } from './store'
 
-function safetyTips(t: ReturnType<typeof useT>): string[] {
+function safetyTips(t: ReturnType<typeof useT>, shortcutRegistered: boolean): string[] {
   return [
     t('tasksComputer.onb.tip1', { sandbox: TASKS_TERMS.sandbox, full: TASKS_TERMS.fullControl }),
     t('tasksComputer.onb.tip2'),
     t('tasksComputer.onb.tip3', { grant: TASKS_TERMS.deleteGrant }),
     t('tasksComputer.onb.tip4'),
-    // El consejo de Control total (plan y atajo para detener al agente) solo vale donde Control total existe.
-    ...(platformCaps().computer ? [t('tasksComputer.onb.tip5', { full: TASKS_TERMS.fullControl })] : []),
+    ...(platformCaps().computer
+      ? [
+          t('tasksComputer.onb.tip5', {
+            full: TASKS_TERMS.fullControl,
+            stop: shortcutRegistered ? t('tasksComputer.shortcut') : t('tasksComputer.stop')
+          })
+        ]
+      : []),
     t('tasksComputer.onb.tip6')
   ]
 }
@@ -61,6 +67,7 @@ export function Onboarding({ onDismiss }: { onDismiss: () => void }): React.JSX.
   const t = useT()
   const folder = useTasks((s) => s.folder)
   const phase = useTasks((s) => s.phase)
+  const shortcutRegistered = useTasks((s) => s.shortcutRegistered)
   const [safeOpen, setSafeOpen] = useState(false)
 
   const trySample = (): void => {
@@ -149,7 +156,7 @@ export function Onboarding({ onDismiss }: { onDismiss: () => void }): React.JSX.
         </button>
         {safeOpen && (
           <ul id="tasks-safe-use" className="mt-2 list-disc space-y-1 pl-5 text-[13px] leading-snug text-muted marker:text-subtle">
-            {safetyTips(t).map((tip) => (
+            {safetyTips(t, shortcutRegistered === true).map((tip) => (
               <li key={tip}>{tip}</li>
             ))}
           </ul>

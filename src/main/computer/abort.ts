@@ -39,27 +39,36 @@ export async function abortIsolatedSession(
   return { aborted: 0, failed: 1 }
 }
 
-/** Aborta las sesiones no inactivas de un servidor. Lanza si el servidor no responde. */
-async function abortServer(srv: FullAccessServer, onReached: (sessionIDs: string[]) => void): Promise<number> {
+/** Cada fallo de Control total pide la parada de su servidor sin esperar a los demás abortos. */
+async function abortServer(
+  srv: FullAccessServer,
+  onReached: (sessionIDs: string[]) => void,
+  stopServer: () => Promise<void>
+): Promise<number> {
   const client = createOpencodeClient({
     baseUrl: srv.baseUrl,
     headers: { Authorization: srv.authorization },
     fetch: timedFetch
   })
   const st = await client.session.status({ directory: srv.folder })
-  if (st.error || !st.data) throw new Error(`session.status: ${JSON.stringify(st.error ?? 'sin datos')}`)
+  if (st.error || !st.data || typeof st.data !== 'object' || Array.isArray(st.data)) throw new Error('session.status')
   const busy = Object.entries(st.data)
     .filter(([, s]) => s && s.type !== 'idle')
     .map(([id]) => id)
   onReached(busy)
-  const results = await Promise.all(
+  const confirmed = await Promise.all(
     busy.map(async (sessionID) => {
-      const r = await client.session.abort({ sessionID, directory: srv.folder })
-      if (r.error) throw new Error(`session.abort ${sessionID}: ${JSON.stringify(r.error)}`)
-      return 1
+      try {
+        const r = await client.session.abort({ sessionID, directory: srv.folder })
+        if (!r.error && r.data === true) return true
+      } catch {
+        // Una excepción del transporte también deja la cancelación sin confirmar.
+      }
+      await stopServer()
+      return false
     })
   )
-  return results.length
+  return confirmed.filter(Boolean).length
 }
 
 export async function abortFullAccessSessions(
@@ -71,12 +80,24 @@ export async function abortFullAccessSessions(
   const report: AbortReport = { aborted: 0, failed: 0 }
   await Promise.all(
     servers.map(async (srv) => {
-      try {
-        report.aborted += await abortServer(srv, onReached)
-      } catch (err) {
+      // Un fallo por servidor, aunque varias sesiones fallen mientras se está deteniendo.
+      let stopping = false
+      const stopServer = async (): Promise<void> => {
+        if (stopping) return
+        stopping = true
         report.failed++
-        console.error(`[computer] no se pudo abortar en ${srv.baseUrl}; se detiene el servidor:`, err)
-        await onUnresponsive(srv).catch((e: unknown) => console.error('[computer] detener servidor:', e))
+        console.error('[computer] No se pudo confirmar la cancelación. Se solicita detener el servidor de Control total.')
+        try {
+          await onUnresponsive(srv)
+        } catch {
+          console.error('[computer] No se pudo confirmar la parada del servidor de Control total.')
+        }
+      }
+      try {
+        const confirmed = await abortServer(srv, onReached, stopServer)
+        report.aborted += confirmed
+      } catch {
+        await stopServer()
       }
     })
   )

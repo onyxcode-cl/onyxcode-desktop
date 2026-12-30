@@ -3,7 +3,7 @@ import { ENGINE_EXPERIMENTS_DEFAULTS } from '@shared/engine-experiments'
 import type { EngineLimits } from '@shared/engine-limits'
 import { modelFallbackKey } from '@shared/model-fallback'
 import type { EngineExperiments, ModelFallback, ServerState } from '@shared/types'
-import { installEngineFlagsRestart, type EngineFlagsLiveServer, type EngineFlagsRestartDeps } from './engine-flags-restart'
+import { installEngineFlagsRestart, mainFlagsOf, type EngineFlagsLiveServer, type EngineFlagsRestartDeps } from './engine-flags-restart'
 
 // El disco real (¿existe la política del administrador en esta máquina?) no entra en las pruebas: se controla aquí.
 const policy = vi.hoisted(() => ({ exists: false }))
@@ -37,6 +37,7 @@ function harness(
     permissionDir?: string
     hooksFile?: string
     liveFolders?: string[]
+    mainEnvApplied?: EngineFlagsRestartDeps['mainEnvApplied']
   } = {}
 ) {
   let current = initial
@@ -72,6 +73,7 @@ function harness(
     liveFolders: () => opts.liveFolders ?? [],
     permissionDir: opts.permissionDir,
     hooksFile: opts.hooksFile,
+    mainEnvApplied: opts.mainEnvApplied,
     isIdle,
     notify,
     retryMs: 1000,
@@ -256,6 +258,145 @@ describe('reinicio al cambiar las funciones experimentales', () => {
   })
 })
 
+describe('sondeo de inactividad del motor principal en curso', () => {
+  const change = { ...base, webSearchAnyProvider: true }
+
+  async function polling(opts?: Parameters<typeof harness>[1]) {
+    const h = harness(base, opts)
+    const result = Promise.withResolvers<boolean>()
+    h.isIdle.mockReturnValueOnce(result.promise)
+    await h.change(change)
+    expect(h.isIdle).toHaveBeenCalledTimes(1)
+    return { ...h, resolve: result.resolve }
+  }
+
+  it.each([true, false])('deshacer el cambio invalida la respuesta tardía (ocioso = %s)', async (idle) => {
+    const h = await polling()
+    await h.change(base)
+    h.resolve(idle)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(h.server.restart).not.toHaveBeenCalled()
+    expect(h.notify).not.toHaveBeenCalled()
+    expect(h.isIdle).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([true, false])('al quitar el listener no reinicia ni avisa (ocioso = %s)', async (idle) => {
+    const h = await polling()
+    h.dispose()
+    h.resolve(idle)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(h.server.restart).not.toHaveBeenCalled()
+    expect(h.notify).not.toHaveBeenCalled()
+    expect(h.isIdle).toHaveBeenCalledTimes(1)
+  })
+
+  it('si el motor se detuvo durante el sondeo, la respuesta no lo vuelve a arrancar', async () => {
+    const h = await polling()
+    vi.spyOn(h.server, 'getStatus').mockReturnValue({ state: 'stopped', restarts: 0 })
+    h.resolve(true)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(h.server.restart).not.toHaveBeenCalled()
+    expect(h.notify).not.toHaveBeenCalled()
+  })
+
+  it('una conexión nueva en el mismo puerto ya leyó el cambio y no hereda el sondeo anterior', async () => {
+    const h = await polling()
+    vi.spyOn(h.server, 'getConnection').mockReturnValue({ ...h.server.getConnection(), authorization: 'b' })
+    h.resolve(true)
+    await vi.advanceTimersByTimeAsync(0)
+    h.handle.recheck()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(h.server.restart).not.toHaveBeenCalled()
+    expect(h.notify).not.toHaveBeenCalled()
+    expect(h.isIdle).toHaveBeenCalledTimes(1)
+  })
+
+  it('si hay otro cambio aplica el último una sola vez, también tras un aviso repetido', async () => {
+    const h = await polling()
+    await h.change({ ...change, permissionSuggestions: true })
+    h.resolve(true)
+    await vi.advanceTimersByTimeAsync(0)
+    h.handle.recheck()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(h.server.restart).toHaveBeenCalledTimes(1)
+    expect(h.notify.mock.calls).toEqual([['restarted']])
+  })
+
+  it('un ajuste posterior al reemplazo espera a que el nuevo motor quede libre', async () => {
+    const h = await polling()
+    vi.spyOn(h.server, 'getConnection').mockReturnValue({ ...h.server.getConnection(), baseUrl: 'http://nuevo' })
+    h.idle.value = false
+    await h.change({ ...change, permissionSuggestions: true })
+    h.resolve(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.isIdle).toHaveBeenLastCalledWith('http://nuevo', 'a', ['/chat'])
+    expect(h.server.restart).not.toHaveBeenCalled()
+    h.idle.value = true
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(h.server.restart).toHaveBeenCalledTimes(1)
+    expect(h.notify.mock.calls).toEqual([['pending'], ['restarted']])
+  })
+
+  it.each(['antes', 'después'])('deshacer %s de que la recuperación quede lista respeta el entorno del nuevo proceso', async (when) => {
+    let applied = mainFlagsOf(base)
+    const opts = { serverState: 'ready' as ServerState, mainEnvApplied: () => applied }
+    const h = await polling(opts)
+    // Se recupera por su cuenta con el cambio ya aplicado y se reutiliza el puerto.
+    applied = mainFlagsOf(change)
+    vi.spyOn(h.server, 'getConnection').mockReturnValue({ ...h.server.getConnection(), authorization: 'b' })
+    h.idle.value = false
+    if (when === 'antes') opts.serverState = 'starting'
+    await h.change(base)
+    h.resolve(true)
+    await vi.advanceTimersByTimeAsync(0)
+    if (when === 'antes') {
+      opts.serverState = 'ready'
+      h.handle.recheck()
+      await vi.advanceTimersByTimeAsync(0)
+    }
+    expect(h.isIdle).toHaveBeenLastCalledWith('http://main', 'b', ['/chat'])
+    expect(h.server.restart).not.toHaveBeenCalled()
+    h.server.restart.mockImplementation(async () => {
+      applied = mainFlagsOf(base)
+      h.handle.recheck() // Aviso de conexión durante el propio reinicio.
+      return undefined
+    })
+    h.idle.value = true
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(h.server.restart).toHaveBeenCalledTimes(1)
+    expect(h.notify.mock.calls).toEqual([['pending'], ['restarted']])
+    expect(h.isIdle).toHaveBeenCalledTimes(3)
+  })
+
+  it('no anuncia un reinicio cancelado durante el cierre del motor', async () => {
+    const h = await polling()
+    const restart = Promise.withResolvers<undefined>()
+    h.server.restart.mockReturnValueOnce(restart.promise)
+    h.resolve(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.server.restart).toHaveBeenCalledTimes(1)
+    h.dispose()
+    restart.resolve(undefined)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(h.notify).not.toHaveBeenCalled()
+  })
+
+  it('si el motor no pudo reiniciarse no anuncia el éxito ni crea un bucle', async () => {
+    const h = await polling()
+    h.server.restart.mockRejectedValueOnce(new Error('cierre no confirmado'))
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      h.resolve(true)
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(error).toHaveBeenCalledOnce()
+      expect(h.server.restart).toHaveBeenCalledTimes(1)
+      expect(h.notify).not.toHaveBeenCalled()
+    } finally {
+      error.mockRestore()
+    }
+  })
+})
+
 describe('config inline del sidecar principal (conectores en Code, F8-B203)', () => {
   type T = S & { codeTrustedMcp?: string[] }
   /** El «servidor» arranca con la huella de los Ajustes de ese momento (como `server.ts`). */
@@ -266,6 +407,7 @@ describe('config inline del sidecar principal (conectores en Code, F8-B203)', ()
     const extra = { value: '' }
     const wanted = (): string => JSON.stringify(current.codeTrustedMcp) + extra.value
     let applied: string | null = wanted()
+    const isIdle = vi.fn(async () => idle.value)
     const server = {
       restart: vi.fn(async () => {
         applied = wanted()
@@ -284,7 +426,7 @@ describe('config inline del sidecar principal (conectores en Code, F8-B203)', ()
       },
       server,
       chatDirectory: '/chat',
-      isIdle: async () => idle.value,
+      isIdle,
       notify,
       retryMs: 1000,
       mainInline: { wanted, applied: () => applied }
@@ -294,8 +436,23 @@ describe('config inline del sidecar principal (conectores en Code, F8-B203)', ()
       listeners.forEach((l) => l(current))
       await vi.advanceTimersByTimeAsync(0)
     }
-    return { server, notify, idle, extra, change, handle }
+    return { server, notify, idle, extra, change, handle, isIdle }
   }
+
+  it('un aviso tardío de conectores no reinicia si la configuración ya coincide', async () => {
+    const h = inlineHarness()
+    const result = Promise.withResolvers<boolean>()
+    h.isIdle.mockReturnValueOnce(result.promise)
+    h.extra.value = '+crm'
+    h.handle.recheck()
+    h.extra.value = ''
+    h.handle.recheck()
+    result.resolve(true)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(h.server.restart).not.toHaveBeenCalled()
+    expect(h.notify).not.toHaveBeenCalled()
+    expect(h.isIdle).toHaveBeenCalledTimes(1)
+  })
 
   it('marcar un conector de confianza reinicia (ocioso) y avisa con el texto de conectores', async () => {
     const h = inlineHarness()

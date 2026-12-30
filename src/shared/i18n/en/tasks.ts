@@ -264,8 +264,7 @@ export const tasks = {
   'tasks.home.greet.evening': 'Good evening',
   'tasks.home.lead.noFolder':
     'Choose a folder and describe the result you want. The agent reviews, proposes a plan and, once you approve it, works and hands you the files.',
-  'tasks.home.lead.full': 'The agent can use the mouse, keyboard and screen. Stop it with ⌘⇧Esc.',
-  'tasks.home.lead.full.win': 'The agent can use the mouse, keyboard and screen. Stop it with Ctrl+Alt+Shift+Esc.',
+  'tasks.home.lead.full': 'The agent can use the mouse, keyboard and screen. Press {stop} to take back control.',
   'tasks.home.lead.sandbox':
     'It will work inside “{folder}”. Deleting, moving and renaming are blocked unless you turn on “Allow delete, move and rename” in the project panel.',
   'tasks.home.startingFull': 'Starting full control…',

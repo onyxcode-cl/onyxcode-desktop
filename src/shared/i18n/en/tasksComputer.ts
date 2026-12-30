@@ -381,9 +381,7 @@ export const tasksComputer = {
   'tasksComputer.onb.tip3': 'Moving, renaming and deleting require the “{grant}” permission. Grant it only on folders you have backed up.',
   'tasksComputer.onb.tip4': 'Read each permission card before approving. The reason it shows comes from the agent and is unverified.',
   'tasksComputer.onb.tip5':
-    'In {full}, review the plan before approving it and don’t leave sensitive data on screen. Stop the agent at any time with ⌘⇧Esc.',
-  'tasksComputer.onb.tip5.win':
-    'In {full}, review the plan before approving it and don’t leave sensitive data on screen. Stop the agent at any time with Ctrl+Alt+Shift+Esc.',
+    'In {full}, review the plan before approving it and don’t leave sensitive data on screen. Press {stop} to take back control.',
   'tasksComputer.onb.tip6':
     'Don’t paste passwords or keys into a task: the agent can write them to files or send them to the sites you allow.',
   'tasksComputer.onb.samplePrompt':
@@ -457,6 +455,7 @@ export const tasksComputer = {
   'tasksComputer.consent.never4': 'Use blocked apps: password managers, Windows Security, Registry Editor and Task Manager.',
   'tasksComputer.consent.stop':
     'You can stop it at any time with the Stop button, the Esc key or Ctrl+Alt+Shift+Esc. Locking the session also stops it.',
+  'tasksComputer.consent.stopButton': 'While the agent is in control, use the Stop button or press Esc. Locking the session also stops it.',
   'tasksComputer.consent.audit': 'Every action is written to a log on this computer, without what you type or screenshots.',
   'tasksComputer.consent.stale':
     'What this permission promises changed since the last time you gave it (version {version}). Read it again and confirm it again.',

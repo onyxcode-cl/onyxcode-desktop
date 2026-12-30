@@ -50,7 +50,7 @@ describe('tarjeta de consentimiento', () => {
   })
 
   it('lista lo que puede y lo que nunca podrá, con la casilla «Entiendo»', () => {
-    const h = card()
+    const h = card({ shortcutRegistered: true })
     for (const k of ['can1', 'can2', 'can3', 'never1', 'never2', 'never3', 'never4', 'check', 'stop', 'audit']) {
       expect(h).toContain(tEs(`tasksComputer.consent.${k}` as MsgKey).replace(/&/g, '&amp;'))
     }
@@ -81,8 +81,15 @@ describe('tarjeta de consentimiento', () => {
         expect(h).not.toMatch(/[⌘⌥⌃]/)
         expect(h).not.toMatch(/\bMac\b|Finder|Spotlight/)
       }
-      expect(card()).toContain('Ctrl+Alt+Mayús+Esc')
-      expect(card({}, tEn)).toContain('Ctrl+Alt+Shift+Esc')
+      expect(card({ shortcutRegistered: true })).toContain('Ctrl+Alt+Mayús+Esc')
+      expect(card({ shortcutRegistered: true }, tEn)).toContain('Ctrl+Alt+Shift+Esc')
+      for (const shortcutRegistered of [undefined, false]) {
+        const es = card({ shortcutRegistered })
+        const en = card({ shortcutRegistered }, tEn)
+        expect(es + en).not.toContain('Ctrl+Alt+')
+        expect(es).toMatch(/Detener.+Esc.+Bloquear la sesión/)
+        expect(en).toMatch(/Stop.+Esc.+Locking the session/)
+      }
     } finally {
       setI18nPlatform('darwin')
     }

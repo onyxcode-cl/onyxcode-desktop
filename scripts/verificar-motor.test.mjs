@@ -134,7 +134,7 @@ test('rechaza un motor con rutas personales en cualquiera de las tres plataforma
   assert.throws(() => requireNeutral(Buffer.from('x' + home, 'utf16le').subarray(2), 'win32-x64', home), /rutas personales/)
 })
 
-test('publicar-motor se detiene antes de gh y desconfía de sumas remotas alteradas', { skip: process.platform === 'win32' }, (t) => {
+test('publicar-motor se detiene ante duplicados y exige los ID de entrega y adjuntos', { skip: process.platform === 'win32' }, (t) => {
   const { root, opts, pin, release, sums, approved } = fixture(t)
   const scripts = join(root, 'scripts')
   // En máquinas no incluidas en la entrega se ensaya el ZIP de Mac sin ejecutarlo.
@@ -172,52 +172,93 @@ export const binaryVersion = async () => {
   const commit = 'ca'.repeat(20)
   const expected = { tag, releaseSha256: approved, commit }
   const approve = (fields) => writeFileSync(approval, JSON.stringify(fields))
-  const assets = [...sums.map((line) => ({ name: line.slice(66).trim() })), { name: 'SHA256SUMS' }]
-  const draft = { databaseId: 17, tagName: tag, isDraft: true, targetCommitish: commit, assets }
-  // Ninguna prueba usa la CLI real ni una credencial. El supuesto servidor solo lee esta carpeta.
-  writeFileSync(
-    join(root, 'gh'),
-    `#!/bin/sh
-set -eu
-echo "$2" >> "$HOME/gh.log"
-case "$1:$2" in
-  api:*/git/commits/*) printf '%s\\n' "$REMOTE" ;;
-  api:*/git/matching-refs/*)
-    if [ "$MODE" = error ]; then exit 2; fi
-    if [ "$MODE" = ocupada ] || { [ "$MODE" = carrera ] && [ -f "$HOME/download" ]; }; then echo "refs/tags/$TAG"; fi ;;
-  release:create)
-    [ "$3" = "$TAG" ] && [ "$6" = --draft ] && [ "$7" = --target ] && [ "$8" = "$COMMIT" ] || exit 4 ;;
-  release:view)
-    if [ -f "$HOME/publicado" ]; then
-      printf '%s\\n' "$PUBLICADA"
-      exit 0
-    fi
-    printf '%s\\n' "$DRAFT" ;;
-  release:download)
-    [ "$6" = --dir ] && [ -d "$7" ] && [ "$7" != / ] || exit 2
-    case "$7" in "$HOME"/lazunox-motor.*/*) ;; *) exit 6 ;; esac
-    touch "$HOME/download"
-    cp "$FROM"/*.zip "$FROM"/*.tar.gz "$7/"
-    cp "$FROM/SHA256SUMS" "$7/"
-    if [ "$MODE" = sumas ]; then cp "$FROM/alteradas" "$7/SHA256SUMS"; fi
-    if [ "$MODE" = etiqueta-final ] && [ -f "$HOME/publicado" ]; then touch "$HOME/movida"; fi
-    if [ "$MODE" = red-final ] && [ -f "$HOME/publicado" ]; then exit 8; fi
-    if [ "$MODE" = archivo ] || { [ "$MODE" = cambio-final ] && [ -f "$HOME/publicado" ]; }; then printf 'cambio' > "$7/${mac}"; fi ;;
-  api:--method)
-    [ "$3" = PATCH ] && [ "$4" = repos/onyxcode-cl/lazunox-motor/releases/17 ] &&
-      [ "$6" = draft=false ] && [ "$8" = "target_commitish=$COMMIT" ] || exit 5
-    touch "$HOME/publicado" ;;
-  api:*/git/ref/tags/*)
-    if [ "$MODE" = etiqueta-final ] && [ -f "$HOME/movida" ]; then echo otro; exit 0; fi
-    printf '%s\\n' "$REF" ;;
-  *) exit 3 ;;
-esac
-`,
-    { mode: 0o755 }
-  )
+  const assets = [...sums.map((line) => line.slice(66).trim()), 'SHA256SUMS'].map((name, i) => {
+    const data = readFileSync(join(opts.dir, name))
+    return { name, id: 180 + i, state: 'uploaded', size: data.length, digest: 'sha256:' + sha(data) }
+  })
+  const draft = { id: 17, tag_name: tag, draft: true, prerelease: false, target_commitish: commit, assets }
+  // Doble local: no ejecuta gh ni usa credenciales. Solo admite rutas de API fijadas por ID.
+  async function fakeGithub() {
+    const fs = await import('node:fs')
+    const { HOME, FROM, TAG, COMMIT, MODE, REMOTE, REF, DRAFT, PUBLICADA, GH_HOST } = process.env
+    const [api, ...args] = process.argv.slice(2)
+    const draftPath = 'repos/onyxcode-cl/lazunox-motor/releases/17'
+    const releases = draftPath.slice(0, draftPath.lastIndexOf('/'))
+    const files = JSON.parse(PUBLICADA).assets
+    const flag = (name) => args[args.indexOf(name) + 1]
+    const mark = (name) => fs.writeFileSync(HOME + '/' + name, '')
+    const exists = (name) => fs.existsSync(HOME + '/' + name)
+    const log = (name) => fs.appendFileSync(HOME + '/gh.log', name + '\n')
+    const send = (obj) => process.stdout.write(JSON.stringify(obj))
+    const check = (ok) => {
+      if (!ok) throw Error('Llamada inesperada a gh')
+    }
+    const after = exists('publicado')
+    const downloaded = exists('download')
+    check(api === 'api' && GH_HOST === 'github.com')
+    const path = args[0]
+    if (path.endsWith('/git/commits/' + COMMIT)) {
+      log('repos/commit')
+      console.log(REMOTE)
+    } else if (path.includes('/git/matching-refs/')) {
+      log('matching-refs')
+      if (MODE === 'error') process.exit(2)
+      if (MODE === 'ocupada' || (MODE === 'carrera' && downloaded)) console.log('refs/tags/' + TAG)
+    } else if (path === releases + '?per_page=100') {
+      log('list')
+      check(args.includes('--paginate') && flag('--jq').includes(TAG))
+      if (MODE === 'error-lista') process.exit(2)
+      if (MODE === 'duplicado' || (MODE === 'duplicado-tardio' && downloaded)) console.log('18')
+      if (exists('created') || after) console.log(MODE === 'otro-borrador' ? '18' : '17')
+    } else if (path === '--method' && args[1] === 'POST' && args[2] === releases) {
+      log('create')
+      const body = JSON.parse(fs.readFileSync(0, 'utf8'))
+      check(body.draft === true && body.tag_name === TAG && body.target_commitish === COMMIT && flag('--input') === '-')
+      mark('created')
+      send({ ...body, id: MODE === 'id-crear' ? 19 : 17, assets: [] })
+    } else if (path === '--method' && args[1] === 'POST') {
+      log('upload')
+      const prefix = 'https://uploads.github.com/' + draftPath + '/assets?name='
+      check(args[2].startsWith(prefix) && flag('-H') === 'Content-Type: application/octet-stream')
+      const name = args[2].slice(prefix.length)
+      const asset = files.find((f) => f.name === name)
+      check(asset && fs.readFileSync(flag('--input')).equals(fs.readFileSync(FROM + '/' + name)))
+      send(MODE === 'id-subida' ? { ...asset, id: asset.id + 1000 } : asset)
+    } else if (path === draftPath) {
+      log(after ? 'publicada/17' : 'borrador/17')
+      const data = JSON.parse(after ? PUBLICADA : DRAFT)
+      if (!after && downloaded && MODE === 'cambio-previo') data.assets[0].id += 40
+      if (after && exists('descarga-final') && MODE === 'otro-adjunto-final') data.assets[0].id += 40
+      send(data)
+    } else if (path.startsWith(releases + '/assets/')) {
+      log('download')
+      check(flag('-H') === 'Accept: application/octet-stream')
+      const asset = files.find((f) => path === releases + '/assets/' + f.id)
+      check(asset)
+      mark('download')
+      if (after) mark('descarga-final')
+      if (MODE === 'etiqueta-final' && after) mark('movida')
+      if (MODE === 'red-final' && after) process.exit(8)
+      const source = MODE === 'sumas' && asset.name === 'SHA256SUMS' ? 'alteradas' : asset.name
+      if ((MODE === 'archivo' || (MODE === 'cambio-final' && after)) && asset.id === files[0].id) process.stdout.write('cambio')
+      else process.stdout.write(fs.readFileSync(FROM + '/' + source))
+    } else if (path === '--method' && args[1] === 'PATCH') {
+      log('--method')
+      check(args[2] === draftPath && flag('--input') === '-')
+      const body = JSON.parse(fs.readFileSync(0, 'utf8'))
+      check(body.draft === false && body.target_commitish === COMMIT)
+      mark('publicado')
+      send({ ...JSON.parse(PUBLICADA), id: MODE === 'id-patch' ? 19 : 17 })
+    } else if (path.endsWith('/git/ref/tags/' + TAG)) {
+      log('git/ref/tags/' + TAG)
+      console.log(MODE === 'etiqueta-final' && exists('movida') ? 'otro' : REF)
+    } else check(false)
+  }
+  writeFileSync(join(root, 'gh'), '#!/usr/bin/env node\n(' + fakeGithub.toString() + ')()\n', { mode: 0o755 })
+
   function run({ label = tag, hash = approved, mode = '', remote = commit, ref = commit, view = draft, recovery, extra = [] } = {}) {
     writeFileSync(log, '')
-    rmSync(join(root, 'download'), { force: true })
+    for (const f of ['download', 'created', 'movida', 'descarga-final']) rmSync(join(root, f), { force: true })
     if (recovery == null) rmSync(join(root, 'publicado'), { force: true })
     const flags = recovery == null ? [] : ['--recuperar', recovery]
     const result = spawnSync('bash', ['scripts/fork-motor/publicar-motor.sh', ...flags, label, opts.dir, hash, ...extra], {
@@ -235,7 +276,7 @@ esac
         COMMIT: commit,
         REF: ref,
         DRAFT: JSON.stringify(view),
-        PUBLICADA: JSON.stringify({ ...draft, isDraft: false, databaseId: mode === 'cambio-id' ? 18 : draft.databaseId })
+        PUBLICADA: JSON.stringify({ ...draft, draft: false, id: mode === 'cambio-id' ? 18 : draft.id })
       },
       timeout: 10000,
       encoding: 'utf8'
@@ -245,7 +286,10 @@ esac
   function blocked(options, forbidden = '--method') {
     const result = run(options)
     assert.ok(result.status > 0, result.stderr)
-    if (forbidden) assert.ok(!result.calls.includes(forbidden), result.calls)
+    if (forbidden) {
+      assert.ok(!result.calls.includes(forbidden), result.calls)
+      assert.ok(!result.calls.includes('--method'), result.calls)
+    }
     assert.deepEqual(JSON.parse(readFileSync(opts.pinPath, 'utf8')), pin)
     return result
   }
@@ -265,8 +309,23 @@ esac
   blocked({ remote: 'ab'.repeat(20) }, 'create')
   blocked({ mode: 'ocupada' }, 'create')
   blocked({ mode: 'error' }, 'create')
+  for (const mode of ['duplicado', 'error-lista']) blocked({ mode }, 'create')
+  for (const mode of ['otro-borrador', 'id-crear']) assert.match(blocked({ mode }, 'upload').calls, /create/)
+  assert.match(blocked({ mode: 'cambio-previo' }).calls, /download\nmatching-refs\nlist\nborrador\/17/)
+  assert.match(blocked({ mode: 'duplicado-tardio' }).calls, /download\nmatching-refs\nlist/)
+  assert.match(blocked({ mode: 'id-subida' }, 'download').calls, /upload/)
   blocked({ mode: 'carrera' })
-  for (const wrong of [{ isDraft: false }, { targetCommitish: 'main' }, { tagName: 'otro' }, { assets: [] }, { databaseId: 0 }])
+  for (const wrong of [
+    { draft: false },
+    { target_commitish: 'main' },
+    { tag_name: 'otro' },
+    { assets: [] },
+    { id: 0 },
+    { id: 18 },
+    { prerelease: true },
+    { assets: [assets[0], ...assets.slice(0, -1)] },
+    { assets: [{ ...assets[0], digest: 'sha256:' + sha('otro') }, ...assets.slice(1)] }
+  ])
     blocked({ view: { ...draft, ...wrong } }, 'download')
   writeFileSync(join(opts.dir, 'alteradas'), sums.join('').replace(release.assets['darwin-arm64'].sha256, sha('cambio')))
   const alteradas = blocked({ mode: 'sumas' })
@@ -281,19 +340,20 @@ esac
   const cache = join(resources, platform === 'linux-x64' ? '.motor-cache.tar.gz' : '.motor-cache.zip')
   mkdirSync(join(resources, 'bin'))
   for (const f of [bin, marker, cache]) writeFileSync(f, 'previo')
-  for (const mode of ['version', 'cambio-id', 'etiqueta-final', 'cambio-final', 'red-final']) {
+  for (const mode of ['version', 'cambio-id', 'etiqueta-final', 'cambio-final', 'id-patch', 'otro-adjunto-final', 'red-final']) {
     assert.match(blocked({ mode }, null).calls, /--method/)
     for (const f of [bin, marker, cache]) assert.equal(readFileSync(f, 'utf8'), 'previo')
   }
   // El último caso dejó una entrega pública sin instalar. Recuperar solo puede consultar y descargar.
   for (const options of [
     { recovery: '18' },
+    { mode: 'duplicado' },
     { ref: 'ab'.repeat(20) },
     { mode: 'cambio-final' },
     { mode: 'red-final' },
     { mode: 'version' }
   ]) {
-    assert.doesNotMatch(blocked({ recovery: '17', ...options }).calls, /create/)
+    assert.doesNotMatch(blocked({ recovery: '17', ...options }).calls, /create|upload|--method/)
     for (const f of [bin, marker, cache]) assert.equal(readFileSync(f, 'utf8'), 'previo')
   }
   // El marcador defectuoso se descubre después de mover la caché y el binario. Se deben recuperar ambos.
@@ -304,9 +364,12 @@ esac
   rmSync(marker, { recursive: true })
   const success = run()
   assert.equal(success.status, 0, success.stderr)
-  assert.match(success.calls, /create\nview\ndownload\n.*\n--method\n.*git\/ref\/tags\//)
+  assert.match(
+    success.calls,
+    /create\nlist\n(upload\n){5}list\nborrador\/17\n(download\n){5}matching-refs\nlist\nborrador\/17\n--method\n.*git\/ref\/tags\//
+  )
   assert.equal(releaseSha256(readPin(opts.pinPath)), approved)
-  assert.match(success.calls, /--method\n.*git\/ref\/tags\/.*\nview\ndownload/)
+  assert.match(success.calls, /--method\n.*git\/ref\/tags\/.*\nlist\npublicada\/17\n(download\n){5}list\npublicada\/17/)
   assert.equal(sha(readFileSync(cache)), readFileSync(marker, 'utf8').trim())
   assert.equal(readFileSync(bin, 'utf8'), platform)
   writeFileSync(opts.pinPath, JSON.stringify(pin))
@@ -317,8 +380,8 @@ esac
   const recovered = run({ recovery: '17', mode: 'ocupado' })
   assert.match(recovered.stderr, /Limpieza pendiente.*EBUSY/)
   assert.equal(recovered.status, 0, recovered.stderr)
-  assert.doesNotMatch(recovered.calls, /create|--method|matching-refs/)
-  assert.match(recovered.calls, /git\/ref\/tags\/.*\nview\ndownload/)
+  assert.doesNotMatch(recovered.calls, /create|upload|--method|matching-refs/)
+  assert.match(recovered.calls, /git\/ref\/tags\/.*\nlist\npublicada\/17\ndownload/)
   assert.equal(releaseSha256(readPin(opts.pinPath)), approved)
   assert.equal(sha(readFileSync(cache)), readFileSync(marker, 'utf8').trim())
   assert.equal(readFileSync(bin, 'utf8'), platform)

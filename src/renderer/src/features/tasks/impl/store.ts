@@ -157,8 +157,8 @@ interface TasksState {
    * proceso principal (`computer:state` / `computer:killState`): solo se limpia con "Reanudar control".
    */
   controlStoppedAt: number | null
-  /** El atajo global ⌘⇧Esc no se pudo registrar (hay que usar el botón Detener). */
-  shortcutUnavailable: boolean
+  /** Solo se anuncia el atajo de parada tras confirmarlo el proceso principal. null mientras se consulta. */
+  shortcutRegistered: boolean | null
   /** Lo que espera sin enviar en las tareas con caja propia (`boxes.ts`). La que está delante usa los tres campos siguientes. */
   boxes: Record<string, TaskBox>
   /** Texto del compositor (permite rellenarlo desde sugerencias / seguimientos). */
@@ -341,7 +341,7 @@ export const useTasks = create<TasksState>((set) => ({
   lastAction: null,
   chatStatus: { state: 'idle' },
   controlStoppedAt: null,
-  shortcutUnavailable: false,
+  shortcutRegistered: null,
   draft: '',
   attachments: [],
   elements: [],
@@ -1780,7 +1780,7 @@ export function fullControlStopped(): boolean {
 function applyKillState(st: ComputerKillState): void {
   useTasks.setState({
     controlStoppedAt: st.stopped ? (st.stoppedAt ?? Date.now()) : null,
-    shortcutUnavailable: !st.shortcutRegistered
+    shortcutRegistered: st.shortcutRegistered === true
   })
   // La vista de Overdrive puede estar desmontada. El permiso se invalida de todas formas.
   const { client, conn, folder, permissions } = useTasks.getState()

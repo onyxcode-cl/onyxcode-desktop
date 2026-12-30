@@ -69,6 +69,13 @@ import { handoffLegacyUpdate } from './update/legacy-console-win'
 import { applyE2eHeadless, E2E_HEADLESS, presentWindow } from './e2e-headless'
 import { describeError, initProblemLog, recordProblem } from './diagnostics/problem-log'
 import { initLatencia, latenciaArgs } from './diagnostics/latencia'
+import { guardConsolePipe } from './diagnostics/console-pipe'
+
+for (const channel of ['stdout', 'stderr'] as const) {
+  guardConsolePipe(process[channel], () => {
+    recordProblem({ source: 'main', level: 'warn', message: `Se cerró la salida de diagnóstico ${channel} (EPIPE)` })
+  })
+}
 
 app.setName(INTERNAL_NAME)
 
@@ -258,6 +265,7 @@ function focusMainWindow(): void {
 }
 
 function start(): void {
+  let disposeEngineFlags: (() => void) | undefined
   // Nombres anteriores de la app (Lapis/OpenDesk): antes de `ready`, como siempre (ver migrations/legacy-app-names.ts).
   migrateLegacyUserData(app.getPath('userData'), app.getPath('appData'))
   // «Chrome aparte» ya no existe: se borran sus datos huérfanos (perfil, cookies, descargas y json).
@@ -422,6 +430,7 @@ function start(): void {
       liveFolders: getLiveFolders,
       permissionDir: permissionDir(),
       hooksFile: hooksFile(),
+      mainEnvApplied: () => server.appliedMainFlags(),
       mainInline: { wanted: () => server.wantedInlineKey(), applied: () => server.appliedInlineKey() },
       notify: (kind, cause) => {
         if (!extrasPrefs.get().notificationsEnabled || !Notification.isSupported()) return
@@ -436,9 +445,12 @@ function start(): void {
         new Notification({ title: t('merr.engine.flags.title'), body: t(key), silent: true }).show()
       }
     })
+    disposeEngineFlags = engineFlags
     // Al arrancar, el motor dice qué conectores cargó (también los de ~/.config/opencode y del proyecto): si alguno no tiene regla, se
     // relanza en cuanto no haya turnos. Un conector añadido desde Ajustes pide lo mismo (`inlineStale`, desde extras-handlers).
     server.on('connection', () => {
+      // También tras una recuperación autónoma puede haberse deshecho un ajuste durante el arranque.
+      engineFlags.recheck()
       void server.refreshEngineMcpServers().then((stale) => {
         if (stale) engineFlags.recheck()
       })
@@ -568,13 +580,14 @@ function start(): void {
         if (!mainWindow || mainWindow.isDestroyed()) createWindow()
       },
       cleanup: async () => {
+        disposeEngineFlags?.()
         disposeTelegram()
         try {
           shutdownEmbeddedBrowser()
         } catch (err) {
           console.error('[main] limpieza del navegador integrado:', err)
         }
-        await Promise.allSettled([server.stop(), tasksMod?.shutdown(), disposeRemote()])
+        await Promise.allSettled([server.shutdown(), tasksMod?.shutdown(), disposeRemote()])
       },
       quit: () => app.quit(),
       report: (error) => console.error('[main] error al salir:', error)

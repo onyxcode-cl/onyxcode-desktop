@@ -1,9 +1,8 @@
 /**
  * Pruebas de scripts/release.sh (release por fases). Todo con --dry-run o con rechazos previos: no empaqueta, no firma, no usa la red
- * ni toca claves. `gh` es un falso que solo anota sus llamadas (así se comprueba que `publish` nunca llega a `release edit` sin una persona).
+ * ni toca claves. `gh` es un falso que solo anota sus llamadas (así se comprueba que `publish` nunca llega a `PATCH` sin una persona).
  */
 import { spawnSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -60,18 +59,8 @@ describe.skipIf(!isMac)('scripts/release.sh', () => {
     writeFileSync(join(tmp, 'site/lazunox/index.html'), 'Lazunox-0.5.34-arm64.dmg')
     writeFileSync(join(tmp, 'git'), '#!/bin/sh\necho prueba\n', { mode: 0o755 })
     writeFileSync(join(tmp, 'dist/github/prueba'), '')
-    const digest = createHash('sha256').update('').digest('hex')
-    writeFileSync(
-      join(tmp, 'gh'),
-      `#!/bin/sh
-echo "$*" >> "${ghLog}"
-case "$*" in
-  *isDraft*) echo true ;;
-  *assets*) printf 'prueba\\tsha256:${digest}\\n' ;;
-esac
-`,
-      { mode: 0o755 }
-    )
+    writeFileSync(join(tmp, 'scripts/release-target.mjs'), "console.log('123 ' + 'a'.repeat(64))")
+    writeFileSync(join(tmp, 'gh'), `#!/bin/sh\necho "$*" >> "${ghLog}"\nexit 1\n`, { mode: 0o755 })
   })
   beforeEach(() => {
     writeFileSync(ghLog, '')
@@ -149,11 +138,13 @@ esac
   it('--dry-run muestra la verificación antes de cada subida sin ejecutar el verificador ni gh', () => {
     const d = run(['--dry-run', 'draft', '0.5.35'])
     expect(d.code).toBe(0)
-    expect(d.out).toMatch(/node scripts\/verify-release\.mjs[\s\S]*gh release create v0\.5\.35/)
-    expect(d.out).toContain('--draft')
+    expect(d.out).toMatch(/node scripts\/verify-release\.mjs[\s\S]*node scripts\/release-target\.mjs create v0\.5\.35/)
+    expect(d.out).toContain('comprobación por ID')
     const p = run(['--dry-run', 'publish', '0.5.35'])
     expect(p.code, `release.sh --dry-run publish → ${p.out.slice(0, 400)}`).toBe(0)
-    expect(p.out).toMatch(/node scripts\/verify-release\.mjs[\s\S]*gh release edit v0\.5\.35/)
+    expect(p.out).toMatch(
+      /node scripts\/verify-release\.mjs[\s\S]*gh api --hostname github.com --method PATCH repos\/prueba\/simulacion\/releases\/ID-verificado/
+    )
     expect(p.out).toContain('publicar v0.5.35')
     expect(p.out).toContain('Solo GitHub')
     expect(p.out).not.toMatch(/publicar-descargas|Purgar Cloudflare|\bscp\b|index\.html/)
@@ -163,7 +154,7 @@ esac
   it('el sitio de descargas requiere --with-site explícito y solo junto a publish', () => {
     const plan = run(['--dry-run', '--with-site', 'publish', '0.5.35'])
     expect(plan.code).toBe(0)
-    expect(plan.out).toMatch(/gh release edit[\s\S]*publicar-descargas[\s\S]*Purgar Cloudflare/)
+    expect(plan.out).toMatch(/gh api --hostname github.com --method PATCH[\s\S]*publicar-descargas[\s\S]*Purgar Cloudflare/)
     for (const phase of ['prepare', 'win', 'mac', 'draft']) {
       expect(run(['--with-site', phase, '0.5.35']).code).toBe(2)
     }
@@ -175,7 +166,7 @@ esac
     const r = run(['--with-site', 'publish', '0.5.35'])
     expect(r.code).toBe(2)
     expect(r.out).toContain('Define VPS_HOST')
-    expect(calls()).not.toMatch(/release edit/)
+    expect(calls()).not.toMatch(/--method PATCH/)
   })
 
   it('publish se detiene antes de contactar con GitHub si se rechaza el ZIP de Windows', () => {
@@ -194,14 +185,14 @@ esac
     expect(r.code).not.toBe(0)
     expect(r.out).toContain('publish exige un terminal interactivo')
     expect(winCalls()).toBe(winArgs('v0.5.35'))
-    expect(calls()).not.toMatch(/release edit/)
+    expect(calls()).not.toMatch(/--method PATCH/)
   })
 
-  it('el script exige TTY y la frase exacta antes de gh release edit', () => {
+  it('el script exige TTY y la frase exacta antes de gh api --hostname github.com --method PATCH', () => {
     const src = readFileSync(script, 'utf8')
     const iTty = src.indexOf('[ -t 0 ] && [ -t 1 ]')
     const iPhrase = src.indexOf('[ "$reply" = "$phrase" ]')
-    const iEdit = src.indexOf('run gh release edit')
+    const iEdit = src.indexOf('run gh api --hostname github.com --method PATCH')
     expect(iTty).toBeGreaterThan(0)
     expect(iPhrase).toBeGreaterThan(iTty)
     expect(iEdit).toBeGreaterThan(iPhrase)

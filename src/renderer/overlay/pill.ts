@@ -50,11 +50,11 @@ root.innerHTML = `
       <span class="title">${controlTitle}</span>
       <span class="details">
         <span class="step"></span>
-        <kbd class="hint" id="stop-hint" title="${t('ovl.pill.hint')}">${t('tasksComputer.shortcut')}</kbd>
+        <kbd class="hint" id="stop-hint" title="${t('ovl.pill.hint')}" hidden></kbd>
       </span>
     </span>
     <button type="button" class="chat">${t('ovl.pill.chat')}</button>
-    <button type="button" class="stop" aria-describedby="stop-hint">${t('ovl.pill.stop')}</button>
+    <button type="button" class="stop">${t('ovl.pill.stop')}</button>
   </div>
   <div class="request" hidden role="region" aria-labelledby="req-title">
     <div class="request-head">
@@ -79,6 +79,7 @@ const title = root.querySelector('.title') as HTMLSpanElement
 const step = root.querySelector('.step') as HTMLSpanElement
 const chatBtn = root.querySelector('.chat') as HTMLButtonElement
 const stopBtn = root.querySelector('.stop') as HTMLButtonElement
+const stopHint = root.querySelector('#stop-hint') as HTMLElement
 const request = root.querySelector('.request') as HTMLDivElement
 const reqTitle = root.querySelector('.request-title') as HTMLSpanElement
 const reqReason = root.querySelector('.request-reason') as HTMLParagraphElement
@@ -321,6 +322,10 @@ reqEdit.addEventListener('click', showMainWindow)
 function handle(msg: ComputerOverlayMessage): void {
   switch (msg.type) {
     case 'show':
+      stopHint.hidden = msg.shortcutRegistered !== true
+      stopHint.textContent = stopHint.hidden ? '' : t('tasksComputer.shortcut')
+      if (stopHint.hidden) stopBtn.removeAttribute('aria-describedby')
+      else stopBtn.setAttribute('aria-describedby', stopHint.id)
       promptWaiting = !!msg.promptWaiting
       reset(msg.label)
       document.body.classList.add('on')

@@ -41,6 +41,8 @@ const DRAG_PAUSE_MS = 210
 const MOVING_TOOLS = new Set(['left_click', 'right_click', 'double_click', 'mouse_move', 'scroll', 'drag'])
 
 export interface ComputerOverlayOptions {
+  /** La barra se construye antes de registrar el atajo. Consultarlo al mostrarla. */
+  shortcutRegistered?: () => boolean
   /** Sin animación del cursor: la etiqueta salta directamente al destino. */
   instant?: boolean
   /**
@@ -359,7 +361,12 @@ export class ComputerOverlay {
       else pill.showInactive()
     }
     if (!wasVisible || resuming || label !== undefined) {
-      this.post(pill, { type: 'show', label: label ?? this.sessionLabel, promptWaiting: this.promptWaiting })
+      this.post(pill, {
+        type: 'show',
+        label: label ?? this.sessionLabel,
+        promptWaiting: this.promptWaiting,
+        shortcutRegistered: this.opts.shortcutRegistered?.() === true
+      })
     }
     if (!wasVisible || resuming || trigger === 'permission') this.displayRequest()
     // Un permiso flotante pudo abrirlo antes: registrar también la primera entrada real al control.

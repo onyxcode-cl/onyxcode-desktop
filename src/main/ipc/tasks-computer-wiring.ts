@@ -84,6 +84,7 @@ export function createComputerParts(): ComputerParts {
   // Overlay "la IA está controlando tu Mac" (borde, onda de clics, píldora con Detener).
   const overlay = new ComputerOverlay({
     instant: computer.instant,
+    shortcutRegistered: () => computer.state().shortcutRegistered,
     hideOnCapture: process.env.LAZUNOX_OVERLAY_HIDE_ON_CAPTURE === '1',
     // Windows: el helper habla en píxeles físicos; el overlay, en DIP. macOS: sin conversión.
     physicalToDip: computer.ownConsent ? (p) => screen.screenToDipPoint(p) : undefined

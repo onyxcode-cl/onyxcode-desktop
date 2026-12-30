@@ -261,8 +261,7 @@ export const tasks = {
   'tasks.home.greet.evening': 'Buenas noches',
   'tasks.home.lead.noFolder':
     'Elige una carpeta y describe el resultado que esperas. El agente revisa, te propone un plan y, cuando lo apruebes, trabaja y te entrega los archivos.',
-  'tasks.home.lead.full': 'El agente puede usar el ratón, el teclado y la pantalla. Detenlo con ⌘⇧Esc.',
-  'tasks.home.lead.full.win': 'El agente puede usar el ratón, el teclado y la pantalla. Detenlo con Ctrl+Alt+Mayús+Esc.',
+  'tasks.home.lead.full': 'El agente puede usar el ratón, el teclado y la pantalla. Para recuperar el control, pulsa {stop}.',
   'tasks.home.lead.sandbox':
     'Trabajará dentro de «{folder}». Borrar, mover y renombrar está bloqueado salvo que actives «Permitir borrar, mover y renombrar» en el panel de proyecto.',
   'tasks.home.startingFull': 'Iniciando control total…',

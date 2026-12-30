@@ -186,6 +186,7 @@ export function FullWorkspaceNote({ canChange = true }: { canChange?: boolean })
 export function FullAccessDialog(): React.JSX.Element | null {
   const t = useT()
   const folder = useTasks((s) => s.pendingFullAccess)
+  const shortcutRegistered = useTasks((s) => s.shortcutRegistered)
   const home = useTasks((s) => s.fullAccessInfo?.home)
   const [busy, setBusy] = useState(false)
 
@@ -251,8 +252,13 @@ export function FullAccessDialog(): React.JSX.Element | null {
             <span>
               {t('tasksComputer.full.stop1')}
               <strong className="text-fg">{t('tasksComputer.stop')}</strong>
-              {t('tasksComputer.full.stop2')}{' '}
-              <kbd className="rounded border border-border bg-hover px-1 font-mono text-xs text-fg">{t('tasksComputer.shortcut')}</kbd>.
+              {shortcutRegistered && (
+                <>
+                  {t('tasksComputer.full.stop2')}{' '}
+                  <kbd className="rounded border border-border bg-hover px-1 font-mono text-xs text-fg">{t('tasksComputer.shortcut')}</kbd>
+                </>
+              )}
+              .
             </span>
           </li>
         </ul>
@@ -491,7 +497,7 @@ export function ControlBanner({
   const waiting = chatStatus?.state === 'waiting'
   const controlling = chatStatus?.state === 'active'
   const stoppedAt = useTasks((s) => s.controlStoppedAt)
-  const shortcutUnavailable = useTasks((s) => s.shortcutUnavailable)
+  const shortcutRegistered = useTasks((s) => s.shortcutRegistered)
   const accessRequest = useTasks((s) => s.accessRequest)
   const activeTaskId = useTasks((s) => s.activeTaskId)
   const planApproved = useTasks((s) => (s.activeTaskId ? !!s.approvedPlans[s.activeTaskId] : false))
@@ -519,11 +525,12 @@ export function ControlBanner({
   const isolatedStopped = unified && !conn?.fullAccess && !!stoppedAt
   if (!conn?.fullAccess && !isolatedStopped && !controlling && !waiting) return null
 
-  const shortcutWarning = shortcutUnavailable ? (
-    <div className="flex shrink-0 items-center gap-2 border-b border-warning/40 bg-warning/10 px-4 py-1.5 text-xs text-warning">
-      <ShieldAlert size={14} /> {t('tasksComputer.banner.shortcutOff')}
-    </div>
-  ) : null
+  const shortcutWarning =
+    shortcutRegistered === false ? (
+      <div className="flex shrink-0 items-center gap-2 border-b border-warning/40 bg-warning/10 px-4 py-1.5 text-xs text-warning">
+        <ShieldAlert size={14} /> {t('tasksComputer.banner.shortcutOff')}
+      </div>
+    ) : null
 
   // Fila compacta "Plan aprobado" (Control total): el permiso dura toda la tarea hasta Revocar/Detener.
   const revokeRow =
@@ -686,18 +693,18 @@ export function ControlBanner({
             <PanelTopClose size={16} />
           </button>
         )}
-        {shortcutUnavailable ? (
+        {shortcutRegistered === false ? (
           <span
             className="hidden items-center gap-1 text-[11px] desk:text-meta text-muted md:flex"
             title={t('tasksComputer.banner.shortcutOff')}
           >
             <ShieldAlert size={12} /> {t('tasksComputer.banner.shortcutNA')}
           </span>
-        ) : (
+        ) : shortcutRegistered ? (
           <span className="hidden items-center gap-1 text-[11px] desk:text-meta text-muted md:flex">
             <Keyboard size={12} /> {t('tasksComputer.shortcut')}
           </span>
-        )}
+        ) : null}
         <button
           type="button"
           onClick={stop}

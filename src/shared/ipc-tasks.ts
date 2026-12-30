@@ -418,7 +418,7 @@ export type ComputerOverlayMessage =
       /** true si x/y son la posición del cursor (acciones sin coordenadas: teclear, teclas…). */
       atCursor?: boolean
     }
-  | { type: 'show'; label?: string; promptWaiting?: boolean }
+  | { type: 'show'; label?: string; promptWaiting?: boolean; shortcutRegistered?: boolean }
   | { type: 'hide' }
   | { type: 'stopped' }
   /** Pregunta o permiso del motor que se responde en el chat, sin tarjeta de acceso. */

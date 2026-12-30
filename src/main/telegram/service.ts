@@ -255,7 +255,9 @@ export class TelegramService {
       this.hk = setInterval(() => void this.tick(), this.d.housekeepingMs)
       this.hk.unref?.()
     }
-    this.emit()
+    // Emitir consulta el cifrado y puede crear una entrada en el Llavero. Sin bot, la
+    // sección de Telegram pedirá el estado real al abrirse mediante telegram:getState.
+    if (this.token !== null) this.emit()
   }
 
   /** Apagado de la app. */

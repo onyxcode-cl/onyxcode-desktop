@@ -18,6 +18,7 @@ import { app } from 'electron'
 import { randomBytes } from 'node:crypto'
 import { delimiter, join } from 'node:path'
 import { getFreePort, waitForHealth } from '../util/net'
+import { sleepAbortable } from '../util/async'
 import { APP_SLUG, MOTOR_APP_NAME } from '@shared/brand'
 import { installedMotorCurrent, motorHomeDir, motorPaths } from './motor-app'
 import type { OpencodeConnection, ServerStatus } from '@shared/types'
@@ -33,13 +34,10 @@ import { catalogFile, waitForCatalog } from './catalog-wait'
 import { withDisclaim } from '../process/disclaim'
 import { testLauncher } from './test-launcher'
 import { settingsStore } from '../store'
-import { engineExperimentsFor, engineFlagEnvForMainSidecar } from '@shared/engine-experiments'
-import { engineLimitEnvFor } from '@shared/engine-limits'
-import { permissionPersistEnvFor } from '@shared/permission-persist'
+import { engineExperimentsFor } from '@shared/engine-experiments'
+import { mainFlagsOf } from './engine-flags-restart'
 import { ensurePermissionDir, permissionDir } from './permission-store'
 import { hooksFile } from './user-hooks-store'
-import { userHooksEnvFor } from '@shared/user-hooks'
-import { engineLastMileEnv } from './engine-lastmile'
 import { engineContractEnv } from '@shared/engine-contract-env'
 import { engineTrust } from './engine-trust'
 import { LineRing } from '../diagnostics/log-ring'
@@ -90,7 +88,8 @@ export class OpencodeServer extends EventEmitter<ServerEvents> {
   private stopVersion = 0
   private closing: Promise<void> | null = null
   private startPromise: Promise<OpencodeConnection> | null = null
-  private restartTimer: NodeJS.Timeout | null = null
+  private recovery: { controller: AbortController; promise: Promise<OpencodeConnection> } | null = null
+  private quitting = false
   private consecutiveFailures = 0
   private readonly logRing = new LineRing()
   /** Contraseña y credencial Basic del sidecar de este arranque: Diagnóstico las oculta de lo que muestra. */
@@ -99,6 +98,11 @@ export class OpencodeServer extends EventEmitter<ServerEvents> {
   private engineMcpServers: string[] = []
   /** Huella de la parte de la config inline que depende de Ajustes y conectores con la que arrancó el proceso actual. */
   private appliedInline: string | null = null
+  private appliedFlags: Record<string, string> | null = null
+
+  appliedMainFlags(): Record<string, string> | null {
+    return this.getConnection() && this.appliedFlags ? { ...this.appliedFlags } : null
+  }
   /** Despertador de `bgshell` (aviso de fin al modelo) del proceso actual; vive y muere con la conexión (F8-B204). */
   private shellBgWake: ShellBgWake | null = null
   private shellBgEventsFile: string | null = null
@@ -216,7 +220,7 @@ export class OpencodeServer extends EventEmitter<ServerEvents> {
     const conn = this.getConnection()
     if (!conn) return false
     const found = await fetchEngineMcpServers(conn, this.options.chatDirectory)
-    if (!found) return false
+    if (!found || this.getConnection() !== conn) return false
     this.engineMcpServers = cleanServerNames([...this.engineMcpServers, ...found])
     return this.inlineStale()
   }
@@ -228,6 +232,9 @@ export class OpencodeServer extends EventEmitter<ServerEvents> {
 
   /** Arranca (o espera el arranque en curso) y resuelve con la conexión lista. */
   start(): Promise<OpencodeConnection> {
+    if (this.quitting) return Promise.reject(new Error(t('merr.engine.stoppedAtStart')))
+    // Abrir otra ventana o pedir una conexión no adelanta ni duplica la recuperación en curso.
+    if (this.recovery) return this.recovery.promise
     if (this.stopping) {
       // Una preparación invalidada debe salir antes de crear el próximo proceso en cualquier plataforma.
       const pending = this.closing ?? this.startPromise?.catch(() => undefined)
@@ -263,7 +270,19 @@ export class OpencodeServer extends EventEmitter<ServerEvents> {
   async stop(): Promise<void> {
     this.stopVersion++
     this.stopping = true
+    this.cancelRecovery()
     return this.closeCurrent()
+  }
+
+  /** Cierre definitivo de la app. Los consumidores tardíos ya no pueden volver a pedir un motor. */
+  shutdown(): Promise<void> {
+    this.quitting = true
+    return this.stop()
+  }
+
+  private cancelRecovery(): void {
+    this.recovery?.controller.abort()
+    this.recovery = null
   }
 
   /** Limpiar un arranque fallido no equivale a solicitar una parada. Los reintentos siguen vigentes. */
@@ -271,10 +290,6 @@ export class OpencodeServer extends EventEmitter<ServerEvents> {
     if (this.closing) return this.closing
     this.stopShellBgWake()
     this.revokeDocumentsToken()
-    if (this.restartTimer) {
-      clearTimeout(this.restartTimer)
-      this.restartTimer = null
-    }
     const child = this.child
     this.connection = null
     if (process.platform === 'win32' && child) {
@@ -330,6 +345,7 @@ export class OpencodeServer extends EventEmitter<ServerEvents> {
   killSync(): void {
     this.stopVersion++
     this.stopping = true
+    this.cancelRecovery()
     this.stopShellBgWake()
     this.revokeDocumentsToken()
     if (process.platform === 'win32' && this.child?.stdin) {
@@ -389,27 +405,19 @@ export class OpencodeServer extends EventEmitter<ServerEvents> {
       const chatSubagents = this.chatSubagents()
       this.appliedInline = inlineKey(permission, chatSubagents, this.fallbackKey())
 
-      const persistEnv = permissionPersistEnvFor(settingsStore.get(), permissionDir())
-      if (persistEnv.LAZUNOX_PERMISSION_DIR) ensurePermissionDir(persistEnv.LAZUNOX_PERMISSION_DIR)
+      // Usar la misma lectura para arrancar y cotejar la configuración. La marca de Chat solo
+      // pertenece a la comparación y nunca se pasa al entorno del hijo.
+      const flags = mainFlagsOf(settingsStore.get(), permissionDir(), hooksFile())
+      const motorEnv = { ...flags }
+      delete motorEnv['chat:subagents']
+      if (motorEnv.LAZUNOX_PERMISSION_DIR) ensurePermissionDir(motorEnv.LAZUNOX_PERMISSION_DIR)
       const opencodeEnv = getOpencodeEnv()
       const childEnv = minimalEnv({
         ...opencodeEnv,
         // `rg` incluido al principio del PATH: el motor lo busca ahí y, si no lo halla, intenta bajarlo de internet (1.8.17).
         ...bundledRipgrepPathEnv(),
         ...appOpencodeConfigEnv(),
-        // Funciones experimentales del motor (Modo código, subagentes de fondo): solo las dos variables concretas y solo si
-        // los Ajustes las encienden para Chat o Code (comparten este proceso). Cambiarlas exige reiniciar (`engine-flags-restart.ts`).
-        ...engineFlagEnvForMainSidecar(settingsStore.get()),
-        // Límites de Modo código y shell en segundo plano: solo los que la persona cambió (el motor usa su defecto en el resto).
-        ...engineLimitEnvFor(settingsStore.get()),
-        // «Recordar mis siempre»: el motor guarda los permisos «siempre» por carpeta en `userData/permisos-siempre` (0700) solo si va encendido.
-        ...persistEnv,
-        // Ganchos de usuario: solo con «Activar ganchos» (apagado por defecto); el motor lee `userData/hooks/hooks.json` y relee si cambia.
-        // Con la huella (`LAZUNOX_HOOKS_SHA256`) del archivo que la persona guardó: si el archivo cambia por otra vía, el motor no ejecuta ningún gancho.
-        ...userHooksEnvFor(settingsStore.get(), hooksFile()),
-        // Búsqueda web con cualquier IA (D7, apagada), sugerencia en tarjetas (apagada) y política de empresa del motor (solo si existe el archivo del
-        // administrador, D12). Solo el sidecar principal: Overdrive no recibe nada de esto (ver `manager.ts`).
-        ...engineLastMileEnv(settingsStore.get()),
+        ...motorEnv,
         // Contratos de lazunox.16 (permisos por capas y confianza obligatoria de carpetas): siempre encendidos, y DESPUÉS de todo lo demás.
         ...engineContractEnv(),
         OPENCODE_SERVER_USERNAME: username,
@@ -493,6 +501,7 @@ export class OpencodeServer extends EventEmitter<ServerEvents> {
         chatDirectory: this.options.chatDirectory,
         version
       }
+      this.appliedFlags = flags
       this.connection = connection
       console.log(
         `[Lazunox Motor] listo en ${baseUrl} (v${version ?? '?'}, ${engine.source}) pid=${child.pid}${launch.disclaimed ? ' (TCC desvinculado)' : ''}`
@@ -523,7 +532,8 @@ export class OpencodeServer extends EventEmitter<ServerEvents> {
         if (child) killTree(child.pid, 'SIGKILL')
       }
       this.revokeDocumentsToken()
-      this.setStatus({ state: 'error', error })
+      // Si el hijo ya avisó su salida, onExit dejó una recuperación pendiente.
+      if (!this.recovery && this.status.state !== 'error') this.setStatus({ state: 'error', error })
       throw new Error(error)
     }
   }
@@ -621,7 +631,8 @@ export class OpencodeServer extends EventEmitter<ServerEvents> {
   }
 
   private onExit(child: ChildProcess, code: number | null, signal: NodeJS.Signals | null, spawnedAt: number): void {
-    console.log(`[Lazunox Motor] proceso terminó code=${code} signal=${signal}`)
+    const cause = this.stopping ? 'stop' : this.child !== child ? 'replaced' : this.closing ? 'cleanup' : 'unexpected'
+    console.log(`[Lazunox Motor] proceso terminó code=${code} signal=${signal} cause=${cause} uptimeMs=${Date.now() - spawnedAt}`)
     if (this.child !== child) return // ya reemplazado o detenido intencionalmente
     this.stopShellBgWake()
     this.revokeDocumentsToken()
@@ -633,6 +644,8 @@ export class OpencodeServer extends EventEmitter<ServerEvents> {
   }
 
   private scheduleRestart(reason: string): void {
+    // El mismo fallo puede llegar por exit y por la promesa de arranque rechazada.
+    if (this.stopping || this.recovery) return
     this.consecutiveFailures++
     if (this.consecutiveFailures > MAX_RESTARTS) {
       this.setStatus({
@@ -641,16 +654,34 @@ export class OpencodeServer extends EventEmitter<ServerEvents> {
       })
       return
     }
-    const delay = Math.min(1000 * 2 ** (this.consecutiveFailures - 1), 15_000)
-    this.setStatus({ state: 'starting', error: t('merr.engine.retrying', { reason }) })
-    this.restartTimer = setTimeout(() => {
-      this.restartTimer = null
-      if (this.stopping) return
+    const failures = this.consecutiveFailures
+    const delay = Math.min(1000 * 2 ** (failures - 1), 15_000)
+    const version = this.stopVersion
+    const previous = this.startPromise
+    const controller = new AbortController()
+    const promise = sleepAbortable(delay, controller.signal).then(async () => {
+      // Una preparación anterior aún puede estar esperando al catálogo. Parar cancela también esa espera.
+      if (previous && !controller.signal.aborted) {
+        await new Promise<void>((resolve) => {
+          const finish = (): void => {
+            controller.signal.removeEventListener('abort', finish)
+            resolve()
+          }
+          controller.signal.addEventListener('abort', finish, { once: true })
+          void previous.then(finish, finish)
+        })
+      }
+      if (controller.signal.aborted || version !== this.stopVersion) throw new Error(t('merr.engine.stoppedAtStart'))
+      this.recovery = null
       this.status = { ...this.status, restarts: this.status.restarts + 1 }
-      this.start().catch((err: unknown) => {
-        if (!this.stopping) this.scheduleRestart(err instanceof Error ? err.message.split('\n')[0] : String(err))
-      })
-    }, delay)
+      return this.start()
+    })
+    this.recovery = { controller, promise }
+    void promise.catch((err: unknown) => {
+      if (version !== this.stopVersion || failures !== this.consecutiveFailures) return
+      this.scheduleRestart(err instanceof Error ? err.message.split('\n')[0] : String(err))
+    })
+    this.setStatus({ state: 'starting', error: t('merr.engine.retrying', { reason }) })
   }
 
   private setStatus(patch: Partial<ServerStatus>): void {

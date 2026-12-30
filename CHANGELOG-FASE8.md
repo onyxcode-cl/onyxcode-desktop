@@ -1,5 +1,37 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B664 — Contar las cancelaciones confirmadas al detener el control del equipo
+
+- Al detener varios servidores a la vez se suman todas las cancelaciones confirmadas, incluso si otra sesión falla.
+- Si el motor rechaza una cancelación o no responde, se solicita una sola parada de emergencia por servidor de Control total. Las tareas ajenas que comparten un servidor aislado siguen en ejecución.
+- Nueve pruebas cubren la concurrencia, los fallos parciales y la protección de los datos de sesión en los mensajes de error.
+
+## F8-B663 — Evitar reinicios repetidos del motor
+
+- Al recuperarse de un cierre, las ventanas esperan un solo reintento. Si el proceso se cierra mientras se comprueba su estado, se cuenta una sola caída y se respeta el límite de reintentos.
+- Se vuelven a comprobar los ajustes y la conexión antes de reiniciar por un cambio. Se descartan las respuestas de conexiones sustituidas y las solicitudes tardías al salir.
+- El diagnóstico de salida indica si el cierre fue solicitado, de limpieza, de un proceso sustituido o inesperado, junto con el tiempo de vida del proceso.
+
+## F8-B662 — Mantener la aplicación abierta si se desconecta la consola
+
+- Un cierre del lector de la salida de diagnóstico ya no interrumpe el proceso principal al registrar un fallo de arranque. Se conserva el error del motor y el tratamiento de los demás canales.
+- Pruebas en `console-pipe.test.ts` de escritura asíncrona, avisos repetidos y errores que deben propagarse.
+
+## F8-B661 — Publicar el borrador verificado de escritorio
+
+- Si GitHub no responde o devuelve más de una entrega para la etiqueta, se detiene la preparación. Las cargas y la publicación identifican el borrador por su ID.
+- Tras la confirmación manual se vuelven a cotejar el commit y los nueve adjuntos. Después se comprueban la etiqueta y la versión pública antes de actualizar el sitio opcional.
+
+## F8-B660 — Mostrar el atajo de parada solo si se registró
+
+- La barra flotante, el inicio, los consejos y los permisos ofrecen Detener mientras el atajo siga sin confirmar. La barra conserva su botón accesible y retira la asociación con la combinación anterior al volver a abrirse.
+- Pruebas en `overlay.test.ts`, `pill.test.ts` y `ComputerConsentWin.test.tsx` para registro confirmado, fallido y desconocido, con textos en ambos idiomas.
+
+## F8-B659 — Publicar únicamente el borrador creado para el motor
+
+- El publicador rechaza entregas duplicadas, conserva el ID de creación y verifica los adjuntos por ID antes y después de publicar. Si detecta una sustitución, conserva el pin anterior.
+- Pruebas en `verificar-motor.test.mjs` con respuestas simuladas de GitHub, incluidas carreras, cambios de adjunto y recuperación sin publicar de nuevo.
+
 ## F8-B658 — Cancelar la salida conserva el trabajo
 
 - El dictado, los procesos en segundo plano y la vigilancia de ejecución siguen disponibles si se cancela la salida. Si falla el diálogo, la aplicación conserva la sesión. Varios intentos comparten una sola confirmación y un solo cierre.

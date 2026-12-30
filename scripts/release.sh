@@ -120,7 +120,7 @@ phase_prepare() {
   if git fetch --quiet origin main 2>/dev/null; then
     local loc rem; loc="$(git rev-parse HEAD)"; rem="$(git rev-parse origin/main)"
     if [ "$br" = "main" ]; then
-      [ "$loc" = "$rem" ] && ok "main al día con origin/main" || bad "main local ($loc) distinto de origin/main ($rem): haz pull/push antes (el borrador usa --target main)."
+      [ "$loc" = "$rem" ] && ok "main al día con origin/main" || bad "main local ($loc) distinto de origin/main ($rem): sincroniza main antes de crear el borrador."
     else
       git merge-base --is-ancestor origin/main HEAD && ok "contiene origin/main" || bad "no contiene origin/main."
     fi
@@ -138,7 +138,12 @@ phase_prepare() {
 
   if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then bad "el tag $TAG ya existe en git."; fi
   if command -v gh >/dev/null 2>&1; then
-    if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then info "aviso: ya existe una release $TAG en GitHub (borrador o publicada); \`draft\` lo tratará."; fi
+    local remote_state
+    if remote_state="$(node scripts/release-target.mjs prepare "$TAG" "$HEAD_NOW")"; then
+      ok "GitHub $TAG ($remote_state)"
+    else
+      bad "no pude verificar el repositorio, la etiqueta o el estado del borrador de $TAG."
+    fi
   else
     bad "no está instalado «gh» (hace falta para draft y publish)."
   fi
@@ -335,39 +340,6 @@ draft_notes() {
   node scripts/release-notes.mjs "$VERSION" --out "dist/notas-$VERSION.md" >/dev/null || die "no pude extraer las notas del CHANGELOG."
   sed -i '' "s/X\.Y\.Z/$VERSION/g" "dist/notas-$VERSION.md"
 }
-draft_create() {
-  local assets=() n state
-  if [ "$DRY" -eq 0 ]; then
-    state="$(gh release view "$TAG" --repo "$REPO" --json isDraft -q '.isDraft' 2>/dev/null || echo none)"
-    if [ "$state" = "false" ]; then die "$TAG ya está PUBLICADA: draft no la toca."; fi
-    if [ "$state" = "true" ]; then info "el borrador $TAG ya existe: no se vuelve a crear (se comparan sus assets abajo)."; return 0; fi
-    for n in dist/github/*; do assets+=("$n"); done
-  else
-    assets=("dist/github/*")
-  fi
-  run gh release create "$TAG" "${assets[@]}" --repo "$REPO" --draft --target "$HEAD_NOW" --title "Lazunox $VERSION" --notes-file "dist/notas-$VERSION.md"
-}
-# Compara el digest SHA-256 que calcula GitHub para CADA asset con el archivo local de dist/github. Falla si falta, sobra o difiere.
-compare_digests() {
-  say "Comparar el digest de CADA asset con el archivo local"
-  printf '   $ gh release view %s --repo %s --json assets  (contra shasum -a 256 de dist/github/*)\n' "$TAG" "$REPO"
-  [ "$DRY" -eq 1 ] && return 0
-  [ -d dist/github ] || die "no existe dist/github: corre draft primero."
-  local remote bad=0 n want have seen=0
-  remote="$(gh release view "$TAG" --repo "$REPO" --json assets -q '.assets[] | [.name, .digest] | @tsv')" || die "no pude leer la release $TAG."
-  for n in dist/github/*; do
-    local base; base="$(basename "$n")"
-    want="$(printf '%s\n' "$remote" | awk -F'\t' -v f="$base" 'tolower($1)==tolower(f){print $2}' | head -1)"
-    have="sha256:$(shasum -a 256 "$n" | cut -d' ' -f1)"
-    seen=$((seen + 1))
-    if [ "$want" = "$have" ]; then info "ok  $base"; else info "NO COINCIDE  $base (GitHub: ${want:-sin digest} / local: $have)"; bad=$((bad + 1)); fi
-  done
-  local nremote; nremote="$(printf '%s\n' "$remote" | grep -c .)"
-  [ "$nremote" -eq "$seen" ] || { info "la release tiene $nremote assets y el local $seen"; bad=$((bad + 1)); }
-  [ "$bad" -eq 0 ] || die "$bad asset(s) no coinciden: NO se publica. Borra el borrador (gh release delete $TAG --repo $REPO) y repite."
-  info "los $seen assets coinciden."
-}
-
 # draft y publish se pueden invocar por separado, incluso con pasos ya marcados.
 # Vuelve a verificar la identidad y el motor antes de contactar con GitHub.
 verify_before_upload() {
@@ -387,46 +359,42 @@ verify_staged_updates() {
   run node scripts/release-target.mjs before "$TAG" "$HEAD_NOW"
 }
 
-# Conservar la identidad del borrador y sus nueve huellas durante la confirmación.
+# Un error de lectura no equivale a una lista vacía. El verificador solo crea con una
+# respuesta válida y conserva el ID y los nueve adjuntos para las consultas posteriores.
 check_draft() {
-  case "$VERSION" in 0.*|1.*) compare_digests; return ;; esac
+  local mode="$1" fingerprint
   if [ "$DRY" -eq 1 ]; then
-    info "Comprobar el borrador de $TAG, el commit $HEAD_NOW y los nueve archivos en GitHub."
+    info "node scripts/release-target.mjs $mode $TAG $HEAD_NOW (comprobación por ID)"
+    DRAFT_ID="ID-verificado"
     return 0
   fi
-  local fingerprint
-  fingerprint="$(node scripts/release-target.mjs draft "$TAG" "$HEAD_NOW")" || die "No pude confirmar el borrador."
-  [[ "$fingerprint" =~ ^[0-9a-f]{64}$ ]] || die "Falta el comprobante del borrador."
-  [ -z "${DRAFT_RECEIPT:-}" ] || [ "$DRAFT_RECEIPT" = "$fingerprint" ] || die "Cambió el borrador durante la confirmación."
+  fingerprint="$(node scripts/release-target.mjs "$mode" "$TAG" "$HEAD_NOW")" || die "No pude confirmar la entrega $TAG en la fase $mode."
+  [[ "$fingerprint" =~ ^([1-9][0-9]*)[[:blank:]]([0-9a-f]{64})$ ]] || die "Falta el ID o el comprobante del borrador."
+  DRAFT_ID="${BASH_REMATCH[1]}"
+  [ -z "$DRAFT_RECEIPT" ] || [ "$DRAFT_RECEIPT" = "$fingerprint" ] || die "Cambió el borrador o uno de sus adjuntos."
   DRAFT_RECEIPT="$fingerprint"
 }
 
 phase_draft() {
-  local DRAFT_RECEIPT=""
+  local DRAFT_RECEIPT="" DRAFT_ID=""
   verify_before_upload
   draft_files
   step draft-stage "Borrador 1/3: carpeta dist/github con SHA256SUMS" draft_stage
   verify_staged_updates
   step draft-notes "Borrador 2/3: notas de release (release-notes.mjs)" draft_notes
   say "Borrador 3/3: crear el BORRADOR en GitHub para el commit $HEAD_NOW"
-  draft_create
-  check_draft
-  say "draft: listo. Revisa el borrador en GitHub; la publicación es la fase «publish»."
+  check_draft create
+  say "Borrador con ID $DRAFT_ID listo. Revísalo en GitHub y coteja el ID en la fase «publish»."
 }
 
 # ---------------------------------------------------------------- publish
 phase_publish() {
-  local DRAFT_RECEIPT=""
+  local DRAFT_RECEIPT="" DRAFT_ID=""
   verify_before_upload
   draft_files
   verify_staged_updates
   say "Publicar $TAG (IRREVERSIBLE para quien actualice: las apps empiezan a ofrecer la versión)"
-  local state
-  if [ "$DRY" -eq 1 ]; then state="(no se consulta en --dry-run)"; else
-    state="$(gh release view "$TAG" --repo "$REPO" --json isDraft -q '.isDraft' 2>/dev/null || echo none)"
-    [ "$state" = "true" ] || die "no hay un BORRADOR $TAG en GitHub (estado: $state). Corre draft primero."
-  fi
-  check_draft
+  check_draft draft
 
   if [ "$WITH_SITE" -eq 1 ] && [ "$DRY" -eq 0 ]; then
     if ! [[ "${VPS_HOST:-}" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*(@[a-zA-Z0-9][a-zA-Z0-9.-]*)?$ ]]; then
@@ -444,14 +412,17 @@ phase_publish() {
     if [ "$WITH_SITE" -eq 1 ]; then
       info "También se actualizará el sitio de descargas."
     fi
+    printf 'Borrador con ID %s. Comprueba que coincide con el que revisaste.\n' "$DRAFT_ID"
     printf 'Para continuar escribe exactamente «%s».\n> ' "$phrase"
     local reply=""; IFS= read -r reply || reply=""
     [ "$reply" = "$phrase" ] || die "confirmación no recibida: no se publicó nada."
   fi
 
-  check_draft
-  say "Publicar $TAG en GitHub (--draft=false --latest)"
-  run gh release edit "$TAG" --repo "$REPO" --draft=false --latest
+  check_draft draft
+  say "Publicar $TAG en GitHub por ID $DRAFT_ID"
+  run gh api --hostname github.com --method PATCH "repos/$REPO/releases/$DRAFT_ID" -F draft=false -f make_latest=true -f "target_commitish=$HEAD_NOW" --silent
+  say "La publicación fue solicitada. Comprobar el ID, la etiqueta pública y la última versión antes de continuar."
+  check_draft published
 
   if [ "$WITH_SITE" -eq 0 ]; then
     info "Solo GitHub. Comprueba que $TAG figure como Latest y verifica la actualización en Mac y Windows."

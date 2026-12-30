@@ -11,17 +11,25 @@ import { fileURLToPath } from 'node:url'
 const script = fileURLToPath(new URL('./release.sh', import.meta.url))
 const DOUBLES = `
 log() { echo "$*" >> "$LOG"; }
+# Solo en el doble de terminal, y siempre con gh y node ficticios.
+function [ {
+  if [[ "$1" = -t && "$TEST_TERMINAL" = 1 ]]; then return 0; fi
+  builtin [ "$@"
+}
 node() {
   [ "$1" = -e ] && { printf 2.0.0; return 0; }
   log "node $*"
   case "$*" in *"$FAIL"*) [ "$(grep -c -- "$FAIL" "$LOG")" -lt "$NTH" ] || return 1 ;; esac
   case "$*" in
+    *"release-target.mjs create "*|*"release-target.mjs draft "*|*"release-target.mjs published "*)
+      if [[ "$CHANGE" != '' && $(grep -c 'release-target.mjs draft' "$LOG") -ge 2 ]]; then printf '%s' "$CHANGE"; else printf '345 %064d' 1; fi ;;
+
     *repeat-win*) rm -f dist/release-state/2.0.0/win-packcheck.ok dist/release-state/2.0.0/win-parity.ok ;;
     *packcheck-win*|*parity-win*) printf '%064d %064d' 1 2 ;;
   esac
 }
 git() { case "$1" in rev-parse) echo commit ;; branch) echo main ;; *) log "git $*"; return 1 ;; esac; }
-gh() { log "gh $*"; return 1; }
+gh() { log "gh $*"; [[ "$1" = api && "$TEST_TERMINAL" = 1 ]]; }
 perl() { log "red $*"; return "$NET"; }
 ssh() { log "red ssh"; return 1; }
 scp() { log "red scp"; return 1; }
@@ -32,7 +40,7 @@ const STAGED = 'node scripts/verify-update.mjs --platform win32-x64 --dir dist/g
 const MAC = 'node scripts/verify-update.mjs --platform darwin-arm64 --dir dist/github --tag v2.0.0 --staged-mac'
 const MOTOR = 'node scripts/motor-empaquetado.mjs --app-version 2.0.0'
 
-function release(t, phase, { fail = 'nada-falla', nth = 1, net = 1, marks = [], version = '2.0.0' } = {}) {
+function release(t, phase, { fail = 'nada-falla', nth = 1, net = 1, marks = [], version = '2.0.0', reply, change = '' } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'lazunox-release-sh-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const put = (rel, data = '') => {
@@ -53,12 +61,15 @@ function release(t, phase, { fail = 'nada-falla', nth = 1, net = 1, marks = [], 
     cwd: root,
     encoding: 'utf8',
     timeout: 10_000,
+    input: reply === undefined ? '' : reply + '\n',
     env: {
       PATH: process.env.PATH,
       HOME: root,
       BASH_ENV: join(root, 'dobles.sh'),
       LOG: join(root, 'log'),
       FAIL: fail,
+      TEST_TERMINAL: reply === undefined ? '0' : '1',
+      CHANGE: change,
       NTH: String(nth),
       NET: String(net),
       LAZUNOX_UPDATE_KEY_FILE: join(root, 'no-es-una-clave')
@@ -74,7 +85,7 @@ test('draft y publish comprueban dist/github aunque todo esté marcado, y antes 
   for (const phase of ['draft', 'publish']) {
     const ok = release(t, phase, { marks })
     const at = ok.log.indexOf(STAGED)
-    const gh = ok.log.findIndex((l) => l.startsWith('gh '))
+    const gh = ok.log.findIndex((l) => l.startsWith('node scripts/release-target.mjs before '))
     assert.ok(at >= 0 && ok.log.indexOf(MAC) > at && gh > ok.log.indexOf(MAC), `${phase}: ${ok.log.join(' | ')}`)
     const badMac = release(t, phase, { marks, fail: '--staged-mac' })
     assert.equal(badMac.status, 1, badMac.stderr)
@@ -185,13 +196,15 @@ test('sin otra estable confirmada, la versión publicada se mantiene', posix, (t
 test('el borrador apunta al commit probado y verifica su destino antes de subir', posix, (t) => {
   const opts = { marks: ['draft-stage', 'draft-notes'] }
   const good = release(t, 'draft', opts)
-  assert.ok(good.log.some((l) => l.startsWith('gh release create ') && l.includes('--target commit ')))
+  assert.equal(good.status, 0, good.stderr)
+  assert.match(good.stdout, /Borrador con ID 345 listo/)
+  const create = good.log.indexOf('node scripts/release-target.mjs create v2.0.0 commit')
   const at = good.log.findIndex((l) => l.includes('release-target.mjs before'))
-  assert.ok(at > good.log.indexOf(MAC) && at < good.log.findIndex((l) => l.startsWith('gh ')))
+  assert.ok(at > good.log.indexOf(MAC) && at < create)
   for (const phase of ['draft', 'publish']) {
     const bad = release(t, phase, { ...opts, fail: 'release-target.mjs before' })
     assert.equal(bad.status, 1)
-    assert.ok(!bad.log.some((l) => l.startsWith('gh ')))
+    assert.ok(!bad.log.some((l) => /^(gh |node scripts\/release-target\.mjs (create|draft) )/.test(l)))
   }
 })
 
@@ -222,4 +235,39 @@ test('Windows vuelve a cotejar ambas sondas del lote aunque la fase tenga marcas
     assert.ok(bad.log.at(-1).includes(fail))
     assert.ok(!bad.log.some((l) => l.includes('finish-win')))
   }
+})
+
+test('un fallo de lectura no autoriza a crear un borrador', posix, (t) => {
+  const r = release(t, 'draft', { marks: ['draft-stage', 'draft-notes'], fail: 'release-target.mjs create' })
+  assert.equal(r.status, 1)
+  assert.ok(!r.log.some((line) => line.startsWith('gh release create ')), r.log.join('\n'))
+})
+
+test('solo la confirmación exacta y un segundo cotejo idéntico permiten publicar por ID', posix, (t) => {
+  const reply = 'publicar v2.0.0'
+  const ok = release(t, 'publish', { reply })
+  assert.match(ok.stdout, /Borrador con ID 345[^\n]*\nPara continuar escribe exactamente «publicar v2\.0\.0»/)
+  assert.equal(ok.status, 0, ok.stderr)
+  const calls = ok.log.filter((l) => l.includes('release-target.mjs') || l.startsWith('gh '))
+  assert.deepEqual(calls, [
+    'node scripts/release-target.mjs before v2.0.0 commit',
+    'node scripts/release-target.mjs draft v2.0.0 commit',
+    'node scripts/release-target.mjs draft v2.0.0 commit',
+    'gh api --hostname github.com --method PATCH repos/ficticio/ficticio/releases/345 -F draft=false -f make_latest=true -f target_commitish=commit --silent',
+    'node scripts/release-target.mjs published v2.0.0 commit'
+  ])
+  for (const opts of [
+    { reply: 'incorrecta' },
+    { reply, change: '346 ' + '1'.padStart(64, '0') },
+    { reply, change: '345 ' + 'b'.repeat(64) },
+    { reply, change: 'sin id' },
+    { reply, fail: 'release-target.mjs draft', nth: 2 }
+  ]) {
+    const result = release(t, 'publish', opts)
+    assert.equal(result.status, 1)
+    assert.ok(!result.log.some((l) => l.startsWith('gh ')))
+  }
+  const stale = release(t, 'publish', { reply, fail: 'release-target.mjs published' })
+  assert.equal(stale.status, 1)
+  assert.match(stale.log.at(-1), /release-target.mjs published/)
 })

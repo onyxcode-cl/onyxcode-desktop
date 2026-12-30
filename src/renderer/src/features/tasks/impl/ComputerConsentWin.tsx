@@ -15,7 +15,7 @@ import { Button } from '../../../components/Button'
 import { useT } from '../../../lib/i18n'
 import { errorMessage } from '../../../lib/opencode'
 import { cw } from '../bridge'
-import { refreshComputerStatus } from './store'
+import { refreshComputerStatus, useTasks } from './store'
 
 /** Tiempo de armado del botón (el mismo que `CONSENT_ARM_MS` de main y `ARM_MS` de `perm-guard`). */
 export const CONSENT_UI_ARM_MS = 600
@@ -37,6 +37,7 @@ const NEVER = [
 
 export interface ConsentCardViewProps {
   t: T
+  shortcutRegistered?: boolean
   stale: boolean
   version: number
   checked: boolean
@@ -51,6 +52,7 @@ export interface ConsentCardViewProps {
 /** La tarjeta (sin lógica): lo que puede, lo que nunca podrá, la casilla y el botón armado. */
 export function ConsentCardView({
   t,
+  shortcutRegistered,
   stale,
   version,
   checked,
@@ -105,7 +107,9 @@ export function ConsentCardView({
           </ul>
         </div>
       </div>
-      <p className="mt-3 text-xs text-muted">{t('tasksComputer.consent.stop')}</p>
+      <p className="mt-3 text-xs text-muted">
+        {shortcutRegistered ? t('tasksComputer.consent.stop') : t('tasksComputer.consent.stopButton')}
+      </p>
       <p className="mt-1 text-xs text-muted">{t('tasksComputer.consent.audit')}</p>
       <label className="mt-3 flex cursor-pointer items-start gap-2 text-fg">
         <input
@@ -161,6 +165,7 @@ export function ConsentOnView({ t, busy, onRevoke }: { t: T; busy: boolean; onRe
  */
 export function ComputerConsentWin({ showOnWhenGranted = false }: { showOnWhenGranted?: boolean }): React.JSX.Element | null {
   const t = useT()
+  const shortcutRegistered = useTasks((s) => s.shortcutRegistered)
   const [state, setState] = useState<ComputerWinConsentResult | null>(null)
   const [checked, setChecked] = useState(false)
   const [armed, setArmed] = useState(false)
@@ -252,6 +257,7 @@ export function ComputerConsentWin({ showOnWhenGranted = false }: { showOnWhenGr
   return (
     <ConsentCardView
       t={t}
+      shortcutRegistered={shortcutRegistered === true}
       stale={state.stale}
       version={state.version}
       checked={checked}

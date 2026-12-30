@@ -101,6 +101,23 @@ describe.each(['win32', 'darwin'] as const)('diagnóstico del borde: %s', (platf
     vi.restoreAllMocks()
   })
 
+  it.each([true, false])('consulta el registro del atajo al abrir la barra (%s)', (registered) => {
+    let available = !registered
+    overlay = new ComputerOverlay({ shortcutRegistered: () => available })
+    available = registered
+    overlay.setSession(true, 'Informe')
+    const [frame, pill] = windows
+    frame.webContents.emit('did-finish-load')
+    pill.webContents.emit('did-finish-load')
+    expect(pill.webContents.send).toHaveBeenCalledWith('computer:overlay', {
+      type: 'show',
+      label: 'Informe',
+      promptWaiting: false,
+      shortcutRegistered: registered
+    })
+    expect(frame.webContents.send).toHaveBeenCalledWith('computer:overlay', { type: 'show', label: 'Informe' })
+  })
+
   it('mantiene el borde y solo evita duplicar la barra en la pantalla de la nota', () => {
     overlay.handleAction({ tool: 'click', phase: 'start', at: 1 }, primary.id)
     const [frame, pill] = windows
@@ -224,7 +241,12 @@ describe.each(['win32', 'darwin'] as const)('diagnóstico del borde: %s', (platf
     const [frame, pill] = windows
     frame.webContents.emit('did-finish-load')
     pill.webContents.emit('did-finish-load')
-    expect(pill.webContents.send).toHaveBeenLastCalledWith('computer:overlay', { type: 'show', label: 'Informe', promptWaiting: true })
+    expect(pill.webContents.send).toHaveBeenLastCalledWith('computer:overlay', {
+      type: 'show',
+      label: 'Informe',
+      promptWaiting: true,
+      shortcutRegistered: false
+    })
     overlay.setPromptWaiting(false)
     expect(pill.webContents.send).toHaveBeenLastCalledWith('computer:overlay', { type: 'promptWaiting', waiting: false })
     overlay.setPromptWaiting(true)

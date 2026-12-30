@@ -381,9 +381,7 @@ export const tasksComputer = {
   'tasksComputer.onb.tip3': 'Mover, renombrar y borrar piden el permiso «{grant}». Concédelo solo en carpetas que tengas respaldadas.',
   'tasksComputer.onb.tip4': 'Lee cada tarjeta de permiso antes de aprobar. El motivo que muestra lo dice el agente y no está verificado.',
   'tasksComputer.onb.tip5':
-    'En {full} revisa el plan antes de aprobarlo y no dejes datos sensibles a la vista. Detén al agente en cualquier momento con ⌘⇧Esc.',
-  'tasksComputer.onb.tip5.win':
-    'En {full} revisa el plan antes de aprobarlo y no dejes datos sensibles a la vista. Detén al agente en cualquier momento con Ctrl+Alt+Mayús+Esc.',
+    'En {full} revisa el plan antes de aprobarlo y no dejes datos sensibles a la vista. Para recuperar el control, pulsa {stop}.',
   'tasksComputer.onb.tip6':
     'No pegues contraseñas ni claves en la tarea: el agente puede escribirlas en archivos o enviarlas a los sitios que permitas.',
   'tasksComputer.onb.samplePrompt':
@@ -460,6 +458,8 @@ export const tasksComputer = {
     'Usar apps bloqueadas: gestores de contraseñas, Seguridad de Windows, Editor del Registro y Administrador de tareas.',
   'tasksComputer.consent.stop':
     'Puedes detenerlo en cualquier momento con el botón Detener, la tecla Esc o Ctrl+Alt+Mayús+Esc. Bloquear la sesión también lo detiene.',
+  'tasksComputer.consent.stopButton':
+    'Puedes detenerlo con el botón Detener o la tecla Esc durante el control. Bloquear la sesión también lo detiene.',
   'tasksComputer.consent.audit': 'Cada acción queda anotada en un registro en este equipo, sin lo que escribes ni las capturas.',
   'tasksComputer.consent.stale':
     'Lo que se promete en este permiso cambió desde la última vez que lo diste (versión {version}). Léelo de nuevo y vuelve a confirmarlo.',

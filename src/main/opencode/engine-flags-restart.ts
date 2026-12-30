@@ -85,6 +85,8 @@ export interface EngineFlagsRestartDeps {
    * (`applied`, `null` si aún no arrancó). Si difieren, se reinicia como con el entorno.
    */
   mainInline?: { wanted(): string; applied(): string | null }
+  /** Banderas de `mainFlagsOf` con las que arrancó el proceso actual, incluso tras una recuperación automática. */
+  mainEnvApplied?(): Record<string, string> | null
   /**
    * Carpeta de los permisos «siempre» guardados (la misma que recibe el motor). Ausente = el motor no guarda nada y el interruptor no
    * cuenta como cambio de entorno.
@@ -104,7 +106,7 @@ export interface EngineFlagsRestartDeps {
  * «Entorno» de la familia principal: las variables del sidecar MÁS los subagentes del Chat (F8-B206), que no cambian la variable si
  * Code ya la tiene encendida pero sí el permiso `task` del agente `chat` en la config inline: también es una función experimental.
  */
-function mainFlagsOf(s: SettingsLike, permissionDir?: string, hooksFile?: string): Env {
+export function mainFlagsOf(s: SettingsLike, permissionDir?: string, hooksFile?: string): Env {
   // Los límites (Modo código, shell de fondo) también se leen una sola vez al lanzar: cambiarlos reinicia como cambiar una bandera.
   const env = {
     ...engineFlagEnvForMainSidecar(s),
@@ -243,6 +245,13 @@ export function installEngineFlagsRestart(deps: EngineFlagsRestartDeps): EngineF
   // recientes: preguntar el estado de una carpeta hace que el motor la cargue (R2).
   const mainDirs = (): string[] => [deps.chatDirectory, ...(deps.liveFolders?.() ?? [])]
 
+  // Si el proceso se recuperó por su cuenta, pudo haber leído un ajuste que después se deshizo.
+  // Hasta que esté listo se conserva la última estimación y se vuelve a mirar al recibir la conexión.
+  function appliedMainFlags(): Env {
+    if (deps.server.getStatus().state !== 'ready') return mainApplied
+    return deps.mainEnvApplied?.() ?? mainApplied
+  }
+
   /** ¿La config inline con la que corre el sidecar principal es la que corresponde? (sin arrancar aún = sí). Un fallo = sí (no se reinicia a ciegas). */
   const inlineCurrent = (): boolean => {
     if (!deps.mainInline) return true
@@ -255,12 +264,19 @@ export function installEngineFlagsRestart(deps: EngineFlagsRestartDeps): EngineF
     }
   }
 
+  /** Entorno solicitado si aún hace falta el reinicio del motor principal. */
+  function pendingMain(): Env | null {
+    const want = mainFlagsOf(deps.settings.get(), deps.permissionDir, deps.hooksFile)
+    const envSame = sameEnv(want, appliedMainFlags())
+    if (envSame && inlineCurrent()) return null
+    mainCause = envSame ? 'connectors' : undefined
+    return want
+  }
+
   /** true = nada pendiente en la familia principal. */
   async function settleMain(): Promise<boolean> {
-    const want = mainFlagsOf(deps.settings.get(), deps.permissionDir, deps.hooksFile)
-    const envSame = sameEnv(want, mainApplied)
-    if (envSame && inlineCurrent()) return true
-    mainCause = envSame ? 'connectors' : undefined
+    const want = pendingMain()
+    if (!want) return true
     const state = deps.server.getStatus().state
     // Parado: el próximo arranque ya lee los Ajustes nuevos.
     if (state === 'stopped' || state === 'error') {
@@ -269,14 +285,28 @@ export function installEngineFlagsRestart(deps: EngineFlagsRestartDeps): EngineF
     }
     const conn = deps.server.getConnection()
     if (state !== 'ready' || !conn) return false
-    if (!(await isIdle(conn.baseUrl, conn.authorization, mainDirs()))) return false
+    const idle = await isIdle(conn.baseUrl, conn.authorization, mainDirs())
+    if (disposed) return true
+    // Mientras se consultaban las sesiones se pudo deshacer el cambio, incluso sin otro aviso.
+    const latest = pendingMain()
+    if (!latest) return true
+    const live = deps.server.getConnection()
+    if (deps.server.getStatus().state !== 'ready' || !live || live.baseUrl !== conn.baseUrl || live.authorization !== conn.authorization) {
+      // El sondeo solo vale para el proceso consultado. El nuevo arranque lee los Ajustes y, si llegó
+      // otro cambio, el intento pendiente volverá a comprobar la actividad de la conexión nueva.
+      mainApplied = want
+      return true
+    }
+    if (!idle) return false
     // Se fija ANTES de reiniciar: el arranque lee los Ajustes de ese momento.
-    mainApplied = want
+    mainApplied = latest
     try {
       await deps.server.restart()
     } catch (err) {
       console.error('[engine-flags] no se pudo reiniciar el motor:', err)
+      return true
     }
+    if (disposed) return true
     if (mainCause) deps.notify?.('restarted', mainCause)
     else deps.notify?.('restarted')
     return true
@@ -331,7 +361,9 @@ export function installEngineFlagsRestart(deps: EngineFlagsRestartDeps): EngineF
     try {
       mainCause = undefined
       const mainOk = await settleMain()
+      if (disposed) return
       const tasksOk = await settleTasks()
+      if (disposed) return
       if (mainOk && tasksOk) {
         warned = false
         return
@@ -359,7 +391,7 @@ export function installEngineFlagsRestart(deps: EngineFlagsRestartDeps): EngineF
 
   const off = deps.settings.onChange((next) => {
     if (disposed) return
-    const mainChanged = !sameEnv(mainFlagsOf(next, deps.permissionDir, deps.hooksFile), mainApplied) || !inlineCurrent()
+    const mainChanged = !sameEnv(mainFlagsOf(next, deps.permissionDir, deps.hooksFile), appliedMainFlags()) || !inlineCurrent()
     const nextTasks = tasksFlagsOf(next, deps.permissionDir)
     const tasksChanged = !sameEnv(nextTasks, tasksObserved)
     if (tasksChanged) {

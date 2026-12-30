@@ -44,8 +44,14 @@ export async function inventory(dir, version) {
   return digests
 }
 
+const isCommit = (sha) => typeof sha === 'string' && /^[a-f0-9]{40}$/.test(sha)
+
 export function checkTarget({ head, tag, main, matches }) {
-  if (!/^[a-f0-9]{40}$/.test(head) || main !== head) throw new Error('El commit local y main de GitHub deben coincidir')
+  if (!isCommit(head) || main !== head) throw new Error('El commit local y main de GitHub deben coincidir')
+  checkTag(head, tag, matches)
+}
+
+function checkTag(head, tag, matches) {
   if (!Array.isArray(matches) || matches.some((row) => typeof row.ref !== 'string' || !row.ref.startsWith('refs/tags/' + tag))) {
     throw new Error('Respuesta de etiquetas incompleta')
   }
@@ -54,12 +60,12 @@ export function checkTarget({ head, tag, main, matches }) {
   }
 }
 
-export function draftReceipt(draft, tag, head, files) {
+export function draftReceipt(draft, tag, head, files, expectedDraft = true) {
   const { databaseId, isDraft, isPrerelease, targetCommitish, tagName, assets } = draft
   if (
     !Number.isSafeInteger(databaseId) ||
     databaseId <= 0 ||
-    isDraft !== true ||
+    isDraft !== expectedDraft ||
     isPrerelease !== false ||
     targetCommitish !== head ||
     tagName !== tag
@@ -177,21 +183,169 @@ export async function repeatWinChecks(root, version, head) {
   for (const check of ['packcheck', 'parity']) rmSync(join(dir, 'win-' + check + '.ok'), { force: true })
 }
 
+const validId = (id) => Number.isSafeInteger(id) && id > 0
+
+// Las consultas por etiqueta omiten borradores o pueden elegir otro objeto.
+// Solo una lista válida y completa sin coincidencias permite crear.
+export function uniqueRelease(pages, tag) {
+  if (!Array.isArray(pages) || !pages.length || !pages.every(Array.isArray)) throw Error('Lista de entregas incompleta')
+  const rows = pages.flat()
+  if (rows.some((r) => !validId(r?.id) || typeof r.tag_name !== 'string')) throw Error('Lista de entregas inválida')
+  const matches = rows.filter((r) => r.tag_name === tag)
+  if (matches.length > 1) throw Error('Hay más de una entrega para ' + tag)
+  return matches[0]?.id ?? null
+}
+
+// Conservar la misma entrega y los mismos adjuntos entre las dos lecturas de la confirmación.
+// Esta función puede crear un borrador. Solo release.sh publica tras la confirmación interactiva.
+export async function desktopRelease({ mode, repo, tag, head, files, dir, api }) {
+  if (!['prepare', 'create', 'draft', 'published'].includes(mode)) throw Error('Fase de entrega inválida')
+  const repository = api('repos/' + repo)
+  if (
+    repository?.full_name?.toLowerCase() !== repo.toLowerCase() ||
+    repository.private !== false ||
+    repository.visibility !== 'public' ||
+    repository.permissions?.push !== true
+  ) {
+    throw Error('No se confirmó el repositorio público o el acceso a sus borradores')
+  }
+  const root = 'repos/' + repo + '/releases'
+  const find = () => uniqueRelease(api(root + '?per_page=100', '--paginate', '--slurp'), tag)
+  const draft = mode !== 'published'
+  let id = find()
+  function identity(r) {
+    if (
+      !validId(id) ||
+      r?.id !== id ||
+      r.tag_name !== tag ||
+      r.draft !== draft ||
+      r.prerelease !== false ||
+      r.target_commitish !== head ||
+      !Array.isArray(r.assets)
+    ) {
+      throw Error('La identidad, el estado o el commit de la entrega no coincide')
+    }
+  }
+  if (mode === 'prepare') {
+    if (id === null) return 'ausente'
+    identity(api(root + '/' + id))
+    return 'borrador ' + id
+  }
+  const uploaded = new Map()
+  function asset(a, name) {
+    const file = join(dir, name)
+    if (
+      !validId(a?.id) ||
+      a.name !== name ||
+      a.state !== 'uploaded' ||
+      a.digest !== files[name] ||
+      !lstatSync(file).isFile() ||
+      a.size !== lstatSync(file).size ||
+      (uploaded.has(name) && uploaded.get(name) !== a.id)
+    ) {
+      throw Error('Adjunto inesperado o incompleto en ' + name)
+    }
+    return [name, a.id, a.size]
+  }
+  if (mode === 'create' && id === null) {
+    const version = tag.slice(1)
+    const notes = join(dir, '..', 'notas-' + version + '.md')
+    if (!lstatSync(notes).isFile() || !lstatSync(notes).size) throw Error('Faltan las notas de la versión')
+    const created = api(
+      root,
+      '--method',
+      'POST',
+      '-f',
+      'tag_name=' + tag,
+      '-f',
+      'target_commitish=' + head,
+      '-F',
+      'draft=true',
+      '-F',
+      'prerelease=false',
+      '-f',
+      'name=Lazunox ' + version,
+      '-F',
+      'body=@' + notes
+    )
+    id = created.id
+    identity(created)
+    if (created.assets.length || find() !== id) throw Error('No se confirmó un borrador nuevo y único')
+    for (const name of Object.keys(files)) {
+      const file = join(dir, name)
+      if (!lstatSync(file).isFile() || 'sha256:' + (await sha256File(file)) !== files[name]) {
+        throw Error('Cambió el archivo local ' + name)
+      }
+      const url = 'https://uploads.github.com/' + root + '/' + id + '/assets?name=' + encodeURIComponent(name)
+      const sent = api(url, '--method', 'POST', '-H', 'Content-Type: application/octet-stream', '--input', file)
+      asset(sent, name)
+      uploaded.set(name, sent.id)
+    }
+    if (find() !== id) throw Error('Cambió el borrador durante la carga')
+  }
+  if (!validId(id)) throw Error('No se encontró la entrega solicitada')
+  function receipt(r) {
+    identity(r)
+    const proof = draftReceipt(
+      {
+        databaseId: id,
+        isDraft: r.draft,
+        isPrerelease: r.prerelease,
+        targetCommitish: r.target_commitish,
+        tagName: r.tag_name,
+        assets: r.assets
+      },
+      tag,
+      head,
+      files,
+      draft
+    )
+    const items = Object.keys(files)
+      .sort()
+      .map((name) =>
+        asset(
+          r.assets.find((a) => a.name === name),
+          name
+        )
+      )
+    if (new Set(items.map(([, key]) => key)).size !== items.length) throw Error('ID de adjunto duplicado')
+    return createHash('sha256')
+      .update(JSON.stringify([proof, items]))
+      .digest('hex')
+  }
+  const fingerprint = receipt(api(root + '/' + id))
+  if (!draft) {
+    const ref = api('repos/' + repo + '/git/ref/tags/' + tag)
+    if (
+      ref.ref !== 'refs/tags/' + tag ||
+      ref.object?.type !== 'commit' ||
+      ref.object.sha !== head ||
+      receipt(api(root + '/latest')) !== fingerprint
+    )
+      throw Error('La etiqueta o la última versión no coincide con la entrega')
+  }
+  return id + ' ' + fingerprint
+}
+
 const run = (cmd, ...args) => execFileSync(cmd, args, { encoding: 'utf8', timeout: 45000, stdio: ['ignore', 'pipe', 'pipe'] }).trim()
 async function main() {
   const [mode, tag, head] = process.argv.slice(2)
   const packaging = /^(start|check|finish)-(mac|win)$/.test(mode)
   if (
-    (!packaging && !['before', 'draft', 'fetched-win', 'repeat-win', 'packcheck-win', 'parity-win'].includes(mode)) ||
+    (!packaging &&
+      !['prepare', 'before', 'create', 'draft', 'published', 'fetched-win', 'repeat-win', 'packcheck-win', 'parity-win'].includes(mode)) ||
     !/^v\d+\.\d+\.\d+$/.test(tag)
   )
     throw new Error('Argumentos inválidos')
   const version = tag.slice(1)
   const repo = readReleasesRepo()
+  const localBranch = run('git', 'branch', '--show-current')
+  const trial = mode === 'prepare' && process.env.RELEASE_ALLOW_BRANCH === '1' && localBranch !== '' && localBranch !== 'main'
   if (
     JSON.parse(readFileSync('package.json', 'utf8')).version !== version ||
+    !isCommit(head) ||
     run('git', 'rev-parse', 'HEAD') !== head ||
-    run('git', 'branch', '--show-current') !== 'main' ||
+    (localBranch !== 'main' && !trial) ||
     run('git', 'status', '--porcelain')
   )
     throw new Error('Se requiere main limpia con la versión y el commit indicados')
@@ -205,18 +359,35 @@ async function main() {
     return
   }
   if (packaging) return packageStep('dist', mode, version, head)
-  const hashes = await inventory('dist/github', version)
-  verifyProofs('dist', version, head, hashes)
-  const api = (path) => JSON.parse(run('gh', 'api', 'repos/' + repo + '/' + path))
-  const branch = api('git/ref/heads/main')
-  if (branch.ref !== 'refs/heads/main' || branch.object?.type !== 'commit') throw new Error('No se pudo identificar main')
-  checkTarget({ head, tag, main: branch.object.sha, matches: api('git/matching-refs/tags/' + tag) })
-  if (mode === 'draft') {
-    const draft = JSON.parse(
-      run('gh', 'release', 'view', tag, '--repo', repo, '--json', 'databaseId,isDraft,isPrerelease,targetCommitish,tagName,assets')
-    )
-    console.log(draftReceipt(draft, tag, head, hashes))
+  let hashes
+  if (mode !== 'prepare') {
+    hashes = await inventory('dist/github', version)
+    if (!/^[01]\./.test(version)) verifyProofs('dist', version, head, hashes)
   }
+  const api = (path, ...args) =>
+    JSON.parse(
+      execFileSync('gh', ['api', '--hostname', 'github.com', path, ...args], {
+        encoding: 'utf8',
+        timeout: args.includes('--input') ? 900000 : 90000,
+        maxBuffer: 64 * 1024 * 1024,
+        stdio: ['ignore', 'pipe', 'pipe']
+      })
+    )
+  const endpoint = 'repos/' + repo + '/git/'
+  const branch = api(endpoint + 'ref/heads/main')
+  const mainSha = branch?.object?.sha
+  if (branch?.ref !== 'refs/heads/main' || branch.object?.type !== 'commit' || !isCommit(mainSha)) {
+    throw new Error('No se pudo identificar main')
+  }
+  const matches = api(endpoint + 'matching-refs/tags/' + tag)
+  if (trial) {
+    // El ensayo de solo lectura admite commits adicionales, siempre sobre la punta remota exacta.
+    run('git', 'merge-base', '--is-ancestor', mainSha, head)
+    checkTag(head, tag, matches)
+  } else {
+    checkTarget({ head, tag, main: mainSha, matches })
+  }
+  if (mode !== 'before') console.log(await desktopRelease({ mode, repo, tag, head, files: hashes, dir: 'dist/github', api }))
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

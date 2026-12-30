@@ -216,6 +216,7 @@ export function Home({
   const phase = useTasks((s) => s.phase)
   const conn = useTasks((s) => s.conn)
   const requested = useTasks((s) => s.fullAccess)
+  const shortcutRegistered = useTasks((s) => s.shortcutRegistered)
   const full = conn ? conn.fullAccess : requested
   // Modo unificado: sin carpeta elegida (o con la carpeta automática del chat) el inicio habla de «un chat nuevo», no de una carpeta.
   const noRealFolder = unified && !full && (!folder || isChatFolderForDisplay(folder))
@@ -270,7 +271,7 @@ export function Home({
               : !folder
                 ? t('tasks.home.lead.noFolder')
                 : full
-                  ? t('tasks.home.lead.full')
+                  ? t('tasks.home.lead.full', { stop: shortcutRegistered ? t('tasksComputer.shortcut') : t('tasksComputer.stop') })
                   : t('tasks.home.lead.sandbox', { folder: baseName(folder) })}
           </p>
         </div>

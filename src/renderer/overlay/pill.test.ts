@@ -7,6 +7,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 
 vi.hoisted(() => vi.unstubAllGlobals())
 import type { AccessRequest, ComputerOverlayMessage } from '@shared/ipc-tasks'
+import { setI18nPlatform, setLang } from '@shared/i18n'
 
 const invoke = vi.fn((): Promise<{ ok: boolean; error?: string }> => Promise.resolve({ ok: true }))
 let overlayHandler: ((m: ComputerOverlayMessage) => void) | null = null
@@ -45,6 +46,31 @@ const last = (): { id: string; decisions: unknown; scope?: string; cancel?: bool
 const q = (sel: string): HTMLButtonElement => document.querySelector(sel) as HTMLButtonElement
 
 describe('pill.ts (control en curso)', () => {
+  it.each([
+    ['es', 'win32', 'Ctrl+Alt+Mayús+Esc'],
+    ['en', 'win32', 'Ctrl+Alt+Shift+Esc'],
+    ['es', 'darwin', '⌘⇧Esc'],
+    ['en', 'darwin', '⌘⇧Esc']
+  ] as const)('solo anuncia el atajo registrado en %s y %s', (lang, platform, shortcut) => {
+    setLang(lang)
+    setI18nPlatform(platform)
+    try {
+      for (const registered of [true, false, true, undefined]) {
+        overlayHandler?.({ type: 'show', shortcutRegistered: registered })
+        expect(q('.hint').hidden).toBe(!registered)
+        expect(q('.hint').textContent).toBe(registered ? shortcut : '')
+        expect(q('.stop').getAttribute('aria-describedby')).toBe(registered ? 'stop-hint' : null)
+        expect(q('.stop').disabled).toBe(false)
+      }
+      q('.stop').click()
+      expect(invoke).toHaveBeenCalledExactlyOnceWith('computer:stop')
+    } finally {
+      setLang('es')
+      setI18nPlatform('darwin')
+      overlayHandler?.({ type: 'show' })
+    }
+  })
+
   it('Ver chat abre la ventana solo al pulsarlo y mantiene disponible Detener', () => {
     overlayHandler?.({ type: 'show', label: 'Tarea en curso' })
     overlayHandler?.({ type: 'action', action: { tool: 'left_click', phase: 'start', at: 0 } })
