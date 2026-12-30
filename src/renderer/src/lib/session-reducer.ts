@@ -36,6 +36,10 @@ export interface LoadTracker {
   parts: Map<string, Set<string>>
   /** Deltas recibidos durante la carga: `${partID}\u0000${field}` → trozos en orden. */
   deltas: Map<string, string[]>
+  /** Dueño de cada clave, incluso cuando el fragmento llegó antes que el mensaje y la parte. */
+  deltaOwners?: Map<string, string>
+  /** Fronteras de reconexión de esos mismos fragmentos. Al descartar una clave también hay que olvidar sus cortes. */
+  deltaCuts?: Map<string, number[]>
   /** Parte completa sin mensaje y cantidad de fragmentos de texto posteriores a ella. */
   pendingPart?: (part: Part) => { part: Part; following: number } | undefined
   /** Partes adoptadas por message.updated. Pueden ser anteriores al último corte del stream. */
@@ -58,16 +62,21 @@ export interface SeenSet {
   max: number
 }
 
+type PartRef = Pick<Part, 'messageID' | 'id' | 'sessionID'>
+
+export function orphanDeltaKey(part: PartRef, field: string): string {
+  return JSON.stringify([part.sessionID, part.messageID, part.id, field])
+}
+
 export interface Buffers {
   /** Partes que llegan antes que su mensaje (message.updated). Clave = messageID. */
   orphanParts: Map<string, Part[]>
   /** Versión recibida, sin fragmentos añadidos localmente que el historial ya puede incluir. */
   orphanOriginal: WeakMap<Part, Part>
   /**
-   * Deltas que llegan antes que su parte (F6-B2). Clave = `${partID}\u0000${field}`, valor = trozos
-   * en orden. Caducan (TTL) y tienen tope de claves, igual que `orphanParts`.
+   * Fragmentos por sesión, mensaje, parte y campo. Se mantienen sus límites para reconciliar el historial.
    */
-  orphanDeltas: Map<string, string[]>
+  orphanDeltas: Map<string, PartRef & { field: string; chunks: string[] }>
   /** Instante (ms) del último alta de cada clave de `orphanParts` / `orphanDeltas`, para el TTL. */
   orphanAt: { parts: Map<string, number>; deltas: Map<string, number> }
   loading: Map<string, LoadTracker>
@@ -292,7 +301,7 @@ function preferExtension(loaded: Part, pending?: Part): Part {
 }
 
 /** Consume solo la parte correspondiente. Los deltas previos no prueban que el texto sea más reciente. */
-function orphanPart(b: Buffers, part: Pick<Part, 'messageID' | 'id' | 'sessionID'>, consume: boolean): Part | undefined {
+function orphanPart(b: Buffers, part: PartRef, consume: boolean): Part | undefined {
   const pending = b.orphanParts.get(part.messageID)
   if (!pending) return
   const index = pending.findIndex((p) => p.id === part.id && p.sessionID === part.sessionID)
@@ -312,7 +321,7 @@ function trackPendingPart(t: LoadTracker, b: Buffers): void {
   t.pendingPart ??= (loaded) => {
     const part = orphanPart(b, loaded, false)
     // Al recibir la parte se consumieron los fragmentos anteriores. Solo quedan los posteriores.
-    return part && { part, following: b.orphanDeltas.get(`${part.id}\u0000text`)?.length ?? 0 }
+    return part && { part, following: b.orphanDeltas.get(orphanDeltaKey(part, 'text'))?.chunks.length ?? 0 }
   }
 }
 
@@ -322,9 +331,9 @@ function applyOrphanDeltas(b: Buffers, part: Part, source: 'part' | 'message', e
   pruneOrphans(b.orphanDeltas, b.orphanAt.deltas, b.now())
   const known = existing?.some((p) => p.id === part.id)
   let next = part
-  for (const [key, chunks] of b.orphanDeltas) {
-    const [partID, field] = key.split('\u0000')
-    if (partID !== part.id) continue
+  for (const [key, pending] of b.orphanDeltas) {
+    if (pending.id !== part.id || pending.sessionID !== part.sessionID || pending.messageID !== part.messageID) continue
+    const { field, chunks } = pending
     b.orphanDeltas.delete(key)
     b.orphanAt.deltas.delete(key)
     if (known) continue // La carga ya incorporó estos fragmentos. La actualización trae la parte completa.
@@ -347,6 +356,16 @@ function applyOrphanDeltas(b: Buffers, part: Part, source: 'part' | 'message', e
 
 export type TextDelta = Extract<OcEvent, { type: 'message.part.delta' }>
 
+function forgetTrackedDeltas(t: LoadTracker, messageID: string, partID?: string): void {
+  if (!t.deltaOwners) return
+  for (const [key, owner] of t.deltaOwners) {
+    if (owner !== messageID || (partID !== undefined && !key.startsWith(partID + '\u0000'))) continue
+    t.deltas.delete(key)
+    t.deltaCuts?.delete(key)
+    t.deltaOwners.delete(key)
+  }
+}
+
 /**
  * Un lote no agrega ni quita mensajes o partes. Podemos copiar cada lista una sola vez, al escribir
  * sobre ella por primera vez. Los fragmentos siguen llegando por separado y en orden al registro
@@ -368,6 +387,7 @@ export function reduceDeltas<T>(
     if (tracker) {
       const key = `${partID}\u0000${field}`
       const chunks = tracker.deltas.get(key) ?? []
+      if (!chunks.length) (tracker.deltaOwners ??= new Map()).set(key, messageID)
       chunks.push(delta)
       tracker.deltas.set(key, chunks)
     }
@@ -379,10 +399,13 @@ export function reduceDeltas<T>(
     const j = entry?.parts.findIndex((p) => p.id === partID) ?? -1
     if (j < 0) {
       if (tracker && b.orphanParts.has(messageID)) trackPendingPart(tracker, b)
-      const key = `${partID}\u0000${field}`
-      const chunks = b.orphanDeltas.get(key) ?? []
-      chunks.push(delta)
-      addOrphan(b.orphanDeltas, b.orphanAt.deltas, key, chunks, b.now())
+      const now = b.now()
+      const ref = { sessionID, messageID, id: partID }
+      const key = orphanDeltaKey(ref, field)
+      const fresh = now - (b.orphanAt.deltas.get(key) ?? 0) <= ORPHAN_TTL_MS
+      const pending = (fresh && b.orphanDeltas.get(key)) || { ...ref, field, chunks: [] as string[] }
+      pending.chunks.push(delta)
+      addOrphan(b.orphanDeltas, b.orphanAt.deltas, key, pending, now)
       continue
     }
     const loaded = entry.parts[j]
@@ -501,8 +524,10 @@ export function reduceEvent(slice: ConvSlice, ev: OcEvent, b: Buffers, opt: Redu
     case 'message.removed': {
       const { sessionID, messageID } = ev.properties
       if (!opt.accept(sessionID)) return none
+      forgetPending(b, (p) => p.sessionID === sessionID && p.messageID === messageID)
       track(sessionID, (t) => {
         t.removedMessages.add(messageID)
+        forgetTrackedDeltas(t, messageID)
         t.messages.delete(messageID)
         t.parts.delete(messageID)
       })
@@ -527,8 +552,10 @@ export function reduceEvent(slice: ConvSlice, ev: OcEvent, b: Buffers, opt: Redu
         track(part.sessionID, (t) => trackPendingPart(t, b))
         const pending = applyOrphanDeltas(b, part, 'part')
         if (pending !== part) b.orphanOriginal.set(pending, part)
-        const parts = upsertSorted(b.orphanParts.get(part.messageID) ?? [], pending)
-        addOrphan(b.orphanParts, b.orphanAt.parts, part.messageID, parts, b.now())
+        const now = b.now()
+        const fresh = now - (b.orphanAt.parts.get(part.messageID) ?? 0) <= ORPHAN_TTL_MS
+        const parts = upsertSorted((fresh && b.orphanParts.get(part.messageID)) || [], pending)
+        addOrphan(b.orphanParts, b.orphanAt.parts, part.messageID, parts, now)
         return none
       }
       return { slice: out, effects: [] }
@@ -540,10 +567,11 @@ export function reduceEvent(slice: ConvSlice, ev: OcEvent, b: Buffers, opt: Redu
         const set = t.removedParts.get(messageID) ?? new Set<string>()
         set.add(partID)
         t.removedParts.set(messageID, set)
+        forgetTrackedDeltas(t, messageID, partID)
         t.parts.get(messageID)?.delete(partID)
         t.adopted?.delete(partID)
       })
-      orphanPart(b, { sessionID, messageID, id: partID }, true)
+      forgetPending(b, (p) => p.sessionID === sessionID && p.messageID === messageID && p.id === partID)
       const out = updatePart(slice, sessionID, messageID, (parts) => parts.filter((p) => p.id !== partID))
       return out ? { slice: out, effects: [] } : none
     }
@@ -804,14 +832,20 @@ export function evictMessages<S extends EvictSlice>(s: S, ids: Iterable<string>)
   return { ...s, messages, loaded, loadingMessages }
 }
 
-/**
- * Olvida las partes huérfanas de las sesiones `ids` (por `part.sessionID`). Los deltas huérfanos no guardan
- * sesión (caducan solos por TTL) y `loading` no se toca: una carga en vuelo fija la sesión.
- */
+/** Una carga en vuelo fija la sesión. Se liberan solo fragmentos y partes sin adoptar. */
 export function forgetOrphansOf(b: Buffers, ids: ReadonlySet<string>): void {
   if (ids.size === 0) return
+  forgetPending(b, (p) => ids.has(p.sessionID))
+}
+
+function forgetPending(b: Buffers, matches: (p: PartRef) => boolean): void {
+  for (const [key, pending] of b.orphanDeltas) {
+    if (!matches(pending)) continue
+    b.orphanDeltas.delete(key)
+    b.orphanAt.deltas.delete(key)
+  }
   for (const [key, parts] of b.orphanParts) {
-    const keep = parts.filter((p) => !ids.has(p.sessionID))
+    const keep = parts.filter((p) => !matches(p))
     if (keep.length === parts.length) continue
     if (keep.length === 0) {
       b.orphanParts.delete(key)

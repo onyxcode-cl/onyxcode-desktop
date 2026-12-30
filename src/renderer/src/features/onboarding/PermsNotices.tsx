@@ -53,7 +53,7 @@ export function ScreenRestartNotice(): React.JSX.Element {
   )
 }
 
-type RepairFeedback = Exclude<MacRepairResult, 'cancelled'> | 'working'
+type RepairFeedback = Exclude<MacRepairResult, 'cancelled' | 'ready'> | 'working'
 /** La confirmación, la elección de permisos y la verificación se hacen en main. */
 export function PermsHelp({
   stalled = false,
@@ -68,7 +68,7 @@ export function PermsHelp({
   reason?: string
   connection?: TasksConnection
   showHelp?: boolean
-  recheck: () => void
+  recheck: () => void | Promise<void>
 }): React.JSX.Element | null {
   const t = useT()
   const [open, setOpen] = useState(false)
@@ -90,13 +90,19 @@ export function PermsHelp({
   }, [reason])
   const completed = result === 'partial' || result === 'reset'
   const repair = async (): Promise<void> => {
-    if (!allowRepair || result === 'working' || completed || result === 'ready') return
+    if (!allowRepair || result === 'working' || completed) return
     const current = generation.current
     setResult('working')
     const response = await cw('computer:repairPermissions').catch(() => 'failed' as const)
     if (current !== generation.current) return
+    // La respuesta del diálogo puede quedar obsoleta. Solo la lectura de la vista confirma el acceso.
+    if (response === 'ready') {
+      await recheck()
+      if (current === generation.current) setResult(null)
+      return
+    }
     setResult(response === 'cancelled' ? null : response)
-    if (response !== 'cancelled') recheck()
+    if (response !== 'cancelled') void recheck()
   }
   const notice = result ? (
     <p role="status" className="font-medium text-fg">
@@ -104,10 +110,12 @@ export function PermsHelp({
     </p>
   ) : null
   if (!showHelp) return completed ? notice : null
-  const canRepair = allowRepair && !completed && result !== 'ready'
+  const canRepair = allowRepair && !completed
+  const previousVersionHint = !open && !result && canRepair && (reason === 'both' || reason === 'accessibility' || reason === 'screen')
   return (
     <div className="mt-3 text-left text-[13px] leading-[18px]">
       {completed && notice}
+      {previousVersionHint && <p className="mb-1 text-muted">{t('wizard.perms.help.previous', { app: DISPLAY_NAME })}</p>}
       <button
         type="button"
         className={stalled ? 'font-medium text-accent underline underline-offset-2' : 'text-accent underline-offset-2 hover:underline'}

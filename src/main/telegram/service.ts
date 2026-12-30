@@ -26,6 +26,7 @@ import {
   type TelegramTestResult
 } from '@shared/telegram'
 import { basename } from 'node:path'
+import { sleepAbortable } from '../util/async'
 import { ActionBook } from './actions'
 import { TelegramApi, TelegramApiError, type TgCallbackQuery, type TgFileRef, type TgMessage, type TgUpdate } from './api'
 import { EngineReplyError, agentFor, type EngineEvent, type EngineLink, type EnginePermission, type EngineSessionInfo } from './engine-link'
@@ -1338,18 +1339,4 @@ function refusalKey(r: OutgoingRefusal): Parameters<typeof t>[0] {
 /** Tipo de permiso apto para el registro (solo letras, cifras y `_`). */
 function safePerm(p: string): string {
   return /^[A-Za-z0-9_.:-]{1,40}$/.test(p) ? p : 'other'
-}
-
-function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms)
-    signal.addEventListener(
-      'abort',
-      () => {
-        clearTimeout(timer)
-        resolve()
-      },
-      { once: true }
-    )
-  })
 }

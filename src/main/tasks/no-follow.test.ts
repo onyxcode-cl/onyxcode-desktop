@@ -4,6 +4,7 @@
  * solo macOS/Linux (en Windows crear un enlace pide permisos de administrador).
  */
 import {
+  chmodSync,
   existsSync,
   linkSync,
   lstatSync,
@@ -138,11 +139,14 @@ describe.skipIf(!posixOnly)('writeFileNoFollow / readFileNoFollow / chmodDirNoFo
   })
   it('chmodDirNoFollow no cambia el modo del destino de un enlace', () => {
     const victimDir = join(outside, 'd')
-    mkdirSync(victimDir, { mode: 0o755 })
+    // mkdir aplica la umask. Fijamos el modo inicial para detectar un cambio incluso con umask 077.
+    mkdirSync(victimDir)
+    chmodSync(victimDir, 0o755)
     symlinkSync(victimDir, join(root, 'l'))
     expect(() => chmodDirNoFollow(join(root, 'l'), 0o700)).toThrow()
     expect(statSync(victimDir).mode & 0o777).toBe(0o755)
-    mkdirSync(join(root, 'real'), { mode: 0o755 })
+    mkdirSync(join(root, 'real'))
+    chmodSync(join(root, 'real'), 0o755)
     chmodDirNoFollow(join(root, 'real'), 0o700)
     expect(statSync(join(root, 'real')).mode & 0o777).toBe(0o700)
   })

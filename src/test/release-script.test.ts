@@ -155,8 +155,27 @@ esac
     expect(p.code, `release.sh --dry-run publish → ${p.out.slice(0, 400)}`).toBe(0)
     expect(p.out).toMatch(/node scripts\/verify-release\.mjs[\s\S]*gh release edit v0\.5\.35/)
     expect(p.out).toContain('publicar v0.5.35')
-    expect(p.out).toContain('Purgar Cloudflare')
+    expect(p.out).toContain('Solo GitHub')
+    expect(p.out).not.toMatch(/publicar-descargas|Purgar Cloudflare|\bscp\b|index\.html/)
     expect(calls()).toBe('')
+  })
+
+  it('el sitio de descargas requiere --with-site explícito y solo junto a publish', () => {
+    const plan = run(['--dry-run', '--with-site', 'publish', '0.5.35'])
+    expect(plan.code).toBe(0)
+    expect(plan.out).toMatch(/gh release edit[\s\S]*publicar-descargas[\s\S]*Purgar Cloudflare/)
+    for (const phase of ['prepare', 'win', 'mac', 'draft']) {
+      expect(run(['--with-site', phase, '0.5.35']).code).toBe(2)
+    }
+    expect(calls()).toBe('')
+  })
+
+  it('si el sitio se solicita sin destino, falla antes de publicar en GitHub', () => {
+    writeFileSync(join(tmp, 'scripts/verify-release.mjs'), 'process.exit(0)')
+    const r = run(['--with-site', 'publish', '0.5.35'])
+    expect(r.code).toBe(2)
+    expect(r.out).toContain('Define VPS_HOST')
+    expect(calls()).not.toMatch(/release edit/)
   })
 
   it('publish se detiene antes de contactar con GitHub si se rechaza el ZIP de Windows', () => {

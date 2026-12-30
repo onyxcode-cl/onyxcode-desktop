@@ -206,7 +206,10 @@ interface Entry {
   signature?: string
   /** Lista de respaldo y autorización de otro servicio que se leyeron al armar la config inline. */
   fallbackKey?: string
-  stoppingForFallback?: Promise<void>
+  /** Un solo cierre por carpeta y modo. Los arranques esperan a que termine y vuelven a validar el acceso. */
+  stopping?: Promise<void>
+  /** Se conserva hasta confirmar la salida, también para un reintento o el cierre de la app. */
+  closingHandle?: TasksServerHandle
 }
 
 /** Servidor vivo con sus credenciales y marcas de tiempo (monitor de ciclo de vida). */
@@ -291,6 +294,7 @@ function bearerOfMcpConfig(cfg: Record<string, unknown> | null): string | null {
 
 export class TasksManager extends EventEmitter<ManagerEvents> {
   private servers = new Map<string, Entry>()
+  private readonly removingFolders = new Map<string, Promise<void>>()
   private data: Persisted | null = null
   readonly network = new NetworkPolicy()
 
@@ -594,7 +598,8 @@ export class TasksManager extends EventEmitter<ManagerEvents> {
     const f = this.nf(folder)
     const cur = this.servers.get(serverKey(f, false))
     if (!cur?.handle) return 'none'
-    if (!(await this.serverIdle(cur.handle, f))) return 'later'
+    const handle = cur.handle
+    if (!(await this.serverIdle(handle, f)) || cur.handle !== handle) return 'later'
     await this.restartSandbox(f)
     return 'restarted'
   }
@@ -605,8 +610,9 @@ export class TasksManager extends EventEmitter<ManagerEvents> {
     const cur = this.servers.get(serverKey(f, false))
     if (!cur?.handle && !cur?.starting) return false
     await this.stopOne(f, false)
-    await this.refreshPolicy()
-    await this.spawn(f, false)
+    if (this.shuttingDown) return false
+    // Una apertura concurrente puede haber tomado el relevo. Comparte su arranque y vuelve a validar la carpeta.
+    await this.startServer(f, false, undefined, null)
     return true
   }
 
@@ -912,6 +918,15 @@ export class TasksManager extends EventEmitter<ManagerEvents> {
 
   async removeFolder(folder: string): Promise<void> {
     const f = this.nf(folder)
+    // La autorización se borra solo tras confirmar la salida de ambos modos. Mientras tanto no se puede reabrir.
+    const removing = this.removingFolders.get(f)
+    if (removing) return removing
+    const pending = this.stopAndRemoveFolder(f).finally(() => this.removingFolders.delete(f))
+    this.removingFolders.set(f, pending)
+    return pending
+  }
+
+  private async stopAndRemoveFolder(f: string): Promise<void> {
     await this.stop(f)
     const data = this.load()
     data.folders = data.folders.filter((x) => x.path !== f)
@@ -1334,7 +1349,7 @@ export class TasksManager extends EventEmitter<ManagerEvents> {
     folder: string,
     fullAccess: boolean,
     warmupGeneration?: number,
-    foregroundGeneration = this.foregroundStarts
+    foregroundGeneration: number | null = this.foregroundStarts
   ): Promise<TasksConnection> {
     const at = performance.now()
     const source = warmupGeneration === undefined ? 'foreground' : 'warmup'
@@ -1344,18 +1359,20 @@ export class TasksManager extends EventEmitter<ManagerEvents> {
       if (this.win) console.debug('[tasks-startup]', JSON.stringify({ stage, source, ms: Math.round(now - (total ? at : previous)) }))
       previous = now
     }
-    const checkWarmup = (): void => {
+    const checkStartup = (): void => {
+      if (this.shuttingDown) throw new Error(t('merr.engine.stoppedAtStart'))
       if (warmupGeneration !== undefined && (this.backgroundStopped || this.foregroundStarts !== warmupGeneration)) {
         throw new Error('warmup-cancelled')
       }
     }
-    checkWarmup()
+    checkStartup()
     // Windows: sin Control total (decisión de `main`, no solo de la interfaz: A18) y con la política releída al arrancar.
     if (this.noFullAccess && fullAccess) throw new Error(t('merr.task.fullAccessUnavailable'))
     await this.refreshPolicy()
     mark('manager.policy')
-    checkWarmup()
+    checkStartup()
     const f = this.nf(folder)
+    if (this.removingFolders.has(f)) throw new Error(t('merr.task.notAuthorized'))
     if (fullAccess) {
       // Control total: consentimiento del equipo (o concesión antigua de la carpeta); la carpeta no tiene que estar autorizada.
       const block = this.fullAccessBlock(f)
@@ -1372,42 +1389,49 @@ export class TasksManager extends EventEmitter<ManagerEvents> {
     }
     mark('manager.folder-validation')
     const key = serverKey(f, fullAccess)
-    // Nunca devolver una conexión que conserve una lista anterior o el permiso revocado para otro servicio.
-    // Dos solicitudes simultáneas esperan la misma parada. La tarea que sigue en curso conserva su proceso.
+    // La salida de un proceso puede demorarse al despertar el equipo. Un cierre por inactividad, reinicio o
+    // cambio de ajustes debe terminar antes de reutilizar esta carpeta y modo.
     const live = this.servers.get(key)
-    if (live?.stoppingForFallback) {
-      await live.stoppingForFallback
+    if (live?.stopping) {
+      await live.stopping
       return this.startServer(folder, fullAccess, warmupGeneration, foregroundGeneration)
     }
+    if (live?.closingHandle) throw new Error(live.info.error || t('merr.engine.stoppedAtStart'))
+    // Nunca devolver una conexión que conserve una lista anterior o el permiso revocado para otro servicio.
     if (live?.handle && live.info.state === 'ready' && this.fallbackChanged(live)) {
       const handle = live.handle
       const idle = await this.serverIdle(handle, f)
-      checkWarmup()
+      checkStartup()
       if (this.servers.get(key) === live && live.handle === handle && this.fallbackChanged(live)) {
         if (!idle) throw new Error(t('merr.engine.fallback.pending'))
-        live.stoppingForFallback = this.stopOne(f, fullAccess)
-        try {
-          await live.stoppingForFallback
-        } finally {
-          live.stoppingForFallback = undefined
-        }
+        await this.stopOne(f, fullAccess)
       }
       return this.startServer(folder, fullAccess, warmupGeneration, foregroundGeneration)
     }
     // El sandbox lee las credenciales una sola vez: si se conectó (o quitó) un proveedor después de arrancar, un servidor ocioso se
     // reinicia para que lo vea (OpenCode Go aún no llegaba al entorno aislado). Uno ocupado no se toca: `applied` queda en false.
     if (!fullAccess && live?.handle && live.info.state === 'ready' && this.credentialsChanged(live.signature)) {
-      if (await this.serverIdle(live.handle, f)) await this.restartSandbox(f)
+      const handle = live.handle
+      const idle = await this.serverIdle(handle, f)
+      checkStartup()
+      if (this.servers.get(key) !== live || live.handle !== handle) {
+        return this.startServer(folder, fullAccess, warmupGeneration, foregroundGeneration)
+      }
+      if (idle && this.credentialsChanged(live.signature)) {
+        await this.stopOne(f, false)
+        return this.startServer(folder, fullAccess, warmupGeneration, foregroundGeneration)
+      }
     }
     const existing = this.servers.get(key)
     let handle = existing?.handle
     const reused = !!handle && existing?.info.state === 'ready'
-    checkWarmup()
+    checkStartup()
     if (!handle || existing?.info.state !== 'ready') {
       handle = await (existing?.starting ?? this.spawn(f, fullAccess))
     }
     const used = this.servers.get(key)
-    if (used) used.lastStartCallAt = Date.now()
+    if (used?.handle !== handle) throw new Error(t('merr.engine.closed'))
+    used.lastStartCallAt = Date.now()
     if (this.win && !fullAccess && (warmupGeneration ?? foregroundGeneration) === this.foregroundStarts) {
       this.warmFolder = f
       if (warmupGeneration === undefined && this.load().lastIsolatedFolder !== f) {
@@ -1415,12 +1439,12 @@ export class TasksManager extends EventEmitter<ManagerEvents> {
         this.save()
       }
     }
-    if (warmupGeneration === undefined) this.touch(f)
+    if (warmupGeneration === undefined && foregroundGeneration !== null) this.touch(f)
     mark(reused ? 'manager.reused' : 'manager.ready', true)
     const computerUse = fullAccess && this.opts.computer ? await this.opts.computer.info() : noComputer()
     // También puede haber cambiado mientras se preparaba un arranque o una precarga.
     if (this.servers.get(key)?.handle !== handle) throw new Error(t('merr.engine.closed'))
-    if (used && this.fallbackChanged(used)) return this.startServer(folder, fullAccess, warmupGeneration, foregroundGeneration)
+    if (this.fallbackChanged(used)) return this.startServer(folder, fullAccess, warmupGeneration, foregroundGeneration)
     return {
       folder: f,
       baseUrl: handle.baseUrl,
@@ -1435,6 +1459,7 @@ export class TasksManager extends EventEmitter<ManagerEvents> {
   }
 
   private warmFolder: string | null = null
+  private shuttingDown = false
   private foregroundStarts = 0
   private backgroundStopped = true
   private warmupTimer: ReturnType<typeof setTimeout> | null = null
@@ -1818,13 +1843,18 @@ export class TasksManager extends EventEmitter<ManagerEvents> {
     const extras = fullAccess ? [] : this.extraFolders(folder)
     const allowDelete = fullAccess ? undefined : this.hasDeleteGrant(folder)
     const signature = fullAccess ? '' : this.signatureOf(extras, allowDelete === true)
-    this.setInfo(folder, fullAccess, { state: 'starting', error: undefined, denials: [], denialMonitorUnavailable: false })
-    const starting0 = this.servers.get(key)
-    if (starting0) starting0.signature = signature
+    // La entrada identifica a ESTE proceso. Una salida tardía nunca debe borrar el servidor que lo reemplazó.
+    const entry: Entry = {
+      info: { folder, fullAccess, state: 'starting', sandboxed: false, denials: [], denialMonitorUnavailable: false },
+      signature
+    }
+    this.servers.set(key, entry)
+    let exited = false
     const planGateUrl =
       fullAccess && this.opts.computer ? this.opts.computer.planGateUrl().catch(() => null) : Promise.resolve<string | null>(null)
-    const before = Promise.resolve(this.beforeSpawn ? this.beforeSpawn(folder, fullAccess) : undefined)
+    const before = Promise.resolve().then(() => this.beforeSpawn?.(folder, fullAccess))
     const prepared = before.then(() => {
+      if (entry.stopping || this.shuttingDown) throw new Error(t('merr.engine.stoppedAtStart'))
       mark('manager.capacity-and-extras')
       // scratch antiguo → `.lazunox/trabajo/` en main y ANTES de lanzar el servidor (Seatbelt no permite renombrar fuera del scratch).
       // Nunca en la carpeta personal (Control total sin carpeta): no se toca nada del home del usuario.
@@ -1842,6 +1872,10 @@ export class TasksManager extends EventEmitter<ManagerEvents> {
         if (hostToken) hostExecMcp.revokeToken(hostToken) // y detiene lo que esa tarea dejó en segundo plano
         // El proxy MCP muere con el servidor: los tokens de sesión dejan de valer y no queda puerto abierto.
         void mcpProxy?.stop().catch(() => undefined)
+      }
+      if (entry.stopping || this.shuttingDown) {
+        revokeBrowserToken()
+        throw new Error(t('merr.engine.stoppedAtStart'))
       }
       // Canal de SOLO LECTURA del guardián de subagentes (F8-B208, `guard-info.ts`): en el puerto del proxy MCP (ya
       // permitido por Seatbelt), con token propio. El puerto del motor sigue cerrado para el sandbox.
@@ -1987,29 +2021,31 @@ export class TasksManager extends EventEmitter<ManagerEvents> {
         onDenialControl: fullAccess
           ? undefined
           : (control) => {
-              const e = this.servers.get(key)
-              if (e) e.denialControl = control
+              if (this.servers.get(key) !== entry) return
+              entry.denialControl = control
               control.setEnabled(this.denialNotices)
             },
         onDenialUnavailable: fullAccess
           ? undefined
           : () => {
-              if (this.denialNotices) this.setInfo(folder, fullAccess, { denialMonitorUnavailable: true })
+              if (this.denialNotices && this.servers.get(key) === entry)
+                this.setInfo(folder, fullAccess, { denialMonitorUnavailable: true })
             },
         onDenials: fullAccess
           ? undefined
           : (denials) => {
-              if (this.denialNotices) this.setInfo(folder, fullAccess, { denials })
+              if (this.denialNotices && this.servers.get(key) === entry) this.setInfo(folder, fullAccess, { denials })
             },
         extraFolders: fullAccess ? undefined : extras,
         onEgressBlocked: fullAccess ? undefined : (ev) => this.emit('networkBlocked', { folder, ...ev }),
         onExit: (code) => {
+          exited = true
           revokeBrowserToken()
-          const e = this.servers.get(key)
-          if (!e) return
-          e.handle = undefined
-          e.denialControl = undefined
-          if (e.info.state === 'ready') {
+          if (this.servers.get(key) !== entry) return
+          entry.handle = undefined
+          entry.closingHandle = undefined
+          entry.denialControl = undefined
+          if (entry.info.state === 'ready') {
             this.setInfo(folder, fullAccess, { state: 'error', error: t('merr.task.serverEnded', { code: String(code) }) })
           }
         }
@@ -2018,18 +2054,19 @@ export class TasksManager extends EventEmitter<ManagerEvents> {
         throw err
       })
     })
-    const entry = this.servers.get(key)
-    if (entry) entry.starting = starting
-    return starting.then(
+    entry.starting = starting.then(
       (handle) => {
         mark('manager.server-start')
-        const e = this.servers.get(key)
-        if (e) {
-          e.handle = handle
-          handle.setDenialNotices?.(this.denialNotices)
-          e.starting = undefined
-          e.startedAt = Date.now()
+        entry.starting = undefined
+        if (entry.stopping) return handle // Solo lo recibe el cierre pendiente. No publicar una conexión que ya se está cerrando.
+        if (exited) {
+          const error = t('merr.engine.closed')
+          this.setInfo(folder, fullAccess, { state: 'error', error })
+          throw new Error(error)
         }
+        entry.handle = handle
+        handle.setDenialNotices?.(this.denialNotices)
+        entry.startedAt = Date.now()
         this.setInfo(folder, fullAccess, {
           state: 'ready',
           sandboxed: handle.sandboxed,
@@ -2040,16 +2077,15 @@ export class TasksManager extends EventEmitter<ManagerEvents> {
         return handle
       },
       (err: unknown) => {
-        const e = this.servers.get(key)
-        if (e) {
-          e.starting = undefined
-          e.denialControl = undefined
-        }
+        entry.starting = undefined
+        entry.denialControl = undefined
         const error = err instanceof Error ? err.message : String(err)
-        this.setInfo(folder, fullAccess, { state: 'error', error })
+        if (!entry.stopping) this.setInfo(folder, fullAccess, { state: 'error', error })
         throw err
       }
     )
+    this.emit('server', entry.info)
+    return entry.starting
   }
 
   /** Detiene el servidor de la carpeta en el modo indicado (ambos si se omite). */
@@ -2063,14 +2099,33 @@ export class TasksManager extends EventEmitter<ManagerEvents> {
     const key = serverKey(f, fullAccess)
     const e = this.servers.get(key)
     if (!e) return
+    if (e.stopping) return e.stopping
     e.info = { ...e.info, state: 'stopped' }
-    const handle = e.handle ?? (await e.starting?.catch(() => undefined))
+    const starting = e.starting
+    e.closingHandle ??= e.handle
     e.handle = undefined
-    await handle?.stop()
-    this.setInfo(f, fullAccess, { state: 'stopped' })
+    // Registrar el cierre antes de esperar nada, incluso si el arranque aún no ha entregado su proceso.
+    e.stopping = Promise.resolve()
+      .then(async () => {
+        if (starting) e.closingHandle = await starting.catch(() => undefined)
+        try {
+          await e.closingHandle?.stop()
+        } catch (err) {
+          this.setInfo(f, fullAccess, { state: 'error', error: err instanceof Error ? err.message : String(err) })
+          throw err
+        }
+        e.closingHandle = undefined
+        if (this.servers.get(key) === e) this.setInfo(f, fullAccess, { state: 'stopped' })
+      })
+      .finally(() => {
+        e.stopping = undefined
+      })
+    return e.stopping
   }
 
   async stopAll(): Promise<void> {
+    // Cierre definitivo de la app. Un reinicio o una apertura en espera no debe crear otro proceso al completarse.
+    this.shuttingDown = true
     this.stopBackgroundWarmup()
     await this.warmupPending
     await Promise.all([...this.servers.values()].map((e) => this.stopOne(e.info.folder, !!e.info.fullAccess).catch(() => undefined)))
@@ -2082,7 +2137,8 @@ export class TasksManager extends EventEmitter<ManagerEvents> {
     for (const e of this.servers.values()) {
       e.denialControl?.killSync()
       // Grupo entero (MCP, bash…): los servidores se lanzan detached.
-      if (e.handle?.pid) killTree(e.handle.pid, 'SIGKILL')
+      const pid = (e.handle ?? e.closingHandle)?.pid
+      if (pid) killTree(pid, 'SIGKILL')
     }
   }
 

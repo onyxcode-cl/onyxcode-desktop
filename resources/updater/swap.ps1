@@ -197,10 +197,32 @@ function Launch([string]$dir, [bool]$isNew) {
     } else {
       Remove-Item Env:\LAZUNOX_TEST_FAIL_BOOT -ErrorAction SilentlyContinue
     }
-    if ($argList.Count -gt 0) { Start-Process -FilePath $exe -ArgumentList $argList -WorkingDirectory $dir | Out-Null }
-    else { Start-Process -FilePath $exe -WorkingDirectory $dir | Out-Null }
-    return $true
+    if ($argList.Count -gt 0) { return (Start-Process -FilePath $exe -ArgumentList $argList -WorkingDirectory $dir -PassThru) }
+    return (Start-Process -FilePath $exe -WorkingDirectory $dir -PassThru)
+  } catch { return $null }
+}
+
+# Ambas marcas las escribe el proceso principal tras adquirir la instancia unica.
+# Una lectura simultanea a la escritura puede estar vacia. Reintentar mientras siga vivo.
+function Confirm-Boot($child, [string]$starting, [string]$ready, [int]$seconds) {
+  if ($null -eq $child) { return $false }
+  try {
+    $expected = [string]$child.Id
+    if ($child.Id -le 1) { return $false }
+    for ($i = 0; $i -lt ($seconds * 4); $i++) {
+      if ($child.HasExited) { return $false }
+      if ([IO.File]::Exists($ready) -and [IO.File]::Exists($starting)) {
+        try {
+          if (([IO.File]::ReadAllText($starting)).Trim() -ceq $expected -and
+              ([IO.File]::ReadAllText($ready)).Trim() -ceq $expected) {
+            return (-not $child.HasExited)
+          }
+        } catch { }
+      }
+      Start-Sleep -Milliseconds 250
+    }
   } catch { return $false }
+  return $false
 }
 
 $backedUp = $false
@@ -251,27 +273,16 @@ try {
   Set-DisplayVersion $key $Version
 
   # 5. Abrir la nueva y esperar su confirmación de arranque.
-  Remove-Item -LiteralPath (Join-Path $MarkerDir "booting-$Version") -Force -ErrorAction SilentlyContinue
-  Remove-Item -LiteralPath (Join-Path $MarkerDir "boot-ok-$Version") -Force -ErrorAction SilentlyContinue
-  if (-not (Launch $Target $true)) { $WaitBoot = 0 }
-  $ok = $false
-  $i = 0
   $bootOk = Join-Path $MarkerDir "boot-ok-$Version"
   $booting = Join-Path $MarkerDir "booting-$Version"
-  while ($i -lt ($WaitBoot * 4)) {
-    if (Test-Path -LiteralPath $bootOk) { $ok = $true; break }
-    if (Test-Path -LiteralPath $booting) {
-      $np = ''
-      try { $np = ([IO.File]::ReadAllText($booting)).Trim() } catch { }
-      if ($np -match '^\d+$' -and -not (Get-Process -Id ([int]$np) -ErrorAction SilentlyContinue)) {
-        Start-Sleep -Seconds 1
-        if (Test-Path -LiteralPath $bootOk) { $ok = $true }
-        break
-      }
-    }
-    $i++
-    Start-Sleep -Milliseconds 250
-  }
+  $ok = $false
+  try {
+    # File.Delete admite una marca ausente y lanza un error si no se puede retirar.
+    [IO.File]::Delete($bootOk)
+    [IO.File]::Delete($booting)
+    $child = Launch $Target $true
+    $ok = Confirm-Boot $child $booting $bootOk $WaitBoot
+  } catch { $ok = $false }
   if ($ok) { Write-Result $true $false ''; exit 0 }
 
   # 6. Rollback: parar la nueva (solo procesos bajo Target), apartarla y restaurar la antigua.

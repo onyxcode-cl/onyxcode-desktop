@@ -11,6 +11,7 @@
  */
 import { noteWork } from '../code/work-registry'
 import { turnOrigins } from '../opencode/turn-origin'
+import { sleepAbortable } from '../util/async'
 import { createOpencodeClient, type OpencodeClient } from '@opencode-ai/sdk/v2/client'
 import { CHAT_AGENT, type ModelRef, type OpencodeConnection } from '@shared/types'
 import { freePriceMessage } from '@shared/ai-errors'
@@ -414,17 +415,7 @@ export function createEngineLink(deps: EngineLinkDeps): EngineLink {
       if (signal.aborted) return
       attempt++
       const base = deps.backoffMs ?? 500
-      await new Promise<void>((resolve) => {
-        const t = setTimeout(resolve, Math.min(base * 2 ** attempt, 10_000))
-        signal.addEventListener(
-          'abort',
-          () => {
-            clearTimeout(t)
-            resolve()
-          },
-          { once: true }
-        )
-      })
+      await sleepAbortable(Math.min(base * 2 ** attempt, 10_000), signal)
     }
   }
 

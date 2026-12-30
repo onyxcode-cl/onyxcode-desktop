@@ -11,7 +11,12 @@ set -euo pipefail
 VERSION="${1:?Uso: site/publicar-descargas.sh X.Y.Z}"
 [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Versión no válida: $VERSION" >&2; exit 2; }
 REPO="onyxcode-cl/onyxcode-desktop"
-HOST="root@72.60.55.136"
+if ! [[ "${VPS_HOST:-}" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*(@[a-zA-Z0-9][a-zA-Z0-9.-]*)?$ ]]; then
+  echo "Define VPS_HOST con un alias SSH o usuario@host para el sitio de descargas." >&2
+  exit 2
+fi
+export VPS_HOST
+HOST="$VPS_HOST"
 KEY="$HOME/.ssh/lazunox_deploy_ed25519"
 BASE="/opt/lazunox-site/html/lazunox/descargas"
 STAGING="/opt/lazunox-site/staging"
@@ -60,16 +65,22 @@ cat > "$TMP/latest.json" <<EOF
 }
 EOF
 printf '%s  %s\n%s  %s\n' "$HM" "$DMG" "$HW" "$EXE" > "$TMP/SHA256SUMS.site"
+HS="$(hash_of SHA256SUMS.site)"
+HJ="$(hash_of latest.json)"
 
 "${SSH[@]}" "mkdir -p $STAGING && rm -rf $STAGING/*"
 scp -q -i "$KEY" -o IdentitiesOnly=yes -o BatchMode=yes "$TMP/$DMG" "$TMP/$EXE" "$TMP/latest.json" "$HOST:$STAGING/"
 scp -q -i "$KEY" -o IdentitiesOnly=yes -o BatchMode=yes "$TMP/SHA256SUMS.site" "$HOST:$STAGING/SHA256SUMS"
 
-# Comprobar en el VPS ANTES de publicar, y recién entonces mover (el .json va al final: la página no ve versiones a medias).
-"${SSH[@]}" "set -e; cd $STAGING
-  [ \"\$(sha256sum $DMG | cut -d' ' -f1)\" = '$HM' ] && [ \"\$(sha256sum $EXE | cut -d' ' -f1)\" = '$HW' ]
-  mv $DMG $EXE $BASE/ && mv SHA256SUMS $BASE/SHA256SUMS && mv latest.json $BASE/latest.json
-  cd $BASE && for f in Lazunox-*; do case \"\$f\" in $DMG|$EXE) ;; *) rm -f \"\$f\";; esac; done
+# Verificar los cuatro archivos antes de moverlos. Con set -e un fallo intermedio de una cadena && no detiene el shell.
+"${SSH[@]}" "set -e
+  cd $STAGING
+  printf '%s  %s\n' '$HM' '$DMG' '$HW' '$EXE' '$HS' SHA256SUMS '$HJ' latest.json | sha256sum -c -
+  mv $DMG $EXE $BASE/
+  mv SHA256SUMS $BASE/SHA256SUMS
+  mv latest.json $BASE/latest.json
+  cd $BASE
+  for f in Lazunox-*; do case \"\$f\" in $DMG|$EXE) ;; *) rm -f \"\$f\";; esac; done
   ls -la $BASE"
 
 echo

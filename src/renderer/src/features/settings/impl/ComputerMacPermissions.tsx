@@ -26,7 +26,7 @@ export function ComputerMacPermissions(): React.JSX.Element | null {
     return ++latest.current
   }, [])
   const refresh = useCallback(
-    (settle = false): void => {
+    (settle = false): Promise<void> => {
       const id = invalidate()
       setChecking(true)
       const read = async (repeat: boolean): Promise<void> => {
@@ -48,18 +48,18 @@ export function ComputerMacPermissions(): React.JSX.Element | null {
         if (repeat && (!s?.helperOk || issue?.endsWith('-helper') || (settle && issue && !s.location)))
           retry.current = setTimeout(() => void read(false), 1200)
       }
-      void read(true)
+      return read(true)
     },
     [invalidate]
   )
   useEffect(() => {
     if (!available) return
-    refresh()
+    void refresh()
     return () => {
       invalidate()
     }
   }, [available, refresh, invalidate])
-  useMacSettingsReturn(() => refresh(true), available && !asking)
+  useMacSettingsReturn(() => void refresh(true), available && !asking)
 
   if (!available) return null
   const { reason, canRequestPermission: canAsk, canRepairPermission } = permissionsComponent(status)
@@ -69,7 +69,7 @@ export function ComputerMacPermissions(): React.JSX.Element | null {
     setAsking(true)
     await cw('computer:requestPermissions').catch(() => undefined)
     setAsking(false)
-    if (id === latest.current) refresh(true)
+    if (id === latest.current) void refresh(true)
   }
   const badge = (ok: boolean): React.JSX.Element => (
     <Badge tone={ok ? 'ok' : 'muted'}>{t(ok ? 'preflight.state.ready' : 'preflight.state.pending')}</Badge>
@@ -100,7 +100,7 @@ export function ComputerMacPermissions(): React.JSX.Element | null {
                 {t('preflight.perms.grant')}
               </Button>
             )}
-            <Button size="sm" variant="secondary" disabled={checking || asking} onClick={() => refresh()}>
+            <Button size="sm" variant="secondary" disabled={checking || asking} onClick={() => void refresh()}>
               {t('preflight.recheck')}
             </Button>
           </div>

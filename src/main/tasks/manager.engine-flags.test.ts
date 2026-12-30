@@ -4,13 +4,15 @@
  */
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 import { macOnly } from '../../test/platform'
 
 const state = vi.hoisted(() => ({ userData: '', home: '', node: null as string | null, uv: null as string | null }))
 vi.mock('node:os', async (orig) => ({ ...(await orig<typeof import('node:os')>()), homedir: () => state.home }))
 vi.mock('../runtimes/service', () => ({ runtimesService: () => ({ bins: () => ({ node: state.node, uv: state.uv, npmCli: null }) }) }))
-const started = vi.hoisted(() => [] as Array<{ extraEnv: Record<string, string> | undefined }>)
+const started = vi.hoisted(
+  () => [] as Array<{ extraEnv?: Record<string, string>; onExit: (code: number) => void; stop: Mock<() => Promise<void>> }>
+)
 
 vi.mock('../project-profile', () => ({ projectProfiles: () => ({ accessOf: () => 'comandos' }) }))
 vi.mock('electron', () => ({
@@ -39,16 +41,17 @@ vi.mock('./mcp-proxy', () => ({
 vi.mock('./policy', () => ({ loadManagedPolicy: () => null, isHostCommandsDisabled: () => false }))
 vi.mock('./sandbox', () => ({
   sandboxKey: (f: string) => f,
-  startTasksServer: async (folder: string, opts: { extraEnv?: Record<string, string> }) => {
-    started.push({ extraEnv: opts.extraEnv })
+  startTasksServer: async (folder: string, opts: { extraEnv?: Record<string, string>; onExit: (code: number) => void }) => {
+    const stop = vi.fn(async (): Promise<void> => {})
+    started.push({ extraEnv: opts.extraEnv, onExit: opts.onExit, stop })
     return {
       folder,
-      baseUrl: 'http://127.0.0.1:1',
+      baseUrl: `http://127.0.0.1:${started.length}`,
       authorization: 'x',
       sandboxed: false,
       version: '0',
       pid: undefined,
-      stop: async () => {}
+      stop
     }
   },
   isHostCommandsDisabled: (p: { disableHostCommands?: boolean } | null | undefined) => p?.disableHostCommands === true
@@ -78,6 +81,148 @@ afterEach(() => {
   if (prevHome === undefined) delete process.env.HOME
   else process.env.HOME = prevHome
   rmSync(root, { recursive: true, force: true })
+})
+
+function pause() {
+  let release!: () => void
+  const pending = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  return { pending, release }
+}
+
+describe.skipIf(!macOnly)('reconexión del gestor de Tareas', () => {
+  it.each([false, true])('Control total %s espera un único cierre y descarta la salida tardía del proceso anterior', async (fullAccess) => {
+    const m = new TasksManager()
+    const folder = m.approveFolder(join(home, 'Documents')).path
+    if (fullAccess) m.grantFullAccessConsent()
+    await m.start(folder, fullAccess)
+    const closing = pause()
+    started[0].stop.mockReturnValueOnce(closing.pending)
+    const stops = [m.stop(folder, fullAccess), m.stop(folder, fullAccess)]
+    const opens = [m.start(folder, fullAccess), m.start(folder, fullAccess)]
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(started).toHaveLength(1)
+    expect(started[0].stop).toHaveBeenCalledTimes(1)
+    closing.release()
+    await Promise.all(stops)
+    const [a, b] = await Promise.all(opens)
+    expect(a.baseUrl).toBe(b.baseUrl)
+    started[0].onExit(0)
+    expect(m.liveServers().map((s) => s.baseUrl)).toEqual([a.baseUrl])
+    expect((await m.start(folder, fullAccess)).baseUrl).toBe(a.baseUrl)
+    expect(started).toHaveLength(2)
+    started[1].onExit(1)
+    expect(m.liveServers()).toEqual([])
+  })
+
+  it('un reinicio y una apertura que coinciden comparten el nuevo servidor', async () => {
+    const m = new TasksManager()
+    const folder = m.approveFolder(join(home, 'Documents')).path
+    await m.start(folder)
+    const closing = pause()
+    started[0].stop.mockReturnValueOnce(closing.pending)
+    const restarting = m.restartSandbox(folder)
+    const opening = m.start(folder)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    started[0].onExit(0)
+    closing.release()
+    expect(await restarting).toBe(true)
+    expect(started).toHaveLength(2)
+    expect(m.liveServers().map((s) => s.baseUrl)).toEqual([(await opening).baseUrl])
+  })
+
+  it('un fallo durante el arranque pendiente de cierre libera la carpeta para la próxima apertura', async () => {
+    const m = new TasksManager()
+    const folder = m.approveFolder(join(home, 'Documents')).path
+    const gate = pause()
+    const entered = pause()
+    m.setBeforeSpawn(async () => {
+      entered.release()
+      await gate.pending
+      throw new Error('arranque fallido')
+    })
+    const failed = expect(m.start(folder)).rejects.toThrow('arranque fallido')
+    await entered.pending
+    const closing = m.stop(folder)
+    m.setBeforeSpawn(null)
+    const retry = m.start(folder)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    gate.release()
+    await Promise.all([failed, closing])
+    expect((await retry).folder).toBe(folder)
+    expect(started).toHaveLength(1)
+    expect(m.liveServers()).toHaveLength(1)
+  })
+
+  it('si falla el cierre conserva el proceso para reintentar y no lanza otro en paralelo', async () => {
+    const m = new TasksManager()
+    const folder = m.approveFolder(join(home, 'Documents')).path
+    await m.start(folder)
+    started[0].stop.mockRejectedValueOnce(new Error('cierre incompleto'))
+    await expect(m.stop(folder)).rejects.toThrow('cierre incompleto')
+    await expect(m.start(folder)).rejects.toThrow('cierre incompleto')
+    expect(started).toHaveLength(1)
+    await m.stop(folder)
+    expect(started[0].stop).toHaveBeenCalledTimes(2)
+    await m.start(folder)
+    expect(started).toHaveLength(2)
+  })
+
+  it('al salir de la app cancela tanto el reinicio como la reapertura que esperaban el mismo cierre', async () => {
+    const m = new TasksManager()
+    const folder = m.approveFolder(join(home, 'Documents')).path
+    await m.start(folder)
+    const closing = pause()
+    started[0].stop.mockReturnValueOnce(closing.pending)
+    const restarting = m.restartSandbox(folder)
+    const reopening = expect(m.start(folder)).rejects.toThrow()
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    const shutdown = m.stopAll()
+    closing.release()
+    await Promise.all([shutdown, reopening])
+    expect(await restarting).toBe(false)
+    expect(started).toHaveLength(1)
+    expect(started[0].stop).toHaveBeenCalledTimes(1)
+    expect(m.liveServers()).toEqual([])
+  })
+
+  it('no reabre una carpeta mientras se retira su autorización y admite una nueva concesión', async () => {
+    const m = new TasksManager()
+    const folder = m.approveFolder(join(home, 'Documents')).path
+    await m.start(folder)
+    const closing = pause()
+    started[0].stop.mockReturnValueOnce(closing.pending)
+    const removing = m.removeFolder(folder)
+    const reopening = expect(m.start(folder)).rejects.toThrow()
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    closing.release()
+    await Promise.all([removing, reopening])
+    expect(m.isApproved(folder)).toBe(false)
+    expect(started).toHaveLength(1)
+    expect(m.liveServers()).toEqual([])
+    m.approveFolder(folder)
+    expect((await m.start(folder)).folder).toBe(folder)
+  })
+
+  it('si revocan Control total mientras espera capacidad evita incluso lanzar el proceso', async () => {
+    const m = new TasksManager()
+    const folder = m.approveFolder(join(home, 'Documents')).path
+    m.grantFullAccessConsent()
+    const gate = pause()
+    const entered = pause()
+    m.setBeforeSpawn(async () => {
+      entered.release()
+      await gate.pending
+    })
+    const opening = expect(m.start(folder, true)).rejects.toThrow()
+    await entered.pending
+    const revoking = m.revokeFullAccessConsent()
+    gate.release()
+    await Promise.all([revoking, opening])
+    expect(started).toHaveLength(0)
+    expect(m.liveServers()).toEqual([])
+  })
 })
 
 describe.skipIf(!macOnly)('extraEngineEnv del gestor de Tareas', () => {

@@ -155,6 +155,15 @@ function serverKey(folder: string, fullAccess: boolean): string {
   return fullAccess ? `${folder}\u0000full` : folder
 }
 
+function sameServer(st: ServerState, live: MonitorServer): boolean {
+  return (
+    st.startedAt === live.startedAt &&
+    st.baseUrl === live.baseUrl &&
+    st.authorization === live.authorization &&
+    st.directory === (live.directory ?? live.folder)
+  )
+}
+
 interface ReqOk<T> {
   ok: true
   data: T
@@ -275,7 +284,7 @@ export class TasksMonitor {
   /** El servidor no tiene nada en curso según el último sondeo (false si aún no se sondeó o falló). */
   isIdle(folder: string, fullAccess: boolean): boolean {
     const st = this.states.get(serverKey(this.norm(folder), fullAccess)) ?? this.states.get(serverKey(folder, fullAccess))
-    return !!st && st.polled && st.ok && st.busy === 0 && st.pending === 0
+    return !!st && st.polled && this.idleNow(st)
   }
 
   snapshot(): TasksActivitySnapshot {
@@ -415,8 +424,8 @@ export class TasksMonitor {
       const key = serverKey(s.folder, s.fullAccess)
       seen.add(key)
       let st = this.states.get(key)
-      // Servidor reiniciado (otra marca de arranque): estado nuevo, la caché ya no vale.
-      if (st && st.startedAt !== s.startedAt) {
+      // Un reemplazo puede conservar carpeta y marca de tiempo, pero nunca hereda el sondeo anterior.
+      if (st && !sameServer(st, s)) {
         this.states.delete(key)
         st = undefined
       }
@@ -447,9 +456,11 @@ export class TasksMonitor {
         }
         this.states.set(key, st)
       }
-      st.baseUrl = s.baseUrl
-      st.authorization = s.authorization
-      st.lastStartCallAt = s.lastStartCallAt
+      if (st.lastStartCallAt !== s.lastStartCallAt) {
+        st.lastStartCallAt = s.lastStartCallAt
+        st.ok = false
+        st.idlePolls = 0
+      }
       out.push(st)
     }
     for (const key of [...this.states.keys()]) if (!seen.has(key)) this.states.delete(key)
@@ -479,6 +490,7 @@ export class TasksMonitor {
   }
 
   private async pollServer(st: ServerState): Promise<void> {
+    const lastUse = st.lastStartCallAt
     // Si la persona interrumpe una tarea mientras llega la lista, esta pertenece al turno anterior.
     const permissionEpoch = this.deps.permissionEpoch?.()
     const [status, perms, questions] = await Promise.all([
@@ -488,17 +500,29 @@ export class TasksMonitor {
       >(st, 'GET', '/permission'),
       this.req<Array<{ id?: string; sessionID?: string }>>(st, 'GET', '/question')
     ])
-    if (!status.ok || !perms.ok || !questions.ok) {
+    if (
+      !status.ok ||
+      !perms.ok ||
+      !questions.ok ||
+      !status.data ||
+      typeof status.data !== 'object' ||
+      Array.isArray(status.data) ||
+      Object.values(status.data).some((s) => typeof s?.type !== 'string') ||
+      !Array.isArray(perms.data) ||
+      !Array.isArray(questions.data) ||
+      lastUse !== st.lastStartCallAt ||
+      !this.current(st)
+    ) {
       // Sin datos fiables: no se cuenta como ocioso ni se da nada por terminado.
       st.ok = false
       st.idlePolls = 0
       return
     }
     const now = this.now()
-    const busyIds = Object.entries(status.data && typeof status.data === 'object' ? status.data : {})
-      .filter(([, s]) => s && typeof s === 'object' && s.type !== 'idle')
+    const busyIds = Object.entries(status.data)
+      .filter(([, s]) => s.type !== 'idle')
       .map(([id]) => id)
-    const permList: RawPerm[] = (Array.isArray(perms.data) ? perms.data : [])
+    const permList: RawPerm[] = perms.data
       .filter(
         (p): p is { id: string; sessionID: string; permission: string; patterns?: unknown; metadata?: unknown; tool?: RawPerm['tool'] } =>
           typeof p?.id === 'string' && typeof p?.sessionID === 'string' && typeof p?.permission === 'string'
@@ -513,9 +537,15 @@ export class TasksMonitor {
         metadata:
           p.metadata && typeof p.metadata === 'object' && !Array.isArray(p.metadata) ? (p.metadata as Record<string, unknown>) : undefined
       }))
-    const questionList = (Array.isArray(questions.data) ? questions.data : []).filter(
+    const questionList = questions.data.filter(
       (q): q is { id: string; sessionID: string } => typeof q?.id === 'string' && typeof q?.sessionID === 'string'
     )
+    // Una fila incompleta no puede convertir una espera en el fin de un turno.
+    if (permList.length !== perms.data.length || questionList.length !== questions.data.length) {
+      st.ok = false
+      st.idlePolls = 0
+      return
+    }
 
     // La revisión va en paralelo al sondeo. En Windows también las respuestas necesitan la ruta de la distro.
     let auto: Promise<ReadonlySet<string>> | undefined
@@ -717,13 +747,24 @@ export class TasksMonitor {
 
   // ───────────────────────────── parada por inactividad y límite ─────────────────────────────
 
+  /** Durante las peticiones puede cambiar el proceso o alguien volver a usar la misma carpeta. */
+  private current(st: ServerState): boolean {
+    if (st.stopping || this.states.get(st.key) !== st) return false
+    const live = this.deps.servers().find((s) => serverKey(s.folder, s.fullAccess) === st.key)
+    return !!live && sameServer(st, live) && st.lastStartCallAt === live.lastStartCallAt
+  }
+
+  private idleNow(st: ServerState): boolean {
+    return st.ok && !st.inflight && !st.busy && !st.pending && this.current(st)
+  }
+
   private maybeStopIdle(st: ServerState, prefs: TasksPrefs, now: number): void {
     const minutes = prefs.idleStopMinutes
     if (minutes <= 0 || st.stopping) return
-    if (!st.ok || st.busy > 0 || st.pending > 0 || st.idlePolls < IDLE_POLLS_TO_STOP) return
+    if (st.idlePolls < IDLE_POLLS_TO_STOP) return
     if (this.isViewed(st) || this.deps.keepWarm?.(st.folder, st.fullAccess)) return
     const since = Math.max(st.idleSince ?? now, st.lastStartCallAt)
-    if (now - since < minutes * 60_000) return
+    if (now - since < minutes * 60_000 || !this.idleNow(st)) return
     this.stopServer(st, 'inactividad')
   }
 
@@ -734,7 +775,7 @@ export class TasksMonitor {
     const p = (async () => {
       try {
         await this.deps.stop(st.folder, st.fullAccess)
-        this.states.delete(st.key)
+        if (this.states.get(st.key) === st) this.states.delete(st.key)
       } finally {
         st.stopping = false
       }
@@ -766,7 +807,7 @@ export class TasksMonitor {
       for (const { st } of ordered) {
         if (this.isViewed(st)) continue
         await this.refresh(st).catch(() => undefined)
-        if (!st.ok || st.busy > 0 || st.pending > 0) continue
+        if (this.isViewed(st) || !this.idleNow(st)) continue
         try {
           await this.stopServer(st, 'límite de servidores')
           stopped = true

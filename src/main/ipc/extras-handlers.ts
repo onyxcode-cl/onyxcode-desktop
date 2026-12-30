@@ -122,7 +122,7 @@ export function registerExtrasHandlers(ipcMain: IpcMain, deps: ExtrasDeps): void
   // toda la app; aislado, lo peor que pasa es que esa transcripción puntual falla con un mensaje.
   const voiceWorker = new VoiceWorkerHost(voiceWorkerScriptPath)
   voiceWorker.setProgressListener((progress) => broadcastExtras('extras:voiceModelProgress', progress))
-  app.on('before-quit', () => voiceWorker.dispose())
+  app.on('will-quit', () => voiceWorker.dispose())
 
   handle(ipcMain, 'extras:getPrefs', () => getPrefsState())
   handle(ipcMain, 'extras:setPrefs', (patch) => {

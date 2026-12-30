@@ -8,7 +8,7 @@ async function urlsFor(server: MonitorServer): Promise<string[]> {
   const urls: string[] = []
   const fakeFetch = (async (input: string | URL | Request) => {
     urls.push(String(input))
-    return new Response('[]', { status: 200 })
+    return Response.json(new URL(String(input)).pathname === '/session/status' ? {} : [])
   }) as typeof fetch
   const monitor = new TasksMonitor({
     servers: () => [server],
@@ -52,7 +52,7 @@ function pendingMonitor(onPermissions: MonitorDeps['onPermissions']) {
       const path = new URL(url).pathname
       if (path === '/permission') return Response.json(perms)
       if (path === '/session/root') return Response.json({ id: 'root', title: 'Tarea' })
-      return Response.json([])
+      return Response.json(path === '/session/status' ? {} : [])
     }) as typeof fetch
   })
   return {
@@ -119,7 +119,7 @@ describe('monitor: avisos de permisos con aprobación automática', () => {
           await question
         }
         if (path === '/session/root') return Response.json({ id: 'root', title: 'Tarea' })
-        return Response.json([])
+        return Response.json(path === '/session/status' ? {} : [])
       }) as typeof fetch
     })
 

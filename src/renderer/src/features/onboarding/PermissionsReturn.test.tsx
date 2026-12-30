@@ -187,7 +187,7 @@ it('Overdrive no hace una segunda petición si no hay acceso completo', async ()
 const pending: ComputerStatus = { helperOk: true, accessibility: false, screenRecording: false, screens: [] }
 async function openRepair(view: string) {
   let current = pending
-  const reply = Promise.withResolvers<'partial' | 'reset'>()
+  const reply = Promise.withResolvers<'partial' | 'reset' | 'ready'>()
   useTasks.setState({ computerStatus: pending })
   invoke.mockImplementation(async (channel: string) => {
     if (channel === 'computer:repairPermissions') return reply.promise
@@ -208,6 +208,46 @@ async function openRepair(view: string) {
 }
 
 for (const view of ['inicio', 'Ajustes', 'Overdrive']) {
+  it(view + ' confirma el estado real tras una respuesta favorable de reparación', async () => {
+    const repair = await openRepair(view)
+    await act(async () => repair.finish('ready'))
+    await advance(3000)
+    expect(host.textContent).not.toContain('El acceso ya está activo')
+    expect(button('Dar permisos')).toBeDefined()
+    expect(button('Reparar permisos…')?.disabled).toBe(false)
+    expect(channels().filter((key) => key !== 'computer:status' && key !== 'preflight:run')).toEqual(['computer:repairPermissions'])
+    repair.change(access(true))
+    await back('focus')
+    await advance(3000)
+    expect(button('Los permisos no se activan')).toBeUndefined()
+    expect(button('Dar permisos')).toBeUndefined()
+  })
+
+  it(view + ' no repite la reparación mientras se comprueba la respuesta', async () => {
+    const repair = await openRepair(view)
+    const read = Promise.withResolvers<ComputerStatus | PreflightReport>()
+    invoke.mockReturnValueOnce(read.promise)
+    await act(async () => repair.finish('ready'))
+    expect(button('Reparar permisos…')?.disabled).toBe(true)
+    expect(host.textContent).not.toContain('El acceso ya está activo')
+    await act(async () => read.resolve(view === 'inicio' ? report(pending) : pending))
+    await advance(3000)
+    expect(button('Reparar permisos…')?.disabled).toBe(false)
+    expect(channels().filter((key) => key !== 'computer:status' && key !== 'preflight:run')).toEqual(['computer:repairPermissions'])
+  })
+
+  it(view + ' explica una posible firma anterior sin solicitar ni reparar automáticamente', async () => {
+    useTasks.setState({ computerStatus: pending })
+    invoke.mockImplementation(async (channel: string) => (channel === 'preflight:run' ? report(pending) : pending))
+    if (view === 'Ajustes') await act(async () => root.render(<ComputerMacPermissions />))
+    else await mount(view)
+    expect(host.textContent).toContain('una versión anterior')
+    await act(async () => button('Los permisos no se activan')!.click())
+    expect(host.textContent).not.toContain('una versión anterior')
+    expect(host.textContent).toContain('firma anterior')
+    expect(channels().filter((key) => key !== 'computer:status' && key !== 'preflight:run')).toEqual([])
+  })
+
   it(view + ' conserva la solicitud y oculta la reparación si esta copia no la admite', async () => {
     const status: ComputerStatus = { ...pending, macRepairUnavailable: true }
     useTasks.setState({ computerStatus: status })

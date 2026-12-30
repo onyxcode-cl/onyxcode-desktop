@@ -1,5 +1,47 @@
 # Fase 8 — Onboarding y distribución
 
+## F8-B658 — Cancelar la salida conserva el trabajo
+
+- El dictado, los procesos en segundo plano y la vigilancia de ejecución siguen disponibles si se cancela la salida. Si falla el diálogo, la aplicación conserva la sesión. Varios intentos comparten una sola confirmación y un solo cierre.
+- Pruebas en `quit-guard.test.ts` y `control-note.e2e.ts`.
+
+## F8-B657 — Descartar fragmentos de respuestas retiradas
+
+- Los fragmentos pendientes pertenecen a su sesión, mensaje, parte y campo. Al retirar una respuesta o liberar la sesión se descartan también los fragmentos sin adoptar. Una llegada tardía ya no recupera texto caducado.
+- Pruebas en `session-reducer.test.ts` y `sessions.historial-cliente.test.ts`.
+
+## F8-B656 — Consultar una vez al conectar una cuenta
+
+- El asistente comparte la lista actualizada y conserva la última confirmación al volver atrás si falla la red. El sondeo periódico del catálogo vuelve a contar desde la última consulta y descansa con la ventana oculta. Los avisos de cambios siguen activos.
+- Pruebas en `Wizard.progress.test.tsx` y `catalog-watch.test.ts`.
+
+## F8-B655 — Liberar esperas al reconectar
+
+- El seguimiento de la ejecución, el puente remoto y los dos bucles de Telegram retiran la escucha de cancelación al terminar cada espera, incluso si el servicio sigue activo.
+- Pruebas en `async.test.ts`, `execute-watchdog.test.ts`, `sse-hub.test.ts`, `engine-link.test.ts` y `service.reconnection.test.ts`.
+
+## F8-B654 — Coordinar la parada y la reapertura de Overdrive
+
+- Al reabrir una carpeta se espera el cierre anterior y se comprueba de nuevo la autorización. Una salida tardía ya no borra el registro de otro proceso.
+- El monitor comprueba que el servidor sigue siendo el mismo y que nadie volvió a usarlo durante el sondeo. Una respuesta incompleta impide el cierre por inactividad o capacidad.
+- Pruebas en `manager.engine-flags.test.ts`, `monitor.warmup.test.ts` y `monitor.directory.test.ts`.
+
+## F8-B653 — Asociar el resultado de Windows con el lote enviado
+
+- La entrega de Windows comprueba la versión del controlador, el archivo del commit y el resumen de su propia ejecución. Tras una desconexión se descarta el resumen anterior.
+- La retirada en la web opcional valida los enlaces y las huellas antes de reemplazar los archivos publicados.
+- Pruebas en `scripts/win/sync.test.mjs`, `scripts/release-target.test.mjs` y `scripts/retirada-web.test.mjs`.
+
+## F8-B652 — Confirmar el proceso real al actualizar en Windows
+
+- Las dos marcas de arranque deben corresponder al proceso que acaba de abrir el actualizador y este debe seguir activo. Una marca antigua que no se puede retirar provoca la recuperación de la copia anterior.
+- Pruebas en `scripts/win/swap-check.ps1` con arranque, salida anticipada, PID diferente, marca vacía y marca bloqueada.
+
+## F8-B651 — Comprobar el origen de cada paquete del escritorio
+
+- La entrega comprueba las huellas de Mac y Windows contra el commit registrado al terminar cada fase, incluso tras regenerar las sumas de descarga. Una fase incompleta requiere repetir el empaquetado.
+- Pruebas en `scripts/release-target.test.mjs` con versiones iguales de distintos commits, cambio de instalador y recompilación interrumpida.
+
 ## F8-B650 — Comprobar los componentes nativos antes de empaquetar
 
 - El constructor del motor descarta el modo de publicación heredado y evita la carga automática de variables del proyecto al ejecutar el compilador. Rechaza los pares idénticos con versión incorrecta o sin las bibliotecas nativas del destino.

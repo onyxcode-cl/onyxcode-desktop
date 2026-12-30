@@ -423,11 +423,11 @@ export function PreflightGate({
     [report, installing, unchecked, check, announceWsl]
   )
 
-  const recheck = useCallback((): void => {
+  const recheck = useCallback((): Promise<void> => {
     setRuntime({})
     setDetails({})
     setPermsStalled(false)
-    void check()
+    return check()
   }, [check])
 
   const grantPerms = useCallback(async (): Promise<void> => {

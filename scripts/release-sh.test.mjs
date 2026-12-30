@@ -15,6 +15,10 @@ node() {
   [ "$1" = -e ] && { printf 2.0.0; return 0; }
   log "node $*"
   case "$*" in *"$FAIL"*) [ "$(grep -c -- "$FAIL" "$LOG")" -lt "$NTH" ] || return 1 ;; esac
+  case "$*" in
+    *repeat-win*) rm -f dist/release-state/2.0.0/win-packcheck.ok dist/release-state/2.0.0/win-parity.ok ;;
+    *packcheck-win*|*parity-win*) printf '%064d %064d' 1 2 ;;
+  esac
 }
 git() { case "$1" in rev-parse) echo commit ;; branch) echo main ;; *) log "git $*"; return 1 ;; esac; }
 gh() { log "gh $*"; return 1; }
@@ -42,6 +46,7 @@ function release(t, phase, { fail = 'nada-falla', nth = 1, net = 1, marks = [], 
   put('log')
   put('no-es-una-clave')
   put('dist/github/archivo')
+  put('dist/Lazunox-Setup-2.0.0-x64.exe')
   put('dist/update-win/anterior')
   for (const m of marks) put(`dist/release-state/${version}/${m}.ok`, 'commit')
   const r = spawnSync('bash', ['scripts/release.sh', phase, version], {
@@ -116,4 +121,105 @@ test('win conserva dist/update-win si el motor deja de estar disponible', posix,
   const ok = release(t, 'win', { ...opts, fail: 'publish-update.mjs' })
   assert.match(ok.log.at(-1), /publish-update\.mjs --platform win32-x64/)
   assert.equal(ok.previous, false)
+})
+
+function retirar(t, args, { host = '', error = false, backup = 'v1.9.2' } = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'lazunox-retirar-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  mkdirSync(join(root, 'scripts'))
+  mkdirSync(join(root, 'site'))
+  mkdirSync(join(root, 'site/lazunox'))
+  copyFileSync(fileURLToPath(new URL('../site/lazunox/index.html', import.meta.url)), join(root, 'site/lazunox/index.html'))
+  copyFileSync(fileURLToPath(new URL('./retirar-release.sh', import.meta.url)), join(root, 'scripts/retirar-release.sh'))
+  const log = join(root, 'log')
+  writeFileSync(log, '')
+  writeFileSync(join(root, 'site/publicar-descargas.sh'), '#!/bin/sh\necho sitio >> "$LOG"\n', { mode: 0o700 })
+  const env = join(root, 'dobles.sh')
+  writeFileSync(
+    env,
+    DOUBLES +
+      '\ngh() { if [ "$2" = view ]; then log "gh $1 $2 $3 $4"; echo "$BACKUP"; else log "gh $*"; return "$RC"; fi; }\nscp() { log "scp"; }\n'
+  )
+  const r = spawnSync('bash', ['scripts/retirar-release.sh', ...args], {
+    cwd: root,
+    encoding: 'utf8',
+    timeout: 10000,
+    env: { HOME: root, PATH: '/usr/bin:/bin', BASH_ENV: env, LOG: log, RC: error ? '1' : '0', VPS_HOST: host, BACKUP: backup }
+  })
+  return { code: r.status, log: readFileSync(log, 'utf8').trim().split('\n').filter(Boolean) }
+}
+
+test('retirar solo cambia GitHub por defecto, aunque el entorno tenga servidor', posix, (t) => {
+  for (const host of ['', 'sitio.example']) {
+    const r = retirar(t, ['2.0.0', '1.9.2'], { host })
+    assert.equal(r.code, 0)
+    assert.equal(r.log.length, 2)
+    assert.match(r.log[0], /^gh release view v1\.9\.2 /)
+    assert.match(r.log[1], /^gh release edit v2\.0\.0 .*--draft=true$/)
+  }
+})
+
+test('retirar con sitio valida el destino y deja la web intacta si falla GitHub', posix, (t) => {
+  const args = ['--with-site', '2.0.0', '1.9.2']
+  for (const host of ['', '-invalido']) {
+    assert.deepEqual(retirar(t, args, { host }), { code: 2, log: [] })
+  }
+  const fail = retirar(t, args, { host: 'sitio.example', error: true })
+  assert.equal(fail.code, 1)
+  assert.equal(fail.log.length, 2)
+  assert.match(fail.log[1], /^gh release edit /)
+  const ok = retirar(t, args, { host: 'sitio.example' })
+  assert.equal(ok.code, 0)
+  assert.deepEqual(ok.log.slice(2), ['sitio', 'scp'])
+})
+
+test('sin otra estable confirmada, la versión publicada se mantiene', posix, (t) => {
+  for (const backup of ['', 'v1.9.0']) {
+    const res = retirar(t, ['2.0.0', '1.9.2'], { backup })
+    assert.equal(res.code, 1)
+    assert.equal(res.log.length, 1)
+    assert.match(res.log[0], /^gh release view /)
+  }
+})
+
+test('el borrador apunta al commit probado y verifica su destino antes de subir', posix, (t) => {
+  const opts = { marks: ['draft-stage', 'draft-notes'] }
+  const good = release(t, 'draft', opts)
+  assert.ok(good.log.some((l) => l.startsWith('gh release create ') && l.includes('--target commit ')))
+  const at = good.log.findIndex((l) => l.includes('release-target.mjs before'))
+  assert.ok(at > good.log.indexOf(MAC) && at < good.log.findIndex((l) => l.startsWith('gh ')))
+  for (const phase of ['draft', 'publish']) {
+    const bad = release(t, phase, { ...opts, fail: 'release-target.mjs before' })
+    assert.equal(bad.status, 1)
+    assert.ok(!bad.log.some((l) => l.startsWith('gh ')))
+  }
+})
+
+test('retirar rechaza argumentos ambiguos antes de cualquier operación', posix, (t) => {
+  for (const args of [[], ['2.0.0'], ['2.0.0', '2.0.0'], ['2.0.0', '1.9.2', 'otro'], ['--x', '1.9.2']]) {
+    assert.deepEqual(retirar(t, args), { code: 2, log: [] })
+  }
+})
+
+test('Windows vuelve a cotejar ambas sondas del lote aunque la fase tenga marcas anteriores', posix, (t) => {
+  const marks = ['win-package', 'win-fetch', 'win-publish', 'win-verify', 'win-packcheck', 'win-parity']
+  const ok = release(t, 'win', { marks, net: 0 })
+  assert.equal(ok.status, 0, ok.stderr)
+  const calls = ok.log.filter((l) => l.includes('Get-FileHash'))
+  assert.equal(calls.length, 2)
+  for (const [index, step] of ['packcheck', 'parity'].entries()) {
+    const driver = calls[index].match(/Get-FileHash -LiteralPath '([^']+)' -Algorithm SHA256/)?.[1]
+    assert.match(driver ?? '', /^C:\/[A-Za-z0-9_-]+\/wt\/scripts\/win\/release-check\.mjs$/)
+    assert.ok(calls[index].includes("node '" + driver + "' '2.0.0' '" + step + "'"))
+    assert.ok(calls[index].includes('0'.repeat(63) + '1') && calls[index].includes('0'.repeat(63) + '2'))
+  }
+  assert.doesNotMatch(ok.log.join(' '), /run\.ps1|sync\.sh|Bypass/)
+  assert.match(ok.log.at(-2), /fetched-win/)
+  assert.match(ok.log.at(-1), /finish-win/)
+  for (const fail of ['repeat-win', 'packcheck-win', 'parity-win', 'fetched-win']) {
+    const bad = release(t, 'win', { marks, net: 0, fail })
+    assert.equal(bad.status, 1, bad.stderr)
+    assert.ok(bad.log.at(-1).includes(fail))
+    assert.ok(!bad.log.some((l) => l.includes('finish-win')))
+  }
 })

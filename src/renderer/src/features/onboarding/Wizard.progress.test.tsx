@@ -7,17 +7,17 @@ import type { Provider } from '@opencode-ai/sdk/v2/client'
 import type { OpencodeClient } from '../../lib/opencode'
 
 vi.mock('../../lib/api', () => ({
-  api: {},
+  api: { on: () => () => undefined },
   call: vi.fn(async () => ({ found: true, source: 'bundled', compatible: true }))
 }))
-vi.mock('../settings', () => ({
+vi.mock('../settings', async () => ({
+  ...(await import('../settings/impl/providerCatalog')),
   ProviderKeyForm: () => null,
-  unconnectedProviders: () => [],
-  useProviderCatalog: () => ({ catalog: { all: [] }, loading: false, reload: vi.fn() }),
-  useProviderConnect: () => ({ busy: false, notice: null })
+  useProviderConnect: vi.fn(() => ({ busy: false, notice: null }))
 }))
 
 import { OnboardingGate } from './Wizard'
+import { useProviderConnect } from '../settings'
 import { useSettings } from '../../stores/settings'
 import { useProviders } from '../../stores/providers'
 import { useServer } from '../../stores/server'
@@ -26,6 +26,7 @@ import { useServer } from '../../stores/server'
 let host: HTMLDivElement
 let root: Root
 const update = vi.fn(async () => undefined)
+const list = vi.fn()
 const click = async (text: string): Promise<void> => {
   const button = [...host.querySelectorAll('button')].find((b) => b.textContent === text)!
   expect(button.disabled).toBe(false)
@@ -35,12 +36,14 @@ const click = async (text: string): Promise<void> => {
 beforeEach(() => {
   vi.unstubAllGlobals()
   update.mockClear()
+  vi.mocked(useProviderConnect).mockClear()
+  list.mockReset().mockResolvedValue({ data: { all: [], connected: [] } })
   useSettings.setState({ loaded: true, settings: { ...DEFAULT_SETTINGS, onboarded: false }, update })
   useProviders.setState({ loaded: true, loading: false, providers: [], load: vi.fn(async () => undefined) })
   useServer.setState({
     status: { state: 'ready', restarts: 0 },
     error: null,
-    client: { provider: { list: vi.fn(async () => ({ data: { all: [], connected: [] } })) } } as unknown as OpencodeClient
+    client: { provider: { list, auth: async () => ({ data: {} }) } } as unknown as OpencodeClient
   })
   host = document.createElement('div')
   document.body.append(host)
@@ -52,6 +55,29 @@ afterEach(() => {
 })
 
 describe('Conectar la IA conserva el último paso del recorrido', () => {
+  it('una sola consulta confirma la conexión y al volver atrás se conserva aunque falle la recarga', async () => {
+    await act(async () => root.render(<OnboardingGate total={3} />))
+    const changed = vi.mocked(useProviderConnect).mock.calls.at(-1)![1]
+    const provider = { id: 'p', name: 'Ejemplo', source: 'api' }
+    list.mockClear().mockResolvedValue({ data: { all: [provider], connected: [provider.id] } })
+    await act(changed)
+    expect(list).toHaveBeenCalledTimes(1)
+    expect(useProviders.getState().load).toHaveBeenCalledWith(useServer.getState().client, true)
+    expect(host.textContent).toContain('Ejemplo conectado')
+
+    await click('Continuar')
+    list.mockClear().mockRejectedValueOnce(new Error('sin conexión'))
+    await click('Atrás')
+    expect(list).toHaveBeenCalledTimes(1)
+    expect(host.textContent).toContain('sin conexión')
+    expect(host.textContent).toContain('Ejemplo conectado')
+    list.mockResolvedValueOnce({ data: { all: [provider], connected: [] } })
+    await click('Reintentar')
+    expect(list).toHaveBeenCalledTimes(2)
+    expect(host.textContent).not.toContain('sin conexión')
+    expect(host.textContent).not.toContain('Ejemplo conectado')
+  })
+
   it('activa el uso gratuito aunque antes se hubiera elegido ese mismo modelo manualmente', async () => {
     const model = { providerID: 'opencode', modelID: 'modelo' }
     const provider = { id: model.providerID, source: 'custom', models: { modelo: { cost: { input: 0, output: 0 } } } }

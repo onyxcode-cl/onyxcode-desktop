@@ -1,6 +1,6 @@
 # Prueba REAL de resources\updater\swap.ps1 en Windows, sin tocar la app instalada ni el registro. Solo trabaja bajo C:\onyx\tmp\swapcheck.
-# Uso: powershell -NoProfile -ExecutionPolicy Bypass -File C:\onyx\wt\scripts\win\swap-check.ps1 [-Branch rama]
-# Usa el modo de prueba del script (LAZUNOX_SWAP_TEST_NO_OPEN=1, que solo vale bajo C:\onyx\). El "ejecutable" de la app es una copia de ping.exe.
+# Uso: powershell -NoProfile -ExecutionPolicy RemoteSigned -File C:\onyx\wt\scripts\win\swap-check.ps1 [-Branch rama]
+# Modo de prueba en una carpeta temporal. Una app minima escribe las dos marcas desde su propio proceso.
 # Escenarios: (1) camino feliz: la app nueva "confirma" el arranque (boot-ok) y se queda la version nueva;
 #             (2) rollback: no hay boot-ok y vuelve la version antigua dejando la fallida aparte;
 #             (3) argumentos hostiles: destino que no se llama Lazunox, ruta con .., ruta con ADS -> exit 64 sin tocar nada.
@@ -21,10 +21,37 @@ function Check([string]$name, [bool]$ok, [string]$detail = '') {
 
 $wtDir = if ($Wt) { $Wt } else { Join-Path $Root 'wt' }
 $swapSrc = Join-Path $wtDir 'resources\updater\swap.ps1'
-$base = Join-Path $Root 'tmp\swapcheck'
+$base = Join-Path $Root ('tmp\swapcheck-' + [Guid]::NewGuid().ToString('N'))
 if (-not $base.StartsWith("$Root\tmp\", [StringComparison]::OrdinalIgnoreCase)) { Write-Output 'base fuera de C:\onyx\tmp'; exit 2 }
 if (-not (Test-Path $swapSrc)) { Write-Output "Falta $swapSrc"; exit 3 }
 $ping = Join-Path $env:SystemRoot 'System32\ping.exe'
+
+New-Item -ItemType Directory -Path $base -Force -ErrorAction Stop | Out-Null
+$fixture = Join-Path $base 'arranque.exe'
+# Compilar fuera del proceso de pruebas para que el ensamblado no quede bloqueado durante la limpieza.
+$source = @'
+using System;
+using System.IO;
+using System.Diagnostics;
+using System.Threading;
+public static class Arranque {
+  public static void Main() {
+    string dir = Environment.GetEnvironmentVariable("LAZUNOX_SWAP_TEST_DIR");
+    if (String.IsNullOrEmpty(dir)) return;
+    string mode = File.ReadAllText("VERSION-PRUEBA.txt").Trim();
+    string pid = Process.GetCurrentProcess().Id.ToString();
+    if (mode == "9.9.8") return;
+    File.WriteAllText(Path.Combine(dir, "booting-" + mode), mode == "9.9.4" ? "0" : pid);
+    File.WriteAllText(Path.Combine(dir, "boot-ok-" + mode), mode == "9.9.6" ? "0" : (mode == "9.9.5" ? "" : pid));
+    Thread.Sleep(16000);
+  }
+}
+'@
+$src = Join-Path $base 'arranque.cs'
+Set-Content -LiteralPath $src -Value $source -Encoding ASCII
+$compiler = Join-Path ([Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()) 'csc.exe'
+& $compiler /nologo /target:winexe "/out:$fixture" $src
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $fixture)) { throw 'No se pudo compilar la prueba de arranque' }
 
 function New-Layout([string]$name, [string]$ver) {
   $parent = Join-Path $base $name
@@ -33,7 +60,9 @@ function New-Layout([string]$name, [string]$ver) {
   $staged = Join-Path $parent ".Lazunox.staging-$ver"
   $md = Join-Path $parent 'ud\update'
   foreach ($d in @($target, $staged, $md)) { New-Item -ItemType Directory -Force $d | Out-Null }
-  foreach ($d in @($target, $staged)) { Copy-Item $ping (Join-Path $d 'fake.exe') }
+  Copy-Item $ping (Join-Path $target 'fake.exe')
+  Copy-Item $fixture (Join-Path $staged 'fake.exe')
+  Set-Content (Join-Path $staged 'VERSION-PRUEBA.txt') $ver -Encoding ascii
   Set-Content (Join-Path $target 'VERSION.txt') 'antigua' -Encoding ascii
   Set-Content (Join-Path $staged 'VERSION.txt') 'nueva' -Encoding ascii
   # Copia del script fuera de Target (la app lo hace igual).
@@ -48,7 +77,7 @@ function Run-Swap($L, [string]$ver, [int]$pidOld, [int]$waitBoot) {
   $env:LAZUNOX_SWAP_WAIT_PID = '20'
   $env:LAZUNOX_SWAP_WAIT_BOOT = "$waitBoot"
   $env:LAZUNOX_SWAP_TEST_EXEC = 'fake.exe'
-  $args2 = @('-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', $L.Script,
+  $args2 = @('-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-WindowStyle', 'Hidden', '-File', $L.Script,
     '-AppPid', "$pidOld", '-Target', $L.Target, '-Staged', $L.Staged, '-Bak', $L.Bak, '-MarkerDir', $L.Md, '-Version', $ver)
   $p = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -ArgumentList $args2 -PassThru -WindowStyle Hidden
   if (-not $p.WaitForExit(120000)) { & taskkill.exe /PID $p.Id /T /F | Out-Null; return -999 }
@@ -66,10 +95,7 @@ function Old-App { Start-Process -FilePath $ping -ArgumentList @('-n', '4', '127
 # ---- 1. camino feliz ----
 $L = New-Layout 'feliz' '9.9.9'
 $old = Old-App
-$marker = Join-Path $L.Md 'boot-ok-9.9.9'
-$job = Start-Job -ScriptBlock { param($m) Start-Sleep -Seconds 6; Set-Content -Path $m -Value 'ok' -Encoding ascii } -ArgumentList $marker
 $code = Run-Swap $L '9.9.9' $old.Id 30
-Remove-Job $job -Force -ErrorAction SilentlyContinue
 $r = Read-Result $L
 Check 'feliz: exit 0' ($code -eq 0) "codigo=$code"
 Check 'feliz: result.json ok:true, rolledBack:false' ($r -and $r.ok -eq $true -and $r.rolledBack -eq $false) ($r | ConvertTo-Json -Compress)
@@ -86,6 +112,22 @@ Check 'rollback: exit distinto de 0' ($code -ne 0 -and $code -ne -999) "codigo=$
 Check 'rollback: result.json rolledBack:true' ($r -and $r.ok -eq $false -and $r.rolledBack -eq $true -and $r.error -eq 'boot-timeout') ($r | ConvertTo-Json -Compress)
 Check 'rollback: vuelve la version antigua' ((Get-Content (Join-Path $L.Target 'VERSION.txt') -ErrorAction SilentlyContinue) -eq 'antigua')
 Check 'rollback: la fallida queda aparte' ((Get-Content (Join-Path $L.Parent '.Lazunox.failed-9.9.8\VERSION.txt') -ErrorAction SilentlyContinue) -eq 'nueva')
+
+# Deben rechazarse las marcas de otro PID, vacias o de un arranque anterior.
+foreach ($ver in @('9.9.6','9.9.5','9.9.4')) {
+  $L = New-Layout "invalida-$ver" $ver
+  $old = Old-App
+  $code = Run-Swap $L $ver $old.Id 3
+  $r = Read-Result $L
+  Check "marca invalida $ver" ($code -eq 1 -and $r -and $r.rolledBack -and -not $r.ok -and $r.error -eq 'boot-timeout')
+}
+# Un directorio impide quitar una marca previa. La nueva no debe quedar instalada.
+$L = New-Layout 'previa' '9.9.3'
+New-Item -ItemType Directory -Path (Join-Path $L.Md 'boot-ok-9.9.3') -ErrorAction Stop | Out-Null
+$old = Old-App
+$code = Run-Swap $L '9.9.3' $old.Id 3
+$r = Read-Result $L
+Check 'marca previa no eliminable' ($code -eq 1 -and $r -and $r.rolledBack -and -not $r.ok -and $r.error -eq 'boot-timeout')
 
 # ---- 3. argumentos hostiles (no deben tocar nada) ----
 $L = New-Layout 'hostil' '9.9.7'

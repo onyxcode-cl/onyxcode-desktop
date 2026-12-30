@@ -109,6 +109,7 @@ export const wizard = {
   'wizard.perms.location.volume':
     '{app} is running from the installer (.dmg). Drag {app} to the Applications folder, eject the installer, quit it and open it from Applications.',
   'wizard.perms.help.toggle': "Permissions won't turn on",
+  'wizard.perms.help.previous': 'If you already granted access, macOS may still recognize an earlier version of {app}.',
   'wizard.perms.help.intro':
     'Open {app} from Applications. If the switch is already on, reopen the app. After an update, macOS may still associate the permission with an earlier signature.',
   'wizard.perms.help.repair':
@@ -128,7 +129,6 @@ export const wizard = {
     'No permissions were reset. Return to the {app} window and check permissions again. If needed, open the app from Applications.',
   'wizard.perms.result.failed':
     'macOS could not reset access. In Privacy & Security, remove {app} from the list for the missing permission and add it again from Applications.',
-  'wizard.perms.result.ready': 'Access is already enabled.',
   'wizard.perms.result.busy': 'Another request is in progress. Finish it before trying again.',
   'wizard.perms.help.restart': 'Restart {app}',
   'preflight.laterHint':

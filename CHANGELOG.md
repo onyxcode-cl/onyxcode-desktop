@@ -4,6 +4,23 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). L
 Cada sección se usa tal cual como notas de la release en GitHub (`scripts/release-notes.mjs`), así que se escribe en lenguaje llano para
 quien usa la app. El detalle técnico de cada cambio está en `CHANGELOG-FASE6.md`, `CHANGELOG-FASE7.md` y `CHANGELOG-FASE8.md`.
 
+## [2.0.0] - 2026-12-29
+
+### Chat, Code y Overdrive
+
+- **Una misma caja para escribir.** Tienes a la vista el modelo, los permisos y el botón para enviar o detener. El botón «+» reúne las demás opciones.
+- **Precio de los modelos.** El selector indica si un modelo es gratis, de pago o tiene un precio sin confirmar. «Solo gratis» también se aplica a los resúmenes, las comparaciones y las rutinas.
+- **Reintentos tras un corte.** Antes de reenviar, Lazunox comprueba si ya recibió tu mensaje para evitar duplicados. Recupera tu solicitud y sus adjuntos aunque entre tanto haya llegado un aviso automático.
+- **Conversaciones largas.** Si se interrumpe un resumen, se conserva el último que se completó. Los fragmentos de código mantienen sus caracteres originales.
+- **Modo Código experimental.** Si llega tarde una alerta de límite, Lazunox comprueba qué tarea la originó antes de pedir al motor que la detenga.
+- **Detener.** Se retiran las solicitudes de permiso pendientes de la conversación y de sus ayudantes. Si termina un trabajo que ya estaba en marcha, deja una nota sin reactivar la conversación.
+
+### Permisos y actualizaciones
+
+- **Mac.** Al volver de Ajustes del Sistema, Lazunox vuelve a comprobar los permisos pendientes sin pedirlos otra vez. Si reparas Accesibilidad, puedes solicitarla de nuevo sin cerrar la app.
+- **Windows.** Al arrancar, Lazunox omite una comprobación que podía retrasar la apertura de la app si ya habían terminado los procesos de la sesión anterior.
+- **Actualizar más tarde.** Si eliges «Más tarde», el aviso se oculta y la actualización sigue disponible en Ajustes. Si cancelas mientras se extraen archivos, Lazunox espera a que termine la extracción antes de permitir otro intento.
+
 ## [2.0.0-rc.5] - 2026-12-29
 
 **Versión de prueba para revisión privada.** La versión estable sigue siendo 1.9.2.

@@ -26,8 +26,17 @@ export function onCatalogChange(listener: () => void): () => void {
  * esos avisos ni sondea: le bastan los demás momentos y abrir el selector.
  */
 export function watchCatalog(): () => void {
-  let last = 0
+  const poll = !isRemoteSurface()
+  const visible = (): boolean => document.visibilityState === 'visible'
+  let last = -Infinity
+  let timer: number | undefined
+  // Cuenta el minuto desde la última consulta, aunque la haya adelantado el foco o un aviso del motor.
+  const schedule = (delay = CATALOG_POLL_MS): void => {
+    window.clearTimeout(timer)
+    if (poll && visible()) timer = window.setTimeout(() => visible() && refresh(), delay)
+  }
   const refresh = (): void => {
+    schedule()
     const { client } = useServer.getState()
     // La primera carga es de quien muestra la lista. Si ya va en camino, el aviso cuenta: pudo leerla antes del cambio.
     const { loaded, loading } = useProviders.getState()
@@ -35,20 +44,25 @@ export function watchCatalog(): () => void {
     last = Date.now()
     void useProviders.getState().refresh(client)
   }
-  const visible = (): boolean => document.visibilityState === 'visible'
   const onReturn = (): void => {
-    if (visible() && Date.now() - last >= FOCUS_GAP_MS) refresh()
+    if (!visible()) {
+      window.clearTimeout(timer)
+      return
+    }
+    const elapsed = Date.now() - last
+    if (elapsed >= FOCUS_GAP_MS || elapsed < 0) refresh()
+    else schedule(CATALOG_POLL_MS - elapsed)
   }
   const offChange = onCatalogChange(refresh)
   const offReconnect = onStreamReconnect(refresh)
   window.addEventListener('focus', onReturn)
   document.addEventListener('visibilitychange', onReturn)
-  const timer = isRemoteSurface() ? null : window.setInterval(() => visible() && refresh(), CATALOG_POLL_MS)
+  schedule()
   return () => {
     offChange()
     offReconnect()
     window.removeEventListener('focus', onReturn)
     document.removeEventListener('visibilitychange', onReturn)
-    if (timer !== null) window.clearInterval(timer)
+    window.clearTimeout(timer)
   }
 }

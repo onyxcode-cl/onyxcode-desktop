@@ -108,6 +108,7 @@ export const wizard = {
   'wizard.perms.location.volume':
     '{app} está corriendo desde el instalador (.dmg). Arrastra {app} a la carpeta Aplicaciones, expulsa el instalador, ciérrala y ábrela desde Aplicaciones.',
   'wizard.perms.help.toggle': 'Los permisos no se activan',
+  'wizard.perms.help.previous': 'Si ya diste permiso, macOS podría estar reconociendo una versión anterior de {app}.',
   'wizard.perms.help.intro':
     'Abre {app} desde Aplicaciones. Si el interruptor ya está activo, vuelve a abrir la app. Tras una actualización, macOS puede conservar el permiso de una firma anterior.',
   'wizard.perms.help.repair':
@@ -127,7 +128,6 @@ export const wizard = {
     'No se restableció ningún permiso. Vuelve a la ventana de {app} y revisa los permisos. Si hace falta, abre la app desde Aplicaciones.',
   'wizard.perms.result.failed':
     'macOS no pudo restablecer el permiso. En Privacidad y seguridad, quita {app} de la lista del permiso pendiente y vuelve a añadirla desde Aplicaciones.',
-  'wizard.perms.result.ready': 'El acceso ya está activo.',
   'wizard.perms.result.busy': 'Hay otra solicitud en curso. Termínala antes de volver a intentarlo.',
   'wizard.perms.help.restart': 'Reiniciar {app}',
   'preflight.laterHint': 'Lo que dejes para más tarde lo instalas o activas desde Ajustes › Diagnóstico › «Instalar o activar piezas».',

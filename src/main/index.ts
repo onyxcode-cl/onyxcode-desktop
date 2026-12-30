@@ -7,7 +7,7 @@ import { homedir } from 'node:os'
 import { electronApp, optimizer } from '@electron-toolkit/utils'
 import { t } from '@shared/i18n'
 import { installEditContextMenu } from './security/edit-context-menu'
-import { needsQuitConfirmation } from './quit-guard'
+import { createQuitGuard } from './quit-guard'
 import { APP_ID, BRAND_COLORS, DISPLAY_NAME, INTERNAL_NAME } from '@shared/brand'
 import { OpencodeServer } from './opencode/server'
 import { killStaleServers } from './opencode/pids'
@@ -486,9 +486,10 @@ function start(): void {
       }
     })
     settingsStore.onChange(() => executeWatchdog.refresh())
-    app.once('before-quit', () => executeWatchdog.dispose())
+    // before-quit se puede cancelar. Los recursos de los turnos siguen activos hasta la salida definitiva.
+    app.once('will-quit', () => executeWatchdog.dispose())
     // Lo que las tareas dejaron corriendo en segundo plano con `equipo_ejecutar` (servidores de prueba) no sobrevive a la app.
-    app.once('before-quit', () => void stopEveryBackground())
+    app.once('will-quit', () => void stopEveryBackground())
     server.on('connection', () => executeWatchdog.refresh())
     registerUnsupportedHandlers(ipcMain, caps)
     registerExtrasHandlers(ipcMain, { server, chatDirectory, createMainWindow: createWindow, getMainWindow: () => mainWindow })
@@ -553,49 +554,32 @@ function start(): void {
     return res.response === 0
   }
 
-  let quitting = false
-  let quitConfirmed = false
-  let asking = false
-  app.on('before-quit', (event) => {
-    if (quitting) return
-    if (!quitConfirmed) {
-      const busy = needsQuitConfirmation({
+  app.on(
+    'before-quit',
+    createQuitGuard({
+      context: () => ({
         busyCount: tasksMod?.busyTaskCount() ?? 0,
         updating: isUpdating(),
         systemShutdown
-      })
-      if (busy > 0) {
-        event.preventDefault()
-        if (asking) return
-        asking = true
-        void confirmQuit(busy)
-          .catch(() => true)
-          .then((ok) => {
-            asking = false
-            if (ok) {
-              quitConfirmed = true
-              app.quit()
-            } else if (!mainWindow || mainWindow.isDestroyed()) {
-              // En Windows/Linux la ventana ya se cerró: «Cancelar» devuelve la app a la vista.
-              createWindow()
-            }
-          })
-        return
-      }
-    }
-    quitting = true
-    event.preventDefault()
-    disposeTelegram()
-    try {
-      shutdownEmbeddedBrowser()
-    } catch (err) {
-      console.error('[main] limpieza del navegador integrado:', err)
-    }
-    Promise.allSettled([server.stop(), tasksMod?.shutdown(), disposeRemote()])
-      .then(() => undefined)
-      .catch((err: unknown) => console.error('[main] error deteniendo opencode:', err))
-      .finally(() => app.quit())
-  })
+      }),
+      confirm: confirmQuit,
+      cancel: () => {
+        // En Windows/Linux la ventana ya puede estar cerrada.
+        if (!mainWindow || mainWindow.isDestroyed()) createWindow()
+      },
+      cleanup: async () => {
+        disposeTelegram()
+        try {
+          shutdownEmbeddedBrowser()
+        } catch (err) {
+          console.error('[main] limpieza del navegador integrado:', err)
+        }
+        await Promise.allSettled([server.stop(), tasksMod?.shutdown(), disposeRemote()])
+      },
+      quit: () => app.quit(),
+      report: (error) => console.error('[main] error al salir:', error)
+    })
+  )
 
   // Último recurso: nunca dejar el sidecar huérfano.
   process.on('exit', () => {

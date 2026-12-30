@@ -1,9 +1,9 @@
 # Plan maestro: el motor de Lazunox a la par de Claude Code, Codex y OpenCode 2.x
 
-Fecha: 2026-10-26. Solo lectura + web; no se tocó código ni git. Motor: fork 1.19.0 en `/Users/ben/Documents/lzx-wt/integracion` (rama `feat/ola1` = `main` publicado, `lazunox.9`),
+Fecha: 2026-10-26. Solo lectura + web; no se tocó código ni git. Motor: fork 1.19.0 en la copia de integración (rama `feat/ola1` = `main` publicado, `lazunox.9`),
 más las ramas en curso `feat/rebobinar` (`lzx-wt/r1-rebobinar`) y `feat/compactar-mejor` (`lzx-wt/c2-compactar`). Rutas del motor relativas a `packages/opencode/src/` salvo aviso.
 Planes que este documento NO repite: `docs/PLAN-REBOBINAR-Y-COMPACTACION.md`, `docs/PLAN-HERRAMIENTAS-DIFERIDAS-Y-FORMULARIOS-MCP.md`. Marco: `docs/PLAN-MOTOR-PROPIO.md`.
-Reglas: sin fines de lucro (nada de APIs de pago), seguridad primero (permisos, sandbox de la app, zonas intocables), lo pesado al VPS (`ssh -i ~/.ssh/lazunox_deploy_ed25519 root@72.60.55.136`).
+Reglas: sin fines de lucro (nada de APIs de pago), seguridad primero (permisos, sandbox de la app, zonas intocables), lo pesado al VPS (destino configurado fuera del repositorio con `VPS_HOST`).
 
 **Abreviaturas de fuentes** (toda URL citada es prefijo + ruta):
 `CC/` = https://code.claude.com/docs/en/ · `CX/` = https://learn.chatgpt.com/docs/ (destino del 308 de developers.openai.com/codex) · `GH/` = https://github.com/openai/codex/blob/main/ ·

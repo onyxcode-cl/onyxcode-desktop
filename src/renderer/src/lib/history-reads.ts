@@ -1,7 +1,7 @@
 import { ErrorDeHistorial } from './reintento-vigente'
 import { t } from '@shared/i18n'
 import type { OpencodeClient } from './opencode'
-import { createLoadTracker, mergeSnapshot, type MessageEntry, type Buffers, type LoadTracker } from './session-reducer'
+import { createLoadTracker, mergeSnapshot, orphanDeltaKey, type MessageEntry, type Buffers, type LoadTracker } from './session-reducer'
 
 export class HistoryTimeoutError extends ErrorDeHistorial {}
 
@@ -82,7 +82,7 @@ function cut(t: LoadTracker, entries: MessageEntry[], previous?: Cut): Cut {
   t.messages.clear()
   t.parts.clear()
   // Una frontera solo si llegaron fragmentos. Dos cortes pueden separar tramos no contiguos.
-  const lengths = previous?.lengths ?? new Map<string, number[]>()
+  const lengths = (t.deltaCuts ??= new Map<string, number[]>())
   for (const [key, chunks] of t.deltas) {
     const ends = lengths.get(key) ?? []
     if (ends.at(-1) !== chunks.length) ends.push(chunks.length)
@@ -168,12 +168,16 @@ function mergeHistory(snapshot: MessageEntry[], current: MessageEntry[], tracker
   // al llegar el siguiente evento con la parte completa.
   if (buffers.orphanDeltas.size && (tracker.deltas.size || before?.lengths.size)) {
     const pending = new Set([...tracker.deltas.keys(), ...(before?.lengths.keys() ?? [])])
-    const parts = new Set(result.flatMap((m) => m.parts.map((p) => p.id)))
-    for (const key of pending)
-      if (parts.has(key.split('\u0000')[0])) {
+    const parts = new Map(result.flatMap((m) => m.parts.map((p) => [p.id, p] as const)))
+    for (const ref of pending) {
+      const [partID, field] = ref.split('\u0000')
+      const part = parts.get(partID)
+      if (part) {
+        const key = orphanDeltaKey(part, field)
         buffers.orphanDeltas.delete(key)
         buffers.orphanAt.deltas.delete(key)
       }
+    }
   }
   return result
 }

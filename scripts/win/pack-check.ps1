@@ -6,7 +6,7 @@
 # no pregunta por la distro Lazunox-Tareas (respuesta NO): se comprueba que la lista de distros de WSL no cambia; esta prueba NO crea distros.
 # -Wt: carpeta del repo (por defecto $Root\wt; en CI es el workspace). -NoSmoke: solo comprobaciones estaticas (sin arrancar la app ni instalar).
 # En CI (windows.yml) $Root es una carpeta bajo %TEMP% y no existe $Root\node22: se usa el node del PATH.
-param([string]$Branch = 'default', [string]$Root = 'C:\onyx', [string]$Wt = '', [switch]$Install, [switch]$NoSmoke)
+param([string]$Branch = 'default', [string]$Root = 'C:\onyx', [string]$Wt = '', [switch]$Install, [switch]$NoSmoke, [string]$ReleaseVersion = '')
 $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 $wt = if ($Wt) { $Wt } else { Join-Path $Root 'wt' }
@@ -46,7 +46,12 @@ Cleanup
 Set-Location $wt
 
 # 1. Artefacto
-$setup = Get-ChildItem $dist -Filter 'Lazunox-Setup-*-x64.exe' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 1
+if ($ReleaseVersion) {
+  if ($ReleaseVersion -notmatch '^\d+\.\d+\.\d+$') { exit 2 }
+  $setup = Get-Item -LiteralPath (Join-Path $dist "Lazunox-Setup-$ReleaseVersion-x64.exe") -ErrorAction Stop
+} else {
+  $setup = Get-ChildItem $dist -Filter 'Lazunox-Setup-*-x64.exe' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 1
+}
 Check 'instalador existe' ([bool]$setup) ($(if ($setup) { "$($setup.Name) $([math]::Round($setup.Length/1MB,1)) MB" } else { '' }))
 if ($setup) { Check 'tamano razonable (50-520 MB; con la imagen de Tareas incluida suma ~135 MB)' ($setup.Length -gt 50MB -and $setup.Length -lt 520MB) }
 Check 'win-unpacked existe' (Test-Path $exe)

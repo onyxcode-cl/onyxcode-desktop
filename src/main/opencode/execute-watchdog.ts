@@ -16,6 +16,7 @@ import { ENGINE_LIMIT_SPEC, normalizeEngineLimits, type EngineLimitKey } from '@
 import type { Settings } from '@shared/types'
 import { buildWatchdogMark, type WatchdogMarkLimit } from '@shared/watchdog-mark'
 import { AUTOMATIC_ABORT } from '../../shared/automatic-abort'
+import { sleepAbortable } from '../util/async'
 
 /** Tope de tiempo de UNA ejecución de `execute` (ms). Un programa legítimo que encadena unas cuantas llamadas MCP tarda segundos. */
 export const EXECUTE_MAX_MS = 60_000
@@ -400,18 +401,7 @@ export function installExecuteWatchdog(deps: ExecuteWatchdogDeps): ExecuteWatchd
       }
       if (s.ctl.signal.aborted || disposed) return
       attempt++
-      await new Promise<void>((resolve) => {
-        const t = setTimeout(resolve, Math.min(backoffBase * 2 ** attempt, 10_000))
-        t.unref?.()
-        s.ctl.signal.addEventListener(
-          'abort',
-          () => {
-            clearTimeout(t)
-            resolve()
-          },
-          { once: true }
-        )
-      })
+      await sleepAbortable(Math.min(backoffBase * 2 ** attempt, 10_000), s.ctl.signal, { unref: true })
     }
   }
 

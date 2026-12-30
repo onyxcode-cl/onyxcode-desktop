@@ -9,6 +9,7 @@
  *  - `stop()` (no queda ningún dispositivo conectado) aborta los streams y se da de baja del bus: nada sigue corriendo.
  */
 import type { EventLog } from '@shared/remote/mux'
+import { sleepAbortable } from '../util/async'
 import type { EngineRegistry, EngineTarget } from './engine-registry'
 import { isUrgentChannel, remoteEventChannels, trimIpcEvent, trimOcEvent, type TrimDeps } from './event-trim'
 import { CELULAR_EVENTS } from './policy'
@@ -109,17 +110,7 @@ export class SseHub {
         /* se reintenta */
       }
       if (signal.aborted) break
-      await new Promise<void>((resolve) => {
-        const t = setTimeout(resolve, delay)
-        signal.addEventListener(
-          'abort',
-          () => {
-            clearTimeout(t)
-            resolve()
-          },
-          { once: true }
-        )
-      })
+      await sleepAbortable(delay, signal)
       delay = Math.min(delay * 2, max)
     }
     if (this.ups.get(up.eng) === up) this.ups.delete(up.eng)

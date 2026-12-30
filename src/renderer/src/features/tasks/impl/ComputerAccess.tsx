@@ -343,7 +343,7 @@ export function ComputerPermissionsCard(): React.JSX.Element | null {
   const win = platformCaps().computerBackend === 'uia'
   const pending = useRef<{ controller: AbortController; requesting: boolean } | null>(null)
   useEffect(() => () => pending.current?.controller.abort(), [conn])
-  const checkMac = (mode: 'read' | 'request' = 'read'): void => {
+  const checkMac = async (mode: 'read' | 'request' = 'read'): Promise<void> => {
     // El regreso de Ajustes puede adelantarse a la respuesta del sistema. La solicitud
     // pendiente hará su propia lectura final y debe conservar cualquier error.
     if (pending.current?.requesting && !pending.current.controller.signal.aborted) return
@@ -353,7 +353,7 @@ export function ComputerPermissionsCard(): React.JSX.Element | null {
     const { signal } = job.controller
     setError(null)
     const action = mode === 'request' ? requestComputerPermissions : checkComputer
-    void action(signal)
+    await action(signal)
       .catch((err: unknown) => {
         if (!signal.aborted) setError(errorMessage(err))
       })
@@ -361,7 +361,7 @@ export function ComputerPermissionsCard(): React.JSX.Element | null {
         job.requesting = false
       })
   }
-  useMacSettingsReturn(() => checkMac(), full)
+  useMacSettingsReturn(() => void checkMac(), full)
   useEffect(() => {
     if (!full || !win) return
     const onFocus = (): void => void checkComputer()
@@ -409,11 +409,11 @@ export function ComputerPermissionsCard(): React.JSX.Element | null {
         {error && <p className="mt-2 text-xs text-danger">{error}</p>}
         <div className="mt-3 flex flex-wrap gap-2">
           {perms.canRequestPermission && (
-            <Button variant="primary" onClick={() => checkMac('request')} disabled={checking}>
+            <Button variant="primary" onClick={() => void checkMac('request')} disabled={checking}>
               <ShieldAlert size={14} /> {t('tasksComputer.perms.grant')}
             </Button>
           )}
-          <Button variant="secondary" onClick={() => checkMac()} disabled={checking}>
+          <Button variant="secondary" onClick={() => void checkMac()} disabled={checking}>
             {checking ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />} {t('tasksComputer.perms.recheck')}
           </Button>
         </div>

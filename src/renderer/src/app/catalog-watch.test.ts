@@ -52,6 +52,7 @@ beforeEach(async () => {
 afterEach(() => {
   stop()
   expect(bus.event.size + bus.reconnect.size + bus.file.size).toBe(0)
+  vi.restoreAllMocks()
   vi.useRealTimers()
 })
 
@@ -92,6 +93,42 @@ describe('la lista de modelos sigue al motor', () => {
     window.dispatchEvent(new Event('focus'))
     await flush()
     expect(providersCall).toHaveBeenCalledTimes(1)
+  })
+
+  it('recuperar el foco justo antes del sondeo hace una sola consulta y deja la siguiente a un minuto', async () => {
+    await vi.advanceTimersByTimeAsync(CATALOG_POLL_MS - 1)
+    window.dispatchEvent(new Event('focus'))
+    await vi.advanceTimersByTimeAsync(1)
+    expect(providersCall).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(CATALOG_POLL_MS - 2)
+    expect(providersCall).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+    window.dispatchEvent(new Event('focus'))
+    expect(providersCall).toHaveBeenCalledTimes(2)
+  })
+
+  it('oculta no sondea, pero atiende avisos y al volver pronto conserva el plazo desde el último aviso', async () => {
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(vi.getTimerCount()).toBe(0)
+    await vi.advanceTimersByTimeAsync(CATALOG_POLL_MS * 3)
+    expect(providersCall).not.toHaveBeenCalled()
+    for (const l of bus.file) l()
+    await flush()
+    for (const l of bus.reconnect) l()
+    await flush()
+    expect(providersCall).toHaveBeenCalledTimes(2)
+    expect(vi.getTimerCount()).toBe(0)
+    await vi.advanceTimersByTimeAsync(3000)
+    visibility.mockReturnValue('visible')
+    document.dispatchEvent(new Event('visibilitychange'))
+    window.dispatchEvent(new Event('focus'))
+    await vi.advanceTimersByTimeAsync(CATALOG_POLL_MS - 3001)
+    expect(providersCall).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(providersCall).toHaveBeenCalledTimes(3)
+    stop()
+    expect(vi.getTimerCount()).toBe(0)
   })
 
   it('un aviso durante la consulta la repite una vez; un fallo conserva la lista', async () => {

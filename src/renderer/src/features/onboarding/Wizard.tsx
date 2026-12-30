@@ -45,7 +45,7 @@ import { useDefaultModelSave } from '../settings/impl/useDefaultModelSave'
 import { useSettings } from '../../stores/settings'
 import { useUi } from '../../stores/ui'
 import { useTasks } from '../tasks/impl/store'
-import { ProviderKeyForm, unconnectedProviders, useProviderCatalog, useProviderConnect } from '../settings'
+import { ProviderKeyForm, unconnectedProviders, useProviderCatalog, useProviderConnect, type ProviderCatalog } from '../settings'
 import { Badge, ErrorText } from '../settings/impl/ui'
 import {
   canAdvance,
@@ -65,6 +65,12 @@ import {
 const GO_PROVIDER = 'opencode-go'
 const GO_FORM_PROVIDERS = [{ id: GO_PROVIDER, name: GO_LABEL, env: [] as string[] }]
 
+type ConnectedProvider = ProviderState & { name: string }
+
+function connectedProviders({ all, connected }: Pick<ProviderCatalog, 'all' | 'connected'>): ConnectedProvider[] {
+  return all.filter((p) => connected.includes(p.id)).map(({ id, name, source }) => ({ id, name, source }))
+}
+
 /** Puerta del asistente: no monta nada hasta que los ajustes cargaron y `onboarded` es false. */
 export function OnboardingGate({ total }: { total: number }): React.JSX.Element | null {
   const loaded = useSettings((s) => s.loaded)
@@ -80,7 +86,7 @@ function OnboardingHost({ total }: { total: number }): React.JSX.Element | null 
   const update = useSettings((s) => s.update)
   const globalSave = useDefaultModelSave(update)
   const [info, setInfo] = useState<OpencodeInfo | null>(null)
-  const [connected, setConnected] = useState<ProviderState[] | null>(null)
+  const [connected, setConnected] = useState<ConnectedProvider[] | null>(null)
   /** Paso actual; `null` = todavía no se decidió mostrar el asistente. Una vez mostrado, no se oculta solo. */
   const [step, setStep] = useState<OnboardingStep | null>(null)
   const completed = useRef(false)
@@ -100,25 +106,24 @@ function OnboardingHost({ total }: { total: number }): React.JSX.Element | null 
     }
   }, [])
 
-  const refreshProviders = useCallback(async () => {
-    if (!client) return
-    try {
-      const res = await client.provider.list()
-      if (res.error || !res.data) return
-      const { all, connected: ids } = res.data
-      setConnected(all.filter((p) => ids.includes(p.id)).map((p) => ({ id: p.id, source: p.source })))
-    } catch {
-      // se reintenta cuando el cliente cambie
-    }
-  }, [client])
-
   useEffect(() => {
     void refreshInfo()
   }, [refreshInfo, serverStatus.state])
 
   useEffect(() => {
-    if (serverStatus.state === 'ready') void refreshProviders()
-  }, [refreshProviders, serverStatus.state])
+    // Esta consulta solo decide si mostrar la guía. Una respuesta tardía no debe borrar una conexión posterior.
+    if (step || serverStatus.state !== 'ready' || !client) return
+    let current = true
+    void client.provider
+      .list()
+      .then((res) => {
+        if (current && !res.error && res.data) setConnected(connectedProviders(res.data))
+      })
+      .catch(() => {}) // se reintenta al cambiar de cliente o al abrir el paso de conexión
+    return () => {
+      current = false
+    }
+  }, [client, serverStatus.state, step])
 
   const decision = decideOnboarding({
     onboarded: false,
@@ -206,7 +211,7 @@ function OnboardingHost({ total }: { total: number }): React.JSX.Element | null 
             </div>
           )}
           {step === 'opencode' && <StepOpencode info={info} onInfo={setInfo} refreshInfo={refreshInfo} />}
-          {step === 'auth' && <StepAuth saveModel={globalSave.save} connected={connected} refreshProviders={refreshProviders} />}
+          {step === 'auth' && <StepAuth saveModel={globalSave.save} connected={connected} onConnected={setConnected} />}
           {step === 'model' && <StepModel saveModel={globalSave.save} />}
           {step === 'modes' && <StepModes />}
           {step === 'setup' && <StepSetup onTryExample={tryExample} />}
@@ -426,17 +431,21 @@ function StepOpencode({
 function StepAuth({
   saveModel,
   connected,
-  refreshProviders
+  onConnected
 }: {
   saveModel: ReturnType<typeof useDefaultModelSave>['save']
-  connected: ProviderState[] | null
-  refreshProviders: () => Promise<void>
+  connected: ConnectedProvider[] | null
+  onConnected: (providers: ConnectedProvider[]) => void
 }): React.JSX.Element {
   const t = useT()
   const client = useServer((s) => s.client)
   const { catalog, loading, error: catalogError, reload } = useProviderCatalog(client)
+  // El padre conserva solo las confirmaciones al cambiar de paso, incluso si al volver falla el catálogo.
+  useEffect(() => {
+    if (catalog) onConnected(connectedProviders(catalog))
+  }, [catalog, onConnected])
   const connect = useProviderConnect(client, async () => {
-    await Promise.all([refreshProviders(), reload(), client ? useProviders.getState().load(client, true) : Promise.resolve()])
+    await Promise.all([reload(), client ? useProviders.getState().load(client, true) : Promise.resolve()])
   })
   const [savedIds, setSavedIds] = useState<string[]>([])
   const providers = useProviders((s) => s.providers)
@@ -460,7 +469,7 @@ function StepAuth({
     ...savedIds.filter((id) => !connected?.some((p) => p.id === id)).map((id) => ({ id, source: 'api' }))
   ]
   const goConnected = connectedNow.some((p) => p.id === GO_PROVIDER)
-  const names = Object.fromEntries((catalog?.all ?? []).map((p) => [p.id, p.name]))
+  const names = Object.fromEntries((catalog?.all ?? connected ?? []).map((p) => [p.id, p.name]))
   const otherNames = connectedNames(
     connectedNow.filter((p) => p.id !== GO_PROVIDER),
     names

@@ -1,3 +1,4 @@
+import { getEventListeners } from 'node:events'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EventLog } from '@shared/remote/mux'
 import { EngineRegistry } from './engine-registry'
@@ -333,6 +334,26 @@ describe('SseHub', () => {
     expect(log.next('main', 1)).toMatchObject({ kind: 'gap' })
     expect(log.head('main')).toBe(3)
     hub.stop()
+  })
+
+  it('al reconectar por fin del flujo libera cada espera anterior y al parar cancela la última', async () => {
+    vi.useFakeTimers()
+    const open = vi.fn(async (_eng: string, _target: unknown, _signal: AbortSignal) => feed([], false))
+    const { hub } = setup(open)
+    try {
+      hub.start()
+      hub.ensure('main')
+      await vi.advanceTimersByTimeAsync(15)
+      expect(open).toHaveBeenCalledTimes(4)
+      const signal = open.mock.calls[0][2]
+      expect(getEventListeners(signal, 'abort')).toHaveLength(1)
+      hub.stop()
+      expect(getEventListeners(signal, 'abort')).toHaveLength(0)
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      hub.stop()
+      vi.useRealTimers()
+    }
   })
 
   it('sin dispositivos conectados se cierra todo: abort del stream y baja del bus', async () => {

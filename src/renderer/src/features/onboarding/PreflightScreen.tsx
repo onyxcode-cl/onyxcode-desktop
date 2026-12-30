@@ -76,7 +76,7 @@ export interface PreflightScreenProps {
   onInstall: (ids?: PreflightId[]) => void
   onCopy: (id: PreflightId) => void
   onContinue: () => void
-  onRecheck: () => void
+  onRecheck: () => void | Promise<void>
   onGrantPerms: () => void
   onPickEngine: () => void
 }
@@ -339,7 +339,7 @@ export function PreflightScreen(p: PreflightScreenProps): React.JSX.Element {
         )}
 
         <div className="sticky bottom-0 mt-5 flex w-full flex-wrap items-center justify-between gap-2 bg-bg py-2">
-          <Button variant="ghost" onClick={p.onRecheck} disabled={p.installing}>
+          <Button variant="ghost" onClick={() => void p.onRecheck()} disabled={p.installing}>
             <RefreshCw size={14} /> {t('preflight.recheck')}
           </Button>
           <div className="flex flex-wrap items-center justify-end gap-2">

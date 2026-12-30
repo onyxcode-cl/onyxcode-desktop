@@ -172,6 +172,21 @@ describe.skipIf(MODE !== 'dev' || IS_WIN)('Nota durante el control de pantalla',
       await page.keyboard.type('Gracias')
       await page.keyboard.press('Shift+Enter')
       expect(await box.inputValue()).toBe('Gracias\n')
+      // Terminar solo el turno simulado de 90 s tras comprobar el envío. Dejarlo activo puede abrir el diálogo de salida.
+      const url = new URL('/session/' + encodeURIComponent(sessionId) + '/abort', fake.conn.baseUrl)
+      expect(url.hostname).toBe('127.0.0.1')
+      const stop = await fetch(url, { method: 'POST', headers: { authorization: fake.conn.authorization } })
+      expect(stop.ok).toBe(true)
+      await waitIdle(page, sessionId)
+      await expect
+        .poll(
+          async () => {
+            const snapshot = await storeState<{ tasks: unknown[] } | null>(page, 'useTasks', 'activity')
+            return snapshot?.tasks.length
+          },
+          { timeout: 18_000 }
+        )
+        .toBe(0)
     } finally {
       await page.setViewportSize(viewport)
       await win.dispose()

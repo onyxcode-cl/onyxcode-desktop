@@ -1,3 +1,4 @@
+import { getEventListeners } from 'node:events'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   EXECUTE_MAX_CALLS,
@@ -264,6 +265,26 @@ describe('vigilante de execute', () => {
     await k.flush()
     expect(k.open).toHaveBeenCalledTimes(1)
     k.w.dispose()
+  })
+
+  it('los reintentos del flujo solo conservan el listener de la espera actual', async () => {
+    const openStream = vi.fn(async (_engine: WatchdogEngine, _signal: AbortSignal) => {
+      throw new Error('sin conexión')
+    })
+    const h = setup({ openStream })
+    try {
+      const signal = openStream.mock.calls[0][1]
+      await vi.advanceTimersByTimeAsync(20 + 40 + 80)
+      expect(openStream).toHaveBeenCalledTimes(4)
+      expect(getEventListeners(signal, 'abort')).toHaveLength(1)
+      h.w.dispose()
+      expect(getEventListeners(signal, 'abort')).toHaveLength(0)
+      expect(vi.getTimerCount()).toBe(0)
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(openStream).toHaveBeenCalledTimes(4)
+    } finally {
+      h.w.dispose()
+    }
   })
 
   it('al apagar Modo código cierra el flujo y descarta temporizadores', async () => {

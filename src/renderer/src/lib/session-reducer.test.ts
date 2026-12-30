@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest'
+import { historyReads } from './history-reads'
+import type { OpencodeClient } from './opencode'
 import {
   assistantMessage,
   makeSession,
@@ -13,9 +15,11 @@ import {
   beforeMessage,
   byMessage,
   createBuffers,
+  createLoadTracker,
   evictMessages,
   forgetOrphansOf,
   markSeen,
+  mergeSnapshot,
   pickEvictions,
   pinClosure,
   reconcileRunStatus,
@@ -181,6 +185,41 @@ describe('deltas huérfanos (F6-B2)', () => {
     reduceEvent(empty(), msgUpdated(assistantMessage('msg_1', 'ses'), '/d').event, b, open).slice
   const delta = (partID: string, d: string): Ev => partDelta({ sessionID: 'ses', messageID: 'msg_1', partID, delta: d }, '/d').event
 
+  it.each([false, true])('al recrear un mensaje durante la carga solo aplica sus fragmentos nuevos (corte %s)', async (cut) => {
+    const b = createBuffers()
+    const reads = historyReads()
+    const info = assistantMessage('msg_1', 'ses')
+    const other = assistantMessage('msg_2', 'ses')
+    let s = withMessage(b)
+    const emit = (ev: Ev) => {
+      s = reduceEvent(s, ev, b, open).slice
+    }
+    await reads.run(
+      'ses',
+      { buffers: b, client: {} as OpencodeClient, directory: '/d', entries: () => s.messages.ses },
+      () => {},
+      async (read) => {
+        if (cut) emit(partUpdated(textPart('prt_1', info.id, 'ses', 'Texto'), '/d').event)
+        emit(delta('prt_1', ' viejo'))
+        if (cut) reads.checkpoint('ses')
+        emit(partDelta({ sessionID: 'ses', messageID: other.id, partID: 'prt_2', delta: ' aparte' }, '/d').event)
+        emit({ type: 'message.removed', properties: { sessionID: 'ses', messageID: info.id } } as Ev)
+        emit(msgUpdated(info, '/d').event)
+        emit(delta('prt_1', ' nuevo'))
+        const merged = read.merge(
+          [
+            { info, parts: [textPart('prt_1', info.id, 'ses', 'Texto')] },
+            { info: other, parts: [textPart('prt_2', other.id, 'ses', 'Otro')] }
+          ],
+          s.messages.ses
+        )
+        expect(merged.map((m) => m.parts[0])).toMatchObject([{ text: 'Texto nuevo' }, { text: 'Otro aparte' }])
+        read.applied()
+      }
+    )
+    expect(b.orphanDeltas.size + b.orphanAt.deltas.size + b.loading.size).toBe(0)
+  })
+
   it('un delta antes de part.updated no se pierde', () => {
     const b = createBuffers()
     let s = withMessage(b)
@@ -189,6 +228,21 @@ describe('deltas huérfanos (F6-B2)', () => {
     s = reduceEvent(s, partUpdated(textPart('prt_1', 'msg_1', 'ses', ''), '/d').event, b, open).slice
     expect(text(s)).toBe('Hola')
     expect(b.orphanDeltas.size).toBe(0)
+  })
+
+  it('al recrear una parte durante la carga conserva los fragmentos de su hermana', () => {
+    const b = createBuffers()
+    const tracker = createLoadTracker()
+    b.loading.set('ses', tracker)
+    const s = empty()
+    const info = assistantMessage('msg_1', 'ses')
+    const part = textPart('prt_1', info.id, 'ses', 'Nueva')
+    reduceEvent(s, delta('prt_1', ' viejo'), b, open)
+    reduceEvent(s, delta('prt_2', ' vigente'), b, open)
+    reduceEvent(s, { type: 'message.part.removed', properties: { sessionID: 'ses', messageID: info.id, partID: part.id } } as Ev, b, open)
+    reduceEvent(s, partUpdated(part, '/d').event, b, open)
+    const [merged] = mergeSnapshot([{ info, parts: [part, textPart('prt_2', info.id, 'ses', 'Texto')] }], [], tracker)
+    expect(merged.parts).toMatchObject([{ text: 'Nueva' }, { text: 'Texto vigente' }])
   })
 
   it('si part.updated ya incluye el delta, no se duplica', () => {
@@ -238,13 +292,62 @@ describe('deltas huérfanos (F6-B2)', () => {
     const s = withMessage(b)
     for (let i = 0; i < ORPHAN_MAX_KEYS + 20; i++) reduceEvent(s, delta(`prt_${i}`, 'x'), b, open)
     expect(b.orphanDeltas.size).toBe(ORPHAN_MAX_KEYS)
-    expect(b.orphanDeltas.has('prt_0\u0000text')).toBe(false)
-    expect(b.orphanDeltas.has(`prt_${ORPHAN_MAX_KEYS + 19}\u0000text`)).toBe(true)
+    const ids = [...b.orphanDeltas.values()].map((part) => part.id)
+    expect(ids).not.toContain('prt_0')
+    expect(ids).toContain(`prt_${ORPHAN_MAX_KEYS + 19}`)
     for (let i = 0; i < ORPHAN_MAX_KEYS + 20; i++) {
       reduceEvent(empty(), partUpdated(textPart('p', `m_${i}`, 'ses', 'a'), '/d').event, b, open)
     }
     expect(b.orphanParts.size).toBe(ORPHAN_MAX_KEYS)
     expect(b.orphanAt.parts.size).toBe(ORPHAN_MAX_KEYS)
+  })
+
+  it('un nuevo fragmento de la misma clave no revive el texto caducado', () => {
+    let now = 0
+    const b = createBuffers({ now: () => now })
+    const s = withMessage(b)
+    reduceEvent(s, delta('prt_1', 'viejo'), b, open)
+    now += ORPHAN_TTL_MS + 1
+    reduceEvent(s, delta('prt_1', 'nuevo'), b, open)
+    const result = reduceEvent(s, partUpdated(textPart('prt_1', 'msg_1', 'ses', ''), '/d').event, b, open)
+    expect(text(result.slice)).toBe('nuevo')
+  })
+
+  it.each(['sesión', 'mensaje', 'parte'])('al olvidar una %s suelta los fragmentos de esa respuesta y conserva los demás', (scope) => {
+    const b = createBuffers()
+    const s = withMessage(b)
+    reduceEvent(s, delta('prt_1', 'viejo'), b, open)
+    const other = partDelta({ sessionID: 'otra', messageID: 'otro', partID: 'prt_2', delta: 'texto' }, '/d').event
+    reduceEvent(s, other, b, open)
+    if (scope === 'sesión') forgetOrphansOf(b, new Set(['ses']))
+    else {
+      const properties = { sessionID: 'ses', messageID: 'msg_1', partID: 'prt_1' }
+      reduceEvent(s, { type: scope === 'mensaje' ? 'message.removed' : 'message.part.removed', properties } as Ev, b, open)
+    }
+    expect(b.orphanDeltas.size).toBe(1)
+    expect(b.orphanAt.deltas.size).toBe(1)
+    const result = reduceEvent(s, partUpdated(textPart('prt_1', 'msg_1', 'ses', 'nuevo'), '/d').event, b, open)
+    expect(text(result.slice)).toBe('nuevo')
+  })
+
+  it('una parte de otra conversación no adopta ni destruye texto ajeno aunque coincida el ID', () => {
+    const b = createBuffers()
+    const s = withMessage(b)
+    const other = partDelta({ sessionID: 'otra', messageID: 'otro', partID: 'prt_1', delta: 'privado' }, '/d').event
+    reduceEvent(s, other, b, open)
+    const result = reduceEvent(s, partUpdated(textPart('prt_1', 'msg_1', 'ses', ''), '/d').event, b, open)
+    expect(text(result.slice)).toBe('')
+    expect(b.orphanDeltas.size).toBe(1)
+  })
+
+  it('una parte nueva no renueva las partes vencidas de un mensaje pendiente', () => {
+    let now = 0
+    const b = createBuffers({ now: () => now })
+    reduceEvent(empty(), partUpdated(textPart('a', 'msg_1', 'ses', 'viejo'), '/d').event, b, open)
+    now += ORPHAN_TTL_MS + 1
+    reduceEvent(empty(), partUpdated(textPart('b', 'msg_1', 'ses', 'nuevo'), '/d').event, b, open)
+    const s = withMessage(b)
+    expect(s.messages.ses[0].parts.map((p) => p.id)).toEqual(['b'])
   })
 })
 

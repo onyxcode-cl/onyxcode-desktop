@@ -392,17 +392,44 @@ paso exitoso deja `dist/release-state/X.Y.Z/<paso>.ok` con el commit en que se h
 commit. Así se detienen ante un cambio de identidad o un pin de pruebas `localCandidate` antes de contactar con GitHub.
 Con `--dry-run`, solo `prepare` realiza comprobaciones reales y puede consultar la red. Las demás fases imprimen el plan.
 
-| Fase            | Qué hace                                                                                                                                                                                                                                                                                                                       |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `prepare X.Y.Z` | Solo lectura: rama `main` y al día con `origin/main`, árbol limpio, versión en `package.json`, `package-lock.json` y sección en `CHANGELOG.md` (con `release-notes.mjs`), tag libre, `gh` instalado y `npm ls --omit=dev --all` sin `extraneous`/`missing`. Corre también con `--dry-run` (son lecturas).                      |
-| `mac X.Y.Z`     | `npm run package` → `sign-release-mac.sh` → `publish-update.mjs` → `verify-update.mjs` → `npm run verify:bundled` (después de publicar, nunca antes) → `smoke-boot-mac.sh` sobre la `.app` y sobre el ZIP de la release.                                                                                                       |
-| `win X.Y.Z`     | Comprueba el acceso al PC por ssh → `STEPS=ci,package win/sync.sh` → trae `win-unpacked` (por tar + scp) y el instalador → `publish-update.mjs --platform win32-x64` → `verify-update.mjs --platform win32-x64` → `win/pack-check.ps1` en el PC.                                                                               |
-| `draft X.Y.Z`   | `publish-github.mjs` (carpeta `dist/github` con `SHA256SUMS`), notas con `release-notes.mjs` (cambiando `X.Y.Z` por la versión), `gh release create --draft --target main` y comparación del digest SHA-256 de CADA asset contra el archivo local. Si el borrador ya existe, solo compara; si ya está publicada, se niega.     |
-| `publish X.Y.Z` | Exige un **terminal interactivo** y que la persona escriba exactamente `publicar vX.Y.Z` (no hay `--yes`; por tubería o en automático se niega). Vuelve a comparar los digests, hace `gh release edit --draft=false --latest`, `site/publicar-descargas.sh`, cambia la versión en `site/lazunox/index.html` y lo sube por scp. |
+| Fase                        | Qué hace                                                                                                                                                                                                                                                                                                                       |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `prepare X.Y.Z`             | Solo lectura: rama `main` y al día con `origin/main`, árbol limpio, versión en `package.json`, `package-lock.json` y sección en `CHANGELOG.md` (con `release-notes.mjs`), tag libre, `gh` instalado y `npm ls --omit=dev --all` sin `extraneous`/`missing`. Corre también con `--dry-run` (son lecturas).                      |
+| `mac X.Y.Z`                 | `npm run package` → `sign-release-mac.sh` → `publish-update.mjs` → `verify-update.mjs` → `npm run verify:bundled` (después de publicar, nunca antes) → `smoke-boot-mac.sh` sobre la `.app` y sobre el ZIP de la release.                                                                                                       |
+| `win X.Y.Z`                 | Comprueba el acceso al PC por ssh → `STEPS=ci,package win/sync.sh` → trae `win-unpacked` (por tar + scp) y el instalador → `publish-update.mjs --platform win32-x64` → `verify-update.mjs --platform win32-x64` → `win/pack-check.ps1` en el PC.                                                                               |
+| `draft X.Y.Z`               | `publish-github.mjs` (carpeta `dist/github` con `SHA256SUMS`), notas con `release-notes.mjs` (cambiando `X.Y.Z` por la versión), `gh release create --draft --target <commit>` y comparación del digest SHA-256 de CADA asset contra el archivo local. Si el borrador ya existe, solo compara; si ya está publicada, se niega. |
+| `publish X.Y.Z`             | Publica en GitHub después de cotejar los archivos del borrador y recibir `publicar vX.Y.Z` desde una terminal interactiva.                                                                                                                                                                                                     |
+| `--with-site publish X.Y.Z` | Además actualiza la web de descargas. Requiere `VPS_HOST` antes de publicar en GitHub.                                                                                                                                                                                                                                         |
 
-Al terminar `publish` imprime lo que **falta a mano**: purgar Cloudflare (el token vive en un MCP, no en el script) para el índice, el
-`.dmg`, el `.exe`, `latest.json` y `SHA256SUMS`; el comando que baja los instaladores desde el dominio sin caché y compara el SHA-256
-con `SHA256SUMS`; confirmar que la release figura como «Latest» y confirmar en git el cambio de `site/lazunox/index.html`.
+En el PC de compilación guarda una copia de `scripts/win/run.ps1` sin convertir los finales de línea, con el nombre
+`C:\onyx\inbox\lzx-<sha256>-run.ps1`. Usa el SHA-256 en minúsculas del archivo exacto. El controlador compartido
+`C:\onyx\run.ps1` queda intacto. Antes de enviar los archivos, `scripts/win/sync.sh` comprueba la huella de la copia.
+La fase de Windows envía el commit completo, exige una respuesta correcta de SSH y coteja el identificador del lote,
+el instalador y `resources/app.asar` antes de firmar. Si falta la copia, la comprobación indica la ruta requerida.
+
+Para 2.x, las pruebas de paquete y paridad se ejecutan sobre la copia ya compilada de Windows. Cada prueba
+coteja el instalador de la versión exacta, el ejecutable de escritorio, `app.asar` y los guiones de la prueba
+con el lote recibido en el Mac, antes y después de la ejecución. No se vuelve a extraer la carpeta de entrada.
+Al reanudar la fase de Windows, se repiten ambas pruebas. Si falla alguna, el comprobante anterior queda
+invalidado y se debe repetir la fase con `--force`.
+
+Al terminar las seis verificaciones de cada plataforma se guardan el commit y las huellas de sus cuatro archivos en
+`dist/release-state/X.Y.Z/{mac,win}-paquetes.json`. Conserva ambos comprobantes locales hasta publicar. Cada nueva
+preparación invalida el comprobante de esa plataforma y la marca del borrador. Si una fase quedó incompleta, cambió
+un archivo o falta el comprobante, repite esa fase con `--force`. Los comprobantes detectan mezclas accidentales.
+Las firmas de los manifiestos y las comprobaciones de contenido siguen siendo obligatorias.
+
+En la versión 2 y posteriores se exige que el commit de la compilación coincida con la rama principal local y la de GitHub.
+La publicación vuelve a comparar el identificador del borrador, la etiqueta, el commit y las huellas de los nueve archivos tras la
+confirmación. Si el borrador apunta al nombre de una rama, hay que revisarlo y preparar el destino con el commit completo.
+
+La publicación predeterminada usa solo GitHub, incluso si `VPS_HOST` ya está definido. Antes de publicar revisa el borrador
+y el destino. Después, comprueba que la versión figure como «Latest» y verifica la actualización en ambos sistemas.
+Si eliges `--with-site`, revisa también el sitio, las sumas de los instaladores y la caché de Cloudflare.
+
+Para devolver una versión a borrador en GitHub, usa `scripts/retirar-release.sh VERSION_MALA VERSION_BUENA`.
+Añade `--with-site` antes de las versiones solo si corresponde restaurar también las descargas de la web.
+Un fallo de GitHub detiene la retirada antes de modificar el sitio.
 
 ```bash
 export PATH=/opt/homebrew/opt/node@22/bin:$PATH
@@ -417,7 +444,7 @@ scripts/release.sh publish 0.5.36          # pide la confirmación escrita
 Variables de entorno (valores por defecto entre paréntesis): `ONYX_WIN_HOST` (`Bentec@100.64.0.6`, el PC de pruebas por Tailscale; es la
 misma que usa `win/sync.sh`), `ONYX_WIN_ROOT` (`C:/onyx`), `LAZUNOX_UPDATE_KEY_FILE` (`~/.lazunox-keys/update.pem`; el script solo
 comprueba que existe y se la pasa por entorno a `publish-update.mjs`, nunca la lee ni la imprime) y `RELEASE_ALLOW_BRANCH=1` (solo para
-probar `prepare` fuera de `main`). La llave `~/.ssh/lazunox_deploy_ed25519` solo la usan `ssh` y `scp` de la fase `publish`.
+probar `prepare` fuera de `main`). La llave `~/.ssh/lazunox_deploy_ed25519` se utiliza solo al desplegar la web con `--with-site`.
 
 Pruebas: `src/test/release-script.test.ts` (solo macOS) ejecuta `--dry-run` de todas las fases con un `gh` falso y comprueba el orden de
 las fases, el host de Windows por entorno y que `publish` sin terminal no llega a `gh release edit`. **No verificado:** de punta a punta
