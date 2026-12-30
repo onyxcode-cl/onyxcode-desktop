@@ -2,14 +2,21 @@
 // Comprobaciones SOLO para releases (no forma parte de `npm run verify`):
 // La identidad ya instalada debe conservarse en cada actualización.
 import { createPublicKey } from 'node:crypto'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { parseArgs } from 'node:util'
+import { readPin } from './fetch-opencode.mjs'
 import { checkLicenseCoherence, checkMotorNotice } from './license-check.mjs'
+import { pinProblems } from './verificar-pin-motor.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const errors = []
+const { values } = parseArgs({ options: { 'identidad-candidata': { type: 'boolean' } } })
+const candidate = values['identidad-candidata']
+if (candidate && ['.git', 'dist-local'].some((name) => lstatSync(resolve(root, name), { throwIfNoEntry: false })))
+  errors.push('Solo se puede preparar una candidata en una copia sin .git ni dist-local.')
 
 const brand = readFileSync(resolve(root, 'src/shared/brand.ts'), 'utf8')
 const pkg = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'))
@@ -28,9 +35,13 @@ if (pkg.author !== alias) errors.push('El autor de package.json debe coincidir c
 if (cfg.appId !== installedId || [cfg.mac, cfg.win].some((p) => p?.appId !== undefined && p.appId !== installedId))
   errors.push(`El appId de electron-builder.js para Mac y Windows debe ser ${installedId}`)
 
-const pin = JSON.parse(readFileSync(resolve(root, 'resources/opencode-bin/pin.json'), 'utf8'))
+const pin = readPin()
 if (Object.hasOwn(pin, 'localCandidate'))
   errors.push('El motor localCandidate es solo de prueba. Usa el pin de una publicación verificada del motor.')
+else if (!candidate) {
+  const aprobado = JSON.parse(readFileSync(resolve(root, 'scripts/fork-motor/motor-aprobado.json'), 'utf8'))
+  errors.push(...pinProblems({ appVersion: pkg.version, pin, aprobado, distribucion: true }))
+}
 
 // Misma regla que isValidRepo de src/shared/update-check.ts (este script no importa TS).
 const repo = /export const RELEASES_REPO = '([^']*)'/.exec(brand)?.[1] ?? ''
@@ -89,7 +100,7 @@ else {
 }
 
 if (errors.length) {
-  console.error('verify:release FALLÓ:\n - ' + errors.join('\n - '))
+  console.error((candidate ? 'Identidad de ensayo' : 'verify:release') + ' FALLÓ:\n - ' + errors.join('\n - '))
   process.exit(1)
 }
-console.log('verify:release OK')
+console.log(candidate ? 'Identidad de ensayo verificada. Queda pendiente comprobar el motor de la candidata.' : 'verify:release OK')

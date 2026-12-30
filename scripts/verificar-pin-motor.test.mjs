@@ -46,6 +46,14 @@ test('Lazunox 2 rechaza el motor .41 y uno anterior; acepta el siguiente', () =>
     assert.deepEqual(pinProblems({ appVersion, pin, aprobado: approve(pin), distribucion: true }), [])
 })
 
+test('un recibo de preparación no se acepta como aprobación aunque incluya los tres valores correctos', () => {
+  const pin = pinOf(42)
+  for (const extra of [{ propuesta: approve(pin) }, { publicacionAutorizada: false }, { revisionHumana: false }]) {
+    const aprobado = { ...approve(pin), ...extra }
+    assert.match(pinProblems({ appVersion: RC, pin, aprobado, distribucion: true }).join('\n'), /informe de ensayo/)
+  }
+})
+
 test('el número de etiqueta no basta: el pin debe ser el manifiesto aprobado', () => {
   const pin = pinOf(42)
   const other = pinOf(42, (i) => String(i + 4).repeat(64))

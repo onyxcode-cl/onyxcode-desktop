@@ -57,8 +57,8 @@ export async function packageWinLocal({ project, from, sha256, rootfs, platform 
         'La copia no ha cambiado: corrígelo en ella y repite la orden.'
     )
 
-  // Ejecutar el control normal ANTES de alterar el pin de la copia. El control sigue rechazando toda candidata.
-  run(npm, 'run', 'verify:release')
+  // La copia parte del motor publicado anterior. Verificamos ahora la identidad y, tras preparar el ensayo, su motor.
+  run('scripts/verify-release.mjs', '--identidad-candidata')
   run('scripts/check-node-modules.mjs')
   const expected = await prepareCandidate({ project, from, sha256, rootfs, platform, versionOf })
   const pinBytes = readFileSync(pinPath)

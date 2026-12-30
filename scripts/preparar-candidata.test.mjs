@@ -163,7 +163,7 @@ function windowsFixture(t, change, { active = true, helper = true, electron = tr
   const calls = []
   const run = (...args) => {
     calls.push(args)
-    if (args[2] === 'verify:release') assert.deepEqual(readPin(pinPath), base)
+    if (args[0] === 'scripts/verify-release.mjs') assert.deepEqual(readPin(pinPath), base)
     if (args[0] !== 'node_modules/electron-builder/cli.js') return
     const app = join(opts.project, 'dist-local/win-unpacked')
     const res = join(app, 'resources')
@@ -182,7 +182,7 @@ test('la revisión Windows verifica primero la identidad y solo genera una carpe
   const { args, calls, original, base, pinPath } = windowsFixture(t)
   assert.equal(await packageWinLocal(args), join(args.project, 'dist-local/win-unpacked'))
   assert.deepEqual(calls, [
-    ['npm-cli.js', 'run', 'verify:release'],
+    ['scripts/verify-release.mjs', '--identidad-candidata'],
     ['scripts/check-node-modules.mjs'],
     ['scripts/verificar-pin-motor.mjs', '--release-sha256', args.sha256],
     ['npm-cli.js', 'run', 'fetch:ripgrep'],
@@ -205,17 +205,17 @@ test('la revisión Windows verifica primero la identidad y solo genera una carpe
   await assert.rejects(packageWinLocal(args), /copia limpia/)
 })
 
-test('la revisión Windows se detiene antes de preparar si fallan los controles de producción', async (t) => {
+test('la revisión Windows se detiene antes de preparar si falla la identidad de ensayo', async (t) => {
   const { args, calls, base, pinPath } = windowsFixture(t)
   await assert.rejects(packageWinLocal({ ...args, platform: 'darwin-arm64' }), /Windows x64/)
   await assert.rejects(
     packageWinLocal({
       ...args,
       run: () => {
-        throw Error('verify:release FALLÓ')
+        throw Error('Identidad de ensayo FALLÓ')
       }
     }),
-    /verify:release FALLÓ/
+    /Identidad de ensayo FALLÓ/
   )
   assert.deepEqual(readPin(pinPath), base)
   writeFileSync(join(args.project, '.git'), 'gitdir: worktree')

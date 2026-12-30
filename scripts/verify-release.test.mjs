@@ -5,13 +5,33 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { files, releaseSha256 } from './fork-motor/verificar-motor.mjs'
 
 // Ejecuta la CLI real contra una copia de los textos públicos. Sin modificar el árbol ni invocar el empaquetador.
 const root = fileURLToPath(new URL('..', import.meta.url))
 const source = readFileSync(join(root, 'src/shared/brand.ts'), 'utf8')
 const appId = 'cl.bentec.lazunox'
 
-function verify(t, { brand = source, author = 'bentec', builder = {}, pin = {} } = {}) {
+// Todos los paquetes y la aprobación del ejemplo son sintéticos y se escriben únicamente en el temporal.
+const motor = (n) => ({
+  version: '1.19.0',
+  assets: Object.fromEntries(
+    Object.entries(files).map(([platform, file], index) => [
+      platform,
+      {
+        url: `https://github.com/onyxcode-cl/lazunox-motor/releases/download/v1.19.0-lazunox.${n}/${file}`,
+        size: 1,
+        sha256: String(index + 1).repeat(64)
+      }
+    ])
+  )
+})
+const approval = { tag: 'v1.19.0-lazunox.42', releaseSha256: releaseSha256(motor(42)), commit: 'cd'.repeat(20) }
+
+function verify(
+  t,
+  { brand = source, author = 'bentec', builder = {}, pin = motor(42), approved = approval, version = '2.0.0', args = [], marker } = {}
+) {
   const dir = mkdtempSync(join(tmpdir(), 'lazunox-release-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const dest = (file) => {
@@ -21,6 +41,10 @@ function verify(t, { brand = source, author = 'bentec', builder = {}, pin = {} }
   }
   for (const file of [
     'scripts/verify-release.mjs',
+    'scripts/verificar-pin-motor.mjs',
+    'scripts/fork-motor/verificar-motor.mjs',
+    'scripts/fetch-opencode.mjs',
+    'scripts/update-lib.mjs',
     'scripts/license-check.mjs',
     'resources/launcher/build.sh',
     'resources/computer-use/build.sh',
@@ -33,16 +57,41 @@ function verify(t, { brand = source, author = 'bentec', builder = {}, pin = {} }
   const extraResources = [{ from: 'resources/updater', to: 'updater', filter: ['swap.sh'] }]
   writeFileSync(dest('electron-builder.js'), 'module.exports = ' + JSON.stringify({ appId, extraResources, ...builder }))
   writeFileSync(dest('src/shared/brand.ts'), brand)
-  writeFileSync(dest('package.json'), JSON.stringify({ author }))
+  writeFileSync(dest('package.json'), JSON.stringify({ author, version }))
+  writeFileSync(dest('scripts/fork-motor/motor-aprobado.json'), JSON.stringify(approved))
   writeFileSync(dest('resources/opencode-bin/pin.json'), JSON.stringify(pin))
-  return spawnSync(process.execPath, ['scripts/verify-release.mjs'], { cwd: dir, encoding: 'utf8', timeout: 10_000 })
+  if (marker) writeFileSync(dest(marker), '')
+  return spawnSync(process.execPath, ['scripts/verify-release.mjs', ...args], { cwd: dir, encoding: 'utf8', timeout: 10_000 })
 }
 
 function rejects(t, options, reason) {
   const result = verify(t, options)
   assert.equal(result.status, 1, result.stderr)
   assert.match(result.stderr, reason)
+  assert.doesNotMatch(result.stdout, /verify:release OK/)
 }
+
+test('la distribución de 2.0 exige el motor mínimo y su aprobación exacta', (t) => {
+  rejects(t, { pin: motor(41) }, /motor antiguo/)
+  rejects(t, { approved: {} }, /todavía no hay un motor aprobado/)
+  rejects(t, { approved: { propuesta: approval, revisionHumana: false, publicacionAutorizada: false } }, /todavía no hay un motor aprobado/)
+  rejects(t, { approved: { ...approval, commit: null } }, /falta el commit/)
+  const altered = motor(42)
+  altered.assets['win32-x64'].size++
+  rejects(t, { pin: altered }, /no al aprobado/)
+  assert.equal(verify(t, { version: '1.9.2', pin: motor(41), approved: {} }).status, 0)
+})
+
+test('una copia de ensayo admite la base anterior, sin declarar que la distribución esté lista', (t) => {
+  const options = { pin: motor(41), approved: {}, args: ['--identidad-candidata'] }
+  const result = verify(t, options)
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /Identidad de ensayo verificada/)
+  assert.doesNotMatch(result.stdout, /verify:release OK/)
+  rejects(t, { ...options, author: 'otro' }, /package\.json/)
+  rejects(t, { ...options, pin: { ...options.pin, localCandidate: false } }, /localCandidate/)
+  for (const marker of ['.git', 'dist-local']) rejects(t, { ...options, marker }, /copia sin \.git ni dist-local/)
+})
 
 test('acepta la identidad instalada con un crédito visible independiente', (t) => {
   const brand = source.replace(/MADE_BY = '[^']*'/, "MADE_BY = 'Equipo'")
@@ -72,7 +121,7 @@ test('rechaza incoherencias del autor o del identificador de cualquiera de los d
 })
 
 test('bloquea el pin de ensayo aunque su marcador sea falso o nulo', (t) => {
-  for (const localCandidate of [true, false, null]) rejects(t, { pin: { localCandidate } }, /localCandidate/)
+  for (const localCandidate of [true, false, null]) rejects(t, { pin: { ...motor(42), localCandidate } }, /localCandidate/)
 })
 
 test('Windows verifica la publicación antes de empaquetar y subir el instalador', () => {
